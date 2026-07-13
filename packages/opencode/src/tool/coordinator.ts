@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
-import { getDomainProfile, type ProfileTask } from "./domain-profile"
+import { loadDomainProfile, getModeGate, type VerificationMode } from "./domain-profile"
+import { InstanceState } from "@/effect/instance-state"
 import fs from "fs"
 import path from "path"
 
@@ -172,7 +173,8 @@ export const CoordinatorSaveStateTool = Tool.define(
       parameters: SaveStateParams,
       execute: (params: Schema.Schema.Type<typeof SaveStateParams>, ctx: Tool.Context) =>
         Effect.gen(function* () {
-          const worktree = (ctx.extra?.worktree as string | undefined) ?? process.cwd()
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
           const parsed = JSON.parse(params.state)
           parsed.lastActivity = Date.now()
           writeState(worktree, parsed)
@@ -198,7 +200,8 @@ export const CoordinatorLoadStateTool = Tool.define(
       parameters: LoadStateParams,
       execute: (_params: Schema.Schema.Type<typeof LoadStateParams>, ctx: Tool.Context) =>
         Effect.gen(function* () {
-          const worktree = (ctx.extra?.worktree as string | undefined) ?? process.cwd()
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
           const state = readState(worktree)
           return {
             title: "coordinator_load_state",
@@ -212,7 +215,7 @@ export const CoordinatorLoadStateTool = Tool.define(
 
 // --- coordinator_tick ---
 
-interface TaskGraphTask extends ProfileTask {
+interface TaskGraphTask {
   id: string
   type: string
   title: string
@@ -220,13 +223,26 @@ interface TaskGraphTask extends ProfileTask {
   status: "pending" | "running" | "pending_review" | "completed" | "failed" | "blocked"
   phase?: number
   dependencies?: Array<string | { task_id: string; type?: string }>
+  /** ECD Evidence Model：本任务的验证方式（流程层据此做证据门禁）。 */
+  verification_mode?: VerificationMode
+  /** 不透明的领域查表键，指向 <worktree>/.air/domains/<ref>.json。 */
+  domain_ref?: string
+  acceptance_criteria?: string[]
+  scope?: {
+    expected_files?: string[]
+    denied_paths?: string[]
+    preserved_paths?: string[]
+  }
+  constraints?: {
+    retry_budget?: number
+  }
   retry_count?: number
+  /** 用户澄清（HITL resume 注入），下次派发时写进生产提示词。 */
+  clarification?: string
 }
 
 interface TaskGraph {
   version?: number
-  /** 领域画像 id（education / competition / curriculum ...），缺省 education。 */
-  profile?: string
   tasks: TaskGraphTask[]
   phases?: Array<{
     id: number
@@ -242,7 +258,7 @@ interface TickResult {
   task_id: string
   worker_type: string
   status: string
-  /** Worker 产出的原文，供领域画像做证据门禁。 */
+  /** Worker 产出的原文，供证据门禁与降级检测使用。 */
   output_text?: string
 }
 
@@ -270,7 +286,6 @@ function getDependencyIds(task: TaskGraphTask): string[] {
 }
 
 // --- 降级检测（领域无关，留在调度器）---
-// 正常流程走确定性状态机；这里只做「Worker 是否以降级措辞蒙混完成」的通用检测。
 
 const FALLBACK_STRONG_CN = ["先硬编码", "先跑通", "先回退", "先跳过", "暂时绕过"]
 const FALLBACK_STRONG_EN = [
@@ -339,10 +354,156 @@ function detectFallbackKeywords(text: string): string[] {
   return found
 }
 
+// --- 流程层：产出/审查/证据门禁（领域无关，运行时按 verification_mode + domain 数据组装）---
+
+interface EvidenceGateResult {
+  ok: boolean
+  reworkPrompt?: string
+  reason?: string
+}
+
+interface ReviewGateResult {
+  ok: boolean
+  reReviewPrompt?: string
+  reason?: string
+}
+
+function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
+  const mode: VerificationMode = task.verification_mode ?? "human_judgment"
+  const gate = getModeGate(mode)
+  const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
+  const lines: string[] = []
+  lines.push(`## 生产任务：${task.title}`)
+  lines.push(`资产类型：${task.type}`)
+  lines.push(`验证方式：${gate.label}（${mode}）`)
+  if (task.domain_ref) {
+    lines.push(`领域：${domain?.display_name ?? task.domain_ref}${domain ? "" : "（⚠️ 未找到该领域知识库，按通用流程生产）"}`)
+  }
+  lines.push("")
+  if (task.description) {
+    lines.push("### 说明")
+    lines.push(task.description)
+    lines.push("")
+  }
+  if (task.clarification) {
+    lines.push("### 用户澄清（必须据此生产；此前因缺此信息而 blocked）")
+    lines.push(task.clarification)
+    lines.push("")
+  }
+  if (task.acceptance_criteria?.length) {
+    lines.push("### 验收标准")
+    for (const c of task.acceptance_criteria) lines.push(`- ${c}`)
+    lines.push("")
+  }
+  if (domain?.production_checklist?.length) {
+    lines.push("### 本领域生产要点（知识库注入）")
+    for (const c of domain.production_checklist) lines.push(`- ${c}`)
+    lines.push("")
+  }
+  lines.push("### 完成证据要求")
+  lines.push(`- 本任务按「${gate.label}」验证：${gate.reworkHint}`)
+  if (domain?.evidence_spec?.required?.length) {
+    lines.push(`- 必需证据：${domain.evidence_spec.required.join("、")}`)
+  }
+  lines.push("")
+  lines.push("### 通用要求")
+  lines.push("- 对齐学段/难度/能力点，不超纲、不降级；全原创，标注 competency_ids / standard_refs。")
+  lines.push("- 禁止「先这样 / 以后再改 / 临时方案」等降级措辞。")
+  return lines.join("\n")
+}
+
+function buildReviewPrompt(task: TaskGraphTask, worktree: string, workerResultRef: string): string {
+  const mode: VerificationMode = task.verification_mode ?? "human_judgment"
+  const gate = getModeGate(mode)
+  const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
+  const lines: string[] = []
+  lines.push(`## 审查：${task.title}`)
+  lines.push(`验证方式：${gate.label}（${mode}）`)
+  lines.push("")
+  lines.push("### Worker 结果引用")
+  lines.push(workerResultRef.slice(0, 3000))
+  lines.push("")
+  lines.push("### 固定三层审查（缺「能力点↔考纲对照表」= 无效审查，退回重审）")
+  lines.push("一、能力点↔考纲对照表：| # | 考查点 | 能力点(competency_id) | 标准依据(standard_ref) | 匹配状态 | 说明 |（✅匹配 / ⚠️偏差 / ❌缺失 / 🚫超纲）")
+  lines.push("二、事实/标准核查 + ECD 一致性：题目「实际考查的能力点」是否与其「声称考查的能力点」一致。")
+  lines.push(`三、按验证方式复核：${gate.reworkHint}`)
+  if (domain?.review_checklist?.length) {
+    lines.push("")
+    lines.push("### 本领域专项检查（知识库注入，逐条核对）")
+    for (const c of domain.review_checklist) lines.push(`- ${c}`)
+  }
+  if (gate.requiresHuman) {
+    lines.push("")
+    lines.push("⚠️ human_judgment：给出审查意见后必须标注「需人工最终确认」，不得直接判定终审通过。")
+  }
+  lines.push("")
+  lines.push("### 结论")
+  lines.push("审查结论：PASS / FAIL")
+  return lines.join("\n")
+}
+
+function buildReworkPrompt(task: TaskGraphTask, errorInfo: string): string {
+  return [
+    `## 返工：${task.title}`,
+    "",
+    "### 上一轮问题",
+    errorInfo.slice(0, 2000),
+    "",
+    "### 要求",
+    "1. 逐条修正，不得用「先这样/以后再改/临时方案」等降级措辞蒙混。",
+    "2. 重新提供对应验证方式的证据。",
+    `3. 本次为第 ${(task.retry_count ?? 0) + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - (task.retry_count ?? 0) - 1} 次机会。`,
+  ].join("\n")
+}
+
+function checkWorkerEvidence(task: TaskGraphTask, outputText: string, worktree: string): EvidenceGateResult {
+  const mode: VerificationMode = task.verification_mode ?? "human_judgment"
+  const gate = getModeGate(mode)
+  // 人工门禁：不卡自动证据，放行进 reviewer 由人最终确认（TODO: 真正的人工阻断状态）
+  if (gate.requiresHuman) return { ok: true }
+  const hasModeEvidence = gate.evidenceSignals.some((re) => re.test(outputText))
+  const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
+  const missingDomain = (domain?.evidence_spec?.required ?? []).filter((e) => !outputText.includes(e))
+  if (!hasModeEvidence || missingDomain.length > 0) {
+    const parts: string[] = [`## 补充证据：${task.title}`]
+    if (!hasModeEvidence) parts.push(gate.reworkHint)
+    if (missingDomain.length > 0) parts.push(`缺少领域必需证据：${missingDomain.join("、")}`)
+    return {
+      ok: false,
+      reason: !hasModeEvidence ? `缺少${gate.label}证据` : "缺少领域必需证据",
+      reworkPrompt: parts.join("\n"),
+    }
+  }
+  return { ok: true }
+}
+
+function checkReviewReport(task: TaskGraphTask, reportText: string): ReviewGateResult {
+  const hasTable =
+    reportText.includes("能力点") &&
+    (reportText.includes("对照表") || reportText.includes("考纲") || /competency/i.test(reportText))
+  const hasPass = /(?:PASS|审查结论.*PASS|通过.*审查)/i.test(reportText)
+  if (hasPass && !hasTable) {
+    return {
+      ok: false,
+      reason: "审查报告缺少能力点↔考纲对照表",
+      reReviewPrompt: [
+        `## 重审（报告不合格）：${task.title}`,
+        "上一次审查缺少「能力点↔考纲对照表」。",
+        "必须补齐表格：| # | 考查点 | 能力点 | 标准依据 | 匹配状态 | 说明 |，并按固定三层重新审查。",
+      ].join("\n"),
+    }
+  }
+  return { ok: true }
+}
+
 const TickParams = Schema.Struct({
   results: Schema.optional(Schema.String).annotate({
     description:
-      'JSON array of completed task results: [{"task_id":"t-001","worker_type":"worker","status":"completed","output_text":"..."}]',
+      'JSON array of completed task results: [{"task_id":"t-001","worker_type":"worker","status":"completed|failed|blocked","output_text":"..."}]',
+  }),
+  resume: Schema.optional(Schema.String).annotate({
+    description:
+      'JSON array of user clarifications to unblock tasks (HITL resume): [{"task_id":"t-001","clarification":"用户答复原文"}]',
   }),
 })
 
@@ -350,6 +511,9 @@ type TickMetadata = {
   actions?: number
   readyTasks?: number
   transitions?: number
+  escalations?: number
+  stalled?: boolean
+  resumed?: number
 }
 
 export const CoordinatorTickTool = Tool.define(
@@ -359,23 +523,35 @@ export const CoordinatorTickTool = Tool.define(
       description: [
         "确定性调度引擎：读取 task-graph.json，处理已完成任务的状态转换，",
         "找出下一批可调度的任务（DAG 入度=0），返回结构化行动清单。",
-        "领域相关的产出/审查/证据规则由 domain-profile 提供，调度器本身领域无关。",
+        "领域无关：证据门禁按任务的 verification_mode，产出/审查提示词运行时注入 domain 知识库。",
       ].join(""),
       parameters: TickParams,
       execute: (params: Schema.Schema.Type<typeof TickParams>, ctx: Tool.Context<TickMetadata>) =>
         Effect.gen(function* () {
-          const worktree = (ctx.extra?.worktree as string | undefined) ?? process.cwd()
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
 
           const graph = readTaskGraph(worktree)
           if (!graph || !graph.tasks?.length) {
+            const tgPath = path.join(worktree, ".air", "shared", "plan", "task-graph.json")
+            let detail: string
+            if (!fs.existsSync(tgPath)) {
+              detail = `文件不存在。coordinator 使用的项目目录(worktree)=${worktree}。若此目录不是你的项目，说明 dev 启动目录不对（用 bun run dev "<项目目录>"）。`
+            } else {
+              try {
+                const j = JSON.parse(fs.readFileSync(tgPath, "utf-8"))
+                detail = `文件已读取，但 tasks 为空或缺失（tasks=${Array.isArray(j.tasks) ? j.tasks.length + " 项" : "无 tasks 数组"}）。检查 task-graph.json 顶层是否有 "tasks" 数组。`
+              } catch (e) {
+                detail = `文件存在但 JSON 解析失败：${String(e).slice(0, 200)}`
+              }
+            }
             return {
               title: "coordinator_tick",
               metadata: {} as TickMetadata,
-              output: "task-graph.json 不存在或无任务。请先派发 architect 进行课程/试卷结构设计。",
+              output: `coordinator_tick 无法调度。\n期望位置：${tgPath}\n诊断：${detail}`,
             }
           }
 
-          const profile = getDomainProfile(graph.profile)
           const taskMap = new Map(graph.tasks.map((t) => [t.id, t]))
           const actions: Array<{
             action: string
@@ -384,6 +560,23 @@ export const CoordinatorTickTool = Tool.define(
             prompt: string
             description: string
           }> = []
+          const escalations: Array<{ task_id: string; title: string; detail: string }> = []
+
+          // Phase 0: HITL resume —— 用户澄清后解冻 blocked 任务（LangGraph Command(resume=) 等价物）
+          let resumed = 0
+          if (params.resume) {
+            const resumes: Array<{ task_id: string; clarification: string }> = JSON.parse(params.resume)
+            for (const r of resumes) {
+              const task = taskMap.get(r.task_id)
+              if (!task) continue
+              task.clarification = task.clarification ? `${task.clarification}\n${r.clarification}` : r.clarification
+              if (task.status === "blocked") {
+                task.status = "pending"
+                task.retry_count = 0
+                resumed++
+              }
+            }
+          }
 
           // Phase 1: 处理已完成结果 —— 状态机转换
           let transitions = 0
@@ -395,7 +588,6 @@ export const CoordinatorTickTool = Tool.define(
 
               transitions++
 
-              // architect 里程碑审查结果
               if (result.worker_type === "architect") {
                 const phaseMatch = result.task_id.match(/^phase-(\d+)$/)
                 if (phaseMatch && graph.phases) {
@@ -420,24 +612,29 @@ export const CoordinatorTickTool = Tool.define(
                         action: "dispatch_rework",
                         task_id: task.id,
                         subagent_type: "worker",
-                        prompt: profile.buildReworkPrompt(task, `检测到降级措辞: ${fallbackHits.join(", ")}`),
+                        prompt: buildReworkPrompt(task, `检测到降级措辞: ${fallbackHits.join(", ")}`),
                         description: `退回重做（降级措辞: ${fallbackHits.slice(0, 3).join(", ")}）`,
                       })
                     } else {
                       task.status = "blocked"
+                      escalations.push({
+                        task_id: task.id,
+                        title: task.title,
+                        detail: `多次返工后仍含降级措辞（${fallbackHits.join(", ")}），重试预算耗尽，需人工决定。`,
+                      })
                     }
                     continue
                   }
                 }
-                // Gate B: 领域证据门禁（题目类需独立验题等）
-                const evidence = profile.checkWorkerEvidence(task, result.output_text ?? "")
+                // Gate B: 按 verification_mode 的证据门禁 + 领域必需证据
+                const evidence = checkWorkerEvidence(task, result.output_text ?? "", worktree)
                 if (!evidence.ok) {
                   task.status = "running"
                   actions.push({
                     action: "dispatch_worker",
                     task_id: task.id,
                     subagent_type: "worker",
-                    prompt: evidence.reworkPrompt ?? profile.buildWorkerPrompt(task),
+                    prompt: evidence.reworkPrompt ?? buildWorkerPrompt(task, worktree),
                     description: `补充证据: ${task.title}（${evidence.reason ?? ""}）`,
                   })
                   continue
@@ -448,7 +645,7 @@ export const CoordinatorTickTool = Tool.define(
                   action: "dispatch_reviewer",
                   task_id: task.id,
                   subagent_type: "reviewer",
-                  prompt: profile.buildReviewPrompt(task, result.task_id),
+                  prompt: buildReviewPrompt(task, worktree, result.task_id),
                   description: `审查: ${task.title}`,
                 })
               } else if (result.worker_type === "worker" && result.status === "failed") {
@@ -461,22 +658,35 @@ export const CoordinatorTickTool = Tool.define(
                     action: "dispatch_rework",
                     task_id: task.id,
                     subagent_type: "worker",
-                    prompt: profile.buildReworkPrompt(task, `生产失败，第 ${retryCount + 1}/${budget} 次返工`),
+                    prompt: buildReworkPrompt(task, `生产失败，第 ${retryCount + 1}/${budget} 次返工`),
                     description: `返工: ${task.title}`,
                   })
                 } else {
                   task.status = "blocked"
+                  escalations.push({
+                    task_id: task.id,
+                    title: task.title,
+                    detail: `生产多次失败、重试预算耗尽，需人工介入。最后输出摘要：${(result.output_text ?? "").slice(0, 800)}`,
+                  })
                 }
+              } else if (result.worker_type === "worker" && result.status === "blocked") {
+                // Worker 主动 blocked（缺信息/歧义）→ 升级 Main，由用户澄清（HITL interrupt）
+                task.status = "blocked"
+                escalations.push({
+                  task_id: task.id,
+                  title: task.title,
+                  detail: (result.output_text ?? "").slice(0, 1500) || "Worker 报告 blocked 但未附说明。",
+                })
               } else if (result.worker_type === "reviewer" && result.status === "completed") {
                 // Gate C: 审查报告合格性门禁
-                const review = profile.checkReviewReport(task, result.output_text ?? "")
+                const review = checkReviewReport(task, result.output_text ?? "")
                 if (!review.ok) {
                   task.status = "pending_review"
                   actions.push({
                     action: "dispatch_reviewer",
                     task_id: task.id,
                     subagent_type: "reviewer",
-                    prompt: review.reReviewPrompt ?? profile.buildReviewPrompt(task, result.task_id),
+                    prompt: review.reReviewPrompt ?? buildReviewPrompt(task, worktree, result.task_id),
                     description: `重审（${review.reason ?? "报告不合格"}）`,
                   })
                   continue
@@ -491,12 +701,24 @@ export const CoordinatorTickTool = Tool.define(
                     action: "dispatch_reviewer",
                     task_id: task.id,
                     subagent_type: "reviewer",
-                    prompt: profile.buildReviewPrompt(task, result.task_id),
+                    prompt: buildReviewPrompt(task, worktree, result.task_id),
                     description: `重审: ${task.title}`,
                   })
                 } else {
                   task.status = "blocked"
+                  escalations.push({
+                    task_id: task.id,
+                    title: task.title,
+                    detail: "审查多次失败，需人工介入。",
+                  })
                 }
+              } else if (result.worker_type === "reviewer" && result.status === "blocked") {
+                task.status = "blocked"
+                escalations.push({
+                  task_id: task.id,
+                  title: task.title,
+                  detail: (result.output_text ?? "").slice(0, 1500) || "Reviewer 报告 blocked 但未附说明。",
+                })
               }
             }
           }
@@ -516,7 +738,7 @@ export const CoordinatorTickTool = Tool.define(
               action: "dispatch_worker",
               task_id: task.id,
               subagent_type: "worker",
-              prompt: profile.buildWorkerPrompt(task),
+              prompt: buildWorkerPrompt(task, worktree),
               description: task.title,
             })
           }
@@ -571,11 +793,10 @@ export const CoordinatorTickTool = Tool.define(
           state.runningCount = runningCount
           state.blockedCount = blockedCount
           state.milestonePhase = milestonePhase
-          state.profile = profile.id
           writeState(worktree, state)
 
           const lines: string[] = []
-          lines.push(`## 调度状态（画像: ${profile.id}）`)
+          lines.push(`## 调度状态`)
           lines.push(`- 总任务: ${graph.tasks.length}`)
           lines.push(`- 已完成: ${graph.tasks.filter((t) => t.status === "completed").length}`)
           lines.push(`- 运行中: ${runningCount}`)
@@ -585,6 +806,19 @@ export const CoordinatorTickTool = Tool.define(
             lines.push(`- Architect 派发预算: 已用 ${graph.architect_dispatch_total ?? 0}/5（每阶段最多 2 次）`)
           }
           lines.push("")
+
+          if (escalations.length > 0) {
+            lines.push("## ⛔ 需要用户澄清 —— 停止调度，返回 Main Agent")
+            lines.push("")
+            lines.push(
+              "以下任务无法自动推进。**不要把它们当作 task 派发**；停止调度循环，把下列内容原文回传 Main Agent，由 Main 向用户澄清后重新派发。",
+            )
+            for (const e of escalations) {
+              lines.push(`\n### ${e.task_id} — ${e.title}`)
+              lines.push(e.detail)
+            }
+            lines.push("")
+          }
 
           if (actions.length > 0) {
             lines.push(`## 行动清单 (${actions.length} 项)`)
@@ -610,14 +844,32 @@ export const CoordinatorTickTool = Tool.define(
             if (blockedCount > 0) lines.push(`⚠️ 有 ${blockedCount} 个任务被阻塞，需要人工介入。`)
           }
 
-          if (actions.length === 0 && !allCompleted && runningCount === 0) {
-            lines.push("## 无可用行动")
-            lines.push("所有就绪任务已派发，等待 Worker 完成。请调用 coordinator_listen 等待结果。")
+          const stalled = actions.length === 0 && runningCount === 0 && !allCompleted
+          if (actions.length === 0 && runningCount > 0) {
+            lines.push("## 等待中")
+            lines.push("就绪任务已派发，仍有任务运行中。请调用 coordinator_listen 等待结果。")
+          }
+          if (stalled && escalations.length === 0) {
+            lines.push("## ⛔ 调度停滞 —— 返回 Main Agent")
+            lines.push("无可派发任务、也无运行中任务，但仍有未完成任务（多因依赖被阻塞）。需人工介入：停止循环并返回 Main。")
+            for (const t of graph.tasks.filter((t) => t.status === "pending")) {
+              lines.push(`- ${t.id}: ${t.title}（依赖未完成）`)
+            }
           }
 
           return {
-            title: `coordinator_tick: ${actions.length} actions`,
-            metadata: { actions: actions.length, readyTasks: readyTasks.length, transitions },
+            title:
+              escalations.length > 0
+                ? `coordinator_tick: ${escalations.length} 待澄清 · ${actions.length} actions`
+                : `coordinator_tick: ${actions.length} actions`,
+            metadata: {
+              actions: actions.length,
+              readyTasks: readyTasks.length,
+              transitions,
+              escalations: escalations.length,
+              stalled,
+              resumed,
+            },
             output: lines.join("\n"),
           }
         }),

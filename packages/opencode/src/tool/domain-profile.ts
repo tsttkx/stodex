@@ -1,205 +1,130 @@
 /**
- * DomainProfile —— 领域画像
+ * 领域知识层（可插拔）
  *
- * AirCoding 的 coordinator 把「编译 / 测试 / cppcheck / 逐行 Code-to-Design 表」这类
- * C++ 软件工程规则写死在调度引擎里。TechCode 面向编程/AI 教育交付，需要把这些
- * 领域相关的「如何给 Worker 下任务、如何要求 Reviewer 审查、需要什么证据才算完成」
- * 抽象成一个可注入接口，让 coordinator 本身保持领域无关（只管 DAG 调度 + 状态机）。
+ * 架构原则：控制流（5 个 prompt + coordinator 状态机）与领域知识彻底解耦。
+ * - 流程层只认 `verification_mode`（验证方式的本质类别，有限枚举，控死）。
+ * - 领域层是可独立增删的外部数据（<worktree>/.air/domains/<ref>.json），
+ *   本文件只负责「定义数据结构 + 加载校验 + verification_mode 的证据门禁」，
+ *   不包含任何具体学科的 if 分支。
  *
- * 通用逻辑（降级关键词检测、DAG 入度调度、状态转换）不进这里，留在 coordinator。
- * 只有「随领域变化」的部分才定义为 profile 方法。
+ * 理论锚点 Evidence-Centered Design (ECD)：
+ * - Competency Model（测什么能力）→ 任务的 competency_ids
+ * - Evidence Model（什么证据算掌握）→ verification_mode + DomainProfile.evidence_spec
+ * - Task Model（题目如何结构化）→ DomainProfile.production_checklist
  */
 
-/** 任务图中的单个任务节点（与 coordinator 的 TaskGraphTask 对齐的最小子集）。 */
-export interface ProfileTask {
-  id: string
-  type: string
-  title: string
-  description?: string
-  acceptance_criteria?: string[]
-  scope?: {
-    expected_files?: string[]
-    denied_paths?: string[]
-    preserved_paths?: string[]
-  }
-  verification?: {
-    commands?: string[]
-    required?: boolean
-    evidence_types?: string[]
-  }
-  constraints?: {
-    retry_budget?: number
-  }
-  retry_count?: number
+import fs from "fs"
+import path from "path"
+
+// ── Evidence Model 分类：验证方式的本质类别（流程层穷举，唯一控死的枚举）──
+export const VERIFICATION_MODES = [
+  "executable_check", // 可执行验证：能运行出对错（沙箱/独立求解/对拍）
+  "factual_verification", // 事实核查：能查资料核实（权威来源+时效）
+  "reproducible_process", // 结构化复现：能重走流程复现（种子/切分/指标/基线）
+  "behavioral_trace", // 行为轨迹：看过程而非最终值（运行轨迹/关键帧，图形化编程）
+  "human_judgment", // 兜底：无可靠自动验证 → 强制人工门禁
+] as const
+
+export type VerificationMode = (typeof VERIFICATION_MODES)[number]
+
+export function isValidVerificationMode(m: unknown): m is VerificationMode {
+  return typeof m === "string" && (VERIFICATION_MODES as readonly string[]).includes(m)
 }
 
-/** Worker 完成后，profile 对其产出做证据门禁的结果。 */
-export interface EvidenceGateResult {
-  /** 证据齐全、可进入审查。 */
-  ok: boolean
-  /** ok=false 时，退回 Worker 补证据用的提示词。 */
-  reworkPrompt?: string
-  /** 供调度器日志/元数据展示的简短原因。 */
-  reason?: string
+/** intake 产出的任务清单：领域无关的结构特征。domain_ref 是不透明查表键。 */
+export interface TaskManifest {
+  verification_mode: VerificationMode
+  atomic_unit: string // single_item | trace | experiment | lesson | exam_paper | project
+  requires_ground_truth: boolean
+  domain_ref: string
+  constraints?: Record<string, unknown>
 }
 
-/** Reviewer 报告的合格性门禁结果。 */
-export interface ReviewGateResult {
-  /** 报告合格、可采纳其结论。 */
-  ok: boolean
-  /** ok=false 时，退回 Reviewer 重审用的提示词。 */
-  reReviewPrompt?: string
-  reason?: string
-}
-
+/** 某学科方向的 ECD Evidence Model + Task Model 数据化。纯数据，不含逻辑。 */
 export interface DomainProfile {
-  /** 画像标识，用于日志与状态落盘。 */
-  readonly id: string
-
-  /** 给 Worker 下达生产任务的提示词（替代 C++ 版「编译+测试+cppcheck」）。 */
-  buildWorkerPrompt(task: ProfileTask): string
-
-  /** 给 Reviewer 下达审查任务的提示词（替代 C++ 版逐行 Code-to-Design 表）。 */
-  buildReviewPrompt(task: ProfileTask, workerResultRef: string): string
-
-  /** 给返工/调试任务下达的提示词。 */
-  buildReworkPrompt(task: ProfileTask, errorInfo: string): string
-
-  /** Worker 产出的证据门禁（替代 has_cppcheck）。 */
-  checkWorkerEvidence(task: ProfileTask, outputText: string): EvidenceGateResult
-
-  /** Reviewer 报告的合格性门禁（替代 hasCodeToDesignTable / 表面证据检测）。 */
-  checkReviewReport(task: ProfileTask, reportText: string): ReviewGateResult
+  ref: string
+  display_name: string
+  default_verification_mode: VerificationMode
+  /** Task Model：题目/资产如何结构化（运行时注入 worker）。 */
+  production_checklist: string[]
+  /** Evidence Model：判定掌握需要什么证据。 */
+  evidence_spec: { required: string[]; optional?: string[] }
+  /** 审查端领域专项检查（运行时注入 reviewer 的固定三层框架内）。 */
+  review_checklist: string[]
+  difficulty_dimensions?: string[]
+  originality_rules?: string[]
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// 教育版画像
-// ────────────────────────────────────────────────────────────────────────────
+// ── verification_mode → 证据门禁规则（流程层穷举，稳定，不随学科增长）──
+
+export interface ModeGate {
+  label: string
+  /** worker 输出中要求出现的证据信号；命中任一即视为提供了该类证据。 */
+  evidenceSignals: RegExp[]
+  /** 缺证据时的返工指引。 */
+  reworkHint: string
+  /** 强制人工门禁（不自动 PASS）。 */
+  requiresHuman?: boolean
+}
+
+const MODE_GATES: Record<VerificationMode, ModeGate> = {
+  executable_check: {
+    label: "可执行验证",
+    evidenceSignals: [/独立求解|独立验题|重解|运行结果|运行输出|sandbox|执行输出|对拍/i],
+    reworkHint: "补充【可执行验证】证据：独立再解一遍 / 给出运行输出，确认答案唯一正确。",
+  },
+  factual_verification: {
+    label: "事实核查",
+    evidenceSignals: [/来源|出处|权威|核对|时效|截至|参考资料/i],
+    reworkHint: "补充【事实核查】证据：列出权威来源与时效性说明，核对关键事实。",
+  },
+  reproducible_process: {
+    label: "结构化复现",
+    evidenceSignals: [/随机种子|seed|数据切分|指标|baseline|基线|复现步骤/i],
+    reworkHint: "补充【复现】证据：随机种子、数据切分、指标计算、基线对比，确保可复现。",
+  },
+  behavioral_trace: {
+    label: "行为轨迹",
+    evidenceSignals: [/运行轨迹|关键帧|事件序列|状态变化|舞台|执行过程/i],
+    reworkHint: "补充【行为轨迹】证据：运行轨迹 / 关键帧 / 事件序列，展示过程而非仅最终值。",
+  },
+  human_judgment: {
+    label: "人工判定",
+    evidenceSignals: [],
+    reworkHint: "此类无可靠自动验证，需人工最终确认。",
+    requiresHuman: true,
+  },
+}
+
+export function getModeGate(mode: VerificationMode): ModeGate {
+  return MODE_GATES[mode] ?? MODE_GATES.human_judgment
+}
 
 /**
- * 编程/AI 教育交付画像。
- *
- * 核心差异（相对 C++ 软件工程）：
- * - 「完成」不是编译通过，而是「资产被独立复核过」——题目要有独立 Solver 反向验题，
- *   材料要对齐能力点/考纲。
- * - Reviewer 不做 Code-to-Design 逐行对照，而做「能力点 ↔ 考纲」对照表。
- * - 证据类型是「独立验题 / 原创性检查」而非「cppcheck / build log」。
+ * 加载 domain profile：<worktree>/.air/domains/<ref>.json，带最小 schema 校验。
+ * 校验不过或文件缺失返回 null（worker 退化为纯通用流程，不注入领域清单）。
+ * 「数据填对没有」的质量责任落在这一层。
  */
-export const educationProfile: DomainProfile = {
-  id: "education",
-
-  buildWorkerPrompt(task) {
-    const lines: string[] = []
-    lines.push(`## 生产任务：${task.title}`)
-    lines.push(`资产类型：${task.type}`)
-    lines.push("")
-    if (task.description) {
-      lines.push("### 说明")
-      lines.push(task.description)
-      lines.push("")
-    }
-    if (task.acceptance_criteria?.length) {
-      lines.push("### 验收标准")
-      for (const c of task.acceptance_criteria) lines.push(`- ${c}`)
-      lines.push("")
-    }
-    lines.push("### 完成要求（教育资产）")
-    lines.push("- 内容必须对齐指定的学段、难度与能力点，不得超纲或降级为「简单/中等/困难」的主观标签")
-    lines.push("- 题目类资产：必须附【独立求解验题】记录——由你独立再解一遍，给出答案、解析与判断（唯一解/多解/条件不足/歧义）")
-    lines.push("- 必须附【原创性说明】：确认未照抄任何原题，列出与常见题的关键差异")
-    lines.push("- 产出为结构化资产，标注 source_refs / standard_refs / competency_ids")
-    return lines.join("\n")
-  },
-
-  buildReviewPrompt(task, workerResultRef) {
-    return [
-      `## 教育资产审查：${task.title}`,
-      "",
-      "请对 Worker 产出做三层审查（能力点对照 → 事实/标准核查 → 独立验题复核），",
-      "并输出完整报告，缺少「能力点↔考纲对照表」= 无效审查，将被退回重审。",
-      "",
-      "### Worker 结果引用",
-      workerResultRef.slice(0, 3000),
-      "",
-      "### 审查输出要求",
-      "一、能力点↔考纲对照表（表格，每个考查点一行）",
-      "   | # | 考查点 | 能力点(competency_id) | 考纲/标准依据(standard_ref) | 匹配状态 | 说明 |",
-      "   匹配状态：✅匹配 / ⚠️偏差 / ❌缺失 / 🚫超纲",
-      "二、事实与标准核查（术语、事实、时效性、学段适配、难度是否与设计一致）",
-      "三、独立验题复核（重解题目，核对答案唯一性、有无多解/条件不足/歧义/答案泄漏）",
-      "四、原创性核查（与常见题的相似度，是否涉嫌照抄原题）",
-      "五、问题列表（FAIL 时：[严重程度] 问题 — 资产位置 — 依据）",
-      "",
-      "### 禁止的判定依据",
-      "禁止仅凭「格式正确」「看起来对」「有答案」判定 PASS，必须逐条对照能力点与考纲。",
-      "",
-      "### 审查结论",
-      "审查结论：PASS / FAIL",
-    ].join("\n")
-  },
-
-  buildReworkPrompt(task, errorInfo) {
-    return [
-      `## 返工任务：${task.title}`,
-      "",
-      "### 上一轮问题",
-      errorInfo.slice(0, 2000),
-      "",
-      "### 返工要求",
-      "1. 针对问题逐条修正，不得以「先这样/以后再改」等降级措辞蒙混",
-      "2. 修正后重新做【独立求解验题】与【原创性说明】",
-      "3. 保持学段、难度、能力点约束不变",
-      `4. 本次为第 ${(task.retry_count ?? 0) + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - (task.retry_count ?? 0) - 1} 次机会`,
-    ].join("\n")
-  },
-
-  checkWorkerEvidence(task, outputText) {
-    // 题目类资产必须包含独立验题证据；非题目类（如教案）暂不强制。
-    const isItem = /题|item|exam|quiz|question/i.test(task.type)
-    if (!isItem) return { ok: true }
-    const hasSolve = /独立求解|独立验题|重解|独立解答|independent.?solve/i.test(outputText)
-    if (!hasSolve) {
-      return {
-        ok: false,
-        reason: "缺少独立求解验题证据",
-        reworkPrompt: [
-          `## 补做独立验题：${task.title}`,
-          "上一次产出缺少【独立求解验题】记录。",
-          "请独立再解一遍本题，给出：答案、完整解析、解的判断（唯一解/多解/条件不足/歧义）。",
-        ].join("\n"),
-      }
-    }
-    return { ok: true }
-  },
-
-  checkReviewReport(task, reportText) {
-    const hasTable =
-      reportText.includes("能力点") &&
-      (reportText.includes("对照表") || reportText.includes("考纲") || /competency/i.test(reportText))
-    const hasPass = /(?:PASS|审查结论.*PASS|通过.*审查)/i.test(reportText)
-    // 判 PASS 却没有能力点对照表 = 表面证据，退回重审
-    if (hasPass && !hasTable) {
-      return {
-        ok: false,
-        reason: "审查报告缺少能力点↔考纲对照表",
-        reReviewPrompt: [
-          `## 重审（报告不合格）：${task.title}`,
-          "上一次审查被拒，原因：缺少「能力点↔考纲对照表」。",
-          "必须生成表格：| # | 考查点 | 能力点 | 考纲/标准依据 | 匹配状态 | 说明 |",
-          "并按三层流程（能力点对照 → 事实/标准核查 → 独立验题复核）重新审查。",
-        ].join("\n"),
-      }
-    }
-    return { ok: true }
-  },
-}
-
-/** 画像注册表——将来可加 competition（赛事卷）、curriculum（课程研发）等。 */
-export const DOMAIN_PROFILES: Record<string, DomainProfile> = {
-  [educationProfile.id]: educationProfile,
-}
-
-/** 取画像，缺省回落到 education。 */
-export function getDomainProfile(id?: string): DomainProfile {
-  return (id && DOMAIN_PROFILES[id]) || educationProfile
+export function loadDomainProfile(worktree: string, ref: string): DomainProfile | null {
+  if (!ref) return null
+  const file = path.join(worktree, ".air", "domains", `${ref}.json`)
+  let data: unknown
+  try {
+    data = JSON.parse(fs.readFileSync(file, "utf-8"))
+  } catch {
+    return null
+  }
+  const d = data as Partial<DomainProfile>
+  if (
+    typeof d?.ref !== "string" ||
+    typeof d?.display_name !== "string" ||
+    !isValidVerificationMode(d?.default_verification_mode) ||
+    !Array.isArray(d?.production_checklist) ||
+    !Array.isArray(d?.review_checklist) ||
+    typeof d?.evidence_spec !== "object" ||
+    !Array.isArray((d?.evidence_spec as { required?: unknown })?.required)
+  ) {
+    return null
+  }
+  return d as DomainProfile
 }

@@ -26,6 +26,10 @@ target
 .scripts
 .direnv/
 
+# TechCode 运行时状态（保留 .air/domains 知识库，忽略运行时产物）
+.air/local/
+.air/shared/
+
 # Local dev files
 opencode-dev
 UPCOMING_CHANGELOG.md

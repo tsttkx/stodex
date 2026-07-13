@@ -19,6 +19,7 @@ import PROMPT_SCHEDULER from "./prompt/scheduler.txt"
 import PROMPT_ARCHITECT from "./prompt/architect.txt"
 import PROMPT_WORKER from "./prompt/worker.txt"
 import PROMPT_REVIEWER from "./prompt/reviewer.txt"
+import PROMPT_MAIN from "./prompt/main.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
@@ -268,6 +269,31 @@ const layer = Layer.effect(
             prompt: PROMPT_SUMMARY,
           },
           // ── TechCode 教育角色 ──
+          main: {
+            name: "main",
+            description: "TechCode 教育交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。教育任务的唯一交互入口。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                list: "allow",
+                question: "allow",
+                task: "allow",
+                todowrite: "allow",
+                coordinator_status: "allow",
+                webfetch: "allow",
+                websearch: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_MAIN,
+            options: {},
+            mode: "primary",
+            native: true,
+          },
           intake: {
             name: "intake",
             description: "TechCode 需求澄清角色：把模糊的教育需求澄清成结构化任务契约（学段/方向/标准/交付物）。只读+提问。",
@@ -281,7 +307,8 @@ const layer = Layer.effect(
                 list: "allow",
                 webfetch: "allow",
                 websearch: "allow",
-                question: "allow",
+                write: "allow",
+                edit: "allow",
               }),
               user,
             ),
@@ -301,7 +328,6 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                question: "allow",
                 task: "allow",
                 coordinator_listen: "allow",
                 coordinator_status: "allow",
@@ -327,7 +353,6 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                question: "allow",
                 // TODO(阶段2): 收紧为仅允许写 .air/shared/plan/**
                 write: "allow",
                 edit: "allow",
@@ -344,9 +369,7 @@ const layer = Layer.effect(
             description: "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
             permission: Permission.merge(
               defaults,
-              Permission.fromConfig({
-                question: "allow",
-              }),
+              Permission.fromConfig({}),
               user,
             ),
             prompt: PROMPT_WORKER,
@@ -365,7 +388,6 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                question: "allow",
               }),
               user,
             ),

@@ -1,0 +1,22 @@
+{
+  "ref": "scratch_basic",
+  "display_name": "图形化编程 · Scratch 入门",
+  "default_verification_mode": "behavioral_trace",
+  "production_checklist": [
+    "用积木逻辑描述而非文字代码",
+    "明确角色、事件触发条件、状态变化序列",
+    "涉及并行/广播/克隆时说明执行顺序",
+    "题目结果通过舞台状态或角色行为体现，而非最终数值"
+  ],
+  "evidence_spec": {
+    "required": ["运行轨迹", "关键帧"],
+    "optional": ["事件序列"]
+  },
+  "review_checklist": [
+    "事件触发顺序是否唯一确定，无竞态歧义",
+    "关键帧/舞台状态是否与预期轨迹一致",
+    "积木组合是否符合 Scratch 实际语义（克隆、广播时序）"
+  ],
+  "difficulty_dimensions": ["积木数量", "并行分支数", "事件类型数"],
+  "originality_rules": ["角色/场景/数值全新", "不照搬官方示例项目"]
+}
