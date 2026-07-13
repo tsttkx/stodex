@@ -29,6 +29,13 @@ import { WebSearchTool } from "./websearch"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
+import {
+  CoordinatorListenTool,
+  CoordinatorStatusTool,
+  CoordinatorSaveStateTool,
+  CoordinatorLoadStateTool,
+  CoordinatorTickTool,
+} from "./coordinator"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -108,6 +115,11 @@ const layer = Layer.effect(
     const edit = yield* EditTool
     const greptool = yield* GrepTool
     const patchtool = yield* ApplyPatchTool
+    const coordinatorListen = yield* CoordinatorListenTool
+    const coordinatorStatus = yield* CoordinatorStatusTool
+    const coordinatorSaveState = yield* CoordinatorSaveStateTool
+    const coordinatorLoadState = yield* CoordinatorLoadStateTool
+    const coordinatorTick = yield* CoordinatorTickTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -215,6 +227,11 @@ const layer = Layer.effect(
           search: Tool.init(websearch),
           skill: Tool.init(skilltool),
           patch: Tool.init(patchtool),
+          coordinatorListen: Tool.init(coordinatorListen),
+          coordinatorStatus: Tool.init(coordinatorStatus),
+          coordinatorSaveState: Tool.init(coordinatorSaveState),
+          coordinatorLoadState: Tool.init(coordinatorLoadState),
+          coordinatorTick: Tool.init(coordinatorTick),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -238,6 +255,11 @@ const layer = Layer.effect(
             tool.search,
             tool.skill,
             tool.patch,
+            tool.coordinatorListen,
+            tool.coordinatorStatus,
+            tool.coordinatorSaveState,
+            tool.coordinatorLoadState,
+            tool.coordinatorTick,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),

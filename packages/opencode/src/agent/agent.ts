@@ -14,6 +14,11 @@ import PROMPT_COMPACTION from "./prompt/compaction.txt"
 import PROMPT_EXPLORE from "./prompt/explore.txt"
 import PROMPT_SUMMARY from "./prompt/summary.txt"
 import PROMPT_TITLE from "./prompt/title.txt"
+import PROMPT_INTAKE from "./prompt/intake.txt"
+import PROMPT_SCHEDULER from "./prompt/scheduler.txt"
+import PROMPT_ARCHITECT from "./prompt/architect.txt"
+import PROMPT_WORKER from "./prompt/worker.txt"
+import PROMPT_REVIEWER from "./prompt/reviewer.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
@@ -261,6 +266,113 @@ const layer = Layer.effect(
               user,
             ),
             prompt: PROMPT_SUMMARY,
+          },
+          // ── TechCode 教育角色 ──
+          intake: {
+            name: "intake",
+            description: "TechCode 需求澄清角色：把模糊的教育需求澄清成结构化任务契约（学段/方向/标准/交付物）。只读+提问。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                list: "allow",
+                webfetch: "allow",
+                websearch: "allow",
+                question: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_INTAKE,
+            options: {},
+            mode: "subagent",
+            native: true,
+          },
+          scheduler: {
+            name: "scheduler",
+            description: "TechCode 调度角色：读 coordinator_tick 的行动清单，用 task 派发子代理并等待。无写文件/出题权限。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                list: "allow",
+                question: "allow",
+                task: "allow",
+                coordinator_listen: "allow",
+                coordinator_status: "allow",
+                coordinator_save_state: "allow",
+                coordinator_load_state: "allow",
+                coordinator_tick: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_SCHEDULER,
+            options: {},
+            mode: "subagent",
+            native: true,
+          },
+          architect: {
+            name: "architect",
+            description: "TechCode 课程架构师：设计能力图谱/课程蓝图/试卷蓝图，生成 task-graph.json。只读+仅写 plan 目录。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                list: "allow",
+                question: "allow",
+                // TODO(阶段2): 收紧为仅允许写 .air/shared/plan/**
+                write: "allow",
+                edit: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_ARCHITECT,
+            options: {},
+            mode: "subagent",
+            native: true,
+          },
+          worker: {
+            name: "worker",
+            description: "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                question: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_WORKER,
+            options: {},
+            mode: "subagent",
+            native: true,
+          },
+          reviewer: {
+            name: "reviewer",
+            description: "TechCode 审查角色：对教育资产做能力点↔考纲对照 + 独立验题复核，给 PASS/FAIL。只读，不改写产出。",
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                list: "allow",
+                question: "allow",
+              }),
+              user,
+            ),
+            prompt: PROMPT_REVIEWER,
+            options: {},
+            mode: "subagent",
+            native: true,
           },
         }
 
