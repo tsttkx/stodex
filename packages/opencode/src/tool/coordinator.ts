@@ -26,17 +26,31 @@ function writeState(projectDir: string, state: Record<string, unknown>): void {
   fs.renameSync(tmp, filePath)
 }
 
+/**
+ * 事件日志（append-only）：.air/local/log/events.jsonl
+ * 一石三鸟——心跳数据源、崩溃恢复重放依据、审计轨迹。日志失败绝不阻塞调度。
+ */
+function appendEvent(projectDir: string, event: Record<string, unknown>): void {
+  try {
+    const dir = path.join(projectDir, ".air", "local", "log")
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+    fs.appendFileSync(path.join(dir, "events.jsonl"), JSON.stringify({ ts: Date.now(), ...event }) + "\n", "utf-8")
+  } catch {
+    /* 忽略日志错误 */
+  }
+}
+
 // --- coordinator_listen ---
 
 const ListenParams = Schema.Struct({
   timeout_ms: Schema.optional(Schema.Number).annotate({
-    description: "Wait timeout in milliseconds, default 600000 (10 minutes)",
+    description: "Max wait budget in ms before returning (default 3600000 = 60 min). Timing out is NOT a failure — call listen again to keep waiting.",
   }),
 })
 
 type ListenMetadata = {
   completedCount?: number
-  timedOutCount?: number
+  runningCount?: number
 }
 
 export const CoordinatorListenTool = Tool.define(
@@ -45,59 +59,127 @@ export const CoordinatorListenTool = Tool.define(
     const background = yield* BackgroundJob.Service
 
     return {
-      description:
-        "Wait for background Worker tasks to complete and return their results. Used by the Scheduler to monitor Worker progress.",
+      description: [
+        "Wait until at least one background task finishes and return the NEW results (each finished task is reported exactly once across calls).",
+        "Returns early per finished task — results are not held hostage by the slowest worker.",
+        "Timing out just means tasks are still running; call listen again. Never treat a timeout as failure.",
+      ].join(" "),
       parameters: ListenParams,
       execute: (params: Schema.Schema.Type<typeof ListenParams>, _ctx: Tool.Context<ListenMetadata>) =>
         Effect.gen(function* () {
-          const timeout = params.timeout_ms ?? 600_000
-          const jobs = yield* background.list()
-          const activeJobs = jobs.filter((j) => j.status === "running")
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
+          const deadline = params.timeout_ms ?? 3_600_000
+          const start = Date.now()
 
-          if (activeJobs.length === 0) {
-            return {
-              title: "coordinator_listen",
-              metadata: {} as ListenMetadata,
-              output: "没有活跃的后台任务。",
+          while (true) {
+            const jobs = yield* background.list()
+            const state = readState(worktree)
+            const reported = new Set<string>(Array.isArray(state.reportedJobIds) ? (state.reportedJobIds as string[]) : [])
+            const running = jobs.filter((j) => j.status === "running")
+            const newFinished = jobs.filter((j) => j.status !== "running" && !reported.has(j.id))
+
+            if (newFinished.length > 0) {
+              for (const j of newFinished) reported.add(j.id)
+              state.reportedJobIds = Array.from(reported)
+              writeState(worktree, state)
+
+              const lines: string[] = [`## 新完成的任务 (${newFinished.length})`]
+              for (const j of newFinished) {
+                lines.push(`\n### ${j.title ?? j.id} — ${j.status}`)
+                if (j.status === "completed" && j.output) lines.push(j.output.slice(0, 2000))
+                if (j.status === "error" && j.error) lines.push(`错误: ${j.error.slice(0, 1000)}`)
+              }
+              if (running.length > 0) {
+                lines.push(`\n## 仍在运行 (${running.length})`)
+                for (const j of running) {
+                  const elapsed = j.started_at ? Math.round((Date.now() - j.started_at) / 1000) : 0
+                  lines.push(`- ${j.title ?? j.id}（${elapsed}s）`)
+                }
+                lines.push("处理完本批结果（tick）后再次 coordinator_listen 等待其余任务。")
+              }
+              return {
+                title: "coordinator_listen",
+                metadata: { completedCount: newFinished.length, runningCount: running.length },
+                output: lines.join("\n"),
+              }
             }
-          }
 
-          const results: Array<{ id: string; status: string; output?: string; error?: string }> = []
-          for (const job of activeJobs) {
-            const waitResult = yield* background.wait({ id: job.id, timeout })
-            if (waitResult.timedOut) {
-              results.push({ id: job.id, status: "timeout" })
-            } else if (waitResult.info) {
-              results.push({
-                id: job.id,
-                status: waitResult.info.status,
-                output: waitResult.info.output,
-                error: waitResult.info.error,
-              })
+            if (running.length === 0) {
+              return {
+                title: "coordinator_listen",
+                metadata: { completedCount: 0, runningCount: 0 },
+                output: "没有新完成的任务，也没有运行中的任务。若任务图仍有未完成项，调用 coordinator_tick（results 留空）做恢复对账。",
+              }
             }
-          }
 
-          const completed = results.filter((r) => r.status !== "timeout" && r.status !== "running")
-          const timedOut = results.filter((r) => r.status === "timeout")
-          const lines: string[] = []
-
-          if (completed.length > 0) {
-            lines.push(`## 已完成的任务 (${completed.length})`)
-            for (const r of completed) {
-              lines.push(`\n### ${r.id} — ${r.status}`)
-              if (r.status === "completed" && r.output) lines.push(r.output.slice(0, 2000))
-              if (r.status === "error" && r.error) lines.push(`错误: ${r.error.slice(0, 1000)}`)
+            // suspect 派生检测（只读，不改任务状态机）：活动信号 = 输出增长 ∨ 产物目录 mtime。
+            // 超过阈值无任何动静 → 立即返回诊断包，由 Main 判断"正常慢 / 真卡死→cancel"。
+            const SUSPECT_MS = 300_000
+            const now = Date.now()
+            const activity = (state.jobActivity ?? {}) as Record<string, { len: number; ts: number }>
+            const notified = (state.suspectNotified ?? {}) as Record<string, number>
+            const suspects: Array<{ title: string; taskId?: string; idleSec: number; elapsedSec: number; outputTail: string; artifacts: string[] }> = []
+            for (const j of running) {
+              const len = (j.output ?? "").length
+              if (!activity[j.id] || activity[j.id].len !== len) activity[j.id] = { len, ts: now }
+              const taskId = /^\[([^\]]+)\]/.exec(j.title ?? "")?.[1]
+              let artifactTs = 0
+              let artifactFiles: string[] = []
+              if (taskId) {
+                try {
+                  const dir = artifactDir(worktree, taskId)
+                  artifactFiles = fs.readdirSync(dir)
+                  for (const f of artifactFiles) artifactTs = Math.max(artifactTs, fs.statSync(path.join(dir, f)).mtimeMs)
+                } catch {
+                  /* 产物目录尚不存在 */
+                }
+              }
+              const lastActivity = Math.max(activity[j.id].ts, artifactTs, j.started_at ?? 0)
+              if (now - lastActivity > SUSPECT_MS && now - (notified[j.id] ?? 0) > SUSPECT_MS) {
+                notified[j.id] = now
+                suspects.push({
+                  title: j.title ?? j.id,
+                  taskId,
+                  idleSec: Math.round((now - lastActivity) / 1000),
+                  elapsedSec: j.started_at ? Math.round((now - j.started_at) / 1000) : 0,
+                  outputTail: (j.output ?? "").slice(-1200),
+                  artifacts: artifactFiles,
+                })
+              }
             }
-          }
-          if (timedOut.length > 0) {
-            lines.push(`\n## 超时的任务 (${timedOut.length})`)
-            for (const r of timedOut) lines.push(`- ${r.id}: 仍在运行中`)
-          }
+            state.jobActivity = activity
+            state.suspectNotified = notified
+            writeState(worktree, state)
 
-          return {
-            title: "coordinator_listen",
-            metadata: { completedCount: completed.length, timedOutCount: timedOut.length },
-            output: lines.join("\n") || "等待超时，无任务完成。",
+            if (suspects.length > 0) {
+              const lines: string[] = [`## ⚠️ 疑似卡死（${suspects.length} 个，仅为怀疑，非判定）`]
+              for (const s of suspects) {
+                lines.push(`\n### ${s.title}`)
+                lines.push(`- 已运行 ${s.elapsedSec}s，最近 ${s.idleSec}s 无任何动静（输出未增长、产物未变动）`)
+                lines.push(`- 产物目录：${s.artifacts.length ? s.artifacts.join("、") : "（空）"}`)
+                lines.push(`- 最近输出片段：`)
+                lines.push("```")
+                lines.push(s.outputTail || "（无输出）")
+                lines.push("```")
+              }
+              lines.push("\n处理：停止等待，把本诊断包原文上报 Main。由 Main 判断：正常慢操作→继续 listen；确认卡死→`coordinator_cancel(task_id)` 后重派 scheduler 续跑。**不要自行判定**。")
+              return {
+                title: "coordinator_listen: suspect",
+                metadata: { completedCount: 0, runningCount: running.length },
+                output: lines.join("\n"),
+              }
+            }
+
+            if (Date.now() - start >= deadline) {
+              return {
+                title: "coordinator_listen",
+                metadata: { completedCount: 0, runningCount: running.length },
+                output: `等待 ${Math.round(deadline / 60_000)} 分钟后仍无任务完成，${running.length} 个仍在运行。**这不是失败**——再次调用 coordinator_listen 继续等待；禁止重派或将其标记为 failed。`,
+              }
+            }
+
+            yield* Effect.sleep("3 seconds")
           }
         }),
     } satisfies Tool.DefWithoutID<typeof ListenParams, ListenMetadata>
@@ -121,25 +203,66 @@ export const CoordinatorStatusTool = Tool.define(
     const background = yield* BackgroundJob.Service
 
     return {
-      description: "Query all background Worker tasks and return their current status.",
+      description:
+        "Progress overview: per-task status from task-graph.json (authoritative, survives restarts) plus live background jobs. Use this to see what is completed/running/blocked — completed tasks must never be re-run.",
       parameters: StatusParams,
       execute: (_params: Schema.Schema.Type<typeof StatusParams>, _ctx: Tool.Context<StatusMetadata>) =>
         Effect.gen(function* () {
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
           const jobs = yield* background.list()
+          const lines: string[] = []
 
-          if (jobs.length === 0) {
-            return {
-              title: "coordinator_status",
-              metadata: {} as StatusMetadata,
-              output: "当前没有后台任务。",
+          // 任务图视图（权威状态，跨会话持久）
+          const graph = readTaskGraph(worktree)
+          if (graph?.tasks?.length) {
+            const icon: Record<string, string> = {
+              completed: "✅",
+              running: "▶️",
+              pending: "⏳",
+              pending_review: "🔍",
+              blocked: "⛔",
+              failed: "✖️",
             }
+            const count = (s: string) => graph.tasks.filter((t) => t.status === s).length
+            lines.push(
+              `## 任务图进度（权威）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}`,
+            )
+            for (const t of graph.tasks) {
+              lines.push(`- ${icon[t.status] ?? "❓"} ${t.id} — ${t.title}（${t.status}${t.retry_count ? `，返工 ${t.retry_count} 次` : ""}）`)
+            }
+            lines.push("")
+          } else {
+            lines.push("（无任务图：尚未规划，或不在项目目录）", "")
           }
 
-          const lines: string[] = [`## 后台任务状态 (${jobs.length})`, ""]
-          for (const job of jobs) {
-            const elapsed = job.started_at ? Math.round((Date.now() - job.started_at) / 1000) : 0
-            lines.push(`- **${job.title ?? job.id}** — ${job.status} (${elapsed}s)`)
-            if (job.status === "error" && job.error) lines.push(`  错误: ${job.error.slice(0, 200)}`)
+          if (jobs.length > 0) {
+            lines.push(`## 后台任务 (${jobs.length})`)
+            for (const job of jobs) {
+              const elapsed = job.started_at ? Math.round((Date.now() - job.started_at) / 1000) : 0
+              lines.push(`- **${job.title ?? job.id}** — ${job.status} (${elapsed}s)`)
+              if (job.status === "error" && job.error) lines.push(`  错误: ${job.error.slice(0, 200)}`)
+            }
+          } else {
+            lines.push("## 后台任务：无")
+          }
+
+          // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据
+          const runningJobsCount = jobs.filter((j) => j.status === "running").length
+          const unfinished = (graph?.tasks ?? []).filter((t) => t.status !== "completed" && t.status !== "blocked")
+          lines.push("")
+          if (unfinished.length === 0 && runningJobsCount === 0) {
+            lines.push("## ✅ 可以收工：任务图无未完成项，且无运行中的后台任务。")
+            if (graph?.tasks?.some((t) => t.status === "blocked")) {
+              lines.push("（存在 blocked 任务——收工汇报中必须向用户如实说明。）")
+            }
+          } else {
+            lines.push("## ⛔ 不得宣布完成")
+            if (unfinished.length > 0) {
+              lines.push(`- 任务图未完成：${unfinished.map((t) => `${t.id}(${t.status})`).join("、")}`)
+            }
+            if (runningJobsCount > 0) lines.push(`- 仍有 ${runningJobsCount} 个后台任务在运行`)
+            lines.push("继续跟进（scheduler 续跑 / coordinator_listen 等待），或向用户如实汇报「仍在进行中」。")
           }
 
           return {
@@ -616,6 +739,75 @@ function checkReviewReport(task: TaskGraphTask, reportText: string, worktree: st
   return { ok: true }
 }
 
+// --- coordinator_cancel ---
+
+const CancelParams = Schema.Struct({
+  task_id: Schema.String.annotate({
+    description: "Task id from task-graph.json. Dispatch job titles are prefixed with [task_id], so the running job can be located and killed.",
+  }),
+  requeue: Schema.optional(Schema.Boolean).annotate({
+    description: "true (default): reset the task to pending for re-dispatch (counts one rework). false: mark it blocked for human handling.",
+  }),
+})
+
+type CancelMetadata = { killed?: number }
+
+export const CoordinatorCancelTool = Tool.define(
+  "coordinator_cancel",
+  Effect.gen(function* () {
+    const background = yield* BackgroundJob.Service
+    return {
+      description: [
+        "Cancel a stuck or runaway task: kills its running background job (located by the [task_id] title prefix) and resets the task in task-graph.json.",
+        "If no matching job is found, performs a logical abandon — the state is reset and any stale result will be ignored by the tick idempotency guard.",
+      ].join(" "),
+      parameters: CancelParams,
+      execute: (params: Schema.Schema.Type<typeof CancelParams>, _ctx: Tool.Context<CancelMetadata>) =>
+        Effect.gen(function* () {
+          const instance = yield* InstanceState.context
+          const worktree = instance.directory
+          const graph = readTaskGraph(worktree)
+          const task = graph?.tasks.find((t) => t.id === params.task_id)
+          if (!graph || !task) {
+            return {
+              title: "coordinator_cancel",
+              metadata: {} as CancelMetadata,
+              output: `任务 ${params.task_id} 不存在于 task-graph.json，未做任何操作。`,
+            }
+          }
+
+          const jobs = yield* background.list()
+          const targets = jobs.filter((j) => j.status === "running" && (j.title ?? "").startsWith(`[${params.task_id}]`))
+          for (const j of targets) yield* background.cancel(j.id)
+
+          const requeue = params.requeue ?? true
+          const lines: string[] = []
+          lines.push(
+            targets.length > 0
+              ? `已终止 ${targets.length} 个后台任务：${targets.map((j) => j.title ?? j.id).join("、")}`
+              : "未找到匹配的运行中后台任务（可能已结束或属旧会话）——执行逻辑弃单：仅重置状态，过期结果会被 tick 幂等校验忽略。",
+          )
+          if (requeue) {
+            task.retry_count = (task.retry_count ?? 0) + 1
+            task.status = "pending"
+            lines.push(`任务 ${task.id} 已重置为 pending（计入返工：第 ${task.retry_count} 次）。重派 scheduler 即可续跑。`)
+          } else {
+            task.status = "blocked"
+            lines.push(`任务 ${task.id} 已标记 blocked，等待人工处理。`)
+          }
+          writeTaskGraph(worktree, graph)
+          appendEvent(worktree, { type: "cancel", task_id: task.id, killed: targets.length, requeue })
+
+          return {
+            title: `coordinator_cancel: ${task.id}`,
+            metadata: { killed: targets.length },
+            output: lines.join("\n"),
+          }
+        }),
+    } satisfies Tool.DefWithoutID<typeof CancelParams, CancelMetadata>
+  }),
+)
+
 const TickParams = Schema.Struct({
   results: Schema.optional(Schema.String).annotate({
     description:
@@ -730,11 +922,23 @@ export const CoordinatorTickTool = Tool.define(
 
           // Phase 1: 处理已完成结果 —— 状态机转换
           let transitions = 0
+          const staleNotes: string[] = []
           const results: TickResult[] = params.results ? JSON.parse(params.results) : []
           if (results.length > 0) {
             for (const result of results) {
               const task = taskMap.get(result.task_id)
               if (!task) continue
+
+              // 状态机输入校验（幂等）：任务当前状态不期待该类结果 → 过期/重复上报，忽略。
+              // 防止 completed 任务被重复结果再次推进（重派审查/返工/全图重跑）。
+              if (result.worker_type === "worker" && task.status !== "running") {
+                staleNotes.push(`${result.task_id}: 忽略过期 worker 结果（任务当前状态 ${task.status}）`)
+                continue
+              }
+              if (result.worker_type === "reviewer" && task.status !== "pending_review") {
+                staleNotes.push(`${result.task_id}: 忽略过期 reviewer 结果（任务当前状态 ${task.status}）`)
+                continue
+              }
 
               transitions++
 
@@ -1037,6 +1241,27 @@ export const CoordinatorTickTool = Tool.define(
           state.milestonePhase = milestonePhase
           writeState(worktree, state)
 
+          // 派发 description 统一加 [task_id] 前缀：job 标题可反查任务（suspect 诊断 / cancel 定位）
+          for (const a of actions) {
+            if (!a.description.startsWith(`[${a.task_id}]`)) a.description = `[${a.task_id}] ${a.description}`
+          }
+
+          // 事件日志：转换 / 派发 / 升级 / 对账，append-only
+          for (const r of results) appendEvent(worktree, { type: "result", task_id: r.task_id, worker_type: r.worker_type, status: r.status })
+          for (const a of actions) appendEvent(worktree, { type: "dispatch", action: a.action, task_id: a.task_id, subagent: a.subagent_type, description: a.description })
+          for (const e of escalations) appendEvent(worktree, { type: "escalate", task_id: e.task_id, detail: e.detail.slice(0, 300) })
+          for (const z of zombieNotes) appendEvent(worktree, { type: "zombie", note: z })
+          for (const s of staleNotes) appendEvent(worktree, { type: "stale_ignored", note: s })
+          appendEvent(worktree, {
+            type: "tick",
+            total: graph.tasks.length,
+            completed: graph.tasks.filter((t) => t.status === "completed").length,
+            running: runningCount,
+            pending: pendingCount,
+            blocked: blockedCount,
+            actions: actions.length,
+          })
+
           const lines: string[] = []
           if (importNote) lines.push(importNote, "")
           lines.push(`## 调度状态`)
@@ -1056,6 +1281,12 @@ export const CoordinatorTickTool = Tool.define(
           if (zombieNotes.length > 0) {
             lines.push(`## ⏱ 会话恢复对账（${zombieNotes.length} 项）`)
             for (const z of zombieNotes) lines.push(`- ${z}`)
+            lines.push("")
+          }
+
+          if (staleNotes.length > 0) {
+            lines.push(`## 已忽略的过期/重复结果（${staleNotes.length} 项，幂等保护）`)
+            for (const s of staleNotes) lines.push(`- ${s}`)
             lines.push("")
           }
 
@@ -1089,6 +1320,7 @@ export const CoordinatorTickTool = Tool.define(
               lines.push(`### ${i + 1}. ${a.action} — ${a.description}`)
               lines.push(`- task_id: ${a.task_id}`)
               lines.push(`- subagent_type: ${a.subagent_type}`)
+              lines.push(`- description: ${a.description}（原样传给 task 工具，勿改——含 [task_id] 前缀供诊断/终止定位）`)
               lines.push(`- background: true`)
               lines.push(`- prompt:`)
               lines.push("```")

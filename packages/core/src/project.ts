@@ -109,7 +109,9 @@ const layer = Layer.effect(
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath) {
       const repo = yield* git.repo.discover(input)
-      if (!repo) return { id: ID.global, directory: AbsolutePath.make(path.parse(input).root), vcs: undefined }
+      // TechCode: 非 git 目录的项目根 = 打开的目录本身。上游取 path.parse(input).root（盘根），
+      // 会让 worktree / 权限相对路径 / 外部目录边界全部锚定到 D:\ 一类的盘根。
+      if (!repo) return { id: ID.global, directory: input, vcs: undefined }
 
       const previous = yield* cached(repo.commonDirectory)
       const id = (yield* remote(repo)) ?? previous ?? (yield* root(repo))

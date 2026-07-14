@@ -35,6 +35,7 @@ import {
   CoordinatorSaveStateTool,
   CoordinatorLoadStateTool,
   CoordinatorTickTool,
+  CoordinatorCancelTool,
 } from "./coordinator"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
@@ -120,6 +121,7 @@ const layer = Layer.effect(
     const coordinatorSaveState = yield* CoordinatorSaveStateTool
     const coordinatorLoadState = yield* CoordinatorLoadStateTool
     const coordinatorTick = yield* CoordinatorTickTool
+    const coordinatorCancel = yield* CoordinatorCancelTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -232,6 +234,7 @@ const layer = Layer.effect(
           coordinatorSaveState: Tool.init(coordinatorSaveState),
           coordinatorLoadState: Tool.init(coordinatorLoadState),
           coordinatorTick: Tool.init(coordinatorTick),
+          coordinatorCancel: Tool.init(coordinatorCancel),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -260,6 +263,7 @@ const layer = Layer.effect(
             tool.coordinatorSaveState,
             tool.coordinatorLoadState,
             tool.coordinatorTick,
+            tool.coordinatorCancel,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),

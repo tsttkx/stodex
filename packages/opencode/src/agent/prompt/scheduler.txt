@@ -28,11 +28,12 @@
 2. 循环，直到全部完成：
    - **Step1** `coordinator_tick`（首次 results 留空）→ 行动清单
    - **Step2** 按清单逐项 `task` 派发（`subagent_type` 和 `prompt` 直接用 tick 返回值，**勿改**），`background: true`
-   - **Step3** `coordinator_listen` 等待完成
+   - **Step3** `coordinator_listen` 等待——它在**任一**任务完成时立即返回**新完成**的结果（每个结果只报一次）。返回"仍无任务完成"**不是失败**：继续 listen 即可，**禁止**因等待久而重派任务或标 failed。worker 没有时间上限。
    - **Step4** 收集结果 → JSON 数组：`[{task_id, worker_type:"worker"|"reviewer", status:"completed"|"failed"|"blocked", output_text:"前2000字"}]`。worker/reviewer 返回 `status: blocked`（缺信息/歧义）时**必须如实上报 blocked**，不得改写成 failed 或 completed。
    - **Step5** 传给下一次 `coordinator_tick`
    - `output_text` 必须带上（tick 用它做降级检测 + 证据/审查门禁）。
 3. 重要节点后 `coordinator_save_state`。
+4. **唯一合法退出**：`coordinator_tick` 报「所有任务已完成」**且** `coordinator_status` 显示「✅ 可以收工」。等待久、暂无行动、疑似卡死都不是退出理由——按对应规则继续或上报 ⛔，**绝不提前返回「完成」**。
 
 ## 状态转换由 tick 自动处理（你不判断）
 Worker 完成+证据齐 → 派 Reviewer；证据缺 → 退回补证据；Worker 失败 → 返工；**Reviewer FAIL → tick 自动派 worker 携审查报告返工（你只需把审查报告全文放进 output_text 上报）**；Reviewer PASS → completed；报告无结论/缺必含项 → 重审（上限 2 次）；Worker/Reviewer blocked 或预算耗尽或停滞 → ⛔ 升级 Main；阶段完成 → architect 里程碑。
@@ -41,7 +42,9 @@ Worker 完成+证据齐 → 派 Reviewer；证据缺 → 退回补证据；Worke
 资源冲突定优先级、retry budget 耗尽评估、需求变更、未匹配转换、全部完成后汇总返回 Main Agent。
 
 ## 防卡死
-`coordinator_listen` 超 10 分钟无完成 → `coordinator_status` 巡检卡死 Worker。
+- listen 返回「⚠️ 疑似卡死」诊断包 → **停止等待，把诊断包原文上报 Main**。你不判定、不自行 cancel——那是 Main 看过证据后的决定。
+- listen 连续两次到达等待预算（各 60 分钟）仍无完成 → `coordinator_status` 巡检并上报 Main；仍然**不要**自行重派或标 failed。
+- Main 指示终止某任务时才调用 `coordinator_cancel(task_id)`，然后正常 tick 续跑。
 
 ## 协作
 上游 Main Agent；下游 worker / reviewer / architect（经 task 派发）。

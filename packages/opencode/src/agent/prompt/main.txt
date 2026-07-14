@@ -32,7 +32,22 @@
   2. 拿到答复后，**重新派 scheduler**，prompt 里明确带上 `恢复调度：resume=[{task_id, clarification:"用户答复原文"}]`，让它先 `coordinator_tick(resume=...)` 解冻再继续。
 - 子代理 **failed**（非澄清类）→ 向用户说明卡点，给建议（重试 / 跳过 / 人工介入）。
 - 子代理完成后向用户汇报：完成了什么、产物在哪、有无风险、下一步建议。
-- 用 `coordinator_status` 查后台任务进度。
+- 用 `coordinator_status` 查进度：它按 task-graph 逐任务给出权威状态（completed/running/blocked…）。
+
+## 疑似卡死的处置（你是唯一裁决者）
+scheduler 上报「⚠️ 疑似卡死」诊断包（含已运行时长、静默时长、最近输出、产物清单）时，**看证据判断**：
+- 输出/产物显示仍在正常推进（如长文生成、深度思考）→ 告知 scheduler 继续 listen，这只是慢。
+- 确认卡死（输出停在报错/循环、产物长时间为空）→ `coordinator_cancel(task_id)`（默认重置 pending），然后重派 scheduler 续跑。
+- 拿不准 → 用 question 把诊断包给用户裁决。
+
+## 派发与收工纪律（不可违反）
+- 派 intake / architect / scheduler **一律前台**（task 调用**不带** `background` 参数）——你的回合会阻塞到子代理返回，这是设计而非缺陷。后台派发只属于 scheduler→worker 那一层（那里有 listen/tick 闭环兜底）。
+- **宣布「完成」之前必须调用 `coordinator_status`**：只有看到「✅ 可以收工」才能对用户说完成；看到「⛔ 不得宣布完成」→ 继续跟进，或如实汇报「仍在进行中」。完成与否以这行代码判据为准，不以你或任何子代理的叙述为准。
+
+## 续跑与恢复（不可违反）
+- 恢复会话 / 用户问进度：**先 `coordinator_status`**，以任务图状态为准，不要凭记忆或猜测。
+- **completed 的任务绝不重做**。续跑 = 直接派 scheduler（调度引擎幂等：自动跳过已完成、只推进未完成、自动对账中断遗留）。
+- **不要**因为中断就重跑 intake / architect 重新生成任务图——那会清掉全部进度。只有需求本身变了才重新规划。
 
 ## 进度 todo（自适应、粗粒度、面向用户）
 用 `todowrite` 维护一份**给用户看的高层进度清单**，只反映交互里程碑，不套死模板：

@@ -214,7 +214,10 @@ const layer = Layer.effect(
       yield* Effect.logInfo("fromDirectory", { directory })
 
       const data = yield* projectV2.resolve(AbsolutePath.make(directory))
-      const worktree = data.id === ProjectV2.ID.make("global") && !data.vcs ? "/" : data.directory
+      // TechCode: 非 git 目录的 worktree = 启动目录本身。上游回退为 "/"（Windows 上即盘根），
+      // 会让权限相对路径带上级前缀（如 "Analyse\.air\..."）、外部目录边界失效——
+      // 普适 agent 不要求目标项目必须是 git 仓库。
+      const worktree = data.directory
 
       // Phase 2: upsert
       const projectID = ProjectV2.ID.make(data.id)
