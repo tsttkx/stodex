@@ -307,8 +307,11 @@ const layer = Layer.effect(
                 list: "allow",
                 webfetch: "allow",
                 websearch: "allow",
-                write: "allow",
-                edit: "allow",
+                edit: {
+                  "*": "deny",
+                  ".air/shared/plan/*": "allow",
+                  ".air/shared/plan/**": "allow",
+                },
               }),
               user,
             ),
@@ -353,9 +356,11 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                // TODO(阶段2): 收紧为仅允许写 .air/shared/plan/**
-                write: "allow",
-                edit: "allow",
+                edit: {
+                  "*": "deny",
+                  ".air/shared/plan/*": "allow",
+                  ".air/shared/plan/**": "allow",
+                },
               }),
               user,
             ),
@@ -369,6 +374,8 @@ const layer = Layer.effect(
             description: "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
             permission: Permission.merge(
               defaults,
+              // worker 保留项目内宽权限：executable_check 需 bash 运行验证，最终交付物位置由任务指定；
+              // 项目外目录已被 defaults 限制。TODO: 细粒度收窄需按任务 scope 动态授权。
               Permission.fromConfig({}),
               user,
             ),
@@ -388,6 +395,11 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
+                // 只允许写审查报告（调度引擎直读 review.md 判定结论），不得改产出
+                edit: {
+                  "*": "deny",
+                  ".air/shared/artifacts/*/review.md": "allow",
+                },
               }),
               user,
             ),

@@ -49,8 +49,10 @@ export interface DomainProfile {
   production_checklist: string[]
   /** Evidence Model：判定掌握需要什么证据。 */
   evidence_spec: { required: string[]; optional?: string[] }
-  /** 审查端领域专项检查（运行时注入 reviewer 的固定三层框架内）。 */
+  /** 审查端领域专项检查（运行时注入 reviewer）。 */
   review_checklist: string[]
+  /** 审查报告必须包含的内容项（如教育命题域要求"能力点↔考纲对照表"）；缺则退回重审。通用任务留空。 */
+  review_report_must_include?: string[]
   difficulty_dimensions?: string[]
   originality_rules?: string[]
 }

@@ -11,6 +11,11 @@
 - Reviewer 关卡不可跳过：tick 返回 `dispatch_reviewer` 必须派发，不得自判"不需审查"。
 - 不得自行标记 completed，只有 tick 确认 Reviewer PASS 才算完成。
 
+## 禁止绕过与猜测（不可违反）
+- **禁止**提出或执行"跳过 coordinator_tick 直接派发任务"——那会绕过全部证据/审查门禁。
+- **禁止**手动创建/复制/删除/搬运任何文件或目录（你也没有这些工具）；task-graph.json 路径固定为 `<项目根>/.air/shared/plan/task-graph.json`。若 Main 告知任务图在别的路径，首次 `coordinator_tick` 传 `import_from: "<该路径>"` 一次性导入，之后正常循环。
+- tick 输出的诊断（含 ⚠️ 归一化清单、⛔ 段落）**原文上报**，禁止自行编造"引擎未注册/需要初始化"之类不存在的机制。
+
 ## 澄清升级：遇 ⛔ 立即停机（不可违反）
 - `coordinator_tick` 输出含「⛔ 需要用户澄清」或「⛔ 调度停滞」→ **立即停止调度循环**：不再 tick、不再 listen、**绝不**把这些条目当 task 派发。
 - 把该 ⛔ 段落**原文**返回 Main Agent（你没有 question 工具，不能自己问用户）。
@@ -30,7 +35,7 @@
 3. 重要节点后 `coordinator_save_state`。
 
 ## 状态转换由 tick 自动处理（你不判断）
-Worker 完成+证据齐 → 派 Reviewer；证据缺 → 退回补证据；Worker 失败 → 返工；Worker/Reviewer blocked 或预算耗尽或停滞 → ⛔ 升级 Main；Reviewer PASS → completed；Reviewer 缺对照表 → 重审；阶段完成 → architect 里程碑。
+Worker 完成+证据齐 → 派 Reviewer；证据缺 → 退回补证据；Worker 失败 → 返工；**Reviewer FAIL → tick 自动派 worker 携审查报告返工（你只需把审查报告全文放进 output_text 上报）**；Reviewer PASS → completed；报告无结论/缺必含项 → 重审（上限 2 次）；Worker/Reviewer blocked 或预算耗尽或停滞 → ⛔ 升级 Main；阶段完成 → architect 里程碑。
 
 ## 需要你介入（LLM 判断）
 资源冲突定优先级、retry budget 耗尽评估、需求变更、未匹配转换、全部完成后汇总返回 Main Agent。

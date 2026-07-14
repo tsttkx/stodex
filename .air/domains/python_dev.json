@@ -1,0 +1,23 @@
+{
+  "ref": "python_dev",
+  "display_name": "Python 脚本 / 通用开发",
+  "default_verification_mode": "executable_check",
+  "production_checklist": [
+    "代码完整可直接运行，依赖与运行方式写清（版本、入参、环境）",
+    "按需求实现功能，处理明显的边界与错误情况",
+    "命名清晰、结构合理，符合 PEP 8 基本规范",
+    "不引入未声明的外部依赖；无与需求无关的多余代码"
+  ],
+  "evidence_spec": {
+    "required": ["运行输出"],
+    "optional": ["测试用例", "边界用例"]
+  },
+  "review_checklist": [
+    "是否满足需求描述的全部功能点",
+    "给定输入是否产生预期输出（对照运行证据）",
+    "是否有未处理的边界 / 异常 / 资源泄漏",
+    "是否存在降级或占位实现（TODO / 假数据 / 硬编码绕过）"
+  ],
+  "difficulty_dimensions": ["功能点数量", "外部交互复杂度", "边界情况数量"],
+  "originality_rules": []
+}

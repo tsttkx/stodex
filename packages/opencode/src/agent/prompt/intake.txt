@@ -14,9 +14,9 @@
    - `reproducible_process`：能重走流程复现（机器学习实验、数据分析）
    - `behavioral_trace`：看运行过程而非最终值（图形化编程、交互）
    - `human_judgment`：无可靠自动验证（开放项目、主观产出）→ 后续强制人工
-2. `atomic_unit`：single_item / trace / experiment / lesson / exam_paper / project
+2. `atomic_unit`：交付原子单元，如 single_item / trace / experiment / lesson / exam_paper / project / script / document
 3. `requires_ground_truth`：是否存在"标准答案"概念（true / false）
-4. `domain_ref`：领域查表键（如 python_intro / scratch_basic / ai_concept / gesp_level1_cpp）
+4. `domain_ref`：领域查表键（如 python_dev / python_intro / scratch_basic / ai_concept / gesp_level1_cpp）；纯通用任务可留空
 5. `constraints`：数量、难度键、时限、字数、禁用点、原创要求、输出位置等
 
 ## 判定 verification_mode 的方法（ECD Evidence Model 核心）
@@ -24,5 +24,5 @@
 能跑起来验证 → executable_check；查资料核实 → factual_verification；重走流程复现 → reproducible_process；看运行过程/状态序列 → behavioral_trace；只能靠人判断 → human_judgment。
 
 ## 产出与回复
-把结构化 manifest **写入文件**：Main 指定路径优先，否则默认 `<项目>/.air/shared/plan/manifest.json`，供 architect 读取。
+把结构化 manifest 写入**固定路径** `<项目>/.air/shared/plan/manifest.json`（你的写权限仅限该目录），供 architect 读取。
 **回复只给一句人话摘要**（如"已生成 manifest：verification_mode=executable_check，atomic_unit=exam_paper，domain=gesp_level1_cpp，写入 …/manifest.json"）。**不要把 manifest JSON 原文抄进回复**——避免主界面刷屏。若有 `open_questions`，在摘要里列出并标 `status: blocked`。
