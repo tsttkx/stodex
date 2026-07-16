@@ -1,0 +1,2611 @@
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
+import type { VerificationMode } from "./domain-profile"
+import { openCoordinatorDatabase } from "#coordinator-database"
+import type { CoordinatorDatabase } from "./coordinator-database"
+import { Effect } from "effect"
+import fs from "fs"
+import path from "path"
+import { ulid } from "ulid"
+import { createHash } from "crypto"
+import { migrateCoordinatorDatabase } from "./coordinator-migrations"
+import { signalCoordinatorProject } from "./coordinator-signal"
+
+export type DispatchRole = "worker" | "reviewer" | "architect"
+export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked"
+
+type LegacyTaskStatus = PublicTaskStatus | "failed"
+type LegacyDispatchRecord = {
+  key: string
+  role?: DispatchRole
+  issued_at: number
+  state?: "issued" | "claimed" | "started"
+  job_id?: string
+  claimed_at?: number
+  started_at?: number
+}
+
+export interface TaskGraphTask {
+  id: string
+  type: string
+  title: string
+  description?: string
+  phase?: number
+  dependencies?: Array<string | { task_id: string; type?: string }>
+  verification_mode?: VerificationMode
+  domain_ref?: string
+  acceptance_criteria?: string[]
+  scope?: {
+    expected_files?: string[]
+    denied_paths?: string[]
+    preserved_paths?: string[]
+  }
+  constraints?: {
+    retry_budget?: number
+  }
+  status?: LegacyTaskStatus
+  retry_count?: number
+  review_invalid_count?: number
+  dispatch_recovery_count?: number
+  clarification?: string
+  blocked_reason?: string
+  active_dispatch?: LegacyDispatchRecord
+  dispatch_seq?: number
+}
+
+export interface TaskGraph {
+  version?: number
+  tasks: TaskGraphTask[]
+  phases?: Array<{
+    id: number
+    name: string
+    milestone_review?: boolean
+    milestone_review_count?: number
+    milestone_satisfied?: boolean
+    active_dispatch?: LegacyDispatchRecord
+  }>
+  architect_dispatch_total?: number
+}
+
+export type TaskState =
+  | { kind: "waiting" }
+  | { kind: "worker_issued"; key: string; issued_at: number }
+  | { kind: "worker_claimed"; key: string; issued_at: number; job_id: string; claimed_at: number }
+  | {
+      kind: "worker_running"
+      key: string
+      issued_at: number
+      job_id: string
+      claimed_at: number
+      started_at: number
+    }
+  | { kind: "review_ready" }
+  | { kind: "reviewer_issued"; key: string; issued_at: number }
+  | { kind: "reviewer_claimed"; key: string; issued_at: number; job_id: string; claimed_at: number }
+  | {
+      kind: "reviewer_running"
+      key: string
+      issued_at: number
+      job_id: string
+      claimed_at: number
+      started_at: number
+    }
+  | { kind: "completed"; completed_at: number }
+  | { kind: "blocked"; reason: string }
+
+export interface TaskRuntime {
+  state: TaskState
+  revision: number
+  dispatch_seq: number
+  retry_count: number
+  review_failure_count: number
+  review_invalid_count: number
+  dispatch_recovery_count: number
+  artifact_seq: number
+  artifact_revision?: string
+  artifact_committed_at?: number
+  artifact_job_id?: string
+  clarification?: string
+}
+
+export type PhaseState =
+  | { kind: "waiting" }
+  | { kind: "architect_issued"; key: string; issued_at: number }
+  | { kind: "architect_claimed"; key: string; issued_at: number; job_id: string; claimed_at: number }
+  | {
+      kind: "architect_running"
+      key: string
+      issued_at: number
+      job_id: string
+      claimed_at: number
+      started_at: number
+    }
+  | { kind: "satisfied"; completed_at: number }
+
+export interface PhaseRuntime {
+  state: PhaseState
+  revision: number
+  review_count: number
+}
+
+export interface TaskRuntimeFile {
+  version: 1
+  revision: number
+  graph_revision: number
+  graph_hash?: string
+  tasks: Record<string, TaskRuntime>
+  phases: Record<string, PhaseRuntime>
+  architect_dispatch_total: number
+}
+
+export type DispatchView = {
+  key: string
+  role: DispatchRole
+  state: "issued" | "claimed" | "started"
+  issued_at: number
+  job_id?: string
+  claimed_at?: number
+  started_at?: number
+}
+
+export type ClaimDispatchResult =
+  | {
+      ok: true
+      execution_id: string
+      execution_directory: string
+      task_id: string
+      role: DispatchRole
+      artifact_revision?: string
+    }
+  | { ok: false; reason: string }
+
+export interface CoordinatorExecution {
+  id: string
+  project_directory: string
+  directory: string
+  root_session_id: string
+  label?: string
+  created_at: number
+  status: "active" | "completed" | "cancelled"
+  legacy: boolean
+  graph_revision: number
+  graph_hash?: string
+}
+
+export interface CoordinatorTaskGraphSnapshot {
+  revision: number
+  graph_hash: string
+  graph: TaskGraph
+  published_at: number
+}
+
+export interface CoordinatorLease {
+  owner_id: string
+  epoch: number
+}
+
+export type CoordinatorJobStatus =
+  | "claimed"
+  | "running"
+  | "completed"
+  | "error"
+  | "cancelled"
+  | "orphaned"
+  | "superseded"
+
+export interface CoordinatorJob {
+  id: string
+  execution_id: string
+  dispatch_key: string
+  task_id: string
+  role: DispatchRole
+  artifact_revision?: string
+  provider_id?: string
+  owner_process_id: string
+  owner_epoch: number
+  status: CoordinatorJobStatus
+  created_at: number
+  started_at?: number
+  heartbeat_at: number
+  lease_expires_at: number
+  finished_at?: number
+  cancel_requested_at?: number
+  output?: string
+  error?: string
+}
+
+export interface CoordinatorEventInput {
+  type: string
+  [key: string]: unknown
+}
+
+export type CoordinatorOutboxInput =
+  | { kind: "cancel_job"; job_id: string }
+  | {
+      kind: "publish_file"
+      source: string
+      target: string
+      expected_sha256: string
+      task_id?: string
+      artifact_revision?: string
+    }
+  | {
+      kind: "cleanup_scratch"
+      task_id: string
+      artifact_revision: string
+      path: string
+    }
+  | {
+      kind: "notify_main"
+      notification_id: string
+      message_id: string
+      session_id: string
+      status: "completed" | "blocked" | "failed"
+      text: string
+    }
+
+export interface CoordinatorOutboxRecord {
+  id: string
+  execution_id: string
+  kind: CoordinatorOutboxInput["kind"]
+  payload: CoordinatorOutboxInput
+  created_at: number
+  attempts: number
+}
+
+export interface CoordinatorDeadLetter extends CoordinatorOutboxRecord {
+  dead_lettered_at: number
+  last_error?: string
+  resolved_at?: number
+  resolution?: string
+}
+
+export interface CoordinatorWake {
+  project_directory: string
+  execution_id: string
+  reason: string
+  revision: number
+}
+
+export interface CoordinatorRuntimeMutation {
+  events?: CoordinatorEventInput[]
+  outbox?: CoordinatorOutboxInput[]
+  execution_status?: CoordinatorExecution["status"]
+  dispatch_actions?: CoordinatorDispatchAction[]
+}
+
+export interface CoordinatorDispatchAction {
+  action: string
+  task_id: string
+  dispatch_key: string
+  subagent_type: string
+  prompt: string
+  description: string
+  waiting_capacity?: boolean
+}
+
+export interface CoordinatorSessionScope {
+  session_id: string
+  execution_id: string
+  role: string
+  task_id?: string
+  artifact_revision?: string
+}
+
+const locks = KeyedMutex.makeUnsafe<string>()
+const coordinatorProcessID = `${process.pid}-${ulid().toLowerCase()}`
+const JOB_LEASE_MS = 30_000
+const PROJECT_CONCURRENCY = 4
+const EXECUTION_CONCURRENCY = 4
+const ROLE_CONCURRENCY: Record<DispatchRole, number> = { worker: 4, reviewer: 2, architect: 1 }
+const PROVIDER_CONCURRENCY = 4
+
+export function coordinatorLeaseOwner(sessionID: string) {
+  return `${sessionID}@${coordinatorProcessID}`
+}
+
+export const withCoordinatorProcessLock = (execution: CoordinatorExecution) => locks.withLock(execution.id)
+
+export const withCoordinatorLock =
+  (execution: CoordinatorExecution, ownerID: string, ttl = 120_000) =>
+  <A, E, R>(effect: (lease: CoordinatorLease) => Effect.Effect<A, E, R>) =>
+    locks.withLock(execution.id)(
+      Effect.sync(() => acquireCoordinatorLease(execution, ownerID, ttl)).pipe(Effect.flatMap(effect)),
+    )
+
+export const withCoordinatorLease =
+  (execution: CoordinatorExecution, ownerID: string, ttl = 120_000) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.sync(() => acquireCoordinatorLease(execution, ownerID, ttl)).pipe(Effect.andThen(effect))
+
+export function createCoordinatorExecution(input: {
+  project_directory: string
+  session_id: string
+  mode: "ensure" | "new"
+  label?: string
+  allow_parallel?: boolean
+}): CoordinatorExecution {
+  const projectDir = path.resolve(input.project_directory)
+  const execution = withDatabase(projectDir, (database) =>
+    transaction(database, () => {
+      const current = executionForSession(database, projectDir, input.session_id)
+      if (current && input.mode === "ensure") return current
+      if (current && input.mode === "new" && current.status === "active" && !input.allow_parallel) {
+        throw new Error(
+          `Session ${input.session_id} already has active execution ${current.id}; pass allow_parallel=true only for an intentional parallel goal`,
+        )
+      }
+      const created: CoordinatorExecution = {
+        id: `exe_${ulid().toLowerCase()}`,
+        project_directory: projectDir,
+        directory: "",
+        root_session_id: input.session_id,
+        ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
+        created_at: Date.now(),
+        status: "active",
+        legacy: false,
+        graph_revision: 0,
+      }
+      created.directory = executionDirectory(projectDir, created.id)
+      database
+        .statement(
+          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, 'active', ?)",
+        )
+        .run(created.id, created.root_session_id, created.label ?? null, created.created_at, 0)
+      activateSessionExecution(database, input.session_id, created.id, Date.now())
+      return created
+    }),
+  )
+  ensureExecutionDirectory(execution)
+  enqueueCoordinatorWake(execution, "execution_created")
+  return execution
+}
+
+export function importLegacyCoordinatorExecution(input: {
+  project_directory: string
+  session_id: string
+  label?: string
+  allow_parallel?: boolean
+}): CoordinatorExecution {
+  const projectDir = path.resolve(input.project_directory)
+  const source = path.join(projectDir, ".air", "shared")
+  const sourceGraph = path.join(source, "plan", "task-graph.json")
+  const graph = readLegacyTaskGraph(sourceGraph)
+  const errors = validateTaskGraph(graph)
+  if (errors.length > 0) throw new Error(`Legacy task graph is invalid: ${errors.join("; ")}`)
+
+  const sourcePath = process.platform === "win32" ? source.toLowerCase() : source
+  const fingerprint = legacyFingerprint(source)
+  const existing = withDatabase(projectDir, (database) =>
+    database
+      .statement("SELECT execution_id FROM coordinator_legacy_import WHERE source_path = ?")
+      .get<{ execution_id: string }>(sourcePath),
+  )
+  if (existing) throw new Error(`Legacy source was already imported into ${existing.execution_id}`)
+
+  const created: CoordinatorExecution = {
+    id: `exe_${ulid().toLowerCase()}`,
+    project_directory: projectDir,
+    directory: "",
+    root_session_id: input.session_id,
+    ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
+    created_at: Date.now(),
+    status: "active",
+    legacy: true,
+    graph_revision: 0,
+  }
+  created.directory = executionDirectory(projectDir, created.id)
+  const staging = `${created.directory}.import-${ulid().toLowerCase()}.tmp`
+
+  try {
+    fs.mkdirSync(path.join(staging, "plan"), { recursive: true })
+    fs.mkdirSync(path.join(staging, "artifacts"), { recursive: true })
+    fs.mkdirSync(path.join(staging, "log"), { recursive: true })
+    fs.cpSync(path.join(source, "plan"), path.join(staging, "plan"), { recursive: true, force: false })
+    const sourceArtifacts = path.join(source, "artifacts")
+    if (fs.existsSync(sourceArtifacts)) {
+      fs.cpSync(sourceArtifacts, path.join(staging, "artifacts"), { recursive: true, force: false })
+    }
+    if (legacyFingerprint(staging) !== fingerprint) {
+      throw new Error("Legacy source changed while it was being imported")
+    }
+    writeJson(path.join(staging, "manifest.json"), {
+      schema_version: 4,
+      execution_id: created.id,
+      root_session_id: created.root_session_id,
+      label: created.label,
+      created_at: new Date(created.created_at).toISOString(),
+      status: created.status,
+      legacy_import: {
+        source: path.relative(projectDir, source).replaceAll("\\", "/"),
+        imported_at: new Date().toISOString(),
+        fingerprint,
+      },
+    })
+    fs.renameSync(staging, created.directory)
+
+    try {
+      withDatabase(projectDir, (database) =>
+        transaction(database, () => {
+          const current = executionForSession(database, projectDir, input.session_id)
+          if (current?.status === "active" && !input.allow_parallel) {
+            throw new Error(
+              `Session ${input.session_id} already has active execution ${current.id}; pass allow_parallel=true only for an intentional parallel import`,
+            )
+          }
+          database
+            .statement(
+              "INSERT INTO coordinator_execution " +
+                "(id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, 'active', 1)",
+            )
+            .run(created.id, created.root_session_id, created.label ?? null, created.created_at)
+          database
+            .statement(
+              "INSERT INTO coordinator_legacy_import " +
+                "(source_path, execution_id, imported_at, source_fingerprint) VALUES (?, ?, ?, ?)",
+            )
+            .run(sourcePath, created.id, Date.now(), fingerprint)
+          activateSessionExecution(database, input.session_id, created.id, Date.now())
+        }),
+      )
+    } catch (cause) {
+      fs.rmSync(created.directory, { recursive: true, force: true })
+      throw cause
+    }
+    enqueueCoordinatorWake(created, "legacy_imported")
+    return created
+  } catch (cause) {
+    fs.rmSync(staging, { recursive: true, force: true })
+    throw cause
+  }
+}
+
+export function listCoordinatorExecutions(projectDir: string, sessionID?: string): CoordinatorExecution[] {
+  const project = path.resolve(projectDir)
+  return withDatabase(project, (database) => {
+    const rows = sessionID
+      ? database
+          .statement(
+            "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
+              "e.graph_revision, e.graph_hash " +
+              "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
+              "WHERE h.session_id = ? ORDER BY e.created_at DESC",
+          )
+          .all<ExecutionRow>(sessionID)
+      : database
+          .statement(
+            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash " +
+              "FROM coordinator_execution ORDER BY created_at DESC",
+          )
+          .all<ExecutionRow>()
+    return rows.map((row) => executionFromRow(project, row))
+  })
+}
+
+export function useCoordinatorExecution(projectDir: string, sessionID: string, executionID: string) {
+  return selectCoordinatorExecution(projectDir, sessionID, executionID, true)
+}
+
+export function attachCoordinatorExecution(projectDir: string, sessionID: string, executionID: string) {
+  return selectCoordinatorExecution(projectDir, sessionID, executionID, false)
+}
+
+function selectCoordinatorExecution(
+  projectDir: string,
+  sessionID: string,
+  executionID: string,
+  requireHistory: boolean,
+) {
+  const project = path.resolve(projectDir)
+  const execution = withDatabase(project, (database) =>
+    transaction(database, () => {
+      const selected = executionByID(database, project, executionID)
+      if (!selected) throw new Error(`Coordinator execution ${executionID} does not exist`)
+      const known = database
+        .statement(
+          "SELECT 1 AS found FROM coordinator_session_execution_history WHERE session_id = ? AND execution_id = ?",
+        )
+        .get<{ found: number }>(sessionID, executionID)
+      if (requireHistory && !known && selected.root_session_id !== sessionID) {
+        throw new Error(`Session ${sessionID} has no history for coordinator execution ${executionID}`)
+      }
+      activateSessionExecution(database, sessionID, executionID, Date.now())
+      return selected
+    }),
+  )
+  ensureExecutionDirectory(execution)
+  return execution
+}
+
+export function setCoordinatorExecutionStatus(execution: CoordinatorExecution, status: CoordinatorExecution["status"]) {
+  withDatabase(execution.project_directory, (database) =>
+    database.statement("UPDATE coordinator_execution SET status = ? WHERE id = ?").run(status, execution.id),
+  )
+  execution.status = status
+  enqueueCoordinatorWake(execution, `execution_${status}`)
+}
+
+export function resolveCoordinatorExecution(projectDir: string, sessionID: string): CoordinatorExecution | null {
+  const project = path.resolve(projectDir)
+  const execution = withDatabase(project, (database) => executionForSession(database, project, sessionID))
+  if (execution) ensureExecutionDirectory(execution)
+  return execution
+}
+
+export function getCoordinatorExecution(projectDir: string, executionID: string): CoordinatorExecution | null {
+  const project = path.resolve(projectDir)
+  const execution = withDatabase(project, (database) => executionByID(database, project, executionID))
+  if (execution) ensureExecutionDirectory(execution)
+  return execution
+}
+
+export function coordinatorExecutionNeedsMaintenance(execution: CoordinatorExecution) {
+  return withDatabase(
+    execution.project_directory,
+    (database) =>
+      database
+        .statement(
+          "SELECT EXISTS(" +
+            "SELECT 1 FROM coordinator_outbox WHERE execution_id = ? AND completed_at IS NULL AND (" +
+            "(dead_lettered_at IS NULL AND next_attempt_at <= ?) OR " +
+            "(dead_lettered_at IS NOT NULL AND resolved_at IS NULL))" +
+            ") AS needed",
+        )
+        .get<{ needed: number }>(execution.id, Date.now())?.needed === 1,
+  )
+}
+
+export function enqueueCoordinatorWake(execution: CoordinatorExecution, reason: string) {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => persistWake(database, execution.project_directory, execution.id, reason, Date.now())),
+  )
+  signalCoordinatorProject(execution.project_directory)
+}
+
+export function claimCoordinatorWakes(projectDir: string, ownerID: string, ttl = 30_000): CoordinatorWake[] {
+  const project = path.resolve(projectDir)
+  return withDatabase(project, (database) =>
+    transaction(database, () => {
+      const now = Date.now()
+      const rows = database
+        .statement(
+          "SELECT project_directory, execution_id, reason, revision FROM coordinator_reactor_wake " +
+            "WHERE completed_at IS NULL AND (claimed_by IS NULL OR claim_expires_at <= ? OR claimed_by = ?) " +
+            "ORDER BY created_at LIMIT 64",
+        )
+        .all<CoordinatorWake>(now, ownerID)
+      rows.forEach((row) =>
+        database
+          .statement(
+            "UPDATE coordinator_reactor_wake SET claimed_by = ?, claim_expires_at = ? " +
+              "WHERE project_directory = ? AND execution_id = ? AND revision = ? AND completed_at IS NULL",
+          )
+          .run(ownerID, now + ttl, row.project_directory, row.execution_id, row.revision),
+      )
+      return rows
+    }),
+  )
+}
+
+export function completeCoordinatorWake(wake: CoordinatorWake, ownerID: string) {
+  return withDatabase(
+    wake.project_directory,
+    (database) =>
+      database
+        .statement(
+          "UPDATE coordinator_reactor_wake SET completed_at = ?, claimed_by = NULL, claim_expires_at = NULL " +
+            "WHERE project_directory = ? AND execution_id = ? AND revision = ? AND claimed_by = ?",
+        )
+        .run(Date.now(), wake.project_directory, wake.execution_id, wake.revision, ownerID).changes > 0,
+  )
+}
+
+export function bindCoordinatorSession(execution: CoordinatorExecution, sessionID: string): void {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const existing = database
+        .statement("SELECT execution_id FROM coordinator_session_binding WHERE session_id = ?")
+        .get<{ execution_id: string }>(sessionID)
+      if (existing && existing.execution_id !== execution.id) {
+        throw new Error(`Session ${sessionID} is already bound to another coordinator execution`)
+      }
+      database
+        .statement(
+          "INSERT OR IGNORE INTO coordinator_session_binding (session_id, execution_id, bound_at) VALUES (?, ?, ?)",
+        )
+        .run(sessionID, execution.id, Date.now())
+      database
+        .statement(
+          "INSERT OR IGNORE INTO coordinator_session_execution_history " +
+            "(session_id, execution_id, activated_at, deactivated_at) VALUES (?, ?, ?, NULL)",
+        )
+        .run(sessionID, execution.id, Date.now())
+    }),
+  )
+}
+
+export function unbindCoordinatorSession(execution: CoordinatorExecution, sessionID: string): void {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      database
+        .statement("DELETE FROM coordinator_session_binding WHERE session_id = ? AND execution_id = ?")
+        .run(sessionID, execution.id)
+      database
+        .statement(
+          "UPDATE coordinator_session_execution_history SET deactivated_at = ? " +
+            "WHERE session_id = ? AND execution_id = ? AND deactivated_at IS NULL",
+        )
+        .run(Date.now(), sessionID, execution.id)
+      database.statement("DELETE FROM coordinator_session_scope WHERE session_id = ?").run(sessionID)
+    }),
+  )
+}
+
+export function setCoordinatorSessionScope(input: {
+  execution: CoordinatorExecution
+  session_id: string
+  role: string
+  task_id?: string
+  artifact_revision?: string
+}) {
+  withDatabase(input.execution.project_directory, (database) =>
+    database
+      .statement(
+        "INSERT INTO coordinator_session_scope " +
+          "(session_id, execution_id, role, task_id, artifact_revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(session_id) DO UPDATE SET execution_id = excluded.execution_id, role = excluded.role, " +
+          "task_id = excluded.task_id, artifact_revision = excluded.artifact_revision, updated_at = excluded.updated_at",
+      )
+      .run(
+        input.session_id,
+        input.execution.id,
+        input.role,
+        input.task_id ?? null,
+        input.artifact_revision ?? null,
+        Date.now(),
+      ),
+  )
+}
+
+export function coordinatorSessionScope(projectDir: string, sessionID: string): CoordinatorSessionScope | null {
+  const project = path.resolve(projectDir)
+  return withDatabase(project, (database) => {
+    const row = database
+      .statement(
+        "SELECT session_id, execution_id, role, task_id, artifact_revision FROM coordinator_session_scope WHERE session_id = ?",
+      )
+      .get<{
+        session_id: string
+        execution_id: string
+        role: string
+        task_id: string | null
+        artifact_revision: string | null
+      }>(sessionID)
+    if (!row) return null
+    return {
+      session_id: row.session_id,
+      execution_id: row.execution_id,
+      role: row.role,
+      ...(row.task_id ? { task_id: row.task_id } : {}),
+      ...(row.artifact_revision ? { artifact_revision: row.artifact_revision } : {}),
+    }
+  })
+}
+
+export function coordinatorControlSessionIDs(execution: CoordinatorExecution) {
+  const bound = withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT b.session_id FROM coordinator_session_binding b " +
+          "LEFT JOIN coordinator_session_scope s ON s.session_id = b.session_id " +
+          "WHERE b.execution_id = ? AND s.session_id IS NULL ORDER BY b.bound_at DESC",
+      )
+      .all<{ session_id: string }>(execution.id)
+      .map((row) => row.session_id),
+  )
+  return [...new Set([execution.root_session_id, ...bound])]
+}
+
+export function coordinatorSessionCanControl(execution: CoordinatorExecution, sessionID: string) {
+  if (execution.root_session_id === sessionID) return true
+  return withDatabase(
+    execution.project_directory,
+    (database) =>
+      database
+        .statement(
+          "SELECT 1 AS found FROM coordinator_session_execution_history h " +
+            "LEFT JOIN coordinator_session_scope s ON s.session_id = h.session_id " +
+            "WHERE h.execution_id = ? AND h.session_id = ? AND s.session_id IS NULL LIMIT 1",
+        )
+        .get<{ found: number }>(execution.id, sessionID)?.found === 1,
+  )
+}
+
+export function releaseCoordinatorLease(execution: CoordinatorExecution, ownerID: string): void {
+  withDatabase(execution.project_directory, (database) =>
+    database
+      .statement("DELETE FROM coordinator_scheduler_lease WHERE execution_id = ? AND owner_id = ?")
+      .run(execution.id, ownerID),
+  )
+}
+
+export function renewCoordinatorLease(execution: CoordinatorExecution, ownerID: string, ttl = 120_000) {
+  return acquireCoordinatorLease(execution, ownerID, ttl)
+}
+
+export function registerCoordinatorJob(input: {
+  execution: CoordinatorExecution
+  id: string
+  dispatch_key: string
+  task_id: string
+  role: DispatchRole
+  artifact_revision?: string
+  provider_id?: string
+}) {
+  return withDatabase(input.execution.project_directory, (database) =>
+    transaction(database, () => {
+      const dispatch = database
+        .statement("SELECT execution_id, subject_id, role, job_id, state FROM coordinator_dispatch WHERE key = ?")
+        .get<{
+          execution_id: string
+          subject_id: string
+          role: DispatchRole
+          job_id: string | null
+          state: string
+        }>(input.dispatch_key)
+      if (
+        !dispatch ||
+        dispatch.execution_id !== input.execution.id ||
+        dispatch.subject_id !== input.task_id ||
+        dispatch.role !== input.role ||
+        dispatch.job_id !== input.id ||
+        !["claimed", "started"].includes(dispatch.state)
+      ) {
+        throw new Error(`Cannot register job ${input.id}: dispatch ${input.dispatch_key} is not its active claim`)
+      }
+      const now = Date.now()
+      orphanExpiredJobs(database, now)
+      const existing = database
+        .statement("SELECT dispatch_key, owner_process_id, owner_epoch, status FROM coordinator_job WHERE id = ?")
+        .get<{
+          dispatch_key: string
+          owner_process_id: string
+          owner_epoch: number
+          status: CoordinatorJobStatus
+        }>(input.id)
+      if (existing) {
+        if (
+          existing.dispatch_key !== input.dispatch_key ||
+          existing.owner_process_id !== coordinatorProcessID ||
+          !["claimed", "running"].includes(existing.status)
+        ) {
+          throw new Error(`Cannot register job ${input.id}: durable identity is already owned`)
+        }
+        database
+          .statement(
+            "UPDATE coordinator_job SET heartbeat_at = ?, lease_expires_at = ? " +
+              "WHERE id = ? AND owner_process_id = ? AND owner_epoch = ?",
+          )
+          .run(now, now + JOB_LEASE_MS, input.id, coordinatorProcessID, existing.owner_epoch)
+        database
+          .statement(
+            "UPDATE coordinator_concurrency_slot SET heartbeat_at = ?, expires_at = ? " +
+              "WHERE job_id = ? AND owner_process_id = ? AND owner_epoch = ?",
+          )
+          .run(now, now + JOB_LEASE_MS, input.id, coordinatorProcessID, existing.owner_epoch)
+        return { owner_epoch: existing.owner_epoch }
+      }
+
+      const counts = database
+        .statement(
+          "SELECT COUNT(*) AS project_count, " +
+            "SUM(CASE WHEN execution_id = ? THEN 1 ELSE 0 END) AS execution_count, " +
+            "SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) AS role_count, " +
+            "SUM(CASE WHEN provider_id = ? THEN 1 ELSE 0 END) AS provider_count " +
+            "FROM coordinator_concurrency_slot WHERE expires_at > ?",
+        )
+        .get<{
+          project_count: number
+          execution_count: number | null
+          role_count: number | null
+          provider_count: number | null
+        }>(input.execution.id, input.role, input.provider_id ?? "", now)
+      if ((counts?.project_count ?? 0) >= PROJECT_CONCURRENCY) {
+        throw new Error(`Coordinator project concurrency limit ${PROJECT_CONCURRENCY} reached`)
+      }
+      if ((counts?.execution_count ?? 0) >= EXECUTION_CONCURRENCY) {
+        throw new Error(`Coordinator execution concurrency limit ${EXECUTION_CONCURRENCY} reached`)
+      }
+      if ((counts?.role_count ?? 0) >= ROLE_CONCURRENCY[input.role]) {
+        throw new Error(`Coordinator ${input.role} concurrency limit ${ROLE_CONCURRENCY[input.role]} reached`)
+      }
+      if (input.provider_id && (counts?.provider_count ?? 0) >= PROVIDER_CONCURRENCY) {
+        throw new Error(`Coordinator provider concurrency limit ${PROVIDER_CONCURRENCY} reached`)
+      }
+
+      const ownerEpoch =
+        (database
+          .statement(
+            "SELECT MAX(owner_epoch) AS epoch FROM coordinator_job " +
+              "WHERE execution_id = ? AND task_id = ? AND role = ?",
+          )
+          .get<{ epoch: number | null }>(input.execution.id, input.task_id, input.role)?.epoch ?? 0) + 1
+      database
+        .statement(
+          "INSERT INTO coordinator_job " +
+            "(id, execution_id, dispatch_key, task_id, role, artifact_revision, provider_id, owner_process_id, " +
+            "owner_epoch, status, created_at, heartbeat_at, lease_expires_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, ?, ?)",
+        )
+        .run(
+          input.id,
+          input.execution.id,
+          input.dispatch_key,
+          input.task_id,
+          input.role,
+          input.artifact_revision ?? null,
+          input.provider_id ?? null,
+          coordinatorProcessID,
+          ownerEpoch,
+          now,
+          now,
+          now + JOB_LEASE_MS,
+        )
+      database
+        .statement(
+          "INSERT INTO coordinator_concurrency_slot " +
+            "(id, execution_id, dispatch_key, job_id, role, provider_id, owner_process_id, owner_epoch, " +
+            "acquired_at, heartbeat_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          `slot_${ulid().toLowerCase()}`,
+          input.execution.id,
+          input.dispatch_key,
+          input.id,
+          input.role,
+          input.provider_id ?? null,
+          coordinatorProcessID,
+          ownerEpoch,
+          now,
+          now,
+          now + JOB_LEASE_MS,
+        )
+      return { owner_epoch: ownerEpoch }
+    }),
+  )
+}
+
+export function startCoordinatorJob(execution: CoordinatorExecution, id: string, ownerEpoch?: number) {
+  const result = withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "UPDATE coordinator_job SET status = 'running', started_at = COALESCE(started_at, ?), heartbeat_at = ?, " +
+          "lease_expires_at = ? WHERE id = ? AND execution_id = ? AND owner_process_id = ? " +
+          "AND owner_epoch = COALESCE(?, owner_epoch) AND status IN ('claimed', 'running')",
+      )
+      .run(
+        Date.now(),
+        Date.now(),
+        Date.now() + JOB_LEASE_MS,
+        id,
+        execution.id,
+        coordinatorProcessID,
+        ownerEpoch ?? null,
+      ),
+  )
+  if (result.changes === 0) throw new Error(`Coordinator job ${id} is no longer owned by this process`)
+}
+
+export function heartbeatCoordinatorJob(execution: CoordinatorExecution, id: string, ownerEpoch?: number) {
+  return withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const job = database
+        .statement(
+          "SELECT cancel_requested_at FROM coordinator_job " +
+            "WHERE id = ? AND execution_id = ? AND owner_process_id = ? " +
+            "AND owner_epoch = COALESCE(?, owner_epoch) AND status IN ('claimed', 'running')",
+        )
+        .get<{ cancel_requested_at: number | null }>(id, execution.id, coordinatorProcessID, ownerEpoch ?? null)
+      if (!job) return { active: false, cancel_requested: true }
+      const now = Date.now()
+      database
+        .statement(
+          "UPDATE coordinator_job SET heartbeat_at = ?, lease_expires_at = ? WHERE id = ? AND owner_process_id = ? " +
+            "AND owner_epoch = COALESCE(?, owner_epoch)",
+        )
+        .run(now, now + JOB_LEASE_MS, id, coordinatorProcessID, ownerEpoch ?? null)
+      database
+        .statement(
+          "UPDATE coordinator_concurrency_slot SET heartbeat_at = ?, expires_at = ? WHERE job_id = ? " +
+            "AND owner_process_id = ? AND owner_epoch = COALESCE(?, owner_epoch)",
+        )
+        .run(now, now + JOB_LEASE_MS, id, coordinatorProcessID, ownerEpoch ?? null)
+      return { active: true, cancel_requested: job.cancel_requested_at !== null }
+    }),
+  )
+}
+
+export function finishCoordinatorJob(
+  execution: CoordinatorExecution,
+  id: string,
+  status: "completed" | "error" | "cancelled",
+  detail?: string,
+  ownerEpoch?: number,
+) {
+  const finished = withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const result = database
+        .statement(
+          `UPDATE coordinator_job SET status = ?, heartbeat_at = ?, finished_at = ?, ${
+            status === "completed" ? "output" : "error"
+          } = ? WHERE id = ? AND execution_id = ? AND owner_process_id = ? ` +
+            "AND owner_epoch = COALESCE(?, owner_epoch) AND status IN ('claimed', 'running')",
+        )
+        .run(
+          status,
+          Date.now(),
+          Date.now(),
+          detail?.slice(0, 60_000) ?? null,
+          id,
+          execution.id,
+          coordinatorProcessID,
+          ownerEpoch ?? null,
+        )
+      if (result.changes > 0) {
+        database.statement("DELETE FROM coordinator_concurrency_slot WHERE job_id = ?").run(id)
+        persistWake(database, execution.project_directory, execution.id, `job_${status}`, Date.now())
+      }
+      return result.changes > 0
+    }),
+  )
+  if (finished) signalCoordinatorProject(execution.project_directory)
+  return finished
+}
+
+export function orphanStaleCoordinatorJobs(execution: CoordinatorExecution) {
+  const count = withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => orphanExpiredJobs(database, Date.now(), execution.id)),
+  )
+  if (count > 0) {
+    enqueueCoordinatorWake(execution, "job_orphaned")
+  }
+  return count
+}
+
+export function listCoordinatorJobs(execution: CoordinatorExecution, staleAfter = 30_000): CoordinatorJob[] {
+  const now = Date.now()
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT id, execution_id, dispatch_key, task_id, role, artifact_revision, provider_id, owner_process_id, " +
+          "owner_epoch, status, created_at, started_at, heartbeat_at, lease_expires_at, finished_at, " +
+          "cancel_requested_at, output, error " +
+          "FROM coordinator_job WHERE execution_id = ? ORDER BY created_at",
+      )
+      .all<CoordinatorJobRow>(execution.id)
+      .map((row) => {
+        const job = coordinatorJobFromRow(row)
+        if (!["claimed", "running"].includes(job.status) || now - job.heartbeat_at <= staleAfter) return job
+        return {
+          ...job,
+          status: "error" as const,
+          finished_at: now,
+          error: "Coordinator job owner heartbeat expired; its dispatch may be recovered",
+        }
+      }),
+  )
+}
+
+export function requestCoordinatorJobCancellation(execution: CoordinatorExecution, id: string) {
+  withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "UPDATE coordinator_job SET cancel_requested_at = COALESCE(cancel_requested_at, ?) " +
+          "WHERE id = ? AND execution_id = ? AND status IN ('claimed', 'running')",
+      )
+      .run(Date.now(), id, execution.id),
+  )
+}
+
+export function listCoordinatorOutbox(execution: CoordinatorExecution): CoordinatorOutboxRecord[] {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT id, execution_id, kind, payload, created_at, attempts FROM coordinator_outbox " +
+          "WHERE execution_id = ? AND completed_at IS NULL AND dead_lettered_at IS NULL ORDER BY created_at",
+      )
+      .all<{
+        id: string
+        execution_id: string
+        kind: CoordinatorOutboxInput["kind"]
+        payload: string
+        created_at: number
+        attempts: number
+      }>(execution.id)
+      .map((row) => ({ ...row, payload: JSON.parse(row.payload) as CoordinatorOutboxInput })),
+  )
+}
+
+export function claimCoordinatorOutbox(
+  execution: CoordinatorExecution,
+  ownerID: string,
+  ttl = 30_000,
+  kinds?: ReadonlyArray<CoordinatorOutboxInput["kind"]>,
+): CoordinatorOutboxRecord[] {
+  return withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const now = Date.now()
+      const kindFilter = kinds?.length ? ` AND kind IN (${kinds.map(() => "?").join(",")})` : ""
+      const rows = database
+        .statement(
+          "SELECT id, execution_id, kind, payload, created_at, attempts FROM coordinator_outbox " +
+            "WHERE execution_id = ? AND completed_at IS NULL AND dead_lettered_at IS NULL AND next_attempt_at <= ? " +
+            `AND (claimed_by IS NULL OR claim_expires_at <= ? OR claimed_by = ?)${kindFilter} ORDER BY created_at LIMIT 32`,
+        )
+        .all<{
+          id: string
+          execution_id: string
+          kind: CoordinatorOutboxInput["kind"]
+          payload: string
+          created_at: number
+          attempts: number
+        }>(execution.id, now, now, ownerID, ...(kinds ?? []))
+      rows.forEach((row) =>
+        database
+          .statement(
+            "UPDATE coordinator_outbox SET claimed_by = ?, claim_expires_at = ? " +
+              "WHERE id = ? AND completed_at IS NULL AND dead_lettered_at IS NULL",
+          )
+          .run(ownerID, now + ttl, row.id),
+      )
+      return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) as CoordinatorOutboxInput }))
+    }),
+  )
+}
+
+export function completeCoordinatorOutbox(
+  execution: CoordinatorExecution,
+  record: CoordinatorOutboxRecord,
+  ownerID?: string,
+) {
+  const completed = withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const completed = database
+        .statement(
+          "UPDATE coordinator_outbox SET completed_at = ?, attempts = attempts + 1, claimed_by = NULL, " +
+            "claim_expires_at = NULL WHERE id = ? AND (? IS NULL OR claimed_by = ?)",
+        )
+        .run(Date.now(), record.id, ownerID ?? null, ownerID ?? null)
+      if (completed.changes === 0) return false
+      if (record.payload.kind === "publish_file" && record.payload.task_id && record.payload.artifact_revision) {
+        database
+          .statement(
+            "UPDATE coordinator_attempt SET status = 'committed', manifest_path = ?, manifest_sha256 = ? " +
+              "WHERE execution_id = ? AND task_id = ? AND revision = ?",
+          )
+          .run(
+            record.payload.target,
+            record.payload.expected_sha256,
+            execution.id,
+            record.payload.task_id,
+            record.payload.artifact_revision,
+          )
+      }
+      persistWake(database, execution.project_directory, execution.id, "outbox_completed", Date.now())
+      return true
+    }),
+  )
+  if (completed) signalCoordinatorProject(execution.project_directory)
+}
+
+export function failCoordinatorOutbox(execution: CoordinatorExecution, id: string, error: string, ownerID?: string) {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const row = database
+        .statement("SELECT attempts FROM coordinator_outbox WHERE id = ? AND (? IS NULL OR claimed_by = ?)")
+        .get<{ attempts: number }>(id, ownerID ?? null, ownerID ?? null)
+      if (!row) return
+      const attempts = row.attempts + 1
+      database
+        .statement(
+          "UPDATE coordinator_outbox SET attempts = ?, last_error = ?, next_attempt_at = ?, claimed_by = NULL, " +
+            "claim_expires_at = NULL, dead_lettered_at = ? WHERE id = ?",
+        )
+        .run(
+          attempts,
+          error.slice(0, 1500),
+          Date.now() + Math.min(60_000, 500 * 2 ** Math.min(attempts, 7)),
+          attempts >= 10 ? Date.now() : null,
+          id,
+        )
+    }),
+  )
+  signalCoordinatorProject(execution.project_directory)
+}
+
+export function listCoordinatorDeadLetters(execution: CoordinatorExecution, includeResolved = false) {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT id, execution_id, kind, payload, created_at, attempts, dead_lettered_at, last_error, " +
+          "resolved_at, resolution FROM coordinator_outbox WHERE execution_id = ? AND dead_lettered_at IS NOT NULL " +
+          `${includeResolved ? "" : "AND resolved_at IS NULL "}ORDER BY dead_lettered_at`,
+      )
+      .all<{
+        id: string
+        execution_id: string
+        kind: CoordinatorOutboxInput["kind"]
+        payload: string
+        created_at: number
+        attempts: number
+        dead_lettered_at: number
+        last_error: string | null
+        resolved_at: number | null
+        resolution: string | null
+      }>(execution.id)
+      .map(
+        (row): CoordinatorDeadLetter => ({
+          id: row.id,
+          execution_id: row.execution_id,
+          kind: row.kind,
+          payload: JSON.parse(row.payload) as CoordinatorOutboxInput,
+          created_at: row.created_at,
+          attempts: row.attempts,
+          dead_lettered_at: row.dead_lettered_at,
+          ...(row.last_error ? { last_error: row.last_error } : {}),
+          ...(row.resolved_at ? { resolved_at: row.resolved_at } : {}),
+          ...(row.resolution ? { resolution: row.resolution } : {}),
+        }),
+      ),
+  )
+}
+
+export function retryCoordinatorDeadLetter(execution: CoordinatorExecution, id: string) {
+  const changed = withDatabase(
+    execution.project_directory,
+    (database) =>
+      database
+        .statement(
+          "UPDATE coordinator_outbox SET attempts = 0, next_attempt_at = ?, claimed_by = NULL, last_error = NULL, " +
+            "claim_expires_at = NULL, dead_lettered_at = NULL, resolved_at = NULL, resolution = NULL " +
+            "WHERE id = ? AND execution_id = ? AND dead_lettered_at IS NOT NULL AND resolved_at IS NULL",
+        )
+        .run(Date.now(), id, execution.id).changes,
+  )
+  if (!changed) return false
+  enqueueCoordinatorWake(execution, "dead_letter_retry")
+  return true
+}
+
+export function resolveCoordinatorDeadLetter(execution: CoordinatorExecution, id: string, resolution: string) {
+  return (
+    withDatabase(
+      execution.project_directory,
+      (database) =>
+        database
+          .statement(
+            "UPDATE coordinator_outbox SET resolved_at = ?, resolution = ?, claimed_by = NULL, claim_expires_at = NULL " +
+              "WHERE id = ? AND execution_id = ? AND dead_lettered_at IS NOT NULL AND resolved_at IS NULL",
+          )
+          .run(Date.now(), resolution.trim().slice(0, 500), id, execution.id).changes,
+    ) > 0
+  )
+}
+
+export function readCoordinatorEvents(execution: CoordinatorExecution) {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT id, type, payload, created_at FROM coordinator_event WHERE execution_id = ? ORDER BY created_at",
+      )
+      .all<{ id: string; type: string; payload: string; created_at: number }>(execution.id)
+      .map((row) => ({ ...row, payload: JSON.parse(row.payload) as CoordinatorEventInput })),
+  )
+}
+
+export function readCoordinatorAttempt(execution: CoordinatorExecution, taskID: string, revision: string) {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT status, worker_job_id, committed_at, manifest_path, manifest_sha256 FROM coordinator_attempt " +
+          "WHERE execution_id = ? AND task_id = ? AND revision = ?",
+      )
+      .get<{
+        status: "open" | "staged" | "committed" | "invalid"
+        worker_job_id: string | null
+        committed_at: number | null
+        manifest_path: string | null
+        manifest_sha256: string | null
+      }>(execution.id, taskID, revision),
+  )
+}
+
+export function listCoordinatorDispatchActions(execution: CoordinatorExecution): CoordinatorDispatchAction[] {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT a.action, d.subject_id AS task_id, a.dispatch_key, a.subagent_type, a.prompt, a.description, " +
+          "a.waiting_capacity " +
+          "FROM coordinator_dispatch_action a JOIN coordinator_dispatch d ON d.key = a.dispatch_key " +
+          "WHERE d.execution_id = ? AND d.state = 'issued' ORDER BY a.created_at",
+      )
+      .all<Omit<CoordinatorDispatchAction, "waiting_capacity"> & { waiting_capacity: number }>(execution.id)
+      .map((action) => ({ ...action, waiting_capacity: action.waiting_capacity === 1 })),
+  )
+}
+
+export function setCoordinatorDispatchCapacityWaiting(
+  execution: CoordinatorExecution,
+  dispatchKey: string,
+  waiting: boolean,
+) {
+  return (
+    withDatabase(
+      execution.project_directory,
+      (database) =>
+        database
+          .statement(
+            "UPDATE coordinator_dispatch_action SET waiting_capacity = ? WHERE dispatch_key = ? AND EXISTS (" +
+              "SELECT 1 FROM coordinator_dispatch WHERE key = ? AND execution_id = ? AND state = 'issued')",
+          )
+          .run(waiting ? 1 : 0, dispatchKey, dispatchKey, execution.id).changes,
+    ) > 0
+  )
+}
+
+export function coordinatorDispatchIsIssued(projectDir: string, key: string) {
+  return withDatabase(
+    projectDir,
+    (database) =>
+      database.statement("SELECT state FROM coordinator_dispatch WHERE key = ?").get<{ state: string }>(key)?.state ===
+      "issued",
+  )
+}
+
+export function coordinatorSessionJob(projectDir: string, sessionID: string): CoordinatorJob | null {
+  const project = path.resolve(projectDir)
+  return withDatabase(project, (database) => {
+    const row = database
+      .statement(
+        "SELECT id, execution_id, dispatch_key, task_id, role, artifact_revision, provider_id, owner_process_id, " +
+          "owner_epoch, status, created_at, started_at, heartbeat_at, lease_expires_at, finished_at, " +
+          "cancel_requested_at, output, error " +
+          "FROM coordinator_job WHERE id = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get<CoordinatorJobRow>(sessionID)
+    return row ? coordinatorJobFromRow(row) : null
+  })
+}
+
+export function readTaskGraph(execution: CoordinatorExecution): TaskGraph | null {
+  return readTaskGraphSnapshot(execution)?.graph ?? null
+}
+
+export function readTaskGraphSnapshot(execution: CoordinatorExecution): CoordinatorTaskGraphSnapshot | null {
+  const stored = withDatabase(execution.project_directory, (database) =>
+    database
+      .statement("SELECT revision, graph_hash, data, published_at FROM coordinator_task_graph WHERE execution_id = ?")
+      .get<{ revision: number; graph_hash: string; data: string; published_at: number }>(execution.id),
+  )
+  if (stored) {
+    const graph = JSON.parse(stored.data) as TaskGraph
+    const projection = taskGraphPath(execution)
+    const projectedHash = readJsonHash(projection)
+    if (projectedHash !== stored.graph_hash) writeJson(projection, graph)
+    execution.graph_revision = stored.revision
+    execution.graph_hash = stored.graph_hash
+    return { revision: stored.revision, graph_hash: stored.graph_hash, graph, published_at: stored.published_at }
+  }
+  try {
+    const graph = JSON.parse(fs.readFileSync(taskGraphPath(execution), "utf-8")) as TaskGraph
+    return publishTaskGraph(execution, graph, 0)
+  } catch {
+    return null
+  }
+}
+
+export function writeTaskGraph(execution: CoordinatorExecution, graph: TaskGraph): void {
+  const current = readTaskGraphSnapshot(execution)
+  publishTaskGraph(execution, graph, current?.revision ?? 0)
+}
+
+export function publishTaskGraph(
+  execution: CoordinatorExecution,
+  graph: TaskGraph,
+  expectedRevision: number,
+): CoordinatorTaskGraphSnapshot {
+  const errors = validateTaskGraph(graph)
+  if (errors.length > 0) throw new Error(`Task graph is invalid: ${errors.join("; ")}`)
+  const data = canonicalJson(graph)
+  const graphHash = createHash("sha256").update(data).digest("hex")
+  const requestedAt = Date.now()
+  const published = withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const current = database
+        .statement("SELECT revision, graph_hash, data, published_at FROM coordinator_task_graph WHERE execution_id = ?")
+        .get<{ revision: number; graph_hash: string; data: string; published_at: number }>(execution.id)
+      const actual = current?.revision ?? 0
+      if (actual !== expectedRevision) {
+        throw new Error(
+          `Coordinator task graph revision conflict for ${execution.id}: expected ${expectedRevision}, actual ${actual}`,
+        )
+      }
+      if (current?.graph_hash === graphHash) {
+        return { revision: current.revision, published_at: current.published_at, changed: false }
+      }
+      const runtime = readRuntimeFile(database, execution)
+      if (runtime) {
+        const conflicts = runtimeGraphConflicts(graph, runtime)
+        if (conflicts.length > 0) throw new Error(`Task graph conflicts with runtime: ${conflicts.join("; ")}`)
+      }
+      const next = actual + 1
+      if (runtime) {
+        runtime.graph_revision = next
+        runtime.graph_hash = graphHash
+        writeRuntime(database, execution, runtime)
+      }
+      database
+        .statement(
+          "INSERT INTO coordinator_task_graph (execution_id, revision, graph_hash, data, published_at) " +
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(execution_id) DO UPDATE SET revision = excluded.revision, " +
+            "graph_hash = excluded.graph_hash, data = excluded.data, published_at = excluded.published_at",
+        )
+        .run(execution.id, next, graphHash, data, requestedAt)
+      database
+        .statement("UPDATE coordinator_execution SET graph_revision = ?, graph_hash = ? WHERE id = ?")
+        .run(next, graphHash, execution.id)
+      persistWake(database, execution.project_directory, execution.id, "graph_published", requestedAt)
+      return { revision: next, published_at: requestedAt, changed: true }
+    }),
+  )
+  writeJson(taskGraphPath(execution), JSON.parse(data))
+  execution.graph_revision = published.revision
+  execution.graph_hash = graphHash
+  if (published.changed) signalCoordinatorProject(execution.project_directory)
+  return {
+    revision: published.revision,
+    graph_hash: graphHash,
+    graph: JSON.parse(data) as TaskGraph,
+    published_at: published.published_at,
+  }
+}
+
+export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGraph): TaskRuntimeFile {
+  const graphHash = createHash("sha256").update(canonicalJson(graph)).digest("hex")
+  if (execution.graph_hash && execution.graph_hash !== graphHash) {
+    throw new Error(`Coordinator runtime received a graph that is not revision ${execution.graph_revision}`)
+  }
+  const stored = withDatabase(execution.project_directory, (database) => readRuntimeFile(database, execution))
+  const runtime = stored ?? readLegacyRuntime(execution) ?? migrateRuntime(graph, execution)
+  const needsGraphAdoption = runtime.graph_revision === 0 && execution.graph_revision > 0
+
+  if (
+    execution.graph_revision > 0 &&
+    runtime.graph_revision > 0 &&
+    runtime.graph_revision !== execution.graph_revision
+  ) {
+    throw new Error(
+      `Coordinator runtime graph revision mismatch for ${execution.id}: runtime ${runtime.graph_revision}, graph ${execution.graph_revision}`,
+    )
+  }
+  if (needsGraphAdoption) {
+    runtime.graph_revision = execution.graph_revision
+    runtime.graph_hash = execution.graph_hash
+  }
+
+  graph.tasks.forEach((task) => {
+    if (!runtime.tasks[task.id]) runtime.tasks[task.id] = migrateTask(task)
+    runtime.tasks[task.id].review_failure_count ??= 0
+    runtime.tasks[task.id].artifact_seq = Math.max(
+      runtime.tasks[task.id].artifact_seq ?? 0,
+      artifactSequence(execution, task.id),
+    )
+  })
+  graph.phases?.forEach((phase) => {
+    if (!runtime.phases[String(phase.id)]) runtime.phases[String(phase.id)] = migratePhase(phase)
+  })
+  const taskIDs = new Set(graph.tasks.map((task) => task.id))
+  Object.entries(runtime.tasks)
+    .filter(([taskID, task]) => !taskIDs.has(taskID) && task.state.kind === "waiting")
+    .forEach(([taskID]) => delete runtime.tasks[taskID])
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      if (stored && needsGraphAdoption) {
+        writeRuntime(database, execution, runtime)
+        return
+      }
+      initializeNormalizedRuntime(database, execution, runtime)
+    }),
+  )
+  return runtime
+}
+
+export function validateTaskGraph(graph: TaskGraph): string[] {
+  const taskIDs = graph.tasks.map((task) => (task as { id?: unknown }).id)
+  const phaseIDs = (graph.phases ?? []).map((phase) => (phase as { id?: unknown }).id)
+  const duplicateTasks = [...new Set(taskIDs.filter((taskID, index) => taskIDs.indexOf(taskID) !== index))]
+  const taskPathKeys = taskIDs
+    .filter((taskID): taskID is string => typeof taskID === "string")
+    .map((taskID) => taskID.toLowerCase())
+  const duplicateTaskPaths = [
+    ...new Set(taskPathKeys.filter((taskID, index) => taskPathKeys.indexOf(taskID) !== index)),
+  ].filter(
+    (pathKey) =>
+      new Set(
+        taskIDs.filter((taskID): taskID is string => typeof taskID === "string" && taskID.toLowerCase() === pathKey),
+      ).size > 1,
+  )
+  const duplicatePhases = [...new Set(phaseIDs.filter((phaseID, index) => phaseIDs.indexOf(phaseID) !== index))]
+  return [
+    ...taskIDs
+      .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
+      .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
+    ...duplicateTasks.map((taskID) => `重复任务 ID: ${taskID}`),
+    ...duplicateTaskPaths.map((taskID) => `任务 ID 路径冲突: ${taskID}（跨平台按大小写不敏感处理）`),
+    ...phaseIDs
+      .filter((phaseID) => typeof phaseID !== "number" || !Number.isSafeInteger(phaseID) || phaseID < 0)
+      .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
+    ...duplicatePhases.map((phaseID) => `重复阶段 ID: ${phaseID}`),
+  ]
+}
+
+function isSafeTaskID(taskID: string) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskID) || taskID.endsWith(".")) return false
+  return !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(taskID)
+}
+
+export function runtimeGraphConflicts(graph: TaskGraph, runtime: TaskRuntimeFile): string[] {
+  const taskIDs = new Set(graph.tasks.map((task) => task.id))
+  return Object.entries(runtime.tasks)
+    .filter(([taskID, task]) => !taskIDs.has(taskID) && task.state.kind !== "waiting")
+    .map(([taskID, task]) => `运行中的任务 ${taskID} 已从静态任务图删除（state=${task.state.kind}）`)
+}
+
+export function writeTaskRuntime(
+  execution: CoordinatorExecution,
+  runtime: TaskRuntimeFile,
+  lease?: CoordinatorLease,
+  mutation?: CoordinatorRuntimeMutation,
+): void {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      if (lease) assertCoordinatorLease(database, execution, lease)
+      writeRuntime(database, execution, runtime)
+      persistMutation(database, execution, mutation)
+    }),
+  )
+}
+
+export function stripLegacyRuntime(graph: TaskGraph): string[] {
+  const fixes: string[] = []
+  graph.tasks.forEach((task) => {
+    const hadRuntime =
+      task.status !== undefined ||
+      task.retry_count !== undefined ||
+      task.review_invalid_count !== undefined ||
+      task.dispatch_recovery_count !== undefined ||
+      task.clarification !== undefined ||
+      task.blocked_reason !== undefined ||
+      task.active_dispatch !== undefined ||
+      task.dispatch_seq !== undefined
+    if (!hadRuntime) return
+    task.status = undefined
+    task.retry_count = undefined
+    task.review_invalid_count = undefined
+    task.dispatch_recovery_count = undefined
+    task.clarification = undefined
+    task.blocked_reason = undefined
+    task.active_dispatch = undefined
+    task.dispatch_seq = undefined
+    fixes.push(`${task.id}: 运行字段已迁移至 coordinator.sqlite`)
+  })
+  graph.phases?.forEach((phase) => {
+    phase.milestone_review_count = undefined
+    phase.milestone_satisfied = undefined
+    phase.active_dispatch = undefined
+  })
+  graph.architect_dispatch_total = undefined
+  return fixes
+}
+
+export function taskPublicStatus(task: TaskRuntime): PublicTaskStatus {
+  if (task.state.kind === "waiting") return "pending"
+  if (task.state.kind.startsWith("worker_")) return "running"
+  if (task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")) return "pending_review"
+  if (task.state.kind === "completed") return "completed"
+  return "blocked"
+}
+
+export function taskDispatch(task: TaskRuntime): DispatchView | undefined {
+  return dispatchFromState(task.state)
+}
+
+export function phaseDispatch(phase: PhaseRuntime): DispatchView | undefined {
+  return dispatchFromState(phase.state)
+}
+
+export function taskBlockedReason(task: TaskRuntime) {
+  if (task.state.kind === "blocked") return task.state.reason
+}
+
+export function taskArtifactRevision(task: TaskRuntime) {
+  return task.artifact_revision
+}
+
+export function observeTaskDispatch(task: TaskRuntime, jobID: string, startedAt: number) {
+  const state = task.state
+  if (state.kind === "worker_issued" || state.kind === "reviewer_issued") {
+    setTaskState(task, {
+      kind: state.kind === "worker_issued" ? "worker_running" : "reviewer_running",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: jobID,
+      claimed_at: startedAt,
+      started_at: startedAt,
+    })
+    return
+  }
+  if (state.kind === "worker_claimed" || state.kind === "reviewer_claimed") {
+    if (state.job_id !== jobID) throw new Error(`Dispatch ${state.key} belongs to another job`)
+    setTaskState(task, {
+      kind: state.kind === "worker_claimed" ? "worker_running" : "reviewer_running",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: state.job_id,
+      claimed_at: state.claimed_at,
+      started_at: startedAt,
+    })
+    return
+  }
+  if ((state.kind === "worker_running" || state.kind === "reviewer_running") && state.job_id !== jobID) {
+    throw new Error(`Dispatch ${state.key} belongs to another job`)
+  }
+}
+
+export function observePhaseDispatch(phase: PhaseRuntime, jobID: string, startedAt: number) {
+  const state = phase.state
+  if (state.kind === "architect_issued") {
+    setPhaseState(phase, {
+      kind: "architect_running",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: jobID,
+      claimed_at: startedAt,
+      started_at: startedAt,
+    })
+    return
+  }
+  if (state.kind === "architect_claimed") {
+    if (state.job_id !== jobID) throw new Error(`Dispatch ${state.key} belongs to another job`)
+    setPhaseState(phase, {
+      kind: "architect_running",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: state.job_id,
+      claimed_at: state.claimed_at,
+      started_at: startedAt,
+    })
+    return
+  }
+  if (state.kind === "architect_running" && state.job_id !== jobID) {
+    throw new Error(`Dispatch ${state.key} belongs to another job`)
+  }
+}
+
+export function setTaskWaiting(task: TaskRuntime) {
+  assertTaskTransition(task, task.state.kind !== "completed", "waiting")
+  setTaskState(task, { kind: "waiting" })
+}
+
+export function commitTaskArtifact(task: TaskRuntime, jobID: string) {
+  assertTaskTransition(task, task.state.kind === "worker_running", "review_ready")
+  if (task.state.kind !== "worker_running" || task.state.job_id !== jobID) {
+    throw new Error("Worker artifact commit does not match the active job")
+  }
+  task.artifact_committed_at = Date.now()
+  task.artifact_job_id = jobID
+  setTaskState(task, { kind: "review_ready" })
+}
+
+export function setTaskCompleted(task: TaskRuntime) {
+  assertTaskTransition(task, task.state.kind === "reviewer_running", "completed")
+  setTaskState(task, { kind: "completed", completed_at: Date.now() })
+}
+
+export function setTaskBlocked(task: TaskRuntime, reason: string) {
+  assertTaskTransition(task, task.state.kind !== "completed", "blocked")
+  setTaskState(task, { kind: "blocked", reason })
+}
+
+export function issueTaskDispatch(executionID: string, taskID: string, task: TaskRuntime, role: "worker" | "reviewer") {
+  const workerAllowed =
+    task.state.kind === "waiting" || task.state.kind.startsWith("worker_") || task.state.kind === "reviewer_running"
+  const reviewerAllowed = task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")
+  assertTaskTransition(task, role === "worker" ? workerAllowed : reviewerAllowed, `${role}_issued`)
+  if (role === "worker") {
+    task.artifact_seq++
+    task.artifact_revision = `attempt-${String(task.artifact_seq).padStart(3, "0")}`
+    task.artifact_committed_at = undefined
+    task.artifact_job_id = undefined
+  }
+  if (role === "reviewer" && (!task.artifact_revision || task.artifact_committed_at === undefined)) {
+    throw new Error(`Task ${taskID} has no committed artifact revision for review`)
+  }
+  task.dispatch_seq++
+  const key = `${executionID}/${taskID}#${task.dispatch_seq}`
+  setTaskState(
+    task,
+    role === "worker"
+      ? { kind: "worker_issued", key, issued_at: Date.now() }
+      : { kind: "reviewer_issued", key, issued_at: Date.now() },
+  )
+  return key
+}
+
+export function issuePhaseDispatch(executionID: string, phaseID: number, phase: PhaseRuntime) {
+  if (phase.state.kind !== "waiting") {
+    throw new Error(`Invalid phase transition: ${phase.state.kind} -> architect_issued`)
+  }
+  phase.review_count++
+  const key = `${executionID}/phase-${phaseID}#${phase.review_count}`
+  setPhaseState(phase, { kind: "architect_issued", key, issued_at: Date.now() })
+  return key
+}
+
+export function setPhaseSatisfied(phase: PhaseRuntime) {
+  if (phase.state.kind !== "architect_running") {
+    throw new Error(`Invalid phase transition: ${phase.state.kind} -> satisfied`)
+  }
+  setPhaseState(phase, { kind: "satisfied", completed_at: Date.now() })
+}
+
+export function clearPhaseDispatch(phase: PhaseRuntime) {
+  if (phase.state.kind === "satisfied") throw new Error("Invalid phase transition: satisfied -> waiting")
+  setPhaseState(phase, { kind: "waiting" })
+}
+
+export function claimCoordinatorDispatch(
+  projectDir: string,
+  key: string,
+  expectedRole: DispatchRole,
+  jobID: string,
+): ClaimDispatchResult {
+  const execution = executionFromDispatch(projectDir, key)
+  if (!execution) return { ok: false, reason: `dispatch ${key} has no valid coordinator execution` }
+  const graph = readTaskGraph(execution)
+  if (!graph) return { ok: false, reason: "task-graph.json is missing or invalid" }
+  return mutateRuntime(execution, graph, (runtime) => {
+    const taskEntry = Object.entries(runtime.tasks).find((entry) => taskDispatch(entry[1])?.key === key)
+    const phaseEntry = Object.entries(runtime.phases).find((entry) => phaseDispatch(entry[1])?.key === key)
+    const dispatch = taskEntry ? taskDispatch(taskEntry[1]) : phaseEntry ? phaseDispatch(phaseEntry[1]) : undefined
+    if (!dispatch) return { ok: false, reason: `dispatch ${key} is stale or no longer active` }
+    if (dispatch.role !== expectedRole) {
+      return { ok: false, reason: `dispatch ${key} belongs to ${dispatch.role}, not ${expectedRole}` }
+    }
+    if ((dispatch.state === "claimed" || dispatch.state === "started") && dispatch.job_id !== jobID) {
+      return { ok: false, reason: `dispatch ${key} was already claimed by another job` }
+    }
+    if (taskEntry) claimTask(taskEntry[1], jobID)
+    if (phaseEntry) claimPhase(phaseEntry[1], jobID)
+    return {
+      ok: true,
+      execution_id: execution.id,
+      execution_directory: execution.directory,
+      task_id: taskEntry?.[0] ?? `phase-${phaseEntry?.[0]}`,
+      role: dispatch.role,
+      ...(taskEntry?.[1].artifact_revision ? { artifact_revision: taskEntry[1].artifact_revision } : {}),
+    }
+  })
+}
+
+export function confirmCoordinatorDispatch(projectDir: string, key: string, jobID: string): boolean {
+  const execution = executionFromDispatch(projectDir, key)
+  if (!execution) return false
+  const graph = readTaskGraph(execution)
+  if (!graph) return false
+  return mutateRuntime(execution, graph, (runtime) => {
+    const task = Object.values(runtime.tasks).find((item) => taskDispatch(item)?.key === key)
+    const phase = Object.values(runtime.phases).find((item) => phaseDispatch(item)?.key === key)
+    return task ? startTask(task, jobID) : phase ? startPhase(phase, jobID) : false
+  })
+}
+
+export function releaseCoordinatorDispatch(projectDir: string, key: string, jobID: string): boolean {
+  const execution = executionFromDispatch(projectDir, key)
+  if (!execution) return false
+  const graph = readTaskGraph(execution)
+  if (!graph) return false
+  return mutateRuntime(execution, graph, (runtime) => {
+    const task = Object.values(runtime.tasks).find((item) => taskDispatch(item)?.key === key)
+    const phase = Object.values(runtime.phases).find((item) => phaseDispatch(item)?.key === key)
+    return task ? releaseTask(task, jobID) : phase ? releasePhase(phase, jobID) : false
+  })
+}
+
+function readRuntimeFile(database: CoordinatorDatabase, execution: CoordinatorExecution): TaskRuntimeFile | null {
+  const metadata = database
+    .statement(
+      "SELECT revision, architect_dispatch_total, graph_revision, graph_hash " +
+        "FROM coordinator_runtime_meta WHERE execution_id = ?",
+    )
+    .get<{
+      revision: number
+      architect_dispatch_total: number
+      graph_revision: number
+      graph_hash: string | null
+    }>(execution.id)
+  if (metadata) {
+    const tasks = Object.fromEntries(
+      database
+        .statement("SELECT task_id, data FROM coordinator_task_runtime WHERE execution_id = ?")
+        .all<{ task_id: string; data: string }>(execution.id)
+        .map((row) => [row.task_id, JSON.parse(row.data) as TaskRuntime]),
+    )
+    const phases = Object.fromEntries(
+      database
+        .statement("SELECT phase_id, data FROM coordinator_phase_runtime WHERE execution_id = ?")
+        .all<{ phase_id: string; data: string }>(execution.id)
+        .map((row) => [row.phase_id, JSON.parse(row.data) as PhaseRuntime]),
+    )
+    return {
+      version: 1,
+      revision: metadata.revision,
+      graph_revision: metadata.graph_revision,
+      ...(metadata.graph_hash ? { graph_hash: metadata.graph_hash } : {}),
+      tasks,
+      phases,
+      architect_dispatch_total: metadata.architect_dispatch_total,
+    }
+  }
+  const stored = database
+    .statement("SELECT revision, data FROM coordinator_runtime WHERE execution_id = ?")
+    .get<{ revision: number; data: string }>(execution.id)
+  if (stored) {
+    const runtime = JSON.parse(stored.data) as TaskRuntimeFile
+    if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
+    runtime.revision = stored.revision
+    runtime.graph_revision ??= 0
+    return runtime
+  }
+  return null
+}
+
+function readLegacyRuntime(execution: CoordinatorExecution): TaskRuntimeFile | null {
+  if (!execution.legacy) return null
+  try {
+    const runtime = JSON.parse(
+      fs.readFileSync(path.join(execution.project_directory, ".air", "local", "state", "task-runtime.json"), "utf-8"),
+    ) as TaskRuntimeFile
+    if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
+    runtime.graph_revision ??= 0
+    return runtime
+  } catch {
+    return null
+  }
+}
+
+function migrateRuntime(graph: TaskGraph, execution?: CoordinatorExecution): TaskRuntimeFile {
+  return {
+    version: 1,
+    revision: 0,
+    graph_revision: execution?.graph_revision ?? 0,
+    ...(execution?.graph_hash ? { graph_hash: execution.graph_hash } : {}),
+    tasks: Object.fromEntries(graph.tasks.map((task) => [task.id, migrateTask(task)])),
+    phases: Object.fromEntries((graph.phases ?? []).map((phase) => [String(phase.id), migratePhase(phase)])),
+    architect_dispatch_total: graph.architect_dispatch_total ?? 0,
+  }
+}
+
+function migrateTask(task: TaskGraphTask): TaskRuntime {
+  return {
+    state: migrateTaskState(task),
+    revision: 0,
+    dispatch_seq: task.dispatch_seq ?? dispatchSequence(task.active_dispatch?.key),
+    retry_count: task.retry_count ?? 0,
+    review_failure_count: 0,
+    review_invalid_count: task.review_invalid_count ?? 0,
+    dispatch_recovery_count: task.dispatch_recovery_count ?? 0,
+    artifact_seq: 0,
+    ...(task.status && task.status !== "pending" && task.status !== "failed"
+      ? { artifact_revision: "legacy", artifact_committed_at: 0, artifact_job_id: "legacy" }
+      : task.active_dispatch
+        ? { artifact_revision: "legacy", artifact_committed_at: 0, artifact_job_id: "legacy" }
+        : {}),
+    ...(task.clarification ? { clarification: task.clarification } : {}),
+  }
+}
+
+function migrateTaskState(task: TaskGraphTask): TaskState {
+  if (task.status === "completed") return { kind: "completed", completed_at: Date.now() }
+  if (task.status === "blocked") return { kind: "blocked", reason: task.blocked_reason ?? "未记录阻塞原因" }
+  if (task.active_dispatch) {
+    const role = task.active_dispatch.role ?? (task.status === "pending_review" ? "reviewer" : "worker")
+    if (role === "worker") return migrateDispatch("worker", task.active_dispatch)
+    if (role === "reviewer") return migrateDispatch("reviewer", task.active_dispatch)
+  }
+  if (task.status === "pending_review") return { kind: "review_ready" }
+  return { kind: "waiting" }
+}
+
+function migratePhase(phase: NonNullable<TaskGraph["phases"]>[number]): PhaseRuntime {
+  return {
+    state: phase.milestone_satisfied
+      ? { kind: "satisfied", completed_at: Date.now() }
+      : phase.active_dispatch
+        ? migrateDispatch("architect", phase.active_dispatch)
+        : { kind: "waiting" },
+    revision: 0,
+    review_count: phase.milestone_review_count ?? dispatchSequence(phase.active_dispatch?.key),
+  }
+}
+
+function migrateDispatch(role: "worker", dispatch: LegacyDispatchRecord): TaskState
+function migrateDispatch(role: "reviewer", dispatch: LegacyDispatchRecord): TaskState
+function migrateDispatch(role: "architect", dispatch: LegacyDispatchRecord): PhaseState
+function migrateDispatch(role: DispatchRole, dispatch: LegacyDispatchRecord): TaskState | PhaseState {
+  const prefix = role === "reviewer" ? "reviewer" : role
+  if (dispatch.state === "started" && dispatch.job_id) {
+    return {
+      kind: `${prefix}_running` as "worker_running",
+      key: dispatch.key,
+      issued_at: dispatch.issued_at,
+      job_id: dispatch.job_id,
+      claimed_at: dispatch.claimed_at ?? dispatch.issued_at,
+      started_at: dispatch.started_at ?? dispatch.claimed_at ?? dispatch.issued_at,
+    }
+  }
+  if (dispatch.state === "claimed" && dispatch.job_id) {
+    return {
+      kind: `${prefix}_claimed` as "worker_claimed",
+      key: dispatch.key,
+      issued_at: dispatch.issued_at,
+      job_id: dispatch.job_id,
+      claimed_at: dispatch.claimed_at ?? dispatch.issued_at,
+    }
+  }
+  return { kind: `${prefix}_issued` as "worker_issued", key: dispatch.key, issued_at: dispatch.issued_at }
+}
+
+function dispatchFromState(state: TaskState | PhaseState): DispatchView | undefined {
+  switch (state.kind) {
+    case "worker_issued":
+      return { key: state.key, role: "worker", state: "issued", issued_at: state.issued_at }
+    case "reviewer_issued":
+      return { key: state.key, role: "reviewer", state: "issued", issued_at: state.issued_at }
+    case "architect_issued":
+      return { key: state.key, role: "architect", state: "issued", issued_at: state.issued_at }
+    case "worker_claimed":
+      return { ...state, role: "worker", state: "claimed" }
+    case "reviewer_claimed":
+      return { ...state, role: "reviewer", state: "claimed" }
+    case "architect_claimed":
+      return { ...state, role: "architect", state: "claimed" }
+    case "worker_running":
+      return { ...state, role: "worker", state: "started" }
+    case "reviewer_running":
+      return { ...state, role: "reviewer", state: "started" }
+    case "architect_running":
+      return { ...state, role: "architect", state: "started" }
+    default:
+      return
+  }
+}
+
+function claimTask(task: TaskRuntime, jobID: string) {
+  const state = task.state
+  if (state.kind === "worker_issued") {
+    setTaskState(task, {
+      kind: "worker_claimed",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: jobID,
+      claimed_at: Date.now(),
+    })
+  }
+  if (state.kind === "reviewer_issued") {
+    setTaskState(task, {
+      kind: "reviewer_claimed",
+      key: state.key,
+      issued_at: state.issued_at,
+      job_id: jobID,
+      claimed_at: Date.now(),
+    })
+  }
+}
+
+function claimPhase(phase: PhaseRuntime, jobID: string) {
+  if (phase.state.kind !== "architect_issued") return
+  setPhaseState(phase, {
+    kind: "architect_claimed",
+    key: phase.state.key,
+    issued_at: phase.state.issued_at,
+    job_id: jobID,
+    claimed_at: Date.now(),
+  })
+}
+
+function startTask(task: TaskRuntime, jobID: string) {
+  const state = task.state
+  if (state.kind !== "worker_claimed" && state.kind !== "reviewer_claimed") return false
+  if (state.job_id !== jobID) return false
+  setTaskState(task, {
+    kind: state.kind === "worker_claimed" ? "worker_running" : "reviewer_running",
+    key: state.key,
+    issued_at: state.issued_at,
+    job_id: state.job_id,
+    claimed_at: state.claimed_at,
+    started_at: Date.now(),
+  })
+  return true
+}
+
+function startPhase(phase: PhaseRuntime, jobID: string) {
+  if (phase.state.kind !== "architect_claimed" || phase.state.job_id !== jobID) return false
+  setPhaseState(phase, {
+    kind: "architect_running",
+    key: phase.state.key,
+    issued_at: phase.state.issued_at,
+    job_id: phase.state.job_id,
+    claimed_at: phase.state.claimed_at,
+    started_at: Date.now(),
+  })
+  return true
+}
+
+function releaseTask(task: TaskRuntime, jobID: string) {
+  const state = task.state
+  if (state.kind !== "worker_claimed" && state.kind !== "reviewer_claimed") return false
+  if (state.job_id !== jobID) return false
+  setTaskState(task, {
+    kind: state.kind === "worker_claimed" ? "worker_issued" : "reviewer_issued",
+    key: state.key,
+    issued_at: 0,
+  })
+  return true
+}
+
+function releasePhase(phase: PhaseRuntime, jobID: string) {
+  if (phase.state.kind !== "architect_claimed" || phase.state.job_id !== jobID) return false
+  setPhaseState(phase, { kind: "architect_issued", key: phase.state.key, issued_at: 0 })
+  return true
+}
+
+function setTaskState(task: TaskRuntime, state: TaskState) {
+  task.state = state
+  task.revision++
+}
+
+function assertTaskTransition(task: TaskRuntime, allowed: boolean, target: string) {
+  if (!allowed) throw new Error(`Invalid task transition: ${task.state.kind} -> ${target}`)
+}
+
+function setPhaseState(phase: PhaseRuntime, state: PhaseState) {
+  phase.state = state
+  phase.revision++
+}
+
+function dispatchSequence(key?: string) {
+  const sequence = Number(key?.split("#").at(-1))
+  return Number.isInteger(sequence) && sequence > 0 ? sequence : 0
+}
+
+function artifactSequence(execution: CoordinatorExecution, taskID: string) {
+  try {
+    return Math.max(
+      0,
+      ...fs
+        .readdirSync(path.join(execution.directory, "artifacts", taskID, "attempts"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => /^attempt-(\d+)$/.exec(entry.name)?.[1])
+        .filter((value): value is string => value !== undefined)
+        .map(Number),
+    )
+  } catch {
+    return 0
+  }
+}
+
+export function taskGraphPath(execution: CoordinatorExecution) {
+  return path.join(execution.directory, "plan", "task-graph.json")
+}
+
+function executionDirectory(projectDir: string, executionID: string) {
+  return path.join(projectDir, ".air", "executions", executionID)
+}
+
+function ensureExecutionDirectory(execution: CoordinatorExecution) {
+  const manifest = path.join(execution.directory, "manifest.json")
+  const bootstrap = !fs.existsSync(manifest)
+  fs.mkdirSync(path.join(execution.directory, "plan"), { recursive: true })
+  fs.mkdirSync(path.join(execution.directory, "artifacts"), { recursive: true })
+  fs.mkdirSync(path.join(execution.directory, "log"), { recursive: true })
+  if (bootstrap) {
+    writeJson(manifest, {
+      schema_version: 4,
+      execution_id: execution.id,
+      root_session_id: execution.root_session_id,
+      label: execution.label,
+      created_at: new Date(execution.created_at).toISOString(),
+      status: execution.status,
+      legacy_import: execution.legacy ? { source: "unknown-pre-v3" } : null,
+    })
+  }
+}
+
+function readLegacyTaskGraph(file: string): TaskGraph {
+  if (!fs.existsSync(file)) throw new Error(`Legacy task graph does not exist: ${file}`)
+  const graph = JSON.parse(fs.readFileSync(file, "utf-8")) as TaskGraph
+  if (!Array.isArray(graph.tasks) || graph.tasks.length === 0) {
+    throw new Error(`Legacy task graph has no tasks: ${file}`)
+  }
+  return graph
+}
+
+function legacyFingerprint(directory: string) {
+  const hash = createHash("sha256")
+  for (const name of ["plan", "artifacts"]) {
+    const root = path.join(directory, name)
+    if (!fs.existsSync(root)) continue
+    for (const file of legacyFiles(root)) {
+      hash.update(`${name}/${path.relative(root, file).replaceAll("\\", "/")}\0`)
+      hash.update(fs.readFileSync(file))
+      hash.update("\0")
+    }
+  }
+  return hash.digest("hex")
+}
+
+function legacyFiles(directory: string): string[] {
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => {
+      if (entry.isSymbolicLink())
+        throw new Error(`Legacy import rejects symbolic link: ${path.join(directory, entry.name)}`)
+      const target = path.join(directory, entry.name)
+      if (entry.isDirectory()) return legacyFiles(target)
+      return entry.isFile() ? [target] : []
+    })
+    .toSorted()
+}
+
+function withDatabase<T>(projectDir: string, fn: (database: CoordinatorDatabase) => T): T {
+  const directory = path.join(projectDir, ".air", "local")
+  fs.mkdirSync(directory, { recursive: true })
+  const database = openCoordinatorDatabase(path.join(directory, "coordinator.sqlite"))
+  try {
+    database.exec(
+      "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+    )
+    migrateCoordinatorDatabase(database)
+    migrateLegacyImport(database, projectDir)
+    migrateSessionHistory(database)
+    return fn(database)
+  } finally {
+    database.close()
+  }
+}
+
+function transaction<T>(database: CoordinatorDatabase, fn: () => T): T {
+  database.exec("BEGIN IMMEDIATE")
+  try {
+    const result = fn()
+    database.exec("COMMIT")
+    return result
+  } catch (cause) {
+    database.exec("ROLLBACK")
+    throw cause
+  }
+}
+
+type ExecutionRow = {
+  id: string
+  root_session_id: string
+  label: string | null
+  created_at: number
+  status: CoordinatorExecution["status"]
+  legacy: number
+  graph_revision: number
+  graph_hash: string | null
+}
+
+type CoordinatorJobRow = Omit<
+  CoordinatorJob,
+  "artifact_revision" | "provider_id" | "started_at" | "finished_at" | "cancel_requested_at" | "output" | "error"
+> & {
+  artifact_revision: string | null
+  provider_id: string | null
+  started_at: number | null
+  finished_at: number | null
+  cancel_requested_at: number | null
+  output: string | null
+  error: string | null
+}
+
+function coordinatorJobFromRow(row: CoordinatorJobRow): CoordinatorJob {
+  return {
+    id: row.id,
+    execution_id: row.execution_id,
+    dispatch_key: row.dispatch_key,
+    task_id: row.task_id,
+    role: row.role,
+    ...(row.artifact_revision ? { artifact_revision: row.artifact_revision } : {}),
+    ...(row.provider_id ? { provider_id: row.provider_id } : {}),
+    owner_process_id: row.owner_process_id,
+    owner_epoch: row.owner_epoch,
+    status: row.status,
+    created_at: row.created_at,
+    ...(row.started_at === null ? {} : { started_at: row.started_at }),
+    heartbeat_at: row.heartbeat_at,
+    lease_expires_at: row.lease_expires_at,
+    ...(row.finished_at === null ? {} : { finished_at: row.finished_at }),
+    ...(row.cancel_requested_at === null ? {} : { cancel_requested_at: row.cancel_requested_at }),
+    ...(row.output === null ? {} : { output: row.output }),
+    ...(row.error === null ? {} : { error: row.error }),
+  }
+}
+
+function orphanExpiredJobs(database: CoordinatorDatabase, now: number, executionID?: string) {
+  const rows = database
+    .statement(
+      "SELECT id FROM coordinator_job WHERE status IN ('claimed', 'running') AND lease_expires_at <= ?" +
+        (executionID ? " AND execution_id = ?" : ""),
+    )
+    .all<{ id: string }>(now, ...(executionID ? [executionID] : []))
+  if (rows.length === 0) return 0
+  const ids = rows.map((row) => row.id)
+  database
+    .statement(
+      `UPDATE coordinator_job SET status = 'orphaned', finished_at = ?, error = ? WHERE id IN (${ids.map(() => "?").join(",")}) AND status IN ('claimed', 'running')`,
+    )
+    .run(now, "Coordinator job owner lease expired", ...ids)
+  database
+    .statement(`DELETE FROM coordinator_concurrency_slot WHERE job_id IN (${ids.map(() => "?").join(",")})`)
+    .run(...ids)
+  return ids.length
+}
+
+function executionForSession(database: CoordinatorDatabase, projectDir: string, sessionID: string) {
+  const row = database
+    .statement(
+      "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash " +
+        "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
+        "WHERE b.session_id = ?",
+    )
+    .get<ExecutionRow>(sessionID)
+  return row ? executionFromRow(projectDir, row) : null
+}
+
+function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
+  const row = database
+    .statement(
+      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash " +
+        "FROM coordinator_execution WHERE id = ?",
+    )
+    .get<ExecutionRow>(executionID)
+  return row ? executionFromRow(projectDir, row) : null
+}
+
+function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExecution {
+  return {
+    id: row.id,
+    project_directory: projectDir,
+    directory: executionDirectory(projectDir, row.id),
+    root_session_id: row.root_session_id,
+    ...(row.label ? { label: row.label } : {}),
+    created_at: row.created_at,
+    status: row.status,
+    legacy: row.legacy === 1,
+    graph_revision: row.graph_revision,
+    ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
+  }
+}
+
+function activateSessionExecution(
+  database: CoordinatorDatabase,
+  sessionID: string,
+  executionID: string,
+  activatedAt: number,
+) {
+  database
+    .statement(
+      "UPDATE coordinator_session_execution_history SET deactivated_at = ? " +
+        "WHERE session_id = ? AND deactivated_at IS NULL AND execution_id <> ?",
+    )
+    .run(activatedAt, sessionID, executionID)
+  database
+    .statement(
+      "INSERT INTO coordinator_session_execution_history " +
+        "(session_id, execution_id, activated_at, deactivated_at) VALUES (?, ?, ?, NULL) " +
+        "ON CONFLICT(session_id) WHERE deactivated_at IS NULL DO UPDATE SET " +
+        "execution_id = excluded.execution_id, activated_at = excluded.activated_at",
+    )
+    .run(sessionID, executionID, activatedAt)
+  database
+    .statement(
+      "INSERT INTO coordinator_session_binding (session_id, execution_id, bound_at) VALUES (?, ?, ?) " +
+        "ON CONFLICT(session_id) DO UPDATE SET execution_id = excluded.execution_id, bound_at = excluded.bound_at",
+    )
+    .run(sessionID, executionID, activatedAt)
+}
+
+function migrateSessionHistory(database: CoordinatorDatabase) {
+  database
+    .statement(
+      "INSERT OR IGNORE INTO coordinator_session_execution_history " +
+        "(session_id, execution_id, activated_at, deactivated_at) " +
+        "SELECT session_id, execution_id, bound_at, NULL FROM coordinator_session_binding",
+    )
+    .run()
+}
+
+function migrateLegacyImport(database: CoordinatorDatabase, projectDir: string) {
+  const legacy = database
+    .statement("SELECT id, created_at FROM coordinator_execution WHERE legacy = 1 ORDER BY created_at LIMIT 1")
+    .get<{ id: string; created_at: number }>()
+  if (!legacy) return
+  const source = path.join(projectDir, ".air", "shared")
+  database
+    .statement(
+      "INSERT OR IGNORE INTO coordinator_legacy_import " +
+        "(source_path, execution_id, imported_at, source_fingerprint) VALUES (?, ?, ?, ?)",
+    )
+    .run(process.platform === "win32" ? source.toLowerCase() : source, legacy.id, legacy.created_at, "unknown-pre-v3")
+}
+
+function acquireCoordinatorLease(execution: CoordinatorExecution, ownerID: string, ttl: number): CoordinatorLease {
+  return withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const now = Date.now()
+      const current = database
+        .statement("SELECT owner_id, epoch, expires_at FROM coordinator_scheduler_lease WHERE execution_id = ?")
+        .get<{ owner_id: string; epoch: number; expires_at: number }>(execution.id)
+      if (current && current.owner_id !== ownerID && current.expires_at > now) {
+        throw new Error(
+          `Coordinator execution ${execution.id} is owned by another scheduler until ${new Date(current.expires_at).toISOString()}`,
+        )
+      }
+      const epoch = current?.owner_id === ownerID ? current.epoch : (current?.epoch ?? 0) + 1
+      database
+        .statement(
+          "INSERT INTO coordinator_scheduler_lease (execution_id, owner_id, epoch, expires_at) VALUES (?, ?, ?, ?) " +
+            "ON CONFLICT(execution_id) DO UPDATE SET owner_id = excluded.owner_id, epoch = excluded.epoch, expires_at = excluded.expires_at",
+        )
+        .run(execution.id, ownerID, epoch, now + Math.max(30_000, ttl))
+      return { owner_id: ownerID, epoch }
+    }),
+  )
+}
+
+function assertCoordinatorLease(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  lease: CoordinatorLease,
+) {
+  const current = database
+    .statement("SELECT owner_id, epoch, expires_at FROM coordinator_scheduler_lease WHERE execution_id = ?")
+    .get<{ owner_id: string; epoch: number; expires_at: number }>(execution.id)
+  if (
+    !current ||
+    current.owner_id !== lease.owner_id ||
+    current.epoch !== lease.epoch ||
+    current.expires_at <= Date.now()
+  ) {
+    throw new Error(`Coordinator scheduler lease was fenced for ${execution.id}`)
+  }
+}
+
+function executionFromDispatch(projectDir: string, key: string) {
+  const separator = key.indexOf("/")
+  if (separator <= 0) return null
+  return getCoordinatorExecution(projectDir, key.slice(0, separator))
+}
+
+function mutateRuntime<T>(execution: CoordinatorExecution, graph: TaskGraph, fn: (runtime: TaskRuntimeFile) => T): T {
+  return withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const runtime =
+        readRuntimeFile(database, execution) ?? readLegacyRuntime(execution) ?? migrateRuntime(graph, execution)
+      const result = fn(runtime)
+      writeRuntime(database, execution, runtime)
+      return result
+    }),
+  )
+}
+
+function writeRuntime(database: CoordinatorDatabase, execution: CoordinatorExecution, runtime: TaskRuntimeFile) {
+  const revision = runtime.revision
+  const next = { ...runtime, revision: revision + 1 }
+  const updated = database
+    .statement(
+      "UPDATE coordinator_runtime_meta SET revision = ?, architect_dispatch_total = ?, graph_revision = ?, graph_hash = ? " +
+        "WHERE execution_id = ? AND revision = ?",
+    )
+    .run(
+      next.revision,
+      runtime.architect_dispatch_total,
+      runtime.graph_revision,
+      runtime.graph_hash ?? null,
+      execution.id,
+      revision,
+    )
+  if (updated.changes === 0) {
+    const inserted = database
+      .statement(
+        "INSERT OR IGNORE INTO coordinator_runtime_meta " +
+          "(execution_id, revision, architect_dispatch_total, graph_revision, graph_hash) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        execution.id,
+        next.revision,
+        runtime.architect_dispatch_total,
+        runtime.graph_revision,
+        runtime.graph_hash ?? null,
+      )
+    if (inserted.changes === 0) throw new Error(`Coordinator runtime revision conflict for ${execution.id}`)
+  }
+  persistRuntimeRows(database, execution, runtime)
+  database
+    .statement(
+      "INSERT INTO coordinator_runtime (execution_id, revision, data) VALUES (?, ?, ?) " +
+        "ON CONFLICT(execution_id) DO UPDATE SET revision = excluded.revision, data = excluded.data",
+    )
+    .run(execution.id, next.revision, JSON.stringify(next))
+  runtime.revision = next.revision
+}
+
+function initializeNormalizedRuntime(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  runtime: TaskRuntimeFile,
+) {
+  database
+    .statement(
+      "INSERT OR IGNORE INTO coordinator_runtime_meta " +
+        "(execution_id, revision, architect_dispatch_total, graph_revision, graph_hash) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(
+      execution.id,
+      runtime.revision,
+      runtime.architect_dispatch_total,
+      runtime.graph_revision,
+      runtime.graph_hash ?? null,
+    )
+  persistRuntimeRows(database, execution, runtime, true)
+  database
+    .statement("INSERT OR IGNORE INTO coordinator_runtime (execution_id, revision, data) VALUES (?, ?, ?)")
+    .run(execution.id, runtime.revision, JSON.stringify(runtime))
+}
+
+function persistRuntimeRows(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  runtime: TaskRuntimeFile,
+  insertOnly = false,
+) {
+  const taskStatement = database.statement(
+    insertOnly
+      ? "INSERT OR IGNORE INTO coordinator_task_runtime (execution_id, task_id, revision, state_kind, data) VALUES (?, ?, ?, ?, ?)"
+      : "INSERT INTO coordinator_task_runtime (execution_id, task_id, revision, state_kind, data) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(execution_id, task_id) DO UPDATE SET revision = excluded.revision, state_kind = excluded.state_kind, data = excluded.data",
+  )
+  Object.entries(runtime.tasks).forEach(([taskID, task]) => {
+    taskStatement.run(execution.id, taskID, task.revision, task.state.kind, JSON.stringify(task))
+    persistTaskDispatch(database, execution, taskID, task)
+    if (task.artifact_revision) {
+      database
+        .statement(
+          "INSERT INTO coordinator_attempt " +
+            "(execution_id, task_id, revision, worker_job_id, status, committed_at) VALUES (?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT(execution_id, task_id, revision) DO UPDATE SET " +
+            "worker_job_id = COALESCE(excluded.worker_job_id, coordinator_attempt.worker_job_id), " +
+            "status = CASE WHEN coordinator_attempt.status = 'committed' THEN 'committed' ELSE excluded.status END, " +
+            "committed_at = COALESCE(excluded.committed_at, coordinator_attempt.committed_at)",
+        )
+        .run(
+          execution.id,
+          taskID,
+          task.artifact_revision,
+          task.artifact_job_id ?? null,
+          task.artifact_committed_at === undefined ? "open" : "staged",
+          task.artifact_committed_at ?? null,
+        )
+    }
+  })
+  if (!insertOnly) {
+    const taskIDs = Object.keys(runtime.tasks)
+    database
+      .statement(
+        taskIDs.length === 0
+          ? "DELETE FROM coordinator_task_runtime WHERE execution_id = ?"
+          : `DELETE FROM coordinator_task_runtime WHERE execution_id = ? AND task_id NOT IN (${taskIDs.map(() => "?").join(",")})`,
+      )
+      .run(execution.id, ...taskIDs)
+  }
+
+  const phaseStatement = database.statement(
+    insertOnly
+      ? "INSERT OR IGNORE INTO coordinator_phase_runtime (execution_id, phase_id, revision, state_kind, data) VALUES (?, ?, ?, ?, ?)"
+      : "INSERT INTO coordinator_phase_runtime (execution_id, phase_id, revision, state_kind, data) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(execution_id, phase_id) DO UPDATE SET revision = excluded.revision, state_kind = excluded.state_kind, data = excluded.data",
+  )
+  Object.entries(runtime.phases).forEach(([phaseID, phase]) => {
+    phaseStatement.run(execution.id, phaseID, phase.revision, phase.state.kind, JSON.stringify(phase))
+    persistPhaseDispatch(database, execution, phaseID, phase)
+  })
+}
+
+function persistTaskDispatch(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  taskID: string,
+  task: TaskRuntime,
+) {
+  const dispatch = taskDispatch(task)
+  database
+    .statement(
+      "UPDATE coordinator_dispatch SET state = 'superseded' " +
+        "WHERE execution_id = ? AND subject_id = ? AND state IN ('issued', 'claimed', 'started') AND key <> ?",
+    )
+    .run(execution.id, taskID, dispatch?.key ?? "")
+  if (!dispatch) return
+  database
+    .statement(
+      "INSERT INTO coordinator_dispatch " +
+        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET " +
+        "state = excluded.state, job_id = excluded.job_id, claimed_at = excluded.claimed_at, " +
+        "started_at = excluded.started_at, artifact_revision = excluded.artifact_revision",
+    )
+    .run(
+      dispatch.key,
+      execution.id,
+      taskID,
+      dispatch.role,
+      dispatch.state,
+      dispatch.job_id ?? null,
+      dispatch.issued_at,
+      dispatch.claimed_at ?? null,
+      dispatch.started_at ?? null,
+      task.artifact_revision ?? null,
+    )
+}
+
+function persistPhaseDispatch(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  phaseID: string,
+  phase: PhaseRuntime,
+) {
+  const subjectID = `phase-${phaseID}`
+  const dispatch = phaseDispatch(phase)
+  database
+    .statement(
+      "UPDATE coordinator_dispatch SET state = 'superseded' " +
+        "WHERE execution_id = ? AND subject_id = ? AND state IN ('issued', 'claimed', 'started') AND key <> ?",
+    )
+    .run(execution.id, subjectID, dispatch?.key ?? "")
+  if (!dispatch) return
+  database
+    .statement(
+      "INSERT INTO coordinator_dispatch " +
+        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision) " +
+        "VALUES (?, ?, ?, 'architect', ?, ?, ?, ?, ?, NULL) ON CONFLICT(key) DO UPDATE SET " +
+        "state = excluded.state, job_id = excluded.job_id, claimed_at = excluded.claimed_at, started_at = excluded.started_at",
+    )
+    .run(
+      dispatch.key,
+      execution.id,
+      subjectID,
+      dispatch.state,
+      dispatch.job_id ?? null,
+      dispatch.issued_at,
+      dispatch.claimed_at ?? null,
+      dispatch.started_at ?? null,
+    )
+}
+
+function persistMutation(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  mutation?: CoordinatorRuntimeMutation,
+) {
+  if (mutation?.execution_status) {
+    database
+      .statement("UPDATE coordinator_execution SET status = ? WHERE id = ?")
+      .run(mutation.execution_status, execution.id)
+  }
+  mutation?.dispatch_actions?.forEach((action) => {
+    database
+      .statement(
+        "INSERT INTO coordinator_dispatch_action " +
+          "(dispatch_key, action, subagent_type, prompt, description, created_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(dispatch_key) DO UPDATE SET action = excluded.action, subagent_type = excluded.subagent_type, " +
+          "prompt = excluded.prompt, description = excluded.description",
+      )
+      .run(action.dispatch_key, action.action, action.subagent_type, action.prompt, action.description, Date.now())
+  })
+  mutation?.events?.forEach((event) => {
+    const id = `evt_${ulid().toLowerCase()}`
+    database
+      .statement("INSERT INTO coordinator_event (id, execution_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, execution.id, event.type, JSON.stringify(event), Date.now())
+  })
+  mutation?.outbox?.forEach((item) => {
+    const id = `out_${ulid().toLowerCase()}`
+    const idempotencyKey =
+      item.kind === "cancel_job"
+        ? `cancel:${item.job_id}`
+        : item.kind === "publish_file"
+          ? `publish:${item.target}:${item.expected_sha256}`
+          : item.kind === "cleanup_scratch"
+            ? `cleanup:${item.task_id}:${item.artifact_revision}`
+            : `notify:${item.notification_id}`
+    const now = Date.now()
+    database
+      .statement(
+        "INSERT OR IGNORE INTO coordinator_outbox " +
+          "(id, execution_id, kind, payload, idempotency_key, created_at, attempts, next_attempt_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+      )
+      .run(id, execution.id, item.kind, JSON.stringify(item), idempotencyKey, now, now)
+    if (item.kind === "cancel_job") {
+      database
+        .statement(
+          "UPDATE coordinator_job SET cancel_requested_at = COALESCE(cancel_requested_at, ?) " +
+            "WHERE id = ? AND execution_id = ? AND status IN ('claimed', 'running')",
+        )
+        .run(Date.now(), item.job_id, execution.id)
+    }
+  })
+  if (mutation?.outbox?.length || mutation?.dispatch_actions?.length) {
+    persistWake(database, execution.project_directory, execution.id, "runtime_mutation", Date.now())
+    signalCoordinatorProject(execution.project_directory)
+  }
+}
+
+function writeJson(filePath: string, value: unknown) {
+  if (!fs.existsSync(path.dirname(filePath))) fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const temporary = `${filePath}.${process.pid}.${ulid().toLowerCase()}.tmp`
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
+  fs.renameSync(temporary, filePath)
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return "null"
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value)
+      .filter((entry) => entry[1] !== undefined)
+      .toSorted((a, b) => a[0].localeCompare(b[0]))
+      .map((entry) => `${JSON.stringify(entry[0])}:${canonicalJson(entry[1])}`)
+      .join(",")}}`
+  }
+  return JSON.stringify(value)
+}
+
+function readJsonHash(file: string) {
+  try {
+    return createHash("sha256")
+      .update(canonicalJson(JSON.parse(fs.readFileSync(file, "utf-8"))))
+      .digest("hex")
+  } catch {
+    return undefined
+  }
+}
+
+function persistWake(
+  database: CoordinatorDatabase,
+  projectDirectory: string,
+  executionID: string,
+  reason: string,
+  now: number,
+) {
+  database
+    .statement(
+      "INSERT INTO coordinator_reactor_wake " +
+        "(project_directory, execution_id, reason, revision, created_at) VALUES (?, ?, ?, 1, ?) " +
+        "ON CONFLICT(project_directory, execution_id) DO UPDATE SET reason = excluded.reason, " +
+        "revision = coordinator_reactor_wake.revision + 1, created_at = excluded.created_at, " +
+        "claimed_by = NULL, claim_expires_at = NULL, completed_at = NULL",
+    )
+    .run(path.resolve(projectDirectory), executionID, reason.slice(0, 120), now)
+}

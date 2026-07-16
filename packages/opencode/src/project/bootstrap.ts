@@ -10,6 +10,9 @@ import { ShareNext } from "@/share/share-next"
 import { Effect, Layer } from "effect"
 import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
+import { signalCoordinatorProject } from "@/tool/coordinator-signal"
+import fs from "fs"
+import path from "path"
 
 export { Service } from "./bootstrap-service"
 export type { Interface } from "./bootstrap-service"
@@ -32,6 +35,9 @@ const layer = Layer.effect(
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
       yield* Effect.logInfo("bootstrapping", { directory: ctx.directory })
+      if (fs.existsSync(path.join(ctx.directory, ".air", "local", "coordinator.sqlite"))) {
+        signalCoordinatorProject(ctx.directory)
+      }
       // everything depends on config so eager load it for nice traces
       yield* config.get()
       // Plugin can mutate config so it has to be initialized before anything else.

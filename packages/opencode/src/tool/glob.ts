@@ -6,6 +6,7 @@ import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import DESCRIPTION from "./glob.txt"
 import * as Tool from "./tool"
+import { assertCoordinatorPathAccess, canReadCoordinatorPath } from "./coordinator-boundary"
 
 export const Parameters = Schema.Struct({
   pattern: Schema.String.annotate({ description: "The glob pattern to match files against" }),
@@ -37,6 +38,12 @@ export const GlobTool = Tool.define(
 
           let search = params.path ?? ins.directory
           search = path.isAbsolute(search) ? search : path.resolve(ins.directory, search)
+          assertCoordinatorPathAccess({
+            project_directory: ins.directory,
+            session_id: ctx.sessionID,
+            target: search,
+            access: "read",
+          })
           const info = yield* fs.stat(search).pipe(Effect.catch(() => Effect.succeed(undefined)))
           if (info?.type === "File") {
             throw new Error(`glob path must be a directory: ${search}`)
@@ -47,7 +54,9 @@ export const GlobTool = Tool.define(
           })
 
           const limit = 100
-          const files = yield* ripgrep.glob({ cwd: search, pattern: params.pattern, limit })
+          const files = (yield* ripgrep.glob({ cwd: search, pattern: params.pattern, limit })).filter((file) =>
+            canReadCoordinatorPath(ins.directory, ctx.sessionID, path.resolve(search, file.path)),
+          )
           const truncated = files.length === limit
 
           const output = []

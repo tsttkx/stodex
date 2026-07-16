@@ -2,49 +2,269 @@ import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
 import { loadDomainProfile, getModeGate, isValidVerificationMode, type VerificationMode } from "./domain-profile"
+import {
+  commitTaskArtifact,
+  attachCoordinatorExecution,
+  clearPhaseDispatch,
+  coordinatorLeaseOwner,
+  createCoordinatorExecution,
+  finishCoordinatorJob,
+  getCoordinatorExecution,
+  heartbeatCoordinatorJob,
+  issuePhaseDispatch,
+  issueTaskDispatch,
+  importLegacyCoordinatorExecution,
+  listCoordinatorExecutions,
+  listCoordinatorDispatchActions,
+  listCoordinatorJobs,
+  observePhaseDispatch,
+  observeTaskDispatch,
+  phaseDispatch,
+  publishTaskGraph,
+  readTaskGraph,
+  readTaskGraphSnapshot,
+  readCoordinatorAttempt,
+  readTaskRuntime,
+  releaseCoordinatorLease,
+  renewCoordinatorLease,
+  resolveCoordinatorExecution,
+  runtimeGraphConflicts,
+  setPhaseSatisfied,
+  setTaskBlocked,
+  setTaskCompleted,
+  setTaskWaiting,
+  stripLegacyRuntime,
+  taskBlockedReason,
+  taskDispatch,
+  taskArtifactRevision,
+  taskPublicStatus,
+  taskGraphPath,
+  useCoordinatorExecution,
+  validateTaskGraph,
+  writeTaskRuntime,
+  writeTaskGraph,
+  withCoordinatorLock,
+  withCoordinatorLease,
+  withCoordinatorProcessLock,
+  type PublicTaskStatus,
+  type TaskGraph,
+  type TaskGraphTask,
+  type TaskRuntime,
+  type CoordinatorExecution,
+  type CoordinatorEventInput,
+  type CoordinatorDispatchAction,
+  type CoordinatorJob,
+  type CoordinatorOutboxInput,
+} from "./coordinator-state"
+import { drainCoordinatorOutbox } from "./coordinator-outbox"
 import { InstanceState } from "@/effect/instance-state"
+import { createHash } from "crypto"
 import fs from "fs"
 import path from "path"
+import { ulid } from "ulid"
+import { MessageID } from "@/session/schema"
 
-const STATE_FILE = ".air/local/state/scheduler-state.json"
+// Static artifacts live under one execution directory. SQLite is the runtime authority and cross-process fence.
 
-function readState(projectDir: string): Record<string, unknown> {
-  const filePath = path.join(projectDir, STATE_FILE)
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf-8"))
-  } catch {
-    return { tasks: [], activeJobs: [], lastActivity: Date.now(), wave: 0 }
-  }
-}
+const ExecutionParams = Schema.Struct({
+  mode: Schema.optional(
+    Schema.Union([
+      Schema.Literal("ensure"),
+      Schema.Literal("new"),
+      Schema.Literal("list"),
+      Schema.Literal("use"),
+      Schema.Literal("attach"),
+      Schema.Literal("import_legacy"),
+    ]),
+  ).annotate({ description: "ensure/new create clean executions; import_legacy is the only legacy copy path." }),
+  execution_id: Schema.optional(Schema.String).annotate({ description: "Required by mode=use or mode=attach." }),
+  allow_parallel: Schema.optional(Schema.Boolean).annotate({
+    description: "Explicitly allow mode=new while the current execution is still active.",
+  }),
+  label: Schema.optional(Schema.String).annotate({
+    description: "Optional human-readable goal label. It is metadata, not an identity or path.",
+  }),
+})
 
-function writeState(projectDir: string, state: Record<string, unknown>): void {
-  const filePath = path.join(projectDir, STATE_FILE)
-  const dir = path.dirname(filePath)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  const tmp = filePath + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8")
-  fs.renameSync(tmp, filePath)
-}
+type ExecutionMetadata = { executionID?: string; directory?: string; created?: boolean }
 
-/**
- * 事件日志（append-only）：.air/local/log/events.jsonl
- * 一石三鸟——心跳数据源、崩溃恢复重放依据、审计轨迹。日志失败绝不阻塞调度。
- */
-function appendEvent(projectDir: string, event: Record<string, unknown>): void {
-  try {
-    const dir = path.join(projectDir, ".air", "local", "log")
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-    fs.appendFileSync(path.join(dir, "events.jsonl"), JSON.stringify({ ts: Date.now(), ...event }) + "\n", "utf-8")
-  } catch {
-    /* 忽略日志错误 */
-  }
-}
+export const CoordinatorExecutionTool = Tool.define(
+  "coordinator_execution",
+  Effect.succeed({
+    description:
+      "Create or resolve the isolated coordinator execution bound to this session. Call before intake, architect, or scheduler.",
+    parameters: ExecutionParams,
+    execute: (params: Schema.Schema.Type<typeof ExecutionParams>, ctx: Tool.Context<ExecutionMetadata>) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceState.context
+        const mode = params.mode ?? "ensure"
+        const current = resolveCoordinatorExecution(instance.directory, ctx.sessionID)
+        if (mode === "list") {
+          const executions = listCoordinatorExecutions(instance.directory)
+          return {
+            title: "coordinator_execution: list",
+            metadata: (current
+              ? { executionID: current.id, directory: current.directory, created: false }
+              : { created: false }) as ExecutionMetadata,
+            output:
+              executions.length === 0
+                ? "当前会话没有执行历史。"
+                : executions
+                    .map(
+                      (item) =>
+                        `${item.id === current?.id ? "*" : "-"} ${item.id} [${item.status}] ${new Date(item.created_at).toISOString()}${item.label ? ` ${item.label}` : ""}`,
+                    )
+                    .join("\n"),
+          }
+        }
+        if (mode === "use") {
+          if (!params.execution_id) throw new Error("mode=use requires execution_id")
+          const execution = useCoordinatorExecution(instance.directory, ctx.sessionID, params.execution_id)
+          return {
+            title: `coordinator_execution: ${execution.id}`,
+            metadata: {
+              executionID: execution.id,
+              directory: execution.directory,
+              created: false,
+            } as ExecutionMetadata,
+            output: [`执行实例：${execution.id}`, `产物根目录：${execution.directory}`, "状态：已恢复历史绑定"].join(
+              "\n",
+            ),
+          }
+        }
+        if (mode === "attach") {
+          if (!params.execution_id) throw new Error("mode=attach requires execution_id")
+          const execution = attachCoordinatorExecution(instance.directory, ctx.sessionID, params.execution_id)
+          return {
+            title: `coordinator_execution: ${execution.id}`,
+            metadata: {
+              executionID: execution.id,
+              directory: execution.directory,
+              created: false,
+            } as ExecutionMetadata,
+            output: [
+              `执行实例：${execution.id}`,
+              `产物根目录：${execution.directory}`,
+              "状态：已由当前会话显式接管",
+            ].join("\n"),
+          }
+        }
+        if (mode === "import_legacy") {
+          const execution = importLegacyCoordinatorExecution({
+            project_directory: instance.directory,
+            session_id: ctx.sessionID,
+            label: params.label,
+            allow_parallel: params.allow_parallel,
+          })
+          return {
+            title: `coordinator_execution: ${execution.id}`,
+            metadata: { executionID: execution.id, directory: execution.directory, created: true } as ExecutionMetadata,
+            output: [
+              `执行实例：${execution.id}`,
+              `产物根目录：${execution.directory}`,
+              "状态：已显式导入 .air/shared；该 legacy 来源不能重复导入",
+            ].join("\n"),
+          }
+        }
+        const execution = createCoordinatorExecution({
+          project_directory: instance.directory,
+          session_id: ctx.sessionID,
+          mode,
+          label: params.label,
+          allow_parallel: params.allow_parallel,
+        })
+        return {
+          title: `coordinator_execution: ${execution.id}`,
+          metadata: {
+            executionID: execution.id,
+            directory: execution.directory,
+            created: !current || current.id !== execution.id,
+          } as ExecutionMetadata,
+          output: [
+            `执行实例：${execution.id}`,
+            `产物根目录：${execution.directory}`,
+            `状态：${!current || current.id !== execution.id ? "已创建并绑定当前会话" : "沿用当前会话绑定"}`,
+          ].join("\n"),
+        }
+      }),
+  } satisfies Tool.DefWithoutID<typeof ExecutionParams, ExecutionMetadata>),
+)
+
+const GraphParams = Schema.Struct({
+  source: Schema.optional(Schema.String).annotate({
+    description: "Task graph JSON inside the project or current execution plan. Omit to inspect revision.",
+  }),
+  expected_revision: Schema.optional(Schema.Number).annotate({
+    description: "Required with source. The publish fails if another graph revision won the race.",
+  }),
+})
+
+type GraphMetadata = { revision?: number; graphHash?: string }
+
+export const CoordinatorGraphTool = Tool.define(
+  "coordinator_graph",
+  Effect.succeed({
+    description:
+      "Inspect or atomically publish the current execution task graph. Publishing validates the graph and uses revision CAS before waking the programmatic Reactor.",
+    parameters: GraphParams,
+    execute: (params: Schema.Schema.Type<typeof GraphParams>, ctx: Tool.Context<GraphMetadata>) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceState.context
+        const execution = resolveCoordinatorExecution(instance.directory, ctx.sessionID)
+        if (!execution) throw new Error("Current session has no coordinator execution")
+        const current = readTaskGraphSnapshot(execution)
+        if (!params.source) {
+          return {
+            title: `coordinator_graph: ${execution.id}`,
+            metadata: {
+              revision: current?.revision ?? 0,
+              ...(current?.graph_hash ? { graphHash: current.graph_hash } : {}),
+            },
+            output: [
+              `execution_id: ${execution.id}`,
+              `revision: ${current?.revision ?? 0}`,
+              `canonical_path: ${taskGraphPath(execution)}`,
+            ].join("\n"),
+          }
+        }
+        if (params.expected_revision === undefined) throw new Error("Graph publish requires expected_revision")
+        const source = fs.realpathSync(path.resolve(params.source))
+        const projectDirectory = fs.realpathSync(execution.project_directory)
+        const executionDirectory = fs.realpathSync(execution.directory)
+        const projectRelative = path.relative(projectDirectory, source)
+        const executionRelative = path.relative(path.join(projectDirectory, ".air", "executions"), source)
+        const planRelative = path.relative(path.join(executionDirectory, "plan"), source)
+        const outsideProject = projectRelative.startsWith("..") || path.isAbsolute(projectRelative)
+        const anotherExecution =
+          !executionRelative.startsWith("..") &&
+          !path.isAbsolute(executionRelative) &&
+          (planRelative.startsWith("..") || path.isAbsolute(planRelative))
+        if (outsideProject || anotherExecution) {
+          throw new Error("Graph source must be inside the project and cannot read another execution")
+        }
+        const graph = JSON.parse(fs.readFileSync(source, "utf-8")) as TaskGraph
+        const published = publishTaskGraph(execution, graph, params.expected_revision)
+        return {
+          title: `coordinator_graph: revision ${published.revision}`,
+          metadata: { revision: published.revision, graphHash: published.graph_hash },
+          output: [
+            `execution_id: ${execution.id}`,
+            `revision: ${published.revision}`,
+            `graph_hash: ${published.graph_hash}`,
+            `canonical_path: ${taskGraphPath(execution)}`,
+            "Reactor 已收到 durable wake；无需派 Scheduler。",
+          ].join("\n"),
+        }
+      }),
+  } satisfies Tool.DefWithoutID<typeof GraphParams, GraphMetadata>),
+)
 
 // --- coordinator_listen ---
 
 const ListenParams = Schema.Struct({
   timeout_ms: Schema.optional(Schema.Number).annotate({
-    description: "Max wait budget in ms before returning (default 3600000 = 60 min). Timing out is NOT a failure — call listen again to keep waiting.",
+    description:
+      "Max wait budget in ms before returning (default 3600000 = 60 min). Timing out is NOT a failure — call listen again to keep waiting.",
   }),
 })
 
@@ -60,127 +280,97 @@ export const CoordinatorListenTool = Tool.define(
 
     return {
       description: [
-        "Wait until at least one background task finishes and return the NEW results (each finished task is reported exactly once across calls).",
-        "Returns early per finished task — results are not held hostage by the slowest worker.",
+        "Wake-up call: waits until any in-flight dispatch (tracked by dispatch keys in task-graph.json) finishes, then tells you to call coordinator_tick.",
+        "Results are NOT carried here — coordinator_tick reads them directly from the job registry by dispatch key.",
         "Timing out just means tasks are still running; call listen again. Never treat a timeout as failure.",
       ].join(" "),
       parameters: ListenParams,
-      execute: (params: Schema.Schema.Type<typeof ListenParams>, _ctx: Tool.Context<ListenMetadata>) =>
+      execute: (params: Schema.Schema.Type<typeof ListenParams>, ctx: Tool.Context<ListenMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
           const worktree = instance.directory
           const deadline = params.timeout_ms ?? 3_600_000
           const start = Date.now()
-
-          while (true) {
-            const jobs = yield* background.list()
-            const state = readState(worktree)
-            const reported = new Set<string>(Array.isArray(state.reportedJobIds) ? (state.reportedJobIds as string[]) : [])
-            const running = jobs.filter((j) => j.status === "running")
-            const newFinished = jobs.filter((j) => j.status !== "running" && !reported.has(j.id))
-
-            if (newFinished.length > 0) {
-              for (const j of newFinished) reported.add(j.id)
-              state.reportedJobIds = Array.from(reported)
-              writeState(worktree, state)
-
-              const lines: string[] = [`## 新完成的任务 (${newFinished.length})`]
-              for (const j of newFinished) {
-                lines.push(`\n### ${j.title ?? j.id} — ${j.status}`)
-                if (j.status === "completed" && j.output) lines.push(j.output.slice(0, 2000))
-                if (j.status === "error" && j.error) lines.push(`错误: ${j.error.slice(0, 1000)}`)
-              }
-              if (running.length > 0) {
-                lines.push(`\n## 仍在运行 (${running.length})`)
-                for (const j of running) {
-                  const elapsed = j.started_at ? Math.round((Date.now() - j.started_at) / 1000) : 0
-                  lines.push(`- ${j.title ?? j.id}（${elapsed}s）`)
-                }
-                lines.push("处理完本批结果（tick）后再次 coordinator_listen 等待其余任务。")
-              }
-              return {
-                title: "coordinator_listen",
-                metadata: { completedCount: newFinished.length, runningCount: running.length },
-                output: lines.join("\n"),
-              }
+          const execution = resolveCoordinatorExecution(worktree, ctx.sessionID)
+          if (!execution) {
+            return {
+              title: "coordinator_listen",
+              metadata: { completedCount: 0, runningCount: 0 },
+              output: "当前会话没有绑定执行实例。先由 Main 调用 coordinator_execution，再发布任务图。",
             }
-
-            if (running.length === 0) {
-              return {
-                title: "coordinator_listen",
-                metadata: { completedCount: 0, runningCount: 0 },
-                output: "没有新完成的任务，也没有运行中的任务。若任务图仍有未完成项，调用 coordinator_tick（results 留空）做恢复对账。",
-              }
-            }
-
-            // suspect 派生检测（只读，不改任务状态机）：活动信号 = 输出增长 ∨ 产物目录 mtime。
-            // 超过阈值无任何动静 → 立即返回诊断包，由 Main 判断"正常慢 / 真卡死→cancel"。
-            const SUSPECT_MS = 300_000
-            const now = Date.now()
-            const activity = (state.jobActivity ?? {}) as Record<string, { len: number; ts: number }>
-            const notified = (state.suspectNotified ?? {}) as Record<string, number>
-            const suspects: Array<{ title: string; taskId?: string; idleSec: number; elapsedSec: number; outputTail: string; artifacts: string[] }> = []
-            for (const j of running) {
-              const len = (j.output ?? "").length
-              if (!activity[j.id] || activity[j.id].len !== len) activity[j.id] = { len, ts: now }
-              const taskId = /^\[([^\]]+)\]/.exec(j.title ?? "")?.[1]
-              let artifactTs = 0
-              let artifactFiles: string[] = []
-              if (taskId) {
-                try {
-                  const dir = artifactDir(worktree, taskId)
-                  artifactFiles = fs.readdirSync(dir)
-                  for (const f of artifactFiles) artifactTs = Math.max(artifactTs, fs.statSync(path.join(dir, f)).mtimeMs)
-                } catch {
-                  /* 产物目录尚不存在 */
-                }
-              }
-              const lastActivity = Math.max(activity[j.id].ts, artifactTs, j.started_at ?? 0)
-              if (now - lastActivity > SUSPECT_MS && now - (notified[j.id] ?? 0) > SUSPECT_MS) {
-                notified[j.id] = now
-                suspects.push({
-                  title: j.title ?? j.id,
-                  taskId,
-                  idleSec: Math.round((now - lastActivity) / 1000),
-                  elapsedSec: j.started_at ? Math.round((now - j.started_at) / 1000) : 0,
-                  outputTail: (j.output ?? "").slice(-1200),
-                  artifacts: artifactFiles,
-                })
-              }
-            }
-            state.jobActivity = activity
-            state.suspectNotified = notified
-            writeState(worktree, state)
-
-            if (suspects.length > 0) {
-              const lines: string[] = [`## ⚠️ 疑似卡死（${suspects.length} 个，仅为怀疑，非判定）`]
-              for (const s of suspects) {
-                lines.push(`\n### ${s.title}`)
-                lines.push(`- 已运行 ${s.elapsedSec}s，最近 ${s.idleSec}s 无任何动静（输出未增长、产物未变动）`)
-                lines.push(`- 产物目录：${s.artifacts.length ? s.artifacts.join("、") : "（空）"}`)
-                lines.push(`- 最近输出片段：`)
-                lines.push("```")
-                lines.push(s.outputTail || "（无输出）")
-                lines.push("```")
-              }
-              lines.push("\n处理：停止等待，把本诊断包原文上报 Main。由 Main 判断：正常慢操作→继续 listen；确认卡死→`coordinator_cancel(task_id)` 后重派 scheduler 续跑。**不要自行判定**。")
-              return {
-                title: "coordinator_listen: suspect",
-                metadata: { completedCount: 0, runningCount: running.length },
-                output: lines.join("\n"),
-              }
-            }
-
-            if (Date.now() - start >= deadline) {
-              return {
-                title: "coordinator_listen",
-                metadata: { completedCount: 0, runningCount: running.length },
-                output: `等待 ${Math.round(deadline / 60_000)} 分钟后仍无任务完成，${running.length} 个仍在运行。**这不是失败**——再次调用 coordinator_listen 继续等待；禁止重派或将其标记为 failed。`,
-              }
-            }
-
-            yield* Effect.sleep("3 seconds")
           }
+          const leaseOwner = coordinatorLeaseOwner(ctx.sessionID)
+
+          return yield* withCoordinatorLease(
+            execution,
+            leaseOwner,
+            90_000,
+          )(
+            Effect.gen(function* () {
+              // The bounded wait slice also renews durable scheduler ownership. It is not a state poll.
+              while (true) {
+                renewCoordinatorLease(execution, leaseOwner, 90_000)
+                const graph = readTaskGraph(execution)
+                const runtime = graph ? readTaskRuntime(execution, graph) : undefined
+                const dispatches: Array<{ key: string; job_id?: string }> = []
+                graph?.tasks.forEach((task) => {
+                  const dispatch = runtime ? taskDispatch(runtime.tasks[task.id]) : undefined
+                  if (dispatch) dispatches.push(dispatch)
+                })
+                graph?.phases?.forEach((phase) => {
+                  const dispatch = runtime ? phaseDispatch(runtime.phases[String(phase.id)]) : undefined
+                  if (dispatch) dispatches.push(dispatch)
+                })
+
+                if (dispatches.length === 0) {
+                  return {
+                    title: "coordinator_listen",
+                    metadata: { completedCount: 0, runningCount: 0 },
+                    output: "任务图上没有在途派发凭据。调用 coordinator_tick 对账/派发。",
+                  }
+                }
+
+                const jobs = observedCoordinatorJobs(execution, yield* background.list())
+                const matchKey = (j: { id?: string; title?: string; metadata?: Record<string, unknown> }) =>
+                  dispatches.find((dispatch) => matchesDispatch(j, dispatch.key, dispatch.job_id))
+                const matched = jobs.filter((j) => matchKey(j))
+                const finished = matched.filter((j) => j.status !== "running")
+                const running = matched.filter((j) => j.status === "running")
+
+                if (finished.length > 0) {
+                  return {
+                    title: "coordinator_listen",
+                    metadata: { completedCount: finished.length, runningCount: running.length },
+                    output: [
+                      `## ${finished.length} 个在途任务已结束`,
+                      ...finished.map((j) => `- ${j.title ?? j.id} — ${j.status}`),
+                      running.length > 0 ? `仍在运行 ${running.length} 个。` : "",
+                      "**立即调用 coordinator_tick 对账**（结果由 tick 直接从注册表读取，无需转抄）。",
+                    ].join("\n"),
+                  }
+                }
+
+                if (running.length === 0) {
+                  return {
+                    title: "coordinator_listen",
+                    metadata: { completedCount: 0, runningCount: 0 },
+                    output: `有 ${dispatches.length} 个在途凭据但 durable job 表查无对应 job。调用 coordinator_tick 对账；它会按凭据宽限期等待或恢复。`,
+                  }
+                }
+
+                const remaining = deadline - (Date.now() - start)
+                if (remaining <= 0) {
+                  return {
+                    title: "coordinator_listen",
+                    metadata: { completedCount: 0, runningCount: running.length },
+                    output: `等待 ${Math.round(deadline / 60_000)} 分钟后仍无任务完成，${running.length} 个仍在运行。**这不是失败**——慢（排队/长生成）不等于异常；再次调用 coordinator_listen 继续等待，需要了解进展用 coordinator_status。禁止重派或将其标记为 failed。`,
+                  }
+                }
+
+                yield* Effect.sleep(Math.min(remaining, 1_000))
+              }
+            }),
+          )
         }),
     } satisfies Tool.DefWithoutID<typeof ListenParams, ListenMetadata>
   }),
@@ -204,17 +394,39 @@ export const CoordinatorStatusTool = Tool.define(
 
     return {
       description:
-        "Progress overview: per-task status from task-graph.json (authoritative, survives restarts) plus live background jobs. Use this to see what is completed/running/blocked — completed tasks must never be re-run.",
+        "Progress overview for this session's isolated execution: static task graph, authoritative SQLite runtime, and matching live jobs.",
       parameters: StatusParams,
-      execute: (_params: Schema.Schema.Type<typeof StatusParams>, _ctx: Tool.Context<StatusMetadata>) =>
+      execute: (_params: Schema.Schema.Type<typeof StatusParams>, ctx: Tool.Context<StatusMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
           const worktree = instance.directory
-          const jobs = yield* background.list()
           const lines: string[] = []
+          const execution = resolveCoordinatorExecution(worktree, ctx.sessionID)
+          if (!execution) {
+            return {
+              title: "coordinator_status",
+              metadata: { total: 0, running: 0, completed: 0, errors: 0 },
+              output: "当前会话没有绑定执行实例。先调用 coordinator_execution。",
+            }
+          }
+          const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
+            (job) =>
+              job.metadata?.coordinator_execution === execution.id &&
+              typeof job.metadata?.coordinator_dispatch === "string",
+          )
+          lines.push(`## 执行实例 ${execution.id}`, `产物目录：${execution.directory}`, "")
 
-          // 任务图视图（权威状态，跨会话持久）
-          const graph = readTaskGraph(worktree)
+          const graph = readTaskGraph(execution)
+          const runtime = graph ? readTaskRuntime(execution, graph) : undefined
+          const tasks =
+            graph?.tasks
+              .map((task) => ({ ...task, runtime: runtime?.tasks[task.id] }))
+              .filter((task): task is TaskGraphTask & { runtime: TaskRuntime } => task.runtime !== undefined) ?? []
+          const waitingCapacity = new Set(
+            listCoordinatorDispatchActions(execution)
+              .filter((action) => action.waiting_capacity)
+              .map((action) => action.dispatch_key),
+          )
           if (graph?.tasks?.length) {
             const icon: Record<string, string> = {
               completed: "✅",
@@ -222,14 +434,18 @@ export const CoordinatorStatusTool = Tool.define(
               pending: "⏳",
               pending_review: "🔍",
               blocked: "⛔",
-              failed: "✖️",
             }
-            const count = (s: string) => graph.tasks.filter((t) => t.status === s).length
+            const count = (status: PublicTaskStatus) =>
+              tasks.filter((task) => taskPublicStatus(task.runtime) === status).length
             lines.push(
-              `## 任务图进度（权威）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}`,
+              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}`,
             )
-            for (const t of graph.tasks) {
-              lines.push(`- ${icon[t.status] ?? "❓"} ${t.id} — ${t.title}（${t.status}${t.retry_count ? `，返工 ${t.retry_count} 次` : ""}）`)
+            for (const task of tasks) {
+              const status = taskPublicStatus(task.runtime)
+              const dispatch = taskDispatch(task.runtime)
+              lines.push(
+                `- ${icon[status] ?? "❓"} ${task.id} — ${task.title}（${waitingCapacity.has(dispatch?.key ?? "") ? "waiting_capacity" : task.runtime.state.kind}${task.runtime.retry_count ? `，返工 ${task.runtime.retry_count} 次` : ""}${dispatch ? `，在途凭据 ${dispatch.key}` : ""}${taskBlockedReason(task.runtime) ? `，原因：${taskBlockedReason(task.runtime)?.slice(0, 160).replace(/\n/g, " ")}` : ""}）`,
+              )
             }
             lines.push("")
           } else {
@@ -242,6 +458,14 @@ export const CoordinatorStatusTool = Tool.define(
               const elapsed = job.started_at ? Math.round((Date.now() - job.started_at) / 1000) : 0
               lines.push(`- **${job.title ?? job.id}** — ${job.status} (${elapsed}s)`)
               if (job.status === "error" && job.error) lines.push(`  错误: ${job.error.slice(0, 200)}`)
+              // 按需进度（Claude Code 语义：无自动报警，判断"慢还是卡"看这里的输出尾部）
+              if (job.status === "running") {
+                const tail = (job.output ?? "")
+                  .slice(-400)
+                  .trim()
+                  .replace(/\s*\n\s*/g, " ⏎ ")
+                lines.push(`  最近输出尾部：${tail || "（尚无输出）"}`)
+              }
             }
           } else {
             lines.push("## 后台任务：无")
@@ -249,20 +473,19 @@ export const CoordinatorStatusTool = Tool.define(
 
           // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据
           const runningJobsCount = jobs.filter((j) => j.status === "running").length
-          const unfinished = (graph?.tasks ?? []).filter((t) => t.status !== "completed" && t.status !== "blocked")
+          const unfinished = tasks.filter((task) => taskPublicStatus(task.runtime) !== "completed")
           lines.push("")
           if (unfinished.length === 0 && runningJobsCount === 0) {
             lines.push("## ✅ 可以收工：任务图无未完成项，且无运行中的后台任务。")
-            if (graph?.tasks?.some((t) => t.status === "blocked")) {
-              lines.push("（存在 blocked 任务——收工汇报中必须向用户如实说明。）")
-            }
           } else {
             lines.push("## ⛔ 不得宣布完成")
             if (unfinished.length > 0) {
-              lines.push(`- 任务图未完成：${unfinished.map((t) => `${t.id}(${t.status})`).join("、")}`)
+              lines.push(
+                `- 任务图未完成：${unfinished.map((task) => `${task.id}(${task.runtime.state.kind})`).join("、")}`,
+              )
             }
             if (runningJobsCount > 0) lines.push(`- 仍有 ${runningJobsCount} 个后台任务在运行`)
-            lines.push("继续跟进（scheduler 续跑 / coordinator_listen 等待），或向用户如实汇报「仍在进行中」。")
+            lines.push("Reactor 会自动续跑；需要观察时调用 coordinator_status，或向用户如实汇报「仍在进行中」。")
           }
 
           return {
@@ -280,137 +503,86 @@ export const CoordinatorStatusTool = Tool.define(
   }),
 )
 
-// --- coordinator_save_state ---
-
-const SaveStateParams = Schema.Struct({
-  state: Schema.String.annotate({
-    description: "JSON-formatted scheduler state",
-  }),
-})
-
-export const CoordinatorSaveStateTool = Tool.define(
-  "coordinator_save_state",
-  Effect.gen(function* () {
-    return {
-      description: "Save scheduler state to disk (.air/local/state/scheduler-state.json) for crash recovery.",
-      parameters: SaveStateParams,
-      execute: (params: Schema.Schema.Type<typeof SaveStateParams>, ctx: Tool.Context) =>
-        Effect.gen(function* () {
-          const instance = yield* InstanceState.context
-          const worktree = instance.directory
-          const parsed = JSON.parse(params.state)
-          parsed.lastActivity = Date.now()
-          writeState(worktree, parsed)
-          return {
-            title: "coordinator_save_state",
-            metadata: {},
-            output: "调度状态已保存。",
-          }
-        }),
-    } satisfies Tool.DefWithoutID<typeof SaveStateParams, Record<string, never>>
-  }),
-)
-
-// --- coordinator_load_state ---
-
-const LoadStateParams = Schema.Struct({})
-
-export const CoordinatorLoadStateTool = Tool.define(
-  "coordinator_load_state",
-  Effect.gen(function* () {
-    return {
-      description: "Load scheduler state from disk (.air/local/state/scheduler-state.json) for crash recovery.",
-      parameters: LoadStateParams,
-      execute: (_params: Schema.Schema.Type<typeof LoadStateParams>, ctx: Tool.Context) =>
-        Effect.gen(function* () {
-          const instance = yield* InstanceState.context
-          const worktree = instance.directory
-          const state = readState(worktree)
-          return {
-            title: "coordinator_load_state",
-            metadata: {},
-            output: JSON.stringify(state, null, 2),
-          }
-        }),
-    } satisfies Tool.DefWithoutID<typeof LoadStateParams, Record<string, never>>
-  }),
-)
+// coordinator_save_state / coordinator_load_state are obsolete; SQLite is the runtime authority.
 
 // --- coordinator_tick ---
 
-interface TaskGraphTask {
+/**
+ * 派发凭据（tool_use_id 的等价物）：tick 每次派发发号 `<task_id>#<seq>`，
+ * task 原子领取凭据并写入 durable job metadata；结果只按结构化 execution/dispatch/job 身份摄入。
+ */
+type ScheduledTask = TaskGraphTask & { runtime: TaskRuntime }
+
+/** 派发在途宽限期：凭据存在但注册表查无 job 且未超期 → 视为 scheduler 正在执行派发，不重发。 */
+const DISPATCH_GRACE_MS = 300_000
+
+type ObservedCoordinatorJob = {
   id: string
-  type: string
-  title: string
-  description?: string
-  status: "pending" | "running" | "pending_review" | "completed" | "failed" | "blocked"
-  phase?: number
-  dependencies?: Array<string | { task_id: string; type?: string }>
-  /** ECD Evidence Model：本任务的验证方式（流程层据此做证据门禁）。 */
-  verification_mode?: VerificationMode
-  /** 不透明的领域查表键，指向 <worktree>/.air/domains/<ref>.json。 */
-  domain_ref?: string
-  acceptance_criteria?: string[]
-  scope?: {
-    expected_files?: string[]
-    denied_paths?: string[]
-    preserved_paths?: string[]
-  }
-  constraints?: {
-    retry_budget?: number
-  }
-  retry_count?: number
-  /** Gate C 无效审查报告的重审次数（上限 2，防无限重审循环）。 */
-  review_invalid_count?: number
-  /** 用户澄清（HITL resume 注入），下次派发时写进生产提示词。 */
-  clarification?: string
+  title?: string
+  status: "running" | "completed" | "error" | "cancelled"
+  started_at: number
+  output?: string
+  error?: string
+  metadata?: Record<string, unknown>
 }
 
-interface TaskGraph {
-  version?: number
-  tasks: TaskGraphTask[]
-  phases?: Array<{
-    id: number
-    name: string
-    milestone_review?: boolean
-    milestone_review_count?: number
-    milestone_satisfied?: boolean
-  }>
-  architect_dispatch_total?: number
+function observedCoordinatorJobs(
+  execution: CoordinatorExecution,
+  local: ObservedCoordinatorJob[],
+): ObservedCoordinatorJob[] {
+  const localByID = new Map(local.map((job) => [job.id, job]))
+  const durable = listCoordinatorJobs(execution).map((job): ObservedCoordinatorJob => {
+    const localJob = localByID.get(job.id)
+    const status =
+      job.status === "claimed" || job.status === "running"
+        ? "running"
+        : job.status === "orphaned" || job.status === "superseded"
+          ? "error"
+          : job.status
+    return {
+      id: job.id,
+      title: localJob?.title,
+      status,
+      started_at: job.started_at ?? job.created_at,
+      ...(job.output === undefined ? {} : { output: job.output }),
+      ...(job.error === undefined
+        ? job.status === "orphaned" || job.status === "superseded"
+          ? { error: `Coordinator job ${job.status}` }
+          : {}
+        : { error: job.error }),
+      metadata: {
+        ...localJob?.metadata,
+        coordinator_execution: job.execution_id,
+        coordinator_dispatch: job.dispatch_key,
+        coordinator_task: job.task_id,
+        coordinator_role: job.role,
+        coordinator_job_status: job.status,
+        ...(job.artifact_revision ? { coordinator_artifact_revision: job.artifact_revision } : {}),
+      },
+    }
+  })
+  const durableIDs = new Set(durable.map((job) => job.id))
+  return [...durable, ...local.filter((job) => !durableIDs.has(job.id))]
 }
 
-interface TickResult {
-  task_id: string
-  worker_type: string
-  status: string
-  /** Worker 产出的原文，供证据门禁与降级检测使用。 */
-  output_text?: string
+function matchesDispatch(job: { id?: string; metadata?: Record<string, unknown> }, key: string, jobID?: string) {
+  if (jobID && job.id !== jobID) return false
+  return job.metadata?.coordinator_dispatch === key
 }
 
-function readTaskGraph(projectDir: string): TaskGraph | null {
-  const filePath = path.join(projectDir, ".air", "shared", "plan", "task-graph.json")
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf-8"))
-  } catch {
-    return null
-  }
+function belongsToTask(job: { metadata?: Record<string, unknown> }, taskID: string) {
+  return job.metadata?.coordinator_task === taskID
 }
 
-function writeTaskGraph(projectDir: string, graph: TaskGraph): void {
-  const filePath = path.join(projectDir, ".air", "shared", "plan", "task-graph.json")
-  const dir = path.dirname(filePath)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  const tmp = filePath + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(graph, null, 2), "utf-8")
-  fs.renameSync(tmp, filePath)
+/** worker/reviewer 固定的 blocked 输出格式（见 worker.txt）：「状态：blocked」独占一行才算，正文提及不误判。 */
+function parseBlockedSignal(text: string): boolean {
+  return /^\s*状态[:：]\s*blocked\b/im.test(text)
 }
 
 function getDependencyIds(task: TaskGraphTask): string[] {
   if (!task.dependencies) return []
   return task.dependencies.map((d) => (typeof d === "string" ? d : d.task_id))
 }
-
-const VALID_TASK_STATUSES = ["pending", "running", "pending_review", "completed", "failed", "blocked"] as const
 
 /**
  * 任务图归一化（对弱模型容错）：字段别名转换、缺失字段补齐、非法值清除。
@@ -441,10 +613,6 @@ function normalizeTaskGraph(graph: TaskGraph): string[] {
     if (!t.description && t.params) {
       t.description = JSON.stringify(t.params, null, 2)
       fixes.push(`${t.id}: params → description（应直接写 description 文本）`)
-    }
-    if (!(VALID_TASK_STATUSES as readonly string[]).includes(t.status as string)) {
-      fixes.push(`${t.id}: status「${t.status ?? "缺失"}」非法，已归一为 pending`)
-      t.status = "pending"
     }
     if (t.verification_mode !== undefined && !isValidVerificationMode(t.verification_mode)) {
       fixes.push(`${t.id}: verification_mode「${t.verification_mode}」不在五枚举内，已清除（按 human_judgment 兜底）`)
@@ -538,11 +706,22 @@ interface ReviewGateResult {
 }
 
 /** 每任务一格的产物目录（文件是唯一事实源，消息只传摘要+引用）。 */
-function artifactDir(worktree: string, taskId: string): string {
-  return path.join(worktree, ".air", "shared", "artifacts", taskId)
+function artifactDir(executionDir: string, taskId: string, revision = "legacy"): string {
+  const base = path.join(executionDir, "artifacts", taskId)
+  if (revision === "legacy") return base
+  return path.join(base, "attempts", revision)
 }
 
-function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
+function taskArtifactDir(executionDir: string, task: ScheduledTask) {
+  return artifactDir(executionDir, task.id, taskArtifactRevision(task.runtime))
+}
+
+function buildWorkerPrompt(
+  task: ScheduledTask,
+  worktree: string,
+  executionDir: string,
+  taskMap: Map<string, ScheduledTask>,
+): string {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
@@ -551,7 +730,9 @@ function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
   lines.push(`资产类型：${task.type}`)
   lines.push(`验证方式：${gate.label}（${mode}）`)
   if (task.domain_ref) {
-    lines.push(`领域：${domain?.display_name ?? task.domain_ref}${domain ? "" : "（⚠️ 未找到该领域知识库，按通用流程生产）"}`)
+    lines.push(
+      `领域：${domain?.display_name ?? task.domain_ref}${domain ? "" : "（⚠️ 未找到该领域知识库，按通用流程生产）"}`,
+    )
   }
   lines.push("")
   if (task.description) {
@@ -559,15 +740,20 @@ function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
     lines.push(task.description)
     lines.push("")
   }
-  if (task.clarification) {
+  if (task.runtime.clarification) {
     lines.push("### 用户澄清（必须据此生产；此前因缺此信息而 blocked）")
-    lines.push(task.clarification)
+    lines.push(task.runtime.clarification)
     lines.push("")
   }
   const depIds = getDependencyIds(task)
   if (depIds.length > 0) {
     lines.push("### 上游产物（先用 read 读取，再生产）")
-    for (const d of depIds) lines.push(`- ${d}: ${artifactDir(worktree, d)}`)
+    for (const dependencyID of depIds) {
+      const dependency = taskMap.get(dependencyID)
+      lines.push(
+        `- ${dependencyID}: ${dependency ? taskArtifactDir(executionDir, dependency) : artifactDir(executionDir, dependencyID)}`,
+      )
+    }
     lines.push("")
   }
   if (task.acceptance_criteria?.length) {
@@ -581,15 +767,22 @@ function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
     lines.push("")
   }
   lines.push("### 产物落盘（必须，缺失会被退回）")
-  const dir = artifactDir(worktree, task.id)
-  lines.push(`- 交付物正文写入：${path.join(dir, "deliverable.md")}（代码用对应扩展名，可多文件，均放此目录）`)
-  lines.push(`- 验证证据写入：${path.join(dir, "evidence.md")}（运行输出 / 独立求解 / 来源核对等）`)
-  lines.push("- 最终回复**只给**：摘要 + 产物文件清单 + 证据摘录 + 状态（completed/failed/blocked），不要把全文粘进回复。")
+  const dir = taskArtifactDir(executionDir, task)
+  const deliverables = path.join(dir, "deliverables")
+  const evidence = path.join(dir, "evidence")
+  const scratch = path.join(dir, "scratch")
+  ;[deliverables, evidence, scratch].forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
+  lines.push(`- 正式交付物写入：${deliverables}（代码用对应扩展名，可多文件）`)
+  lines.push(`- 验证证据写入：${path.join(evidence, "evidence.md")}（运行输出 / 独立求解 / 来源核对等）`)
+  lines.push(`- 临时脚本和中间文件只写入：${scratch}（不进入提交清单，成功后自动清理）`)
+  lines.push(
+    "- 最终回复**只给**：摘要 + 产物文件清单 + 证据摘录 + 状态（completed/failed/blocked），不要把全文粘进回复。",
+  )
   lines.push("")
   lines.push("### 完成证据要求")
   lines.push(`- 本任务按「${gate.label}」验证：${gate.reworkHint}`)
   if (domain?.evidence_spec?.required?.length) {
-    lines.push(`- 必需证据：${domain.evidence_spec.required.join("、")}（写入 evidence.md）`)
+    lines.push(`- 必需证据：${domain.evidence_spec.required.join("、")}（写入 evidence/evidence.md）`)
   }
   lines.push("")
   lines.push("### 通用要求")
@@ -598,7 +791,12 @@ function buildWorkerPrompt(task: TaskGraphTask, worktree: string): string {
   return lines.join("\n")
 }
 
-function buildReviewPrompt(task: TaskGraphTask, worktree: string, workerResultRef: string): string {
+function buildReviewPrompt(
+  task: ScheduledTask,
+  worktree: string,
+  executionDir: string,
+  workerResultRef: string,
+): string {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
@@ -607,7 +805,8 @@ function buildReviewPrompt(task: TaskGraphTask, worktree: string, workerResultRe
   lines.push(`验证方式：${gate.label}（${mode}）`)
   lines.push("")
   lines.push("### 产物位置（唯一事实源，用 read 工具逐文件核查）")
-  lines.push(artifactDir(worktree, task.id))
+  lines.push(path.join(taskArtifactDir(executionDir, task), "deliverables"))
+  lines.push(path.join(taskArtifactDir(executionDir, task), "evidence"))
   lines.push("")
   lines.push("### Worker 结果摘要（仅供参考，以产物文件为准）")
   lines.push(workerResultRef.slice(0, 3000))
@@ -635,15 +834,16 @@ function buildReviewPrompt(task: TaskGraphTask, worktree: string, workerResultRe
     lines.push("⚠️ human_judgment：给出审查意见后必须标注「需人工最终确认」，不得直接判定终审通过。")
   }
   lines.push("")
-  lines.push("### 报告落盘（必须）")
-  lines.push(`完整审查报告写入：${path.join(artifactDir(worktree, task.id), "review.md")}（调度引擎直接读该文件判定结论），回复中附同样内容。`)
+  lines.push("### 报告提交")
+  lines.push("Reviewer 为只读角色，只能读取 deliverables、evidence 和 attempt-manifest.json；scratch 不可见。")
+  lines.push("调度引擎会把当前 dispatch/job 身份与报告一起写入独立 reviews 目录。")
   lines.push("")
   lines.push("### 结论")
   lines.push("单独一行写「审查结论：PASS」或「审查结论：FAIL」（二选一，不得写成「PASS / FAIL」）")
   return lines.join("\n")
 }
 
-function buildReworkPrompt(task: TaskGraphTask, errorInfo: string): string {
+function buildReworkPrompt(task: ScheduledTask, errorInfo: string): string {
   return [
     `## 返工：${task.title}`,
     "",
@@ -653,39 +853,56 @@ function buildReworkPrompt(task: TaskGraphTask, errorInfo: string): string {
     "### 要求",
     "1. 逐条修正，不得用「先这样/以后再改/临时方案」等降级措辞蒙混。",
     "2. 重新提供对应验证方式的证据。",
-    "3. 产物目录**整体重写**（覆盖全部旧文件），不得残留旧版本内容。",
-    `4. 本次为第 ${(task.retry_count ?? 0) + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - (task.retry_count ?? 0) - 1} 次机会。`,
+    "3. 在本次新 attempt 目录完整写入产物；不得修改或覆盖任何旧 attempt。",
+    `4. 本次为第 ${task.runtime.retry_count + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - task.runtime.retry_count - 1} 次机会。`,
   ].join("\n")
 }
 
-function checkWorkerEvidence(task: TaskGraphTask, outputText: string, worktree: string): EvidenceGateResult {
+function checkWorkerEvidence(
+  task: ScheduledTask,
+  outputText: string,
+  worktree: string,
+  executionDir: string,
+): EvidenceGateResult {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
-  // 人工门禁：不卡自动证据，放行进 reviewer 由人最终确认（TODO: 真正的人工阻断状态）
-  if (gate.requiresHuman) return { ok: true }
   // Gate B0: 产物落盘门禁 —— 文件是唯一事实源，reviewer 靠它核查
-  const dir = artifactDir(worktree, task.id)
-  let artifactFiles: string[] = []
+  const dir = taskArtifactDir(executionDir, task)
+  let files: string[] = []
+  let deliverables: string[] = []
+  let evidenceFiles: string[] = []
   try {
-    artifactFiles = fs.readdirSync(dir)
+    files = artifactFiles(dir)
+    deliverables = artifactFiles(path.join(dir, "deliverables"), true)
+    evidenceFiles = artifactFiles(path.join(dir, "evidence"), true)
   } catch {
     /* 目录不存在 */
   }
-  if (artifactFiles.length === 0) {
+  const partitioned = ["scratch", "deliverables", "evidence"].some((name) => fs.existsSync(path.join(dir, name)))
+  if (files.length === 0 || (partitioned && (deliverables.length === 0 || evidenceFiles.length === 0))) {
     return {
       ok: false,
       reason: "缺产物落盘",
       reworkPrompt: [
         `## 补产物落盘：${task.title}`,
         `产物目录不存在或为空：${dir}`,
-        "交付物正文（deliverable.md 或对应扩展名）与验证证据（evidence.md）必须写入该目录，然后重新提交摘要。",
+        "正式交付物必须写入 deliverables/，验证证据必须写入 evidence/；scratch 内容不计入提交。",
       ].join("\n"),
     }
   }
+  // 人工门禁仍要求实际产物存在，只跳过无法自动判定的证据语义。
+  if (gate.requiresHuman) return { ok: true }
   // 证据信号检测：消息摘要 + evidence.md 一起参与（避免 2000 字截断误伤）
   let evidenceText = outputText
   try {
-    evidenceText += "\n" + fs.readFileSync(path.join(dir, "evidence.md"), "utf-8")
+    evidenceText +=
+      "\n" +
+      fs.readFileSync(
+        fs.existsSync(path.join(dir, "evidence", "evidence.md"))
+          ? path.join(dir, "evidence", "evidence.md")
+          : path.join(dir, "evidence.md"),
+        "utf-8",
+      )
   } catch {
     /* 无 evidence.md，仅按消息文本判 */
   }
@@ -696,7 +913,7 @@ function checkWorkerEvidence(task: TaskGraphTask, outputText: string, worktree: 
     const parts: string[] = [`## 补充证据：${task.title}`]
     if (!hasModeEvidence) parts.push(gate.reworkHint)
     if (missingDomain.length > 0) parts.push(`缺少领域必需证据：${missingDomain.join("、")}`)
-    parts.push(`证据写入 ${path.join(dir, "evidence.md")}，回复中附摘录。`)
+    parts.push(`证据写入 ${path.join(dir, "evidence", "evidence.md")}，回复中附摘录。`)
     return {
       ok: false,
       reason: !hasModeEvidence ? `缺少${gate.label}证据` : "缺少领域必需证据",
@@ -720,7 +937,14 @@ function parseReviewVerdict(text: string): "PASS" | "FAIL" | null {
   return null
 }
 
-function checkReviewReport(task: TaskGraphTask, reportText: string, worktree: string): ReviewGateResult {
+function checkReviewReport(
+  task: ScheduledTask,
+  reportText: string,
+  worktree: string,
+  execution: CoordinatorExecution,
+): ReviewGateResult {
+  const artifact = verifyArtifactManifest(task, execution)
+  if (!artifact.ok) return { ok: false, reason: artifact.reason }
   const hasPass = /(?:PASS|审查结论.*PASS|通过.*审查)/i.test(reportText)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const required = domain?.review_report_must_include ?? []
@@ -739,14 +963,170 @@ function checkReviewReport(task: TaskGraphTask, reportText: string, worktree: st
   return { ok: true }
 }
 
+function prepareArtifactCommit(
+  task: ScheduledTask,
+  jobID: string,
+  executionDir: string,
+): Extract<CoordinatorOutboxInput, { kind: "publish_file" }> {
+  if (!jobID) throw new Error(`Task ${task.id} has no active worker job to commit`)
+  const directory = taskArtifactDir(executionDir, task)
+  const files = artifactFiles(directory)
+  const manifest = path.join(directory, "attempt-manifest.json")
+  const staged = path.join(directory, `.attempt-manifest.${ulid().toLowerCase()}.staged`)
+  const content = JSON.stringify(
+    {
+      schema_version: 3,
+      task_id: task.id,
+      attempt: taskArtifactRevision(task.runtime),
+      worker_job_id: jobID,
+      committed_at: new Date().toISOString(),
+      files: files.map((file) => ({
+        path: path.relative(directory, file).replaceAll("\\", "/"),
+        size: fs.statSync(file).size,
+        sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
+      })),
+    },
+    null,
+    2,
+  )
+  fs.writeFileSync(staged, content, "utf-8")
+  commitTaskArtifact(task.runtime, jobID)
+  return {
+    kind: "publish_file",
+    source: staged,
+    target: manifest,
+    expected_sha256: createHash("sha256").update(content).digest("hex"),
+    task_id: task.id,
+    artifact_revision: taskArtifactRevision(task.runtime),
+  }
+}
+
+function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecution): EvidenceGateResult {
+  const directory = taskArtifactDir(execution.directory, task)
+  const manifestPath = path.join(directory, "attempt-manifest.json")
+  const revision = taskArtifactRevision(task.runtime)
+  if (!revision) return { ok: false, reason: "当前任务没有已提交 attempt revision" }
+  const committed = readCoordinatorAttempt(execution, task.id, revision)
+  if (committed?.status !== "committed" || !committed.manifest_sha256) {
+    return { ok: false, reason: "SQLite 中没有已发布的 attempt manifest 凭据" }
+  }
+  const manifestHash = fs.existsSync(manifestPath)
+    ? createHash("sha256").update(fs.readFileSync(manifestPath)).digest("hex")
+    : undefined
+  if (manifestHash !== committed.manifest_sha256) {
+    return { ok: false, reason: "attempt-manifest.json 在发布后发生变化" }
+  }
+  let manifest: {
+    schema_version?: number
+    task_id?: string
+    attempt?: string
+    worker_job_id?: string
+    files?: Array<{ path?: string; size?: number; sha256?: string }>
+  }
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"))
+  } catch {
+    return { ok: false, reason: `缺少或无法解析提交清单：${manifestPath}` }
+  }
+  if (
+    ![2, 3].includes(manifest.schema_version ?? 0) ||
+    manifest.task_id !== task.id ||
+    manifest.attempt !== taskArtifactRevision(task.runtime) ||
+    manifest.worker_job_id !== task.runtime.artifact_job_id ||
+    !Array.isArray(manifest.files)
+  ) {
+    return { ok: false, reason: "attempt-manifest.json 身份与当前已提交 attempt 不一致" }
+  }
+  const expected = manifest.files.map((file) => file.path).filter((file): file is string => typeof file === "string")
+  const actual = artifactFiles(directory).map((file) => path.relative(directory, file).replaceAll("\\", "/"))
+  if (expected.length !== manifest.files.length || JSON.stringify(expected.toSorted()) !== JSON.stringify(actual)) {
+    return { ok: false, reason: "attempt 文件集合在提交后发生变化" }
+  }
+  const invalid = manifest.files.find((entry) => {
+    if (typeof entry.path !== "string" || typeof entry.size !== "number" || typeof entry.sha256 !== "string")
+      return true
+    const file = path.resolve(directory, entry.path)
+    if (!file.startsWith(path.resolve(directory) + path.sep) || !fs.existsSync(file)) return true
+    return (
+      fs.statSync(file).size !== entry.size ||
+      createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== entry.sha256
+    )
+  })
+  if (invalid) return { ok: false, reason: `attempt 文件在提交后被篡改：${invalid.path ?? "未知文件"}` }
+  return { ok: true }
+}
+
+function prepareReviewReport(
+  task: ScheduledTask,
+  report: string,
+  dispatchKey: string,
+  jobID: string,
+  executionDir: string,
+): Extract<CoordinatorOutboxInput, { kind: "publish_file" }> {
+  const directory = path.join(
+    executionDir,
+    "artifacts",
+    task.id,
+    "reviews",
+    taskArtifactRevision(task.runtime) ?? "legacy",
+  )
+  fs.mkdirSync(directory, { recursive: true })
+  const identity = createHash("sha256").update(`${dispatchKey}\0${jobID}`).digest("hex").slice(0, 24)
+  const target = path.join(directory, `${identity}.json`)
+  const source = path.join(directory, `.${identity}.${ulid().toLowerCase()}.staged`)
+  const content = JSON.stringify(
+    {
+      schema_version: 1,
+      execution_id: dispatchKey.split("/")[0],
+      task_id: task.id,
+      artifact_revision: taskArtifactRevision(task.runtime),
+      dispatch_key: dispatchKey,
+      reviewer_job_id: jobID,
+      created_at: new Date().toISOString(),
+      report,
+    },
+    null,
+    2,
+  )
+  fs.writeFileSync(source, content, "utf-8")
+  return {
+    kind: "publish_file",
+    source,
+    target,
+    expected_sha256: createHash("sha256").update(content).digest("hex"),
+  }
+}
+
+function artifactFiles(directory: string, nested = false): string[] {
+  if (!fs.existsSync(directory)) return []
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => {
+      const target = path.join(directory, entry.name)
+      if (entry.isSymbolicLink()) throw new Error(`Artifact tree rejects symbolic link: ${target}`)
+      if (!nested && entry.isDirectory() && !["deliverables", "evidence"].includes(entry.name)) return []
+      if (entry.isDirectory()) return artifactFiles(target, true)
+      if (
+        !entry.isFile() ||
+        entry.name === "attempt-manifest.json" ||
+        entry.name.startsWith(".attempt-manifest.") ||
+        entry.name === "review.md"
+      )
+        return []
+      return [target]
+    })
+    .toSorted()
+}
+
 // --- coordinator_cancel ---
 
 const CancelParams = Schema.Struct({
   task_id: Schema.String.annotate({
-    description: "Task id from task-graph.json. Dispatch job titles are prefixed with [task_id], so the running job can be located and killed.",
+    description: "Task id from task-graph.json. Running jobs are matched by structured coordinator_task metadata.",
   }),
   requeue: Schema.optional(Schema.Boolean).annotate({
-    description: "true (default): reset the task to pending for re-dispatch (counts one rework). false: mark it blocked for human handling.",
+    description:
+      "true (default): reset the task to pending for re-dispatch (counts one rework). false: mark it blocked for human handling.",
   }),
 })
 
@@ -758,72 +1138,105 @@ export const CoordinatorCancelTool = Tool.define(
     const background = yield* BackgroundJob.Service
     return {
       description: [
-        "Cancel a stuck or runaway task: kills its running background job (located by the [task_id] title prefix) and resets the task in task-graph.json.",
+        "Cancel a stuck or runaway task: kills its running background job (located by structured dispatch metadata) and resets the task in task-graph.json.",
         "If no matching job is found, performs a logical abandon — the state is reset and any stale result will be ignored by the tick idempotency guard.",
       ].join(" "),
       parameters: CancelParams,
-      execute: (params: Schema.Schema.Type<typeof CancelParams>, _ctx: Tool.Context<CancelMetadata>) =>
+      execute: (params: Schema.Schema.Type<typeof CancelParams>, ctx: Tool.Context<CancelMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
           const worktree = instance.directory
-          const graph = readTaskGraph(worktree)
-          const task = graph?.tasks.find((t) => t.id === params.task_id)
-          if (!graph || !task) {
+          const execution = resolveCoordinatorExecution(worktree, ctx.sessionID)
+          if (!execution) {
             return {
               title: "coordinator_cancel",
-              metadata: {} as CancelMetadata,
-              output: `任务 ${params.task_id} 不存在于 task-graph.json，未做任何操作。`,
+              metadata: { killed: 0 },
+              output: "当前会话没有绑定执行实例，未执行取消。",
             }
           }
+          return yield* withCoordinatorProcessLock(execution)(
+            Effect.gen(function* () {
+              const graph = readTaskGraph(execution)
+              const spec = graph?.tasks.find((task) => task.id === params.task_id)
+              if (!graph || !spec) {
+                return {
+                  title: "coordinator_cancel",
+                  metadata: {} as CancelMetadata,
+                  output: `任务 ${params.task_id} 不存在于 task-graph.json，未做任何操作。`,
+                }
+              }
+              const runtime = readTaskRuntime(execution, graph)
+              const task = { ...spec, runtime: runtime.tasks[spec.id] }
 
-          const jobs = yield* background.list()
-          const targets = jobs.filter((j) => j.status === "running" && (j.title ?? "").startsWith(`[${params.task_id}]`))
-          for (const j of targets) yield* background.cancel(j.id)
+              const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
+                (job) => job.metadata?.coordinator_execution === execution.id,
+              )
+              const targets = jobs.filter(
+                (job) =>
+                  job.status === "running" &&
+                  job.metadata?.coordinator_execution === execution.id &&
+                  belongsToTask(job, params.task_id),
+              )
 
-          const requeue = params.requeue ?? true
-          const lines: string[] = []
-          lines.push(
-            targets.length > 0
-              ? `已终止 ${targets.length} 个后台任务：${targets.map((j) => j.title ?? j.id).join("、")}`
-              : "未找到匹配的运行中后台任务（可能已结束或属旧会话）——执行逻辑弃单：仅重置状态，过期结果会被 tick 幂等校验忽略。",
+              // 护栏：pending_review 且无活 job = 产物完好、只是审查结果待对账——cancel 会白扔已完成的交付物。
+              if (targets.length === 0 && taskPublicStatus(task.runtime) === "pending_review") {
+                return {
+                  title: `coordinator_cancel: ${task.id}`,
+                  metadata: { killed: 0 },
+                  output: `拒绝执行：任务 ${task.id} 处于 pending_review 且没有运行中的 job。产物已在 ${taskArtifactDir(execution.directory, task)}，直接调用 coordinator_tick 使旧凭据失效并重派审查，无需也不应 cancel。`,
+                }
+              }
+
+              const requeue = params.requeue ?? true
+              const lines: string[] = []
+              lines.push(
+                targets.length > 0
+                  ? `已终止 ${targets.length} 个后台任务：${targets.map((j) => j.title ?? j.id).join("、")}`
+                  : "未找到匹配的运行中后台任务（killed:0）——执行逻辑弃单：仅重置状态。**注意**：killed:0 说明本来就没有活 job，不要对同一任务再次 cancel；Reactor 会自动对账。",
+              )
+              if (requeue) {
+                task.runtime.retry_count++
+                setTaskWaiting(task.runtime)
+                lines.push(
+                  `任务 ${task.id} 已重置为 waiting（计入返工：第 ${task.runtime.retry_count} 次）。Reactor 将自动续跑。`,
+                )
+              } else {
+                setTaskBlocked(task.runtime, "用户终止任务并要求人工处理")
+                lines.push(`任务 ${task.id} 已标记 blocked，等待人工处理。`)
+              }
+              writeTaskRuntime(execution, runtime, undefined, {
+                events: [{ type: "cancel", task_id: task.id, killed: targets.length, requeue }],
+                outbox: targets.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+              })
+              yield* drainCoordinatorOutbox(execution, background)
+
+              return {
+                title: `coordinator_cancel: ${task.id}`,
+                metadata: { killed: targets.length },
+                output: lines.join("\n"),
+              }
+            }),
           )
-          if (requeue) {
-            task.retry_count = (task.retry_count ?? 0) + 1
-            task.status = "pending"
-            lines.push(`任务 ${task.id} 已重置为 pending（计入返工：第 ${task.retry_count} 次）。重派 scheduler 即可续跑。`)
-          } else {
-            task.status = "blocked"
-            lines.push(`任务 ${task.id} 已标记 blocked，等待人工处理。`)
-          }
-          writeTaskGraph(worktree, graph)
-          appendEvent(worktree, { type: "cancel", task_id: task.id, killed: targets.length, requeue })
-
-          return {
-            title: `coordinator_cancel: ${task.id}`,
-            metadata: { killed: targets.length },
-            output: lines.join("\n"),
-          }
         }),
     } satisfies Tool.DefWithoutID<typeof CancelParams, CancelMetadata>
   }),
 )
 
 const TickParams = Schema.Struct({
-  results: Schema.optional(Schema.String).annotate({
-    description:
-      'JSON array of completed task results: [{"task_id":"t-001","worker_type":"worker","status":"completed|failed|blocked","output_text":"..."}]',
-  }),
   resume: Schema.optional(Schema.String).annotate({
     description:
       'JSON array of user clarifications to unblock tasks (HITL resume): [{"task_id":"t-001","clarification":"用户答复原文"}]',
   }),
   import_from: Schema.optional(Schema.String).annotate({
     description:
-      "Absolute path to a task-graph JSON located elsewhere; it will be imported (normalized + written) to the canonical path .air/shared/plan/task-graph.json before scheduling. Use once on the first tick instead of manually copying files.",
+      "Absolute path to a task-graph JSON located elsewhere; it will be imported into the current execution's isolated plan directory before scheduling.",
+  }),
+  execution_id: Schema.optional(Schema.String).annotate({
+    description: "Internal Reactor target; ignored for model-issued calls.",
   }),
 })
 
-type TickMetadata = {
+export type TickMetadata = {
   actions?: number
   readyTasks?: number
   transitions?: number
@@ -832,13 +1245,781 @@ type TickMetadata = {
   resumed?: number
 }
 
+export interface CoordinatorTickInput {
+  readonly resume?: string
+  readonly import_from?: string
+}
+
+export interface CoordinatorTickResult {
+  readonly title: string
+  readonly metadata: TickMetadata
+  readonly output: string
+}
+
+export function runCoordinatorTick(
+  execution: CoordinatorExecution,
+  params: CoordinatorTickInput,
+  background: BackgroundJob.Interface,
+  leaseOwner: string,
+) {
+  const worktree = execution.project_directory
+  const executionDir = execution.directory
+  return withCoordinatorLock(
+    execution,
+    leaseOwner,
+  )((lease) =>
+    Effect.gen(function* () {
+      yield* drainCoordinatorOutbox(execution, background)
+      // 导入外部任务图（替代 agent 手动搬文件）：读取 → 写入规范路径，随后走正常流程（含归一化）
+      let importNote = ""
+      if (params.import_from) {
+        try {
+          const imported = JSON.parse(fs.readFileSync(params.import_from, "utf-8")) as TaskGraph
+          if (!Array.isArray(imported?.tasks) || imported.tasks.length === 0) {
+            return {
+              title: "coordinator_tick",
+              metadata: {} as TickMetadata,
+              output: `导入失败：${params.import_from} 中没有 tasks 数组或为空。`,
+            }
+          }
+          writeTaskGraph(execution, imported)
+          importNote = `已从 ${params.import_from} 导入任务图到规范路径。`
+        } catch (e) {
+          return {
+            title: "coordinator_tick",
+            metadata: {} as TickMetadata,
+            output: `导入失败：无法读取/解析 ${params.import_from}：${String(e).slice(0, 300)}`,
+          }
+        }
+      }
+
+      const graph = readTaskGraph(execution)
+      if (!graph || !graph.tasks?.length) {
+        const tgPath = taskGraphPath(execution)
+        let detail: string
+        if (!fs.existsSync(tgPath)) {
+          detail = `文件不存在。coordinator 使用的项目目录(worktree)=${worktree}。若此目录不是你的项目，说明 dev 启动目录不对（用 bun run dev "<项目目录>"）。`
+        } else {
+          try {
+            const j = JSON.parse(fs.readFileSync(tgPath, "utf-8"))
+            detail = `文件已读取，但 tasks 为空或缺失（tasks=${Array.isArray(j.tasks) ? j.tasks.length + " 项" : "无 tasks 数组"}）。检查 task-graph.json 顶层是否有 "tasks" 数组。`
+          } catch (e) {
+            detail = `文件存在但 JSON 解析失败：${String(e).slice(0, 200)}`
+          }
+        }
+        return {
+          title: "coordinator_tick",
+          metadata: {} as TickMetadata,
+          output: `coordinator_tick 无法调度。\n期望位置：${tgPath}\n诊断：${detail}`,
+        }
+      }
+
+      const schemaFixes = normalizeTaskGraph(graph)
+      const graphErrors = validateTaskGraph(graph)
+      if (graphErrors.length > 0) {
+        return {
+          title: "coordinator_tick: invalid task graph",
+          metadata: {} as TickMetadata,
+          output: ["任务图无法调度：", ...graphErrors.map((error) => `- ${error}`)].join("\n"),
+        }
+      }
+      const runtime = readTaskRuntime(execution, graph)
+      const runtimeConflicts = runtimeGraphConflicts(graph, runtime)
+      if (runtimeConflicts.length > 0) {
+        return {
+          title: "coordinator_tick: runtime conflict",
+          metadata: {} as TickMetadata,
+          output: ["静态任务图与运行状态冲突：", ...runtimeConflicts.map((error) => `- ${error}`)].join("\n"),
+        }
+      }
+      schemaFixes.push(...stripLegacyRuntime(graph))
+      const tasks: ScheduledTask[] = graph.tasks.map((task) => ({
+        ...task,
+        runtime: runtime.tasks[task.id],
+      }))
+      const taskMap = new Map(tasks.map((task) => [task.id, task]))
+      const actions: CoordinatorDispatchAction[] = listCoordinatorDispatchActions(execution)
+      const durableActionKeys = new Set(actions.map((action) => action.dispatch_key))
+      const escalations: Array<{ task_id: string; title: string; detail: string }> = []
+      const events: CoordinatorEventInput[] = []
+      const outbox: CoordinatorOutboxInput[] = []
+
+      // Phase 0: HITL resume —— 用户澄清后解冻 blocked 任务（LangGraph Command(resume=) 等价物）
+      let resumed = 0
+      if (params.resume) {
+        const resumes: Array<{ task_id: string; clarification: string }> = JSON.parse(params.resume)
+        for (const r of resumes) {
+          const task = taskMap.get(r.task_id)
+          if (!task) continue
+          task.runtime.clarification = task.runtime.clarification
+            ? `${task.runtime.clarification}\n${r.clarification}`
+            : r.clarification
+          if (task.runtime.state.kind === "blocked") {
+            setTaskWaiting(task.runtime)
+            task.runtime.retry_count = 0
+            resumed++
+          }
+        }
+      }
+
+      // Phase 1: 凭据对账 —— tick 拿在途凭据直接到后台注册表取结果（运行时信道，模型不当信使）。
+      // A task advances only from the matching registered job. Missing jobs are reissued with a new
+      // credential; disk contents never prove that the current dispatch completed.
+      let transitions = 0
+      const ingestNotes: string[] = []
+      const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
+        (job) => job.metadata?.coordinator_execution === execution.id,
+      )
+
+      const dispatchAction = (
+        task: ScheduledTask,
+        role: "worker" | "reviewer",
+        action: string,
+        prompt: string | (() => string),
+        description: string,
+      ) => {
+        const key = issueTaskDispatch(execution.id, task.id, task.runtime, role)
+        actions.push({
+          action,
+          task_id: task.id,
+          dispatch_key: key,
+          subagent_type: role,
+          prompt: typeof prompt === "string" ? prompt : prompt(),
+          description,
+        })
+      }
+
+      const blockTask = (task: ScheduledTask, detail: string) => {
+        setTaskBlocked(task.runtime, detail.slice(0, 1500))
+        escalations.push({ task_id: task.id, title: task.title, detail })
+      }
+
+      const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean) => {
+        transitions++
+        task.runtime.dispatch_recovery_count = 0
+        const retryCount = task.runtime.retry_count
+        const budget = task.constraints?.retry_budget ?? 3
+        if (!jobFailed && parseBlockedSignal(text)) {
+          blockTask(task, text.slice(0, 1500) || "Worker 报告 blocked 但未附说明。")
+          return
+        }
+        if (jobFailed) {
+          if (retryCount < budget) {
+            task.runtime.retry_count = retryCount + 1
+            dispatchAction(
+              task,
+              "worker",
+              "dispatch_rework",
+              () =>
+                [
+                  buildReworkPrompt(task, `生产失败，第 ${retryCount + 1}/${budget} 次返工`),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                ].join("\n\n"),
+              `返工: ${task.title}`,
+            )
+          } else {
+            blockTask(task, `生产多次失败、重试预算耗尽，需人工介入。最后输出摘要：${text.slice(0, 800)}`)
+          }
+          return
+        }
+        // Gate A: 通用降级措辞检测
+        const fallbackHits = text ? detectFallbackKeywords(text) : []
+        if (fallbackHits.length > 0) {
+          if (retryCount < budget) {
+            task.runtime.retry_count = retryCount + 1
+            dispatchAction(
+              task,
+              "worker",
+              "dispatch_rework",
+              () =>
+                [
+                  buildReworkPrompt(task, `检测到降级措辞: ${fallbackHits.join(", ")}`),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                ].join("\n\n"),
+              `退回重做（降级措辞: ${fallbackHits.slice(0, 3).join(", ")}）`,
+            )
+          } else {
+            blockTask(task, `多次返工后仍含降级措辞（${fallbackHits.join(", ")}），重试预算耗尽，需人工决定。`)
+          }
+          return
+        }
+        // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）
+        const evidence = checkWorkerEvidence(task, text, worktree, executionDir)
+        if (!evidence.ok) {
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_worker",
+            () =>
+              [
+                `## 补充证据：${evidence.reason ?? task.title}`,
+                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+              ].join("\n\n"),
+            `补充证据: ${task.title}（${evidence.reason ?? ""}）`,
+          )
+          return
+        }
+        outbox.push(
+          prepareArtifactCommit(
+            task,
+            task.runtime.state.kind === "worker_running" ? task.runtime.state.job_id : "",
+            executionDir,
+          ),
+        )
+        dispatchAction(
+          task,
+          "reviewer",
+          "dispatch_reviewer",
+          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读产物目录核查）"),
+          `审查: ${task.title}`,
+        )
+      }
+
+      const ingestReviewerFailure = (task: ScheduledTask) => {
+        transitions++
+        task.runtime.dispatch_recovery_count = 0
+        const failureCount = task.runtime.review_failure_count
+        if (failureCount < 2) {
+          task.runtime.review_failure_count = failureCount + 1
+          dispatchAction(
+            task,
+            "reviewer",
+            "dispatch_reviewer",
+            buildReviewPrompt(task, worktree, executionDir, "（审查中断重试：直接读产物目录核查）"),
+            `重审: ${task.title}`,
+          )
+        } else {
+          blockTask(task, "审查多次失败，需人工介入。")
+        }
+      }
+
+      const ingestReviewer = (task: ScheduledTask, text: string, dispatchKey: string, jobID: string) => {
+        transitions++
+        task.runtime.dispatch_recovery_count = 0
+        task.runtime.review_failure_count = 0
+        if (parseBlockedSignal(text)) {
+          blockTask(task, text.slice(0, 1500) || "Reviewer 报告 blocked 但未附说明。")
+          return
+        }
+        // The matching durable job output is dispatch-bound; coordinator persists the report separately.
+        const reportText = text
+        const verdict = parseReviewVerdict(reportText)
+        // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
+        const review = checkReviewReport(task, reportText, worktree, execution)
+        if (verdict === null || !review.ok) {
+          const invalidCount = task.runtime.review_invalid_count
+          if (invalidCount < 2) {
+            task.runtime.review_invalid_count = invalidCount + 1
+            dispatchAction(
+              task,
+              "reviewer",
+              "dispatch_reviewer",
+              review.reReviewPrompt ??
+                [
+                  `## 重审（报告无效）：${task.title}`,
+                  "上一次审查未给出明确的「审查结论: PASS」或「审查结论: FAIL」。",
+                  buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）"),
+                ].join("\n"),
+              `重审（${review.reason ?? "缺少明确 PASS/FAIL 结论"}）`,
+            )
+          } else {
+            blockTask(task, "连续多次审查报告无效（缺结论或缺必含项），需人工介入。")
+          }
+          return
+        }
+        outbox.push(prepareReviewReport(task, reportText, dispatchKey, jobID, executionDir))
+        if (verdict === "FAIL") {
+          // 审查未通过 → 派 worker 携审查报告返工（预算内）
+          const retryCount = task.runtime.retry_count
+          const budget = task.constraints?.retry_budget ?? 3
+          if (retryCount < budget) {
+            task.runtime.retry_count = retryCount + 1
+            dispatchAction(
+              task,
+              "worker",
+              "dispatch_rework",
+              () =>
+                [
+                  buildReworkPrompt(task, `审查未通过（FAIL）。审查报告摘录：\n${reportText.slice(0, 1800)}`),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                ].join("\n\n"),
+              `返工（审查 FAIL）: ${task.title}`,
+            )
+          } else {
+            blockTask(task, `审查多次 FAIL 且重试预算耗尽。最后审查报告摘录：${reportText.slice(0, 800)}`)
+          }
+          return
+        }
+        const artifactRevision = taskArtifactRevision(task.runtime)
+        if (artifactRevision) {
+          outbox.push({
+            kind: "cleanup_scratch",
+            task_id: task.id,
+            artifact_revision: artifactRevision,
+            path: path.join(taskArtifactDir(executionDir, task), "scratch"),
+          })
+        }
+        setTaskCompleted(task.runtime)
+      }
+
+      for (const task of tasks) {
+        const d = taskDispatch(task.runtime)
+        if (!d || d.role === "architect") continue
+        const role = d.role
+
+        // 旧代际 job（凭据不符）一律终止：确定性替代，防止两代 worker 双写同一产物目录
+        for (const j of jobs) {
+          if (j.status !== "running") continue
+          if (belongsToTask(j, task.id) && !(d && matchesDispatch(j, d.key, d.job_id))) {
+            outbox.push({ kind: "cancel_job", job_id: j.id })
+            ingestNotes.push(
+              `${task.id}: 终止旧代际 job「${(j.title ?? j.id).slice(0, 60)}」（当前凭据 ${d?.key ?? "无"}）`,
+            )
+            events.push({
+              type: "supersede",
+              task_id: task.id,
+              job_title: (j.title ?? j.id).slice(0, 80),
+            })
+          }
+        }
+
+        const match = d ? jobs.filter((j) => matchesDispatch(j, d.key, d.job_id)) : []
+        const finished = match.find((j) => j.status !== "running")
+        if (finished && d) {
+          const ownershipLost = ["orphaned", "superseded"].includes(String(finished.metadata?.coordinator_job_status))
+          if (ownershipLost) {
+            outbox.push({ kind: "cancel_job", job_id: finished.id })
+            const recoveryCount = task.runtime.dispatch_recovery_count
+            if (recoveryCount >= 3) {
+              blockTask(task, `${role === "worker" ? "生产" : "审查"}连续 3 次失去 job owner，需人工介入。`)
+              continue
+            }
+            task.runtime.dispatch_recovery_count = recoveryCount + 1
+            if (role === "worker") {
+              dispatchAction(
+                task,
+                "worker",
+                "dispatch_worker",
+                () =>
+                  [
+                    "## Owner takeover 恢复",
+                    "上一个 job owner lease 已失效；旧 owner 的迟到提交会被 epoch fence 拒绝。",
+                    "",
+                    buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  ].join("\n"),
+                `Owner 恢复: ${task.title}`,
+              )
+            } else {
+              dispatchAction(
+                task,
+                "reviewer",
+                "dispatch_reviewer",
+                buildReviewPrompt(task, worktree, executionDir, "（Reviewer owner 失效后重新核查）"),
+                `Owner 恢复重审: ${task.title}`,
+              )
+            }
+            events.push({ type: "recover", task_id: task.id, via: "owner_epoch", role })
+            ingestNotes.push(`${task.id}: ${role} owner lease 失效，已用新凭据接管`)
+            continue
+          }
+          observeTaskDispatch(task.runtime, finished.id, finished.started_at)
+          const failed = finished.status === "error"
+          const text = failed ? (finished.error ?? "") : (finished.output ?? "").slice(0, 60_000)
+          events.push({
+            type: "result",
+            task_id: task.id,
+            worker_type: role,
+            status: failed ? "failed" : "completed",
+            key: d.key,
+          })
+          if (role === "worker") ingestWorker(task, text, failed)
+          else if (failed) ingestReviewerFailure(task)
+          else ingestReviewer(task, text, d.key, finished.id)
+          continue
+        }
+        if (match.some((j) => j.status === "running")) continue // 在跑，等 listen 叫醒
+        if (d.state === "issued" && durableActionKeys.has(d.key)) {
+          ingestNotes.push(`${task.id}: 重投尚未领取的 durable dispatch ${d.key}`)
+          continue
+        }
+
+        // A claim renews the lease while task registers the background job. Looking only at
+        // issued_at would supersede a freshly claimed action that waited in the scheduler queue.
+        const dispatchActivityAt = d?.started_at ?? d?.claimed_at ?? d?.issued_at
+        if (d && dispatchActivityAt !== undefined && Date.now() - dispatchActivityAt < DISPATCH_GRACE_MS) {
+          ingestNotes.push(
+            `${task.id}: 凭据 ${d.key} ${d.state ?? "issued"}（${Math.round((Date.now() - dispatchActivityAt) / 1000)}s 前更新），等待`,
+          )
+          continue
+        }
+        // Missing/expired registry entry: invalidate the old credential and reissue the same stage.
+        // A delayed scheduler action will be rejected by task's atomic claim check.
+        const recoveryCount = task.runtime.dispatch_recovery_count
+        if (recoveryCount >= 3) {
+          blockTask(task, `${role === "worker" ? "生产" : "审查"}派发连续 3 次未注册后台任务，需人工介入。`)
+          continue
+        }
+        task.runtime.dispatch_recovery_count = recoveryCount + 1
+        if (role === "worker") {
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_worker",
+            () =>
+              [
+                "## 派发中断恢复",
+                "上一次派发没有对应的已注册后台任务。旧凭据已经失效，请在新的 attempt 目录重新提交。",
+                "",
+                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+              ].join("\n"),
+            `中断恢复: ${task.title}`,
+          )
+          ingestNotes.push(`${task.id}: worker 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
+          events.push({ type: "recover", task_id: task.id, via: "reissue", role: "worker" })
+        } else {
+          dispatchAction(
+            task,
+            "reviewer",
+            "dispatch_reviewer",
+            buildReviewPrompt(task, worktree, executionDir, "（审查派发中断重试：直接读取产物核查）"),
+            `重审（派发恢复）: ${task.title}`,
+          )
+          ingestNotes.push(`${task.id}: reviewer 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
+          events.push({ type: "recover", task_id: task.id, via: "reissue", role: "reviewer" })
+        }
+      }
+
+      // 阶段里程碑（architect）在途凭据对账
+      if (graph.phases) {
+        for (const phase of graph.phases) {
+          const phaseRuntime = runtime.phases[String(phase.id)]
+          const pd = phaseDispatch(phaseRuntime)
+          if (!pd) continue
+          const phaseMatch = jobs.filter((j) => matchesDispatch(j, pd.key, pd.job_id))
+          const phaseFinished = phaseMatch.find((j) => j.status !== "running")
+          if (phaseFinished) {
+            observePhaseDispatch(phaseRuntime, phaseFinished.id, phaseFinished.started_at)
+            if (phaseFinished.status === "completed") setPhaseSatisfied(phaseRuntime)
+            else clearPhaseDispatch(phaseRuntime)
+            events.push({
+              type: "result",
+              task_id: `phase-${phase.id}`,
+              worker_type: "architect",
+              status: phaseFinished.status,
+            })
+          } else if (pd.state === "issued" && durableActionKeys.has(pd.key)) {
+            ingestNotes.push(`phase-${phase.id}: 重投尚未领取的 durable dispatch ${pd.key}`)
+          } else if (
+            phaseMatch.length === 0 &&
+            Date.now() - (pd.started_at ?? pd.claimed_at ?? pd.issued_at) >= DISPATCH_GRACE_MS
+          ) {
+            clearPhaseDispatch(phaseRuntime)
+          }
+        }
+      }
+
+      tasks
+        .filter((task) => task.runtime.state.kind === "review_ready")
+        .forEach((task) =>
+          dispatchAction(
+            task,
+            "reviewer",
+            "dispatch_reviewer",
+            buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）"),
+            `审查: ${task.title}`,
+          ),
+        )
+
+      // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）
+      const readyTasks: ScheduledTask[] = []
+      for (const task of tasks) {
+        if (task.runtime.state.kind !== "waiting") continue
+        const depIds = getDependencyIds(task)
+        const allDepsCompleted = depIds.every((id) => taskMap.get(id)?.runtime.state.kind === "completed")
+        if (allDepsCompleted) readyTasks.push(task)
+      }
+
+      // 并发上限：一轮最多派 MAX_PARALLEL 个 worker（含已在跑的），其余留在 pending 下轮补位
+      const MAX_PARALLEL = 4
+      const runningNow = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
+      const slots = Math.max(0, MAX_PARALLEL - runningNow)
+      const deferredCount = Math.max(0, readyTasks.length - slots)
+      for (const task of readyTasks.slice(0, slots)) {
+        dispatchAction(
+          task,
+          "worker",
+          "dispatch_worker",
+          () => buildWorkerPrompt(task, worktree, executionDir, taskMap),
+          task.title,
+        )
+      }
+
+      // Phase 3: 阶段里程碑审查（每阶段最多 2 次，全局最多 5 次）
+      if (graph.phases) {
+        for (const phase of graph.phases) {
+          const phaseRuntime = runtime.phases[String(phase.id)]
+          if (!phase.milestone_review) continue
+          if (phaseRuntime.state.kind === "satisfied") continue
+          if (phaseRuntime.state.kind !== "waiting") continue
+          if (phaseRuntime.review_count >= 2) continue
+          if (runtime.architect_dispatch_total >= 5) continue
+          const phaseTasks = tasks.filter((task) => task.phase === phase.id)
+          const allDone = phaseTasks.every((task) => task.runtime.state.kind === "completed")
+          const anyRunning = phaseTasks.some((task) => {
+            const status = taskPublicStatus(task.runtime)
+            return status === "running" || status === "pending_review"
+          })
+          if (allDone && phaseTasks.length > 0) {
+            const key = issuePhaseDispatch(execution.id, phase.id, phaseRuntime)
+            runtime.architect_dispatch_total++
+            actions.push({
+              action: "milestone_review",
+              task_id: `phase-${phase.id}`,
+              dispatch_key: key,
+              subagent_type: "architect",
+              prompt: [
+                `## 里程碑审查: Phase ${phase.id} — ${phase.name}`,
+                "",
+                `本阶段共 ${phaseTasks.length} 个任务，全部已完成。`,
+                "请执行里程碑审查，检查跨任务的一致性、质量与目标对齐；若本领域有具体标准，按领域标准核对。",
+                "",
+                "### 本阶段任务",
+                ...phaseTasks.map((t) => `- ${t.id}: ${t.title}`),
+              ].join("\n"),
+              description: `里程碑审查: Phase ${phase.name}`,
+            })
+          }
+          if (anyRunning) break
+        }
+      }
+
+      // Phase 4: 整体完成检查
+      const allSucceeded = tasks.every((task) => taskPublicStatus(task.runtime) === "completed")
+      const pendingCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "pending").length
+      const runningCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
+      const blockedCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "blocked").length
+      const inFlightCount = tasks.filter((task) => taskDispatch(task.runtime) !== undefined).length
+      const canProgress = actions.length > 0 || inFlightCount > 0
+      const stalled = !canProgress && !allSucceeded
+
+      // description prefix is diagnostic only. The prompt sentinel is claimed atomically by task,
+      // then copied into structured job metadata for reconciliation.
+      for (const a of actions) {
+        if (!a.description.startsWith(`[${a.dispatch_key}]`)) a.description = `[${a.dispatch_key}] ${a.description}`
+        a.prompt = `<!--dispatch:${a.dispatch_key}-->\n${a.prompt}`
+      }
+
+      // Events commit with the runtime revision. JSONL is no longer a recovery authority.
+      for (const a of actions)
+        events.push({
+          type: "dispatch",
+          action: a.action,
+          task_id: a.task_id,
+          key: a.dispatch_key,
+          subagent: a.subagent_type,
+          description: a.description,
+        })
+      for (const e of escalations) events.push({ type: "escalate", task_id: e.task_id, detail: e.detail.slice(0, 300) })
+      for (const n of ingestNotes) events.push({ type: "reconcile", note: n })
+      events.push({
+        type: "tick",
+        total: graph.tasks.length,
+        completed: tasks.filter((task) => taskPublicStatus(task.runtime) === "completed").length,
+        running: runningCount,
+        pending: pendingCount,
+        blocked: blockedCount,
+        actions: actions.length,
+      })
+      if (allSucceeded) {
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:completed`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "completed",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="completed">`,
+            `执行实例 ${execution.id} 已完成，${tasks.length}/${tasks.length} 个任务通过生产与审查。`,
+            `正式产物根目录：${path.join(execution.directory, "artifacts")}`,
+            ...tasks.map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),
+            "请先调用 coordinator_status 做最终代码判据核验，然后向用户给出交付摘要：完成内容、正式产物路径、验证证据和剩余风险。不要重新派发已完成任务。",
+            "</coordinator-event>",
+          ].join("\n"),
+        })
+      } else if (stalled) {
+        const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
+        const detail = blockedTasks
+          .map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`)
+          .join("\n")
+        const incident = tasks.map((task) => `${task.id}:${task.runtime.revision}:${task.runtime.state.kind}`).join("|")
+        const fingerprint = createHash("sha256").update(`${incident}\n${detail}`).digest("hex").slice(0, 16)
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:${blockedTasks.length > 0 ? "blocked" : "failed"}:${fingerprint}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: blockedTasks.length > 0 ? "blocked" : "failed",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="${blockedTasks.length > 0 ? "blocked" : "failed"}">`,
+            blockedTasks.length > 0
+              ? `执行已暂停，存在 ${blockedTasks.length} 个需要用户介入的任务。`
+              : "执行已停滞，当前没有可派发任务或在途任务。",
+            detail,
+            "请调用 coordinator_status 核验当前状态。blocked 时由 Main 使用 question 向用户逐项澄清；拿到答复后调用 coordinator_tick(resume=...) 恢复。禁止绕过状态机直接派 worker/reviewer。",
+            "</coordinator-event>",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        })
+      }
+      writeTaskRuntime(execution, runtime, lease, {
+        events,
+        outbox,
+        dispatch_actions: actions,
+        ...(allSucceeded ? { execution_status: "completed" as const } : {}),
+      })
+      writeTaskGraph(execution, graph)
+      yield* drainCoordinatorOutbox(execution, background)
+      if (allSucceeded) execution.status = "completed"
+
+      const lines: string[] = []
+      if (importNote) lines.push(importNote, "")
+      lines.push(`## 调度状态`)
+      lines.push(`- 总任务: ${graph.tasks.length}`)
+      lines.push(`- 已完成: ${tasks.filter((task) => taskPublicStatus(task.runtime) === "completed").length}`)
+      lines.push(`- 运行中: ${runningCount}`)
+      lines.push(`- 待调度: ${pendingCount}`)
+      lines.push(`- 阻塞: ${blockedCount}`)
+      if (graph.phases?.some((p) => p.milestone_review)) {
+        lines.push(`- Architect 派发预算: 已用 ${runtime.architect_dispatch_total}/5（每阶段最多 2 次）`)
+      }
+      if (deferredCount > 0) {
+        lines.push(`- 并发上限 ${MAX_PARALLEL}：本轮暂缓 ${deferredCount} 个就绪任务，下轮自动补位`)
+      }
+      lines.push("")
+
+      if (ingestNotes.length > 0) {
+        lines.push(`## ⏱ 凭据对账记录（${ingestNotes.length} 项）`)
+        for (const n of ingestNotes) lines.push(`- ${n}`)
+        lines.push("")
+      }
+
+      if (schemaFixes.length > 0) {
+        lines.push(`## ⚠️ 任务图不符合规范，已自动归一（${schemaFixes.length} 处）`)
+        for (const f of schemaFixes) lines.push(`- ${f}`)
+        lines.push(
+          "请把此清单上报 Main：task-graph.json 只应包含静态字段 id/type/title/description/verification_mode/domain_ref/dependencies/phase/acceptance_criteria/constraints。",
+        )
+        lines.push("")
+      }
+
+      // blocked 不再全局急停：一个任务卡住不陪葬整条管线。本轮有升级但其余任务仍可推进 → 记账继续，
+      // 无路可走时（下方唯一停机出口）才统一 ⛔ 上报。
+      if (escalations.length > 0 && canProgress) {
+        lines.push(`## ⚠️ 本轮 ${escalations.length} 个任务升级为 blocked（已记账，继续调度）`)
+        lines.push(
+          "以下任务需用户介入，原因已写入 runtime，等无事可做时收尾统一 ⛔ 上报。**不要停止调度**：继续执行行动清单 / listen。",
+        )
+        for (const e of escalations)
+          lines.push(`- ${e.task_id} — ${e.title}：${e.detail.slice(0, 200).replace(/\n/g, " ")}`)
+        lines.push("")
+      }
+
+      if (actions.length > 0) {
+        lines.push(`## 行动清单 (${actions.length} 项)`)
+        lines.push("")
+        lines.push("以下为程序化 Dispatcher 即将领取的诊断清单；Main/Scheduler 不得手工调用 task 派发：")
+        lines.push("")
+        for (let i = 0; i < actions.length; i++) {
+          const a = actions[i]
+          lines.push(`### ${i + 1}. ${a.action} — ${a.description}`)
+          lines.push(`- task_id: ${a.task_id}`)
+          lines.push(`- subagent_type: ${a.subagent_type}`)
+          lines.push(`- description: ${a.description}（原样传给 task 工具，勿改——含 [task_id] 前缀供诊断/终止定位）`)
+          lines.push(`- background: true`)
+          lines.push(`- prompt:`)
+          lines.push("```")
+          lines.push(a.prompt)
+          lines.push("```")
+          lines.push("")
+        }
+      }
+
+      if (actions.length === 0 && inFlightCount > 0) {
+        lines.push("## 等待中")
+        lines.push("在途任务尚未完成。Reactor 会在 job 结束后自动唤醒并再次对账；coordinator_listen 仅供调试观察。")
+      }
+
+      // 唯一停机出口：无可派发且无在途。全干净 → 报完成；否则一次性汇总全部 blocked + 停滞诊断
+      if (!canProgress) {
+        const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
+        if (blockedTasks.length === 0 && allSucceeded) {
+          lines.push("## 所有任务已完成")
+        } else {
+          lines.push("## ⛔ 停止调度 —— 返回 Main Agent（需要用户介入）")
+          lines.push("")
+          if (blockedTasks.length > 0) {
+            lines.push(`### 待用户澄清（${blockedTasks.length} 个 blocked）`)
+            lines.push(
+              "**不要把它们当作 task 派发**。Main 向用户澄清后重新派发 scheduler，届时首次 tick 传 `resume:[{task_id, clarification}]` 解冻。",
+            )
+            for (const task of blockedTasks) {
+              lines.push(`\n#### ${task.id} — ${task.title}`)
+              lines.push(taskBlockedReason(task.runtime) ?? "（原因未记录）")
+            }
+            lines.push("")
+          }
+          const stuck = tasks.filter((task) => {
+            const status = taskPublicStatus(task.runtime)
+            return status !== "completed" && status !== "blocked"
+          })
+          if (stuck.length > 0) {
+            lines.push(`### 停滞诊断（${stuck.length} 个任务无法推进）`)
+            for (const task of stuck) {
+              if (task.runtime.state.kind === "waiting") {
+                const unmet = getDependencyIds(task).filter((id) => taskMap.get(id)?.runtime.state.kind !== "completed")
+                const unknown = unmet.filter((id) => !taskMap.has(id))
+                const blockedDeps = unmet.filter((id) => taskMap.get(id)?.runtime.state.kind === "blocked")
+                lines.push(
+                  `- ${task.id}: ${task.title} — 待依赖: ${unmet.join(", ") || "无（异常）"}${blockedDeps.length ? `（${blockedDeps.join(", ")} 已 blocked，须先澄清解冻）` : ""}${unknown.length ? `；⚠️ 图中不存在的依赖ID: ${unknown.join(", ")}` : ""}`,
+                )
+              } else {
+                lines.push(`- ${task.id}: ${task.title} — state=${task.runtime.state.kind}`)
+              }
+            }
+            lines.push("")
+          }
+          lines.push("处理：停止调度循环，把以上内容**原文**回传 Main。**禁止**绕过 coordinator_tick 直接派发任务。")
+        }
+        releaseCoordinatorLease(execution, leaseOwner)
+      }
+
+      return {
+        title:
+          blockedCount > 0
+            ? `coordinator_tick: ${actions.length} actions · ${blockedCount} blocked`
+            : `coordinator_tick: ${actions.length} actions`,
+        metadata: {
+          actions: actions.length,
+          readyTasks: readyTasks.length,
+          transitions,
+          escalations: escalations.length,
+          stalled,
+          resumed,
+        },
+        output: lines.join("\n"),
+      } satisfies CoordinatorTickResult
+    }),
+  )
+}
+
 export const CoordinatorTickTool = Tool.define(
   "coordinator_tick",
   Effect.gen(function* () {
     const background = yield* BackgroundJob.Service
     return {
       description: [
-        "确定性调度引擎：读取 task-graph.json，处理已完成任务的状态转换，",
+        "确定性调度引擎：自动从后台任务注册表按派发凭据取回结果（无需转抄），处理状态转换，",
         "找出下一批可调度的任务（DAG 入度=0），返回结构化行动清单。",
         "领域无关：证据门禁按任务的 verification_mode，产出/审查提示词运行时注入 domain 知识库。",
       ].join(""),
@@ -846,534 +2027,18 @@ export const CoordinatorTickTool = Tool.define(
       execute: (params: Schema.Schema.Type<typeof TickParams>, ctx: Tool.Context<TickMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
-          const worktree = instance.directory
-
-          // 导入外部任务图（替代 agent 手动搬文件）：读取 → 写入规范路径，随后走正常流程（含归一化）
-          let importNote = ""
-          if (params.import_from) {
-            try {
-              const imported = JSON.parse(fs.readFileSync(params.import_from, "utf-8")) as TaskGraph
-              if (!Array.isArray(imported?.tasks) || imported.tasks.length === 0) {
-                return {
-                  title: "coordinator_tick",
-                  metadata: {} as TickMetadata,
-                  output: `导入失败：${params.import_from} 中没有 tasks 数组或为空。`,
-                }
-              }
-              writeTaskGraph(worktree, imported)
-              importNote = `已从 ${params.import_from} 导入任务图到规范路径。`
-            } catch (e) {
-              return {
-                title: "coordinator_tick",
-                metadata: {} as TickMetadata,
-                output: `导入失败：无法读取/解析 ${params.import_from}：${String(e).slice(0, 300)}`,
-              }
-            }
-          }
-
-          const graph = readTaskGraph(worktree)
-          if (!graph || !graph.tasks?.length) {
-            const tgPath = path.join(worktree, ".air", "shared", "plan", "task-graph.json")
-            let detail: string
-            if (!fs.existsSync(tgPath)) {
-              detail = `文件不存在。coordinator 使用的项目目录(worktree)=${worktree}。若此目录不是你的项目，说明 dev 启动目录不对（用 bun run dev "<项目目录>"）。`
-            } else {
-              try {
-                const j = JSON.parse(fs.readFileSync(tgPath, "utf-8"))
-                detail = `文件已读取，但 tasks 为空或缺失（tasks=${Array.isArray(j.tasks) ? j.tasks.length + " 项" : "无 tasks 数组"}）。检查 task-graph.json 顶层是否有 "tasks" 数组。`
-              } catch (e) {
-                detail = `文件存在但 JSON 解析失败：${String(e).slice(0, 200)}`
-              }
-            }
+          const execution =
+            ctx.extra?.coordinatorProgrammatic === true && params.execution_id
+              ? getCoordinatorExecution(instance.directory, params.execution_id)
+              : resolveCoordinatorExecution(instance.directory, ctx.sessionID)
+          if (!execution) {
             return {
               title: "coordinator_tick",
               metadata: {} as TickMetadata,
-              output: `coordinator_tick 无法调度。\n期望位置：${tgPath}\n诊断：${detail}`,
+              output: "当前会话没有绑定执行实例。先由 Main 调用 coordinator_execution，再发布任务图。",
             }
           }
-
-          const schemaFixes = normalizeTaskGraph(graph)
-
-          const taskMap = new Map(graph.tasks.map((t) => [t.id, t]))
-          const actions: Array<{
-            action: string
-            task_id: string
-            subagent_type: string
-            prompt: string
-            description: string
-          }> = []
-          const escalations: Array<{ task_id: string; title: string; detail: string }> = []
-
-          // Phase 0: HITL resume —— 用户澄清后解冻 blocked 任务（LangGraph Command(resume=) 等价物）
-          let resumed = 0
-          if (params.resume) {
-            const resumes: Array<{ task_id: string; clarification: string }> = JSON.parse(params.resume)
-            for (const r of resumes) {
-              const task = taskMap.get(r.task_id)
-              if (!task) continue
-              task.clarification = task.clarification ? `${task.clarification}\n${r.clarification}` : r.clarification
-              if (task.status === "blocked") {
-                task.status = "pending"
-                task.retry_count = 0
-                resumed++
-              }
-            }
-          }
-
-          // Phase 1: 处理已完成结果 —— 状态机转换
-          let transitions = 0
-          const staleNotes: string[] = []
-          const results: TickResult[] = params.results ? JSON.parse(params.results) : []
-          if (results.length > 0) {
-            for (const result of results) {
-              const task = taskMap.get(result.task_id)
-              if (!task) continue
-
-              // 状态机输入校验（幂等）：任务当前状态不期待该类结果 → 过期/重复上报，忽略。
-              // 防止 completed 任务被重复结果再次推进（重派审查/返工/全图重跑）。
-              if (result.worker_type === "worker" && task.status !== "running") {
-                staleNotes.push(`${result.task_id}: 忽略过期 worker 结果（任务当前状态 ${task.status}）`)
-                continue
-              }
-              if (result.worker_type === "reviewer" && task.status !== "pending_review") {
-                staleNotes.push(`${result.task_id}: 忽略过期 reviewer 结果（任务当前状态 ${task.status}）`)
-                continue
-              }
-
-              transitions++
-
-              if (result.worker_type === "architect") {
-                const phaseMatch = result.task_id.match(/^phase-(\d+)$/)
-                if (phaseMatch && graph.phases) {
-                  const phaseId = parseInt(phaseMatch[1], 10)
-                  const phaseObj = graph.phases.find((p) => p.id === phaseId)
-                  if (phaseObj) phaseObj.milestone_satisfied = true
-                }
-                continue
-              }
-
-              if (result.worker_type === "worker" && result.status === "completed") {
-                // Gate A: 通用降级措辞检测
-                if (result.output_text) {
-                  const fallbackHits = detectFallbackKeywords(result.output_text)
-                  if (fallbackHits.length > 0) {
-                    const retryCount = task.retry_count ?? 0
-                    const budget = task.constraints?.retry_budget ?? 3
-                    if (retryCount < budget) {
-                      task.retry_count = retryCount + 1
-                      task.status = "running" // 立即随本清单派发；置 pending 会被 Phase 2 重复派发
-                      actions.push({
-                        action: "dispatch_rework",
-                        task_id: task.id,
-                        subagent_type: "worker",
-                        prompt: buildReworkPrompt(task, `检测到降级措辞: ${fallbackHits.join(", ")}`),
-                        description: `退回重做（降级措辞: ${fallbackHits.slice(0, 3).join(", ")}）`,
-                      })
-                    } else {
-                      task.status = "blocked"
-                      escalations.push({
-                        task_id: task.id,
-                        title: task.title,
-                        detail: `多次返工后仍含降级措辞（${fallbackHits.join(", ")}），重试预算耗尽，需人工决定。`,
-                      })
-                    }
-                    continue
-                  }
-                }
-                // Gate B: 按 verification_mode 的证据门禁 + 领域必需证据
-                const evidence = checkWorkerEvidence(task, result.output_text ?? "", worktree)
-                if (!evidence.ok) {
-                  task.status = "running"
-                  actions.push({
-                    action: "dispatch_worker",
-                    task_id: task.id,
-                    subagent_type: "worker",
-                    prompt: evidence.reworkPrompt ?? buildWorkerPrompt(task, worktree),
-                    description: `补充证据: ${task.title}（${evidence.reason ?? ""}）`,
-                  })
-                  continue
-                }
-                // 通过 → 进入审查
-                task.status = "pending_review"
-                actions.push({
-                  action: "dispatch_reviewer",
-                  task_id: task.id,
-                  subagent_type: "reviewer",
-                  prompt: buildReviewPrompt(task, worktree, result.output_text ?? "（无摘要，直接读产物目录核查）"),
-                  description: `审查: ${task.title}`,
-                })
-              } else if (result.worker_type === "worker" && result.status === "failed") {
-                const retryCount = task.retry_count ?? 0
-                const budget = task.constraints?.retry_budget ?? 3
-                if (retryCount < budget) {
-                  task.retry_count = retryCount + 1
-                  task.status = "running" // 立即随本清单派发；置 pending 会被 Phase 2 重复派发
-                  actions.push({
-                    action: "dispatch_rework",
-                    task_id: task.id,
-                    subagent_type: "worker",
-                    prompt: buildReworkPrompt(task, `生产失败，第 ${retryCount + 1}/${budget} 次返工`),
-                    description: `返工: ${task.title}`,
-                  })
-                } else {
-                  task.status = "blocked"
-                  escalations.push({
-                    task_id: task.id,
-                    title: task.title,
-                    detail: `生产多次失败、重试预算耗尽，需人工介入。最后输出摘要：${(result.output_text ?? "").slice(0, 800)}`,
-                  })
-                }
-              } else if (result.worker_type === "worker" && result.status === "blocked") {
-                // Worker 主动 blocked（缺信息/歧义）→ 升级 Main，由用户澄清（HITL interrupt）
-                task.status = "blocked"
-                escalations.push({
-                  task_id: task.id,
-                  title: task.title,
-                  detail: (result.output_text ?? "").slice(0, 1500) || "Worker 报告 blocked 但未附说明。",
-                })
-              } else if (result.worker_type === "reviewer" && result.status === "completed") {
-                // 结论优先读落盘的 review.md（确定性，不依赖 scheduler 转抄）；output_text 仅兜底
-                let reportText = result.output_text ?? ""
-                try {
-                  const fileText = fs.readFileSync(path.join(artifactDir(worktree, task.id), "review.md"), "utf-8")
-                  if (fileText.trim()) reportText = fileText
-                } catch {
-                  /* 无 review.md，按转抄文本判 */
-                }
-                const verdict = parseReviewVerdict(reportText)
-                // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
-                const review = checkReviewReport(task, reportText, worktree)
-                if (verdict === null || !review.ok) {
-                  const invalidCount = task.review_invalid_count ?? 0
-                  if (invalidCount < 2) {
-                    task.review_invalid_count = invalidCount + 1
-                    task.status = "pending_review"
-                    actions.push({
-                      action: "dispatch_reviewer",
-                      task_id: task.id,
-                      subagent_type: "reviewer",
-                      prompt:
-                        review.reReviewPrompt ??
-                        [
-                          `## 重审（报告无效）：${task.title}`,
-                          "上一次审查未给出明确的「审查结论: PASS」或「审查结论: FAIL」。",
-                          buildReviewPrompt(task, worktree, "（重审：直接读产物目录核查）"),
-                        ].join("\n"),
-                      description: `重审（${review.reason ?? "缺少明确 PASS/FAIL 结论"}）`,
-                    })
-                  } else {
-                    task.status = "blocked"
-                    escalations.push({
-                      task_id: task.id,
-                      title: task.title,
-                      detail: "连续多次审查报告无效（缺结论或缺必含项），需人工介入。",
-                    })
-                  }
-                  continue
-                }
-                if (verdict === "FAIL") {
-                  // 审查未通过 → 派 worker 携审查报告返工（预算内）
-                  const retryCount = task.retry_count ?? 0
-                  const budget = task.constraints?.retry_budget ?? 3
-                  if (retryCount < budget) {
-                    task.retry_count = retryCount + 1
-                    task.status = "running"
-                    actions.push({
-                      action: "dispatch_rework",
-                      task_id: task.id,
-                      subagent_type: "worker",
-                      prompt: buildReworkPrompt(task, `审查未通过（FAIL）。审查报告摘录：\n${reportText.slice(0, 1800)}`),
-                      description: `返工（审查 FAIL）: ${task.title}`,
-                    })
-                  } else {
-                    task.status = "blocked"
-                    escalations.push({
-                      task_id: task.id,
-                      title: task.title,
-                      detail: `审查多次 FAIL 且重试预算耗尽。最后审查报告摘录：${reportText.slice(0, 800)}`,
-                    })
-                  }
-                  continue
-                }
-                task.status = "completed"
-              } else if (result.worker_type === "reviewer" && result.status === "failed") {
-                const retryCount = task.retry_count ?? 0
-                if (retryCount < 2) {
-                  task.retry_count = retryCount + 1
-                  task.status = "pending_review"
-                  actions.push({
-                    action: "dispatch_reviewer",
-                    task_id: task.id,
-                    subagent_type: "reviewer",
-                    prompt: buildReviewPrompt(task, worktree, "（审查中断重试：直接读产物目录核查）"),
-                    description: `重审: ${task.title}`,
-                  })
-                } else {
-                  task.status = "blocked"
-                  escalations.push({
-                    task_id: task.id,
-                    title: task.title,
-                    detail: "审查多次失败，需人工介入。",
-                  })
-                }
-              } else if (result.worker_type === "reviewer" && result.status === "blocked") {
-                task.status = "blocked"
-                escalations.push({
-                  task_id: task.id,
-                  title: task.title,
-                  detail: (result.output_text ?? "").slice(0, 1500) || "Reviewer 报告 blocked 但未附说明。",
-                })
-              }
-            }
-          }
-
-          // Phase 1.5: 僵尸对账 —— 恢复性 tick（未上报任何结果）且无任何后台任务在跑，
-          // 但图中仍有 running/pending_review：这是会话崩溃/重启的遗留，自动重置/重派。
-          const zombieNotes: string[] = []
-          if (results.length === 0) {
-            const jobs = yield* background.list()
-            const hasRunningJob = jobs.some((j) => j.status === "running")
-            if (!hasRunningJob) {
-              for (const task of graph.tasks) {
-                if (task.status === "running") {
-                  const retryCount = task.retry_count ?? 0
-                  const budget = task.constraints?.retry_budget ?? 3
-                  if (retryCount < budget) {
-                    task.retry_count = retryCount + 1
-                    task.status = "pending"
-                    zombieNotes.push(`${task.id}: running 但无对应后台任务（会话中断遗留），已重置为 pending 待重派`)
-                  } else {
-                    task.status = "blocked"
-                    escalations.push({
-                      task_id: task.id,
-                      title: task.title,
-                      detail: "任务多次中断、重试预算耗尽，需人工介入。",
-                    })
-                  }
-                } else if (task.status === "pending_review") {
-                  actions.push({
-                    action: "dispatch_reviewer",
-                    task_id: task.id,
-                    subagent_type: "reviewer",
-                    prompt: buildReviewPrompt(task, worktree, "（审查中断恢复：直接读产物目录核查）"),
-                    description: `重派审查（中断恢复）: ${task.title}`,
-                  })
-                  zombieNotes.push(`${task.id}: pending_review 但无后台任务，已重派 reviewer`)
-                }
-              }
-            }
-          }
-
-          // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）
-          const readyTasks: TaskGraphTask[] = []
-          for (const task of graph.tasks) {
-            if (task.status !== "pending") continue
-            const depIds = getDependencyIds(task)
-            const allDepsCompleted = depIds.every((id) => taskMap.get(id)?.status === "completed")
-            if (allDepsCompleted) readyTasks.push(task)
-          }
-
-          // 并发上限：一轮最多派 MAX_PARALLEL 个 worker（含已在跑的），其余留在 pending 下轮补位
-          const MAX_PARALLEL = 4
-          const runningNow = graph.tasks.filter((t) => t.status === "running").length
-          const slots = Math.max(0, MAX_PARALLEL - runningNow)
-          const deferredCount = Math.max(0, readyTasks.length - slots)
-          for (const task of readyTasks.slice(0, slots)) {
-            task.status = "running"
-            actions.push({
-              action: "dispatch_worker",
-              task_id: task.id,
-              subagent_type: "worker",
-              prompt: buildWorkerPrompt(task, worktree),
-              description: task.title,
-            })
-          }
-
-          // Phase 3: 阶段里程碑审查（每阶段最多 2 次，全局最多 5 次）
-          let milestonePhase: number | undefined
-          if (graph.phases) {
-            const totalArchitectDispatch = graph.architect_dispatch_total ?? 0
-            for (const phase of graph.phases) {
-              if (!phase.milestone_review) continue
-              if (phase.milestone_satisfied) continue
-              const phaseDispatchCount = phase.milestone_review_count ?? 0
-              if (phaseDispatchCount >= 2) continue
-              if (totalArchitectDispatch >= 5) continue
-              const phaseTasks = graph.tasks.filter((t) => t.phase === phase.id)
-              const allDone = phaseTasks.every((t) => t.status === "completed")
-              const anyRunning = phaseTasks.some((t) => t.status === "running" || t.status === "pending_review")
-              if (allDone && phaseTasks.length > 0) {
-                milestonePhase = phase.id
-                phase.milestone_review_count = phaseDispatchCount + 1
-                graph.architect_dispatch_total = totalArchitectDispatch + 1
-                actions.push({
-                  action: "milestone_review",
-                  task_id: `phase-${phase.id}`,
-                  subagent_type: "architect",
-                  prompt: [
-                    `## 里程碑审查: Phase ${phase.id} — ${phase.name}`,
-                    "",
-                    `本阶段共 ${phaseTasks.length} 个任务，全部已完成。`,
-                    "请执行里程碑审查，检查跨任务的一致性、质量与目标对齐；若本领域有具体标准，按领域标准核对。",
-                    "",
-                    "### 本阶段任务",
-                    ...phaseTasks.map((t) => `- ${t.id}: ${t.title}`),
-                  ].join("\n"),
-                  description: `里程碑审查: Phase ${phase.name}`,
-                })
-              }
-              if (anyRunning) break
-            }
-          }
-
-          // Phase 4: 整体完成检查
-          const allCompleted = graph.tasks.every((t) => t.status === "completed" || t.status === "blocked")
-          const pendingCount = graph.tasks.filter((t) => t.status === "pending").length
-          const runningCount = graph.tasks.filter((t) => t.status === "running").length
-          const blockedCount = graph.tasks.filter((t) => t.status === "blocked").length
-
-          writeTaskGraph(worktree, graph)
-          const state = readState(worktree)
-          state.lastActivity = Date.now()
-          state.pendingCount = pendingCount
-          state.runningCount = runningCount
-          state.blockedCount = blockedCount
-          state.milestonePhase = milestonePhase
-          writeState(worktree, state)
-
-          // 派发 description 统一加 [task_id] 前缀：job 标题可反查任务（suspect 诊断 / cancel 定位）
-          for (const a of actions) {
-            if (!a.description.startsWith(`[${a.task_id}]`)) a.description = `[${a.task_id}] ${a.description}`
-          }
-
-          // 事件日志：转换 / 派发 / 升级 / 对账，append-only
-          for (const r of results) appendEvent(worktree, { type: "result", task_id: r.task_id, worker_type: r.worker_type, status: r.status })
-          for (const a of actions) appendEvent(worktree, { type: "dispatch", action: a.action, task_id: a.task_id, subagent: a.subagent_type, description: a.description })
-          for (const e of escalations) appendEvent(worktree, { type: "escalate", task_id: e.task_id, detail: e.detail.slice(0, 300) })
-          for (const z of zombieNotes) appendEvent(worktree, { type: "zombie", note: z })
-          for (const s of staleNotes) appendEvent(worktree, { type: "stale_ignored", note: s })
-          appendEvent(worktree, {
-            type: "tick",
-            total: graph.tasks.length,
-            completed: graph.tasks.filter((t) => t.status === "completed").length,
-            running: runningCount,
-            pending: pendingCount,
-            blocked: blockedCount,
-            actions: actions.length,
-          })
-
-          const lines: string[] = []
-          if (importNote) lines.push(importNote, "")
-          lines.push(`## 调度状态`)
-          lines.push(`- 总任务: ${graph.tasks.length}`)
-          lines.push(`- 已完成: ${graph.tasks.filter((t) => t.status === "completed").length}`)
-          lines.push(`- 运行中: ${runningCount}`)
-          lines.push(`- 待调度: ${pendingCount}`)
-          lines.push(`- 阻塞: ${blockedCount}`)
-          if (graph.phases?.some((p) => p.milestone_review)) {
-            lines.push(`- Architect 派发预算: 已用 ${graph.architect_dispatch_total ?? 0}/5（每阶段最多 2 次）`)
-          }
-          if (deferredCount > 0) {
-            lines.push(`- 并发上限 ${MAX_PARALLEL}：本轮暂缓 ${deferredCount} 个就绪任务，下轮自动补位`)
-          }
-          lines.push("")
-
-          if (zombieNotes.length > 0) {
-            lines.push(`## ⏱ 会话恢复对账（${zombieNotes.length} 项）`)
-            for (const z of zombieNotes) lines.push(`- ${z}`)
-            lines.push("")
-          }
-
-          if (staleNotes.length > 0) {
-            lines.push(`## 已忽略的过期/重复结果（${staleNotes.length} 项，幂等保护）`)
-            for (const s of staleNotes) lines.push(`- ${s}`)
-            lines.push("")
-          }
-
-          if (schemaFixes.length > 0) {
-            lines.push(`## ⚠️ 任务图不符合规范，已自动归一（${schemaFixes.length} 处）`)
-            for (const f of schemaFixes) lines.push(`- ${f}`)
-            lines.push("请把此清单上报 Main：task-graph.json 应由 architect 按规范 schema 生成（字段 id/type/title/description/status/verification_mode/domain_ref/dependencies/phase/acceptance_criteria/constraints）。")
-            lines.push("")
-          }
-
-          if (escalations.length > 0) {
-            lines.push("## ⛔ 需要用户澄清 —— 停止调度，返回 Main Agent")
-            lines.push("")
-            lines.push(
-              "以下任务无法自动推进。**不要把它们当作 task 派发**；停止调度循环，把下列内容原文回传 Main Agent，由 Main 向用户澄清后重新派发。",
-            )
-            for (const e of escalations) {
-              lines.push(`\n### ${e.task_id} — ${e.title}`)
-              lines.push(e.detail)
-            }
-            lines.push("")
-          }
-
-          if (actions.length > 0) {
-            lines.push(`## 行动清单 (${actions.length} 项)`)
-            lines.push("")
-            lines.push("请按以下清单逐项调用 task 工具派发：")
-            lines.push("")
-            for (let i = 0; i < actions.length; i++) {
-              const a = actions[i]
-              lines.push(`### ${i + 1}. ${a.action} — ${a.description}`)
-              lines.push(`- task_id: ${a.task_id}`)
-              lines.push(`- subagent_type: ${a.subagent_type}`)
-              lines.push(`- description: ${a.description}（原样传给 task 工具，勿改——含 [task_id] 前缀供诊断/终止定位）`)
-              lines.push(`- background: true`)
-              lines.push(`- prompt:`)
-              lines.push("```")
-              lines.push(a.prompt)
-              lines.push("```")
-              lines.push("")
-            }
-          }
-
-          if (allCompleted && actions.length === 0) {
-            lines.push("## 所有任务已完成")
-            if (blockedCount > 0) lines.push(`⚠️ 有 ${blockedCount} 个任务被阻塞，需要人工介入。`)
-          }
-
-          const stalled = actions.length === 0 && runningCount === 0 && !allCompleted
-          if (actions.length === 0 && runningCount > 0) {
-            lines.push("## 等待中")
-            lines.push("就绪任务已派发，仍有任务运行中。请调用 coordinator_listen 等待结果。")
-          }
-          if (stalled && escalations.length === 0) {
-            lines.push("## ⛔ 调度停滞 —— 返回 Main Agent")
-            lines.push("无可派发任务、也无运行中任务，但仍有未完成任务。逐任务诊断：")
-            for (const t of graph.tasks) {
-              if (t.status === "completed") continue
-              if (t.status === "pending") {
-                const unmet = getDependencyIds(t).filter((id) => taskMap.get(id)?.status !== "completed")
-                const unknown = unmet.filter((id) => !taskMap.has(id))
-                lines.push(
-                  `- ${t.id}: ${t.title} — 待依赖: ${unmet.join(", ") || "无（异常）"}${unknown.length ? `；⚠️ 图中不存在的依赖ID: ${unknown.join(", ")}` : ""}`,
-                )
-              } else {
-                lines.push(`- ${t.id}: ${t.title} — status=${t.status}`)
-              }
-            }
-            lines.push("")
-            lines.push("处理：停止调度循环，把以上诊断原文回传 Main。**禁止**绕过 coordinator_tick 直接派发任务。")
-          }
-
-          return {
-            title:
-              escalations.length > 0
-                ? `coordinator_tick: ${escalations.length} 待澄清 · ${actions.length} actions`
-                : `coordinator_tick: ${actions.length} actions`,
-            metadata: {
-              actions: actions.length,
-              readyTasks: readyTasks.length,
-              transitions,
-              escalations: escalations.length,
-              stalled,
-              resumed,
-            },
-            output: lines.join("\n"),
-          }
+          return yield* runCoordinatorTick(execution, params, background, coordinatorLeaseOwner(ctx.sessionID))
         }),
     } satisfies Tool.DefWithoutID<typeof TickParams, TickMetadata>
   }),

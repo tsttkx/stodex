@@ -14,6 +14,7 @@ import { Watcher } from "@opencode-ai/core/filesystem/watcher"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Format } from "../format"
 import { InstanceState } from "@/effect/instance-state"
+import { assertCoordinatorPathAccess } from "./coordinator-boundary"
 import { Snapshot } from "@/snapshot"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -80,6 +81,12 @@ export const EditTool = Tool.define(
           const filePath = path.isAbsolute(params.filePath)
             ? params.filePath
             : path.join(instance.directory, params.filePath)
+          assertCoordinatorPathAccess({
+            project_directory: instance.directory,
+            session_id: ctx.sessionID,
+            target: filePath,
+            access: "write",
+          })
           yield* assertExternalDirectoryEffect(ctx, filePath)
 
           let diff = ""

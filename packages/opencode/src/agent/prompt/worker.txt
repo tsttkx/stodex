@@ -18,7 +18,7 @@
 调度器会把「待澄清」冒泡给 Main Agent，由 Main 向用户澄清后带答复重新派发（届时提示词里会出现「用户澄清」段落）。这比硬猜出一道错题好。
 
 ## 产物落盘（必须，文件是唯一事实源）
-任务 prompt 会给出你的产物目录（`.air/shared/artifacts/<task_id>/`）：
+任务 prompt 会给出本次 worker attempt 的独立产物目录（`<执行实例根>/artifacts/<task_id>/attempts/<revision>/`；迁移中的旧任务可能使用兼容目录）：
 - 交付物正文 → `deliverable.md`（代码用对应扩展名，可多文件，均放该目录）
 - 验证证据 → `evidence.md`
 - **最终回复只给摘要 + 产物文件清单 + 证据摘录 + 状态**，不粘全文。不落盘会被门禁退回；审查员只认目录里的文件。

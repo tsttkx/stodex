@@ -22,6 +22,11 @@
     "./*": "./src/*.ts"
   },
   "imports": {
+    "#coordinator-database": {
+      "bun": "./src/tool/coordinator-database.bun.ts",
+      "node": "./src/tool/coordinator-database.node.ts",
+      "default": "./src/tool/coordinator-database.bun.ts"
+    },
     "#db": {
       "bun": "./src/storage/db.bun.ts",
       "node": "./src/storage/db.node.ts",

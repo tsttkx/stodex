@@ -1,0 +1,171 @@
+import { Context, Duration, Effect, Layer, Schedule } from "effect"
+import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
+import { InstanceStore } from "@/project/instance-store"
+import { BackgroundJob } from "@/background/job"
+import { CoordinatorSubagentDispatcher } from "./coordinator-dispatcher"
+import { ulid } from "ulid"
+import {
+  claimCoordinatorWakes,
+  completeCoordinatorWake,
+  coordinatorExecutionNeedsMaintenance,
+  getCoordinatorExecution,
+  listCoordinatorDispatchActions,
+  listCoordinatorDeadLetters,
+  listCoordinatorExecutions,
+  orphanStaleCoordinatorJobs,
+  readTaskGraphSnapshot,
+  type CoordinatorExecution,
+} from "./coordinator-state"
+import { drainCoordinatorOutbox } from "./coordinator-outbox"
+import { knownCoordinatorProjects, signalCoordinatorProject, subscribeCoordinatorProjects } from "./coordinator-signal"
+import { CoordinatorTickEngine } from "./coordinator-tick-engine"
+import { CoordinatorMainNotifier } from "./coordinator-main-notifier"
+
+export interface Interface {
+  readonly wake: (projectDirectory: string) => Effect.Effect<void>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/CoordinatorReactor") {}
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const instances = yield* InstanceStore.Service
+    const dispatcher = yield* CoordinatorSubagentDispatcher.Service
+    const tick = yield* CoordinatorTickEngine.Service
+    const notifier = yield* CoordinatorMainNotifier.Service
+    const pending = new Set(knownCoordinatorProjects())
+    const sweptAt = new Map<string, number>()
+    const recovered = new Set<string>()
+    const reportedDeadLetters = new Set<string>()
+    const ownerID = `reactor-${process.pid}-${ulid().toLowerCase()}`
+    const off = subscribeCoordinatorProjects((project) => pending.add(project))
+    yield* Effect.addFinalizer(() => Effect.sync(off))
+
+    const processExecution = Effect.fn("CoordinatorReactor.processExecution")(function* (
+      execution: CoordinatorExecution,
+      runTick = true,
+    ) {
+      const background = yield* BackgroundJob.Service
+      orphanStaleCoordinatorJobs(execution)
+      yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+      if (execution.status !== "active") return
+      if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
+
+      if (runTick) {
+        yield* tick.run(execution)
+      }
+      yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+      yield* Effect.forEach(
+        listCoordinatorDeadLetters(execution).filter((record) => !reportedDeadLetters.has(record.id)),
+        (record) => {
+          reportedDeadLetters.add(record.id)
+          return Effect.logError("coordinator outbox dead-lettered", {
+            execution: execution.id,
+            outbox: record.id,
+            kind: record.kind,
+            attempts: record.attempts,
+            error: record.last_error,
+          })
+        },
+        { discard: true },
+      )
+      yield* Effect.forEach(
+        listCoordinatorDispatchActions(execution),
+        (action) =>
+          dispatcher.dispatch(execution, action).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("coordinator dispatch deferred", {
+                cause,
+                execution: execution.id,
+                dispatch: action.dispatch_key,
+              }),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      )
+    })
+
+    const processProject = Effect.fn("CoordinatorReactor.processProject")(function* (project: string) {
+      const wakes = claimCoordinatorWakes(project, ownerID)
+      const now = Date.now()
+      const sweep = now - (sweptAt.get(project) ?? 0) >= 5_000
+      if (sweep) sweptAt.set(project, now)
+      const direct = sweep
+        ? listCoordinatorExecutions(project).filter(
+            (execution) =>
+              !wakes.some((wake) => wake.execution_id === execution.id) &&
+              (execution.status === "active" || coordinatorExecutionNeedsMaintenance(execution)),
+          )
+        : []
+
+      yield* Effect.forEach(
+        wakes,
+        (wake) =>
+          Effect.gen(function* () {
+            const execution = getCoordinatorExecution(project, wake.execution_id)
+            if (execution) {
+              recovered.add(execution.id)
+              yield* processExecution(execution)
+            }
+            completeCoordinatorWake(wake, ownerID)
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("coordinator wake failed", {
+                cause,
+                project,
+                execution: wake.execution_id,
+                revision: wake.revision,
+              }),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      )
+      yield* Effect.forEach(
+        direct,
+        (execution) => {
+          const firstRecovery = !recovered.has(execution.id)
+          recovered.add(execution.id)
+          return processExecution(execution, firstRecovery)
+        },
+        { concurrency: 4, discard: true },
+      )
+    })
+
+    const cycle = Effect.gen(function* () {
+      const now = Date.now()
+      const maintenance = knownCoordinatorProjects().filter((project) => now - (sweptAt.get(project) ?? 0) >= 5_000)
+      const projects = [...new Set([...maintenance, ...pending])]
+      pending.clear()
+      yield* Effect.forEach(
+        projects,
+        (project) =>
+          instances
+            .provide({ directory: project }, processProject(project))
+            .pipe(
+              Effect.catchCause((cause) => Effect.logWarning("coordinator project cycle failed", { cause, project })),
+            ),
+        { concurrency: 4, discard: true },
+      )
+    })
+    yield* cycle.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(1))), Effect.forkScoped)
+
+    return Service.of({
+      wake: (projectDirectory) => Effect.sync(() => signalCoordinatorProject(projectDirectory)),
+    })
+  }),
+)
+
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [
+    InstanceStore.node,
+    CoordinatorTickEngine.node,
+    CoordinatorSubagentDispatcher.node,
+    CoordinatorMainNotifier.node,
+    BackgroundJob.node,
+  ],
+})
+
+export * as CoordinatorReactor from "./coordinator-reactor"

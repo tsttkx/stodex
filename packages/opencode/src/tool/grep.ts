@@ -6,6 +6,7 @@ import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import DESCRIPTION from "./grep.txt"
 import * as Tool from "./tool"
+import { assertCoordinatorPathAccess, canReadCoordinatorPath } from "./coordinator-boundary"
 
 export const Parameters = Schema.Struct({
   pattern: Schema.String.annotate({ description: "The regex pattern to search for in file contents" }),
@@ -51,6 +52,12 @@ export const GrepTool = Tool.define(
           const requested = path.isAbsolute(params.path ?? ins.directory)
             ? (params.path ?? ins.directory)
             : path.join(ins.directory, params.path ?? ".")
+          assertCoordinatorPathAccess({
+            project_directory: ins.directory,
+            session_id: ctx.sessionID,
+            target: requested,
+            access: "read",
+          })
           const requestedInfo = yield* fs.stat(requested).pipe(Effect.catch(() => Effect.succeed(undefined)))
           yield* assertExternalDirectoryEffect(ctx, requested, {
             bypass: false,
@@ -68,11 +75,13 @@ export const GrepTool = Tool.define(
           })
           if (result.length === 0) return empty
 
-          const rows = result.map((item) => ({
-            path: path.resolve(cwd, item.entry.path),
-            line: item.line,
-            text: item.text,
-          }))
+          const rows = result
+            .map((item) => ({
+              path: path.resolve(cwd, item.entry.path),
+              line: item.line,
+              text: item.text,
+            }))
+            .filter((item) => canReadCoordinatorPath(ins.directory, ctx.sessionID, item.path))
 
           const limit = 100
           const truncated = rows.length === limit

@@ -4,6 +4,7 @@ import * as Tool from "./tool"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Watcher } from "@opencode-ai/core/filesystem/watcher"
 import { InstanceState } from "@/effect/instance-state"
+import { assertCoordinatorPathAccess } from "./coordinator-boundary"
 import { Patch } from "../patch"
 import { createTwoFilesPatch, diffLines } from "diff"
 import { assertExternalDirectoryEffect } from "./external-directory"
@@ -71,6 +72,12 @@ export const ApplyPatchTool = Tool.define(
 
       for (const hunk of hunks) {
         const filePath = path.resolve(instance.directory, hunk.path)
+        assertCoordinatorPathAccess({
+          project_directory: instance.directory,
+          session_id: ctx.sessionID,
+          target: filePath,
+          access: "write",
+        })
         yield* assertExternalDirectoryEffect(ctx, filePath)
 
         switch (hunk.type) {
@@ -140,6 +147,13 @@ export const ApplyPatchTool = Tool.define(
             }
 
             const movePath = hunk.move_path ? path.resolve(instance.directory, hunk.move_path) : undefined
+            if (movePath)
+              assertCoordinatorPathAccess({
+                project_directory: instance.directory,
+                session_id: ctx.sessionID,
+                target: movePath,
+                access: "write",
+              })
             yield* assertExternalDirectoryEffect(ctx, movePath)
 
             fileChanges.push({

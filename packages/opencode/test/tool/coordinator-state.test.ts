@@ -1,0 +1,822 @@
+import { describe, expect, test } from "bun:test"
+import {
+  bindCoordinatorSession,
+  attachCoordinatorExecution,
+  claimCoordinatorDispatch,
+  claimCoordinatorWakes,
+  commitTaskArtifact,
+  completeCoordinatorWake,
+  createCoordinatorExecution,
+  enqueueCoordinatorWake,
+  heartbeatCoordinatorJob,
+  finishCoordinatorJob,
+  failCoordinatorOutbox,
+  importLegacyCoordinatorExecution,
+  issueTaskDispatch,
+  listCoordinatorExecutions,
+  listCoordinatorJobs,
+  listCoordinatorOutbox,
+  listCoordinatorDeadLetters,
+  observeTaskDispatch,
+  orphanStaleCoordinatorJobs,
+  publishTaskGraph,
+  readTaskGraphSnapshot,
+  readTaskGraph,
+  readTaskRuntime,
+  readCoordinatorEvents,
+  registerCoordinatorJob,
+  releaseCoordinatorLease,
+  renewCoordinatorLease,
+  resolveCoordinatorExecution,
+  requestCoordinatorJobCancellation,
+  resolveCoordinatorDeadLetter,
+  retryCoordinatorDeadLetter,
+  runtimeGraphConflicts,
+  setTaskCompleted,
+  stripLegacyRuntime,
+  validateTaskGraph,
+  writeTaskGraph,
+  writeTaskRuntime,
+  useCoordinatorExecution,
+  type TaskGraph,
+} from "../../src/tool/coordinator-state"
+import { coordinatorMigrations } from "../../src/tool/coordinator-migrations"
+import { openCoordinatorDatabase } from "../../src/tool/coordinator-database.bun"
+import { drainCoordinatorOutbox } from "../../src/tool/coordinator-outbox"
+import { tmpdir } from "../fixture/fixture"
+import fs from "fs"
+import path from "path"
+import { pathToFileURL } from "url"
+import { Database } from "bun:sqlite"
+import { Effect } from "effect"
+
+describe("coordinator task state", () => {
+  test("migrates legacy runtime fields and removes them from the static graph", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-migration",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = {
+      tasks: [
+        {
+          id: "t-001",
+          type: "lesson",
+          title: "Completed lesson",
+          status: "completed",
+          retry_count: 2,
+        },
+        {
+          id: "t-002",
+          type: "lesson",
+          title: "Review lesson",
+          status: "pending_review",
+          dispatch_seq: 3,
+          active_dispatch: {
+            key: "t-002#3",
+            role: "reviewer",
+            state: "claimed",
+            issued_at: 10,
+            job_id: "review-job",
+            claimed_at: 20,
+          },
+        },
+      ],
+    }
+    writeTaskGraph(execution, graph)
+
+    const runtime = readTaskRuntime(execution, graph)
+    expect(runtime.tasks["t-001"]?.state.kind).toBe("completed")
+    expect(runtime.tasks["t-001"]?.retry_count).toBe(2)
+    expect(runtime.tasks["t-002"]?.state).toEqual({
+      kind: "reviewer_claimed",
+      key: "t-002#3",
+      issued_at: 10,
+      job_id: "review-job",
+      claimed_at: 20,
+    })
+
+    expect(stripLegacyRuntime(graph)).toHaveLength(2)
+    writeTaskRuntime(execution, runtime)
+    writeTaskGraph(execution, graph)
+    const storedGraph = readTaskGraph(execution)
+    expect(storedGraph?.tasks[0]?.status).toBeUndefined()
+    expect(storedGraph?.tasks[1]?.active_dispatch).toBeUndefined()
+    expect(readTaskRuntime(execution, storedGraph!).tasks["t-002"]?.state.kind).toBe("reviewer_claimed")
+  })
+
+  test("enforces task transition order and terminal completion", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-transition",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const task = readTaskRuntime(execution, graph).tasks["t-001"]!
+
+    expect(() => setTaskCompleted(task)).toThrow("waiting -> completed")
+    expect(issueTaskDispatch(execution.id, "t-001", task, "worker")).toBe(`${execution.id}/t-001#1`)
+    expect(task.artifact_revision).toBe("attempt-001")
+    expect(() => issueTaskDispatch(execution.id, "t-001", task, "reviewer")).toThrow("worker_issued -> reviewer_issued")
+    observeTaskDispatch(task, "worker-job", 10)
+    commitTaskArtifact(task, "worker-job")
+    expect(issueTaskDispatch(execution.id, "t-001", task, "reviewer")).toBe(`${execution.id}/t-001#2`)
+    expect(task.artifact_revision).toBe("attempt-001")
+    observeTaskDispatch(task, "review-job", 20)
+    setTaskCompleted(task)
+    expect(task.state.kind).toBe("completed")
+    expect(task.artifact_revision).toBe("attempt-001")
+    expect(() => issueTaskDispatch(execution.id, "t-001", task, "worker")).toThrow("completed -> worker_issued")
+  })
+
+  test("rejects duplicate ids and removal of active runtime tasks", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-conflict",
+      mode: "ensure",
+    })
+    const duplicate: TaskGraph = {
+      tasks: [
+        { id: "t-001", type: "lesson", title: "A" },
+        { id: "t-001", type: "lesson", title: "B" },
+      ],
+    }
+    expect(validateTaskGraph(duplicate)).toEqual(["重复任务 ID: t-001"])
+    expect(validateTaskGraph({ tasks: [{ id: "../escape", type: "lesson", title: "Unsafe" }] })).toEqual([
+      "非法任务 ID: ../escape（必须是安全的跨平台 ASCII 路径段）",
+    ])
+    expect(
+      validateTaskGraph({
+        tasks: [
+          { id: "t-A", type: "lesson", title: "Upper" },
+          { id: "t-a", type: "lesson", title: "Lower" },
+        ],
+      }),
+    ).toEqual(["任务 ID 路径冲突: t-a（跨平台按大小写不敏感处理）"])
+
+    const original: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A" }] }
+    const runtime = readTaskRuntime(execution, original)
+    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    expect(runtimeGraphConflicts({ tasks: [] }, runtime)).toEqual([
+      "运行中的任务 t-001 已从静态任务图删除（state=worker_issued）",
+    ])
+  })
+
+  test("isolates graphs, runtime, task ids, and session bindings between executions", async () => {
+    await using directory = await tmpdir()
+    const first = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-a",
+      mode: "ensure",
+    })
+    const second = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-b",
+      mode: "ensure",
+    })
+    const graphA: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A" }] }
+    const graphB: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "B" }] }
+    writeTaskGraph(first, graphA)
+    writeTaskGraph(second, graphB)
+    const runtimeA = readTaskRuntime(first, graphA)
+    const runtimeB = readTaskRuntime(second, graphB)
+
+    expect(first.id).not.toBe(second.id)
+    expect(first.directory).not.toBe(second.directory)
+    expect(readTaskGraph(first)?.tasks[0]?.title).toBe("A")
+    expect(readTaskGraph(second)?.tasks[0]?.title).toBe("B")
+    expect(issueTaskDispatch(first.id, "t-001", runtimeA.tasks["t-001"]!, "worker")).toStartWith(`${first.id}/`)
+    expect(issueTaskDispatch(second.id, "t-001", runtimeB.tasks["t-001"]!, "worker")).toStartWith(`${second.id}/`)
+    bindCoordinatorSession(first, "child-a")
+    expect(resolveCoordinatorExecution(directory.path, "child-a")?.id).toBe(first.id)
+    expect(() => bindCoordinatorSession(second, "child-a")).toThrow("already bound")
+  })
+
+  test("rejects stale runtime writes and fences another live scheduler owner", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-cas",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const first = readTaskRuntime(execution, graph)
+    const stale = readTaskRuntime(execution, graph)
+    issueTaskDispatch(execution.id, "t-001", first.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, first)
+
+    expect(() => writeTaskRuntime(execution, stale)).toThrow("runtime revision conflict")
+    const fencedRuntime = readTaskRuntime(execution, graph)
+    const leaseA = renewCoordinatorLease(execution, "scheduler-a", 30_000)
+    expect(() => renewCoordinatorLease(execution, "scheduler-b", 30_000)).toThrow("owned by another scheduler")
+    releaseCoordinatorLease(execution, "scheduler-a")
+    const leaseB = renewCoordinatorLease(execution, "scheduler-b", 30_000)
+    expect(() => writeTaskRuntime(execution, fencedRuntime, leaseA)).toThrow("lease was fenced")
+    expect(() => writeTaskRuntime(execution, fencedRuntime, leaseB)).not.toThrow()
+  })
+
+  test("continues attempt numbering from isolated artifacts on disk", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-attempt",
+      mode: "ensure",
+    })
+    fs.mkdirSync(path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-007"), {
+      recursive: true,
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+
+    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    expect(runtime.tasks["t-001"]?.artifact_revision).toBe("attempt-008")
+  })
+
+  test("atomically ensures one execution when two terminal processes race", async () => {
+    await using directory = await tmpdir()
+    const module = pathToFileURL(path.resolve(import.meta.dir, "../../src/tool/coordinator-state.ts")).href
+    const script = [
+      `import { createCoordinatorExecution } from ${JSON.stringify(module)}`,
+      `const execution = createCoordinatorExecution({ project_directory: ${JSON.stringify(directory.path)}, session_id: "shared-session", mode: "ensure" })`,
+      `console.log(execution.id)`,
+    ].join("\n")
+    const execute = async () => {
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        cwd: path.resolve(import.meta.dir, "../.."),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+      if (code !== 0) throw new Error(stderr)
+      return stdout.trim()
+    }
+    const executions = await Promise.all([execute(), execute()])
+
+    expect(executions[0]).toBe(executions[1])
+    expect(resolveCoordinatorExecution(directory.path, "shared-session")?.id).toBe(executions[0])
+  })
+
+  test("creates a clean execution even when legacy shared data exists", async () => {
+    await using directory = await tmpdir()
+    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    const legacyArtifacts = path.join(directory.path, ".air", "shared", "artifacts", "old-task")
+    fs.mkdirSync(legacyPlan, { recursive: true })
+    fs.mkdirSync(legacyArtifacts, { recursive: true })
+    fs.writeFileSync(
+      path.join(legacyPlan, "task-graph.json"),
+      JSON.stringify({ tasks: [{ id: "old-task", type: "lesson", title: "Old task" }] }),
+    )
+    fs.writeFileSync(path.join(legacyPlan, "old-plan.md"), "legacy plan")
+    fs.writeFileSync(path.join(legacyArtifacts, "deliverable.md"), "legacy artifact")
+
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "clean-session",
+      mode: "ensure",
+    })
+    const manifest = JSON.parse(fs.readFileSync(path.join(execution.directory, "manifest.json"), "utf-8"))
+
+    expect(execution.legacy).toBe(false)
+    expect(manifest.legacy_import).toBeNull()
+    expect(fs.readdirSync(path.join(execution.directory, "plan"))).toEqual([])
+    expect(fs.readdirSync(path.join(execution.directory, "artifacts"))).toEqual([])
+    expect(fs.readFileSync(path.join(legacyArtifacts, "deliverable.md"), "utf-8")).toBe("legacy artifact")
+  })
+
+  test("imports legacy shared data only through an explicit one-time operation", async () => {
+    await using directory = await tmpdir()
+    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    const legacyArtifacts = path.join(directory.path, ".air", "shared", "artifacts", "legacy-task")
+    fs.mkdirSync(legacyPlan, { recursive: true })
+    fs.mkdirSync(legacyArtifacts, { recursive: true })
+    fs.writeFileSync(
+      path.join(legacyPlan, "task-graph.json"),
+      JSON.stringify({ tasks: [{ id: "legacy-task", type: "lesson", title: "Legacy task" }] }),
+    )
+    fs.writeFileSync(path.join(legacyArtifacts, "deliverable.md"), "legacy artifact")
+
+    const execution = importLegacyCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "import-session",
+      label: "Legacy import",
+    })
+    const manifest = JSON.parse(fs.readFileSync(path.join(execution.directory, "manifest.json"), "utf-8"))
+
+    expect(execution.legacy).toBe(true)
+    expect(readTaskGraph(execution)?.tasks[0]?.id).toBe("legacy-task")
+    expect(fs.readFileSync(path.join(execution.directory, "artifacts", "legacy-task", "deliverable.md"), "utf-8")).toBe(
+      "legacy artifact",
+    )
+    expect(manifest.legacy_import).toMatchObject({ source: ".air/shared" })
+    expect(manifest.legacy_import.fingerprint).toMatch(/^[a-f0-9]{64}$/)
+    expect(() =>
+      importLegacyCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "another-import-session",
+      }),
+    ).toThrow(`already imported into ${execution.id}`)
+    expect(resolveCoordinatorExecution(directory.path, "another-import-session")).toBeNull()
+
+    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    database.exec("PRAGMA foreign_keys = ON")
+    database.query("DELETE FROM coordinator_execution WHERE id = ?").run(execution.id)
+    database.close()
+    expect(() =>
+      importLegacyCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "after-delete-session",
+      }),
+    ).toThrow(`already imported into ${execution.id}`)
+  })
+
+  test("does not leave an execution or binding when explicit legacy import is rejected", async () => {
+    await using directory = await tmpdir()
+    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    fs.mkdirSync(legacyPlan, { recursive: true })
+    fs.writeFileSync(
+      path.join(legacyPlan, "task-graph.json"),
+      JSON.stringify({ tasks: [{ id: "legacy-task", type: "lesson", title: "Legacy task" }] }),
+    )
+    const current = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "active-import-session",
+      mode: "ensure",
+    })
+
+    expect(() =>
+      importLegacyCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "active-import-session",
+      }),
+    ).toThrow("already has active execution")
+    expect(resolveCoordinatorExecution(directory.path, "active-import-session")?.id).toBe(current.id)
+    expect(listCoordinatorExecutions(directory.path)).toHaveLength(1)
+    expect(
+      fs
+        .readdirSync(path.join(directory.path, ".air", "executions"))
+        .filter((name) => name.includes(".import-") || name.endsWith(".tmp")),
+    ).toEqual([])
+  })
+
+  test("allows only one explicit legacy import when two terminal processes race", async () => {
+    await using directory = await tmpdir()
+    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    fs.mkdirSync(legacyPlan, { recursive: true })
+    fs.writeFileSync(
+      path.join(legacyPlan, "task-graph.json"),
+      JSON.stringify({ tasks: [{ id: "legacy-task", type: "lesson", title: "Legacy task" }] }),
+    )
+    const module = pathToFileURL(path.resolve(import.meta.dir, "../../src/tool/coordinator-state.ts")).href
+    const execute = async (sessionID: string) => {
+      const script = [
+        `import { importLegacyCoordinatorExecution } from ${JSON.stringify(module)}`,
+        "try {",
+        `  const execution = importLegacyCoordinatorExecution({ project_directory: ${JSON.stringify(directory.path)}, session_id: ${JSON.stringify(sessionID)} })`,
+        "  console.log(`OK ${execution.id}`)",
+        "} catch (error) {",
+        "  console.log(`ERROR ${String(error)}`)",
+        "}",
+      ].join("\n")
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        cwd: path.resolve(import.meta.dir, "../.."),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+      if (code !== 0) throw new Error(stderr)
+      return stdout.trim()
+    }
+    const results = await Promise.all([execute("import-a"), execute("import-b")])
+
+    expect(results.filter((result) => result.startsWith("OK "))).toHaveLength(1)
+    expect(results.filter((result) => result.startsWith("ERROR "))).toHaveLength(1)
+    expect(listCoordinatorExecutions(directory.path)).toHaveLength(1)
+    expect(listCoordinatorExecutions(directory.path)[0]?.legacy).toBe(true)
+  })
+
+  test("guards active replacement and preserves execution history for explicit restore", async () => {
+    await using directory = await tmpdir()
+    const first = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "history-session",
+      mode: "ensure",
+    })
+    expect(() =>
+      createCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "history-session",
+        mode: "new",
+      }),
+    ).toThrow("already has active execution")
+    const second = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "history-session",
+      mode: "new",
+      allow_parallel: true,
+    })
+
+    expect(listCoordinatorExecutions(directory.path, "history-session").map((item) => item.id)).toEqual([
+      second.id,
+      first.id,
+    ])
+    expect(useCoordinatorExecution(directory.path, "history-session", first.id).id).toBe(first.id)
+    expect(resolveCoordinatorExecution(directory.path, "history-session")?.id).toBe(first.id)
+    expect(() => useCoordinatorExecution(directory.path, "new-terminal", second.id)).toThrow("has no history")
+    expect(attachCoordinatorExecution(directory.path, "new-terminal", second.id).id).toBe(second.id)
+    expect(resolveCoordinatorExecution(directory.path, "new-terminal")?.id).toBe(second.id)
+  })
+
+  test("uses normalized runtime as authority after legacy blob migration", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "normalized-session",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const runtime = readTaskRuntime(execution, graph)
+    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+
+    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    database
+      .query("UPDATE coordinator_runtime SET data = ? WHERE execution_id = ?")
+      .run(JSON.stringify({ ...runtime, tasks: {} }), execution.id)
+    database.close()
+
+    expect(readTaskRuntime(execution, graph).tasks["t-001"]?.state.kind).toBe("worker_issued")
+  })
+
+  test("commits events and outbox only with a successful runtime CAS", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "atomic-mutation-session",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const current = readTaskRuntime(execution, graph)
+    const stale = readTaskRuntime(execution, graph)
+    issueTaskDispatch(execution.id, "t-001", current.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, current)
+
+    expect(() =>
+      writeTaskRuntime(execution, stale, undefined, {
+        events: [{ type: "must_rollback" }],
+        outbox: [{ kind: "cancel_job", job_id: "missing-job" }],
+      }),
+    ).toThrow("runtime revision conflict")
+    expect(readCoordinatorEvents(execution)).toHaveLength(0)
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+  })
+
+  test("shares durable jobs and cancellation requests across terminal processes", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "durable-job-session",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "cross-process-job").ok).toBe(true)
+    registerCoordinatorJob({
+      execution,
+      id: "cross-process-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+      artifact_revision: "attempt-001",
+    })
+
+    const module = pathToFileURL(path.resolve(import.meta.dir, "../../src/tool/coordinator-state.ts")).href
+    const script = [
+      `import { getCoordinatorExecution, listCoordinatorJobs, requestCoordinatorJobCancellation } from ${JSON.stringify(module)}`,
+      `const execution = getCoordinatorExecution(${JSON.stringify(directory.path)}, ${JSON.stringify(execution.id)})`,
+      `if (!execution) throw new Error("missing execution")`,
+      `console.log(listCoordinatorJobs(execution)[0]?.id)`,
+      `requestCoordinatorJobCancellation(execution, "cross-process-job")`,
+    ].join("\n")
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      cwd: path.resolve(import.meta.dir, "../.."),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    if (code !== 0) throw new Error(stderr)
+
+    expect(stdout.trim()).toBe("cross-process-job")
+    expect(listCoordinatorJobs(execution)[0]?.cancel_requested_at).toBeNumber()
+    expect(heartbeatCoordinatorJob(execution, "cross-process-job")).toEqual({
+      active: true,
+      cancel_requested: true,
+    })
+  })
+
+  test("upgrades an existing v3 database with ordered migration identity", async () => {
+    await using directory = await tmpdir()
+    const local = path.join(directory.path, ".air", "local")
+    fs.mkdirSync(local, { recursive: true })
+    const database = openCoordinatorDatabase(path.join(local, "coordinator.sqlite"))
+    database.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE coordinator_schema (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+      CREATE TABLE coordinator_migration (
+        version INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        checksum TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      );
+      ${coordinatorMigrations[0].sql}
+      INSERT INTO coordinator_schema(version, applied_at) VALUES (3, 1);
+    `)
+    database.close()
+
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "v3-upgrade",
+      mode: "ensure",
+    })
+    const upgraded = new Database(path.join(local, "coordinator.sqlite"))
+    const versions = upgraded.query("SELECT version, id FROM coordinator_migration ORDER BY version").all() as Array<{
+      version: number
+      id: string
+    }>
+    const jobColumns = upgraded.query("PRAGMA table_info(coordinator_job)").all() as Array<{ name: string }>
+    upgraded.close()
+
+    expect(execution.graph_revision).toBe(0)
+    expect(versions).toEqual([
+      { version: 3, id: "coordinator-baseline-v3" },
+      { version: 4, id: "coordinator-reactor-v4" },
+      { version: 5, id: "coordinator-operations-v5" },
+      { version: 6, id: "coordinator-capacity-v6" },
+    ])
+    expect(jobColumns.map((column) => column.name)).toEqual(
+      expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
+    )
+  })
+
+  test("rejects unsupported future coordinator schemas before business access", async () => {
+    await using directory = await tmpdir()
+    createCoordinatorExecution({ project_directory: directory.path, session_id: "future", mode: "ensure" })
+    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
+    database.close()
+
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 6")
+  })
+
+  test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "graph-cas",
+      mode: "ensure",
+    })
+    const first = publishTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "First" }] }, 0)
+    const runtime = readTaskRuntime(execution, first.graph)
+    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+
+    expect(() => publishTaskGraph(execution, { tasks: [{ id: "t-002", type: "lesson", title: "Other" }] }, 1)).toThrow(
+      "conflicts with runtime",
+    )
+    expect(() => publishTaskGraph(execution, first.graph, 0)).toThrow("revision conflict")
+    expect(readTaskGraphSnapshot(execution)).toMatchObject({ revision: 1, graph_hash: first.graph_hash })
+  })
+
+  test("fences an expired job owner and releases its project concurrency slot", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "epoch",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Epoch" }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    claimCoordinatorDispatch(directory.path, dispatch, "worker", "epoch-job")
+    const ownership = registerCoordinatorJob({
+      execution,
+      id: "epoch-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+    })
+    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    database.query("UPDATE coordinator_job SET lease_expires_at = 0 WHERE id = 'epoch-job'").run()
+    database.close()
+
+    expect(orphanStaleCoordinatorJobs(execution)).toBe(1)
+    expect(finishCoordinatorJob(execution, "epoch-job", "completed", "late", ownership.owner_epoch)).toBe(false)
+    expect(listCoordinatorJobs(execution)[0]?.status).toBe("orphaned")
+  })
+
+  test("enforces one atomic project concurrency budget across executions", async () => {
+    await using directory = await tmpdir()
+    const jobs = Array.from({ length: 5 }, (_, index) => {
+      const taskID = `t-00${index + 1}`
+      const execution = createCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: `project-limit-${index}`,
+        mode: "ensure",
+      })
+      const graph: TaskGraph = { tasks: [{ id: taskID, type: "lesson", title: taskID }] }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      const dispatch = issueTaskDispatch(execution.id, taskID, runtime.tasks[taskID]!, "worker")
+      writeTaskRuntime(execution, runtime)
+      claimCoordinatorDispatch(directory.path, dispatch, "worker", `limit-job-${index}`)
+      return { execution, dispatch, taskID, id: `limit-job-${index}` }
+    })
+    const ownership = jobs.slice(0, 4).map((job) =>
+      registerCoordinatorJob({
+        execution: job.execution,
+        id: job.id,
+        dispatch_key: job.dispatch,
+        task_id: job.taskID,
+        role: "worker",
+      }),
+    )
+
+    expect(() =>
+      registerCoordinatorJob({
+        execution: jobs[4]!.execution,
+        id: jobs[4]!.id,
+        dispatch_key: jobs[4]!.dispatch,
+        task_id: jobs[4]!.taskID,
+        role: "worker",
+      }),
+    ).toThrow("project concurrency limit 4")
+    finishCoordinatorJob(jobs[0]!.execution, jobs[0]!.id, "completed", "done", ownership[0]!.owner_epoch)
+    expect(() =>
+      registerCoordinatorJob({
+        execution: jobs[4]!.execution,
+        id: jobs[4]!.id,
+        dispatch_key: jobs[4]!.dispatch,
+        task_id: jobs[4]!.taskID,
+        role: "worker",
+      }),
+    ).not.toThrow()
+  })
+
+  test("cleans scratch idempotently without touching formal attempt files", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "scratch-cleanup",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Scratch" }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+    const scratch = path.join(attempt, "scratch")
+    fs.mkdirSync(path.join(attempt, "deliverables"), { recursive: true })
+    fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+    fs.mkdirSync(scratch, { recursive: true })
+    fs.writeFileSync(path.join(attempt, "deliverables", "deliverable.md"), "formal")
+    fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "proof")
+    fs.writeFileSync(path.join(scratch, "probe.ts"), "temporary")
+    writeTaskRuntime(execution, runtime, undefined, {
+      outbox: [
+        {
+          kind: "cleanup_scratch",
+          task_id: "t-001",
+          artifact_revision: "attempt-001",
+          path: scratch,
+        },
+      ],
+    })
+    const background = { cancel: () => Effect.succeed(undefined) }
+
+    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "test-outbox"))
+    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "test-outbox"))
+
+    expect(fs.existsSync(scratch)).toBe(false)
+    expect(fs.readFileSync(path.join(attempt, "deliverables", "deliverable.md"), "utf-8")).toBe("formal")
+    expect(fs.readFileSync(path.join(attempt, "evidence", "evidence.md"), "utf-8")).toBe("proof")
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+  })
+
+  test("retries and explicitly resolves durable outbox dead letters", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "dead-letter-operations",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Dead letter" }] }
+    const runtime = readTaskRuntime(execution, graph)
+    writeTaskRuntime(execution, runtime, undefined, {
+      outbox: [{ kind: "cancel_job", job_id: "unavailable-job" }],
+    })
+    const record = listCoordinatorOutbox(execution)[0]!
+
+    Array.from({ length: 10 }).forEach(() => failCoordinatorOutbox(execution, record.id, "provider unavailable"))
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+    expect(listCoordinatorDeadLetters(execution)).toEqual([
+      expect.objectContaining({ id: record.id, attempts: 10, last_error: "provider unavailable" }),
+    ])
+
+    expect(retryCoordinatorDeadLetter(execution, record.id)).toBe(true)
+    expect(listCoordinatorDeadLetters(execution)).toHaveLength(0)
+    expect(listCoordinatorOutbox(execution)).toEqual([expect.objectContaining({ id: record.id, attempts: 0 })])
+
+    Array.from({ length: 10 }).forEach(() => failCoordinatorOutbox(execution, record.id, "still unavailable"))
+    expect(
+      resolveCoordinatorDeadLetter(execution, record.id, "Operator confirmed the remote job no longer exists"),
+    ).toBe(true)
+    expect(listCoordinatorDeadLetters(execution)).toHaveLength(0)
+    expect(listCoordinatorDeadLetters(execution, true)).toEqual([
+      expect.objectContaining({
+        id: record.id,
+        resolution: "Operator confirmed the remote job no longer exists",
+        resolved_at: expect.any(Number),
+      }),
+    ])
+  })
+
+  test("redelivers a durable Main notification after a transient notifier failure", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "main-notification-redelivery",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Notify" }] }
+    const runtime = readTaskRuntime(execution, graph)
+    writeTaskRuntime(execution, runtime, undefined, {
+      outbox: [
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:completed`,
+          message_id: "msg_notification",
+          session_id: execution.root_session_id,
+          status: "completed",
+          text: "completed",
+        },
+      ],
+    })
+    const deliveries: string[] = []
+    const notifier = {
+      notify: (notification: { notification_id: string }) =>
+        Effect.sync(() => {
+          deliveries.push(notification.notification_id)
+          if (deliveries.length === 1) throw new Error("session temporarily busy")
+        }),
+    }
+    const background = { cancel: () => Effect.succeed(undefined) }
+
+    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-a", notifier))
+    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    database.query("UPDATE coordinator_outbox SET next_attempt_at = 0 WHERE execution_id = ?").run(execution.id)
+    database.close()
+    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-b", notifier))
+    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-c", notifier))
+
+    expect(deliveries).toEqual([`${execution.id}:completed`, `${execution.id}:completed`])
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+  })
+
+  test("redelivers a wake revision without allowing a stale owner to acknowledge it", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "wake-fence",
+      mode: "ensure",
+    })
+    const first = claimCoordinatorWakes(directory.path, "reactor-a")
+    expect(first).toHaveLength(1)
+    expect(claimCoordinatorWakes(directory.path, "reactor-b")).toHaveLength(0)
+
+    enqueueCoordinatorWake(execution, "job_completed")
+    const second = claimCoordinatorWakes(directory.path, "reactor-b")
+    expect(second).toHaveLength(1)
+    expect(second[0]!.revision).toBeGreaterThan(first[0]!.revision)
+    expect(completeCoordinatorWake(first[0]!, "reactor-a")).toBe(false)
+    expect(completeCoordinatorWake(second[0]!, "reactor-b")).toBe(true)
+  })
+})

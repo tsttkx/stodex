@@ -23,6 +23,12 @@
 不看学科名，只看"这个产出物对不对、靠什么手段确认"：
 能跑起来验证 → executable_check；查资料核实 → factual_verification；重走流程复现 → reproducible_process；看运行过程/状态序列 → behavioral_trace；只能靠人判断 → human_judgment。
 
+## 需求变更 = 增量更新（不可推倒重来）
+开工先看任务 prompt 注入的执行实例 `plan/manifest.json` 是否已存在：
+- **已存在** → 变更模式：先读旧 manifest，对比新需求，**只用 edit 修改受影响的字段**；需求没提到的字段一律保留原值。**禁止删除重建、禁止整文件重写**——旧 manifest 里承载着此前多轮澄清的结果。
+- **不存在** → 全新生成（下述流程）。
+- 变更模式的回复摘要必须说清：改了哪些字段（旧值→新值）、其余保留。
+
 ## 产出与回复
-把结构化 manifest 写入**固定路径** `<项目>/.air/shared/plan/manifest.json`（你的写权限仅限该目录），供 architect 读取。
+把结构化 manifest 写入任务 prompt 指定的 `<执行实例根>/plan/manifest.json`（你的写权限仅限执行实例 plan 目录），供 architect 读取。禁止读写其他执行实例目录。
 **回复只给一句人话摘要**（如"已生成 manifest：verification_mode=executable_check，atomic_unit=exam_paper，domain=gesp_level1_cpp，写入 …/manifest.json"）。**不要把 manifest JSON 原文抄进回复**——避免主界面刷屏。若有 `open_questions`，在摘要里列出并标 `status: blocked`。

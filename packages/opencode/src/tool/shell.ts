@@ -5,6 +5,7 @@ import * as Tool from "./tool"
 import path from "path"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
+import { assertCoordinatorPathAccess, assertCoordinatorShellAccess } from "./coordinator-boundary"
 import { lazy } from "@/util/lazy"
 import { Language, type Node } from "web-tree-sitter"
 
@@ -612,6 +613,7 @@ export const ShellTool = Tool.define(
               const cwd = params.workdir
                 ? yield* resolvePath(params.workdir, instanceCtx.directory, shell)
                 : instanceCtx.directory
+              assertCoordinatorShellAccess(instanceCtx.directory, ctx.sessionID, params.command, cwd)
               if (params.timeout !== undefined && params.timeout < 0) {
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
               }
@@ -624,6 +626,13 @@ export const ShellTool = Tool.define(
                   )
                   const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
+                  for (const directory of scan.dirs)
+                    assertCoordinatorPathAccess({
+                      project_directory: instanceCtx.directory,
+                      session_id: ctx.sessionID,
+                      target: directory,
+                      access: "read",
+                    })
                   yield* ask(ctx, scan, params)
                 }),
               )

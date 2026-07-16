@@ -271,7 +271,8 @@ const layer = Layer.effect(
           // ── TechCode 教育角色 ──
           main: {
             name: "main",
-            description: "TechCode 教育交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。教育任务的唯一交互入口。",
+            description:
+              "TechCode 教育交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。教育任务的唯一交互入口。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -281,10 +282,19 @@ const layer = Layer.effect(
                 grep: "allow",
                 list: "allow",
                 question: "allow",
-                task: "allow",
+                task: {
+                  "*": "deny",
+                  intake: "allow",
+                  architect: "allow",
+                  scheduler: "allow",
+                },
                 todowrite: "allow",
+                coordinator_execution: "allow",
+                coordinator_graph: "allow",
                 coordinator_status: "allow",
+                coordinator_tick: "allow",
                 coordinator_cancel: "allow",
+                coordinator_operations: "allow",
                 webfetch: "allow",
                 websearch: "allow",
               }),
@@ -297,7 +307,8 @@ const layer = Layer.effect(
           },
           intake: {
             name: "intake",
-            description: "TechCode 需求澄清角色：把模糊的教育需求澄清成结构化任务契约（学段/方向/标准/交付物）。只读+提问。",
+            description:
+              "TechCode 需求澄清角色：把模糊的教育需求澄清成结构化任务契约（学段/方向/标准/交付物）。只读+提问。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -310,8 +321,8 @@ const layer = Layer.effect(
                 websearch: "allow",
                 edit: {
                   "*": "deny",
-                  ".air/shared/plan/*": "allow",
-                  ".air/shared/plan/**": "allow",
+                  ".air/executions/*/plan/*": "allow",
+                  ".air/executions/*/plan/**": "allow",
                 },
               }),
               user,
@@ -323,7 +334,7 @@ const layer = Layer.effect(
           },
           scheduler: {
             name: "scheduler",
-            description: "TechCode 调度角色：读 coordinator_tick 的行动清单，用 task 派发子代理并等待。无写文件/出题权限。",
+            description: "TechCode 可选策略顾问：只读分析状态和调度策略，不启动、取消、重试或推进任务。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -332,13 +343,7 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                task: "allow",
-                coordinator_listen: "allow",
                 coordinator_status: "allow",
-                coordinator_save_state: "allow",
-                coordinator_load_state: "allow",
-                coordinator_tick: "allow",
-                coordinator_cancel: "allow",
               }),
               user,
             ),
@@ -346,10 +351,12 @@ const layer = Layer.effect(
             options: {},
             mode: "subagent",
             native: true,
+            hidden: true,
           },
           architect: {
             name: "architect",
-            description: "TechCode 课程架构师：设计能力图谱/课程蓝图/试卷蓝图，生成 task-graph.json。只读+仅写 plan 目录。",
+            description:
+              "TechCode 课程架构师：设计能力图谱/课程蓝图/试卷蓝图，生成 task-graph.json。只读+仅写 plan 目录。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -358,10 +365,11 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
+                coordinator_graph: "allow",
                 edit: {
                   "*": "deny",
-                  ".air/shared/plan/*": "allow",
-                  ".air/shared/plan/**": "allow",
+                  ".air/executions/*/plan/*": "allow",
+                  ".air/executions/*/plan/**": "allow",
                 },
               }),
               user,
@@ -373,7 +381,8 @@ const layer = Layer.effect(
           },
           worker: {
             name: "worker",
-            description: "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
+            description:
+              "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
             permission: Permission.merge(
               defaults,
               // worker 保留项目内宽权限：executable_check 需 bash 运行验证，最终交付物位置由任务指定；
@@ -388,7 +397,8 @@ const layer = Layer.effect(
           },
           reviewer: {
             name: "reviewer",
-            description: "TechCode 审查角色：对教育资产做能力点↔考纲对照 + 独立验题复核，给 PASS/FAIL。只读，不改写产出。",
+            description:
+              "TechCode 审查角色：对教育资产做能力点↔考纲对照 + 独立验题复核，给 PASS/FAIL。只读，不改写产出。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -397,11 +407,6 @@ const layer = Layer.effect(
                 glob: "allow",
                 grep: "allow",
                 list: "allow",
-                // 只允许写审查报告（调度引擎直读 review.md 判定结论），不得改产出
-                edit: {
-                  "*": "deny",
-                  ".air/shared/artifacts/*/review.md": "allow",
-                },
               }),
               user,
             ),

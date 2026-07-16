@@ -32,11 +32,12 @@ import { ApplyPatchTool } from "./apply_patch"
 import {
   CoordinatorListenTool,
   CoordinatorStatusTool,
-  CoordinatorSaveStateTool,
-  CoordinatorLoadStateTool,
   CoordinatorTickTool,
   CoordinatorCancelTool,
+  CoordinatorExecutionTool,
+  CoordinatorGraphTool,
 } from "./coordinator"
+import { CoordinatorOperationsTool } from "./coordinator-operations"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -61,6 +62,7 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { MCP } from "@/mcp"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { SessionStatus } from "@/session/status"
 import { McpCatalog } from "@/mcp/catalog"
 
 export function webSearchEnabled(providerID: ProviderV2.ID, flags = { exa: false, parallel: false }) {
@@ -118,10 +120,11 @@ const layer = Layer.effect(
     const patchtool = yield* ApplyPatchTool
     const coordinatorListen = yield* CoordinatorListenTool
     const coordinatorStatus = yield* CoordinatorStatusTool
-    const coordinatorSaveState = yield* CoordinatorSaveStateTool
-    const coordinatorLoadState = yield* CoordinatorLoadStateTool
     const coordinatorTick = yield* CoordinatorTickTool
     const coordinatorCancel = yield* CoordinatorCancelTool
+    const coordinatorExecution = yield* CoordinatorExecutionTool
+    const coordinatorGraph = yield* CoordinatorGraphTool
+    const coordinatorOperations = yield* CoordinatorOperationsTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -231,10 +234,11 @@ const layer = Layer.effect(
           patch: Tool.init(patchtool),
           coordinatorListen: Tool.init(coordinatorListen),
           coordinatorStatus: Tool.init(coordinatorStatus),
-          coordinatorSaveState: Tool.init(coordinatorSaveState),
-          coordinatorLoadState: Tool.init(coordinatorLoadState),
           coordinatorTick: Tool.init(coordinatorTick),
           coordinatorCancel: Tool.init(coordinatorCancel),
+          coordinatorExecution: Tool.init(coordinatorExecution),
+          coordinatorGraph: Tool.init(coordinatorGraph),
+          coordinatorOperations: Tool.init(coordinatorOperations),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -260,10 +264,10 @@ const layer = Layer.effect(
             tool.patch,
             tool.coordinatorListen,
             tool.coordinatorStatus,
-            tool.coordinatorSaveState,
-            tool.coordinatorLoadState,
             tool.coordinatorTick,
             tool.coordinatorCancel,
+            tool.coordinatorExecution,
+            tool.coordinatorGraph,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),
@@ -456,6 +460,7 @@ export const node = LayerNode.make({
     Agent.node,
     Skill.node,
     Session.node,
+    SessionStatus.node,
     BackgroundJob.node,
     Provider.node,
     LSP.node,

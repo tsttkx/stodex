@@ -53,7 +53,7 @@ const brokenPluginLayer = Layer.succeed(
 const root = LayerNode.group([ToolRegistry.node, Agent.node])
 const replacements = [
   [Config.node, configLayer],
-  [RuntimeFlags.node, RuntimeFlags.layer()],
+  [RuntimeFlags.node, RuntimeFlags.layer({ experimentalBackgroundSubagents: false })],
 ] as const
 
 const it = testEffect(LayerNode.compile(root, replacements))

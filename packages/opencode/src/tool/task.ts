@@ -13,7 +13,28 @@ import { Config } from "@/config/config"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { SessionStatus } from "@/session/status"
+import type { ModelCapacity } from "./model-capacity"
 import { Database } from "@opencode-ai/core/database/database"
+import { InstanceState } from "@/effect/instance-state"
+import {
+  bindCoordinatorSession,
+  claimCoordinatorDispatch,
+  confirmCoordinatorDispatch,
+  coordinatorSessionCanControl,
+  createCoordinatorExecution,
+  finishCoordinatorJob,
+  getCoordinatorExecution,
+  heartbeatCoordinatorJob,
+  registerCoordinatorJob,
+  readCoordinatorAttempt,
+  releaseCoordinatorDispatch,
+  resolveCoordinatorExecution,
+  unbindCoordinatorSession,
+  startCoordinatorJob,
+  setCoordinatorSessionScope,
+  type DispatchRole,
+} from "./coordinator-state"
 
 export interface TaskPromptOps {
   cancel(sessionID: SessionID): Effect.Effect<void>
@@ -88,14 +109,28 @@ export const TaskTool = Tool.define(
     const scope = yield* Scope.Scope
     const flags = yield* RuntimeFlags.Service
     const database = yield* Database.Service
+    const sessionStatus = yield* SessionStatus.Service
 
     const run = Effect.fn("TaskTool.execute")(function* (
       params: Schema.Schema.Type<typeof Parameters>,
       ctx: Tool.Context,
     ) {
       const cfg = yield* config.get()
+      const instance = yield* InstanceState.context
       const runInBackground = params.background === true
-      if (runInBackground && !flags.experimentalBackgroundSubagents) {
+      const programmatic = ctx.extra?.coordinatorProgrammatic === true
+      const capacity = ctx.extra?.coordinatorCapacity as ModelCapacity.Reservation | undefined
+      const dispatchKey = /^<!--dispatch:([^>\s]+)-->/.exec(params.prompt)?.[1]
+      const dispatchRole: DispatchRole | undefined =
+        params.subagent_type === "worker" || params.subagent_type === "reviewer" || params.subagent_type === "architect"
+          ? params.subagent_type
+          : undefined
+      if (dispatchKey && !programmatic) {
+        return yield* Effect.fail(
+          new Error("Coordinator dispatches may only be claimed by the programmatic Dispatcher"),
+        )
+      }
+      if (runInBackground && !flags.experimentalBackgroundSubagents && !programmatic) {
         return yield* Effect.fail(
           new Error("Background subagents require OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true"),
         )
@@ -116,6 +151,38 @@ export const TaskTool = Tool.define(
       const next = yield* agent.get(params.subagent_type)
       if (!next) {
         return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
+      }
+      if (dispatchKey && !dispatchRole) {
+        return yield* Effect.fail(
+          new Error(`Coordinator dispatch ${dispatchKey} has invalid role ${params.subagent_type}`),
+        )
+      }
+      if (dispatchKey && params.task_id) {
+        return yield* Effect.fail(new Error("Coordinator dispatches must start a fresh task session"))
+      }
+
+      const programmaticExecution =
+        dispatchKey && ctx.extra?.coordinatorProgrammatic === true
+          ? getCoordinatorExecution(instance.directory, dispatchKey.split("/")[0] ?? "")
+          : null
+      if (programmaticExecution && !coordinatorSessionCanControl(programmaticExecution, ctx.sessionID)) {
+        return yield* Effect.fail(new Error("Coordinator programmatic dispatch requires an execution control session"))
+      }
+      const inheritedExecution =
+        programmaticExecution ??
+        resolveCoordinatorExecution(instance.directory, ctx.sessionID) ??
+        (["intake", "architect", "scheduler"].includes(params.subagent_type)
+          ? createCoordinatorExecution({
+              project_directory: instance.directory,
+              session_id: ctx.sessionID,
+              mode: "ensure",
+            })
+          : null)
+      if (dispatchKey && !inheritedExecution) {
+        return yield* Effect.fail(new Error("Coordinator dispatch requires a bound execution session"))
+      }
+      if (dispatchKey && inheritedExecution && !dispatchKey.startsWith(`${inheritedExecution.id}/`)) {
+        return yield* Effect.fail(new Error("Coordinator dispatch belongs to another execution"))
       }
 
       const session = params.task_id
@@ -157,22 +224,80 @@ export const TaskTool = Tool.define(
           ],
         }))
 
-      const msg = yield* MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }).pipe(
-        Effect.provideService(Database.Service, database),
-        Effect.orDie,
-      )
-      if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
-      const variant = msg.info.variant
+      const coordinatorModel = ctx.extra?.coordinatorModel as
+        | { modelID: SessionV1.Assistant["modelID"]; providerID: SessionV1.Assistant["providerID"] }
+        | undefined
+      const msg = coordinatorModel
+        ? undefined
+        : yield* MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }).pipe(
+            Effect.provideService(Database.Service, database),
+            Effect.orDie,
+          )
+      if (msg && msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
+      const variant =
+        (ctx.extra?.coordinatorVariant as SessionV1.Assistant["variant"] | undefined) ??
+        (msg?.info.role === "assistant" ? msg.info.variant : undefined)
 
-      const model = next.model ?? {
-        modelID: msg.info.modelID,
-        providerID: msg.info.providerID,
+      const model =
+        next.model ??
+        coordinatorModel ??
+        (msg?.info.role === "assistant" ? { modelID: msg.info.modelID, providerID: msg.info.providerID } : undefined)
+      if (!model) return yield* Effect.fail(new Error("Coordinator dispatcher could not resolve a parent model"))
+      const ops = ctx.extra?.promptOps as TaskPromptOps
+      if (!ops) return yield* Effect.fail(new Error("TaskTool requires promptOps in ctx.extra"))
+
+      const dispatch =
+        dispatchKey && dispatchRole
+          ? claimCoordinatorDispatch(instance.directory, dispatchKey, dispatchRole, nextSession.id)
+          : undefined
+      if (dispatch && !dispatch.ok) {
+        yield* sessions.remove(nextSession.id)
+        return yield* Effect.fail(new Error(dispatch.reason))
+      }
+      const execution = dispatch?.ok
+        ? getCoordinatorExecution(instance.directory, dispatch.execution_id)
+        : inheritedExecution
+      if (dispatch?.ok && !execution) {
+        releaseCoordinatorDispatch(instance.directory, dispatchKey!, nextSession.id)
+        yield* sessions.remove(nextSession.id)
+        return yield* Effect.fail(new Error("Coordinator execution disappeared during dispatch claim"))
+      }
+      if (dispatch?.ok && dispatch.role === "reviewer") {
+        const attempt = dispatch.artifact_revision
+          ? readCoordinatorAttempt(execution!, dispatch.task_id, dispatch.artifact_revision)
+          : undefined
+        if (attempt?.status !== "committed") {
+          releaseCoordinatorDispatch(instance.directory, dispatchKey!, nextSession.id)
+          yield* sessions.remove(nextSession.id)
+          return yield* Effect.fail(
+            new Error(`Coordinator reviewer dispatch ${dispatchKey} is waiting for its committed artifact manifest`),
+          )
+        }
+      }
+      if (execution) {
+        bindCoordinatorSession(execution, nextSession.id)
+        setCoordinatorSessionScope({
+          execution,
+          session_id: nextSession.id,
+          role: params.subagent_type,
+          ...(dispatch?.ok ? { task_id: dispatch.task_id } : {}),
+          ...(dispatch?.ok && dispatch.artifact_revision ? { artifact_revision: dispatch.artifact_revision } : {}),
+        })
       }
       const metadata = {
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
         model,
         ...(runInBackground ? { background: true } : {}),
+        ...(execution ? { coordinator_execution: execution.id } : {}),
+        ...(dispatchKey && dispatch?.ok
+          ? {
+              coordinator_dispatch: dispatchKey,
+              coordinator_task: dispatch.task_id,
+              coordinator_role: dispatch.role,
+              ...(dispatch.artifact_revision ? { coordinator_artifact_revision: dispatch.artifact_revision } : {}),
+            }
+          : {}),
       }
 
       yield* ctx.metadata({
@@ -180,11 +305,64 @@ export const TaskTool = Tool.define(
         metadata,
       })
 
-      const ops = ctx.extra?.promptOps as TaskPromptOps
-      if (!ops) return yield* Effect.fail(new Error("TaskTool requires promptOps in ctx.extra"))
+      const ownership =
+        dispatchKey && dispatch?.ok && execution
+          ? yield* Effect.gen(function* () {
+              const registered = yield* Effect.try({
+                try: () =>
+                  registerCoordinatorJob({
+                    execution,
+                    id: nextSession.id,
+                    dispatch_key: dispatchKey,
+                    task_id: dispatch.task_id,
+                    role: dispatch.role,
+                    artifact_revision: dispatch.artifact_revision,
+                    provider_id: model.providerID,
+                  }),
+                catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+              }).pipe(
+                Effect.tapError(() =>
+                  Effect.all(
+                    [
+                      Effect.sync(() => releaseCoordinatorDispatch(instance.directory, dispatchKey, nextSession.id)),
+                      Effect.sync(() => unbindCoordinatorSession(execution, nextSession.id)),
+                      sessions.remove(nextSession.id),
+                    ],
+                    { discard: true },
+                  ),
+                ),
+              )
+              const confirmed = confirmCoordinatorDispatch(instance.directory, dispatchKey, nextSession.id)
+              if (!confirmed) {
+                finishCoordinatorJob(
+                  execution,
+                  nextSession.id,
+                  "cancelled",
+                  "Dispatch was superseded before job start",
+                  registered.owner_epoch,
+                )
+                unbindCoordinatorSession(execution, nextSession.id)
+                yield* sessions.remove(nextSession.id)
+                return yield* Effect.fail(
+                  new Error(`Coordinator dispatch ${dispatchKey} was superseded before job start`),
+                )
+              }
+              startCoordinatorJob(execution, nextSession.id, registered.owner_epoch)
+              return registered
+            })
+          : undefined
 
       const runTask = Effect.fn("TaskTool.runTask")(function* () {
-        const parts = yield* ops.resolvePromptParts(params.prompt)
+        const prompt = execution
+          ? [
+              `<!--coordinator-execution:${execution.id}-->`,
+              `执行实例产物根目录：${execution.directory}`,
+              "本任务的 plan、artifact 和 log 路径必须位于该目录内；不得读写其他执行实例目录。",
+              "",
+              params.prompt,
+            ].join("\n")
+          : params.prompt
+        const parts = yield* ops.resolvePromptParts(prompt)
         const result = yield* ops.prompt({
           messageID: MessageID.ascending(),
           sessionID: nextSession.id,
@@ -196,8 +374,49 @@ export const TaskTool = Tool.define(
           agent: next.name,
           parts,
         })
-        return result.parts.findLast((item) => item.type === "text")?.text ?? ""
+        // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
+        // 会导致后台 job 完成通知"只有标题没有内容"。
+        return (
+          result.parts
+            .filter((item) => item.type === "text")
+            .map((item) => item.text)
+            .filter((text) => text?.trim())
+            .at(-1) ?? ""
+        )
       })
+
+      const trackedRun =
+        dispatchKey && execution
+          ? runTask().pipe(
+              Effect.tap((output) =>
+                Effect.sync(() =>
+                  finishCoordinatorJob(execution, nextSession.id, "completed", output, ownership?.owner_epoch),
+                ),
+              ),
+              Effect.tapError((error) =>
+                Effect.sync(() =>
+                  finishCoordinatorJob(execution, nextSession.id, "error", String(error), ownership?.owner_epoch),
+                ),
+              ),
+              Effect.onInterrupt(() =>
+                Effect.sync(() =>
+                  finishCoordinatorJob(
+                    execution,
+                    nextSession.id,
+                    "cancelled",
+                    "Task interrupted",
+                    ownership?.owner_epoch,
+                  ),
+                ),
+              ),
+            )
+          : runTask()
+      const capacityRun = capacity
+        ? trackedRun.pipe(
+            Effect.tap(() => capacity.release("success")),
+            Effect.tapCause(() => capacity.release("failure")),
+          )
+        : trackedRun
 
       const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (
         state: "completed" | "error",
@@ -239,7 +458,7 @@ export const TaskTool = Tool.define(
         )
       })
 
-      if (yield* background.extend({ id: nextSession.id, run: runTask() })) {
+      if (yield* background.extend({ id: nextSession.id, run: capacityRun })) {
         return {
           title: params.description,
           metadata: {
@@ -256,20 +475,76 @@ export const TaskTool = Tool.define(
         }
       }
 
-      const info = yield* background.start({
-        id: nextSession.id,
-        type: id,
-        title: params.description,
-        metadata,
-        onPromote: Effect.all([
-          ctx.metadata({
-            title: params.description,
-            metadata: { ...metadata, background: true, jobId: nextSession.id },
-          }),
-          notify(nextSession.id),
-        ]),
-        run: runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id))),
-      })
+      const jobTitle =
+        dispatchKey && !params.description.startsWith(`[${dispatchKey}]`)
+          ? `[${dispatchKey}] ${params.description}`
+          : params.description
+
+      const info = yield* background
+        .start({
+          id: nextSession.id,
+          type: id,
+          title: jobTitle,
+          metadata,
+          onPromote: programmatic
+            ? Effect.void
+            : Effect.all([
+                ctx.metadata({
+                  title: params.description,
+                  metadata: { ...metadata, background: true, jobId: nextSession.id },
+                }),
+                notify(nextSession.id),
+              ]),
+          run: capacityRun.pipe(
+            Effect.onInterrupt(() =>
+              Effect.all([ops.cancel(nextSession.id), capacity ? capacity.release("failure") : Effect.void], {
+                discard: true,
+              }),
+            ),
+          ),
+        })
+        .pipe(
+          Effect.tapError((error) =>
+            Effect.all(
+              [
+                dispatchKey
+                  ? Effect.sync(() => releaseCoordinatorDispatch(instance.directory, dispatchKey, nextSession.id)).pipe(
+                      Effect.ignore,
+                    )
+                  : Effect.void,
+                dispatchKey && execution
+                  ? Effect.sync(() =>
+                      finishCoordinatorJob(execution, nextSession.id, "error", String(error), ownership?.owner_epoch),
+                    )
+                  : Effect.void,
+              ],
+              { discard: true },
+            ),
+          ),
+        )
+
+      if (dispatchKey && execution) {
+        const pressureSignals = new Set<number>()
+        yield* Effect.gen(function* () {
+          while (true) {
+            yield* Effect.sleep(2_000)
+            if (capacity && !(yield* capacity.heartbeat())) {
+              yield* background.cancel(info.id)
+              return
+            }
+            const retry = yield* sessionStatus.get(nextSession.id)
+            if (capacity && isCapacityPressure(retry) && !pressureSignals.has(retry.next)) {
+              pressureSignals.add(retry.next)
+              yield* capacity.pressure(retry.next)
+            }
+            const heartbeat = heartbeatCoordinatorJob(execution, info.id, ownership?.owner_epoch)
+            if (!heartbeat.active) return
+            if (!heartbeat.cancel_requested) continue
+            yield* background.cancel(info.id)
+            return
+          }
+        }).pipe(Effect.forkIn(scope, { startImmediately: true }))
+      }
 
       function backgroundResult() {
         return {
@@ -289,7 +564,7 @@ export const TaskTool = Tool.define(
       }
 
       if (runInBackground) {
-        yield* notify(info.id)
+        if (!programmatic) yield* notify(info.id)
         return backgroundResult()
       }
 
@@ -344,3 +619,16 @@ export const TaskTool = Tool.define(
     }
   }),
 )
+
+function isCapacityPressure(
+  status: SessionStatus.Info,
+): status is Extract<SessionStatus.Info, { readonly type: "retry" }> {
+  if (status.type !== "retry") return false
+  const message = status.message.toLowerCase()
+  return (
+    message.includes("rate limit") ||
+    message.includes("too many requests") ||
+    message.includes("overloaded") ||
+    message.includes("concurrency")
+  )
+}

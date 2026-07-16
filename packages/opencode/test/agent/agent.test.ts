@@ -69,6 +69,17 @@ it.instance("build agent has correct default properties", () =>
   }),
 )
 
+it.instance("main delegates planning but cannot launch worker or reviewer directly", () =>
+  Effect.gen(function* () {
+    const main = yield* load((svc) => svc.get("main"))
+    expect(Permission.evaluate("task", "intake", main!.permission).action).toBe("allow")
+    expect(Permission.evaluate("task", "architect", main!.permission).action).toBe("allow")
+    expect(Permission.evaluate("task", "worker", main!.permission).action).toBe("deny")
+    expect(Permission.evaluate("task", "reviewer", main!.permission).action).toBe("deny")
+    expect(evalPerm(main, "coordinator_operations")).toBe("allow")
+  }),
+)
+
 it.instance("plan agent denies edits except .opencode/plans/*", () =>
   Effect.gen(function* () {
     const plan = yield* load((svc) => svc.get("plan"))
@@ -749,6 +760,7 @@ it.instance(
       agent: {
         build: { disable: true },
         plan: { disable: true },
+        main: { disable: true },
       },
     },
   },
