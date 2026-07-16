@@ -244,7 +244,7 @@ export const CoordinatorGraphTool = Tool.define(
           throw new Error("Graph source must be inside the project and cannot read another execution")
         }
         const graph = JSON.parse(fs.readFileSync(source, "utf-8")) as TaskGraph
-        const published = publishTaskGraph(execution, graph, params.expected_revision)
+        const published = publishTaskGraph(execution, graph, params.expected_revision, "user")
         return {
           title: `coordinator_graph: revision ${published.revision}`,
           metadata: { revision: published.revision, graphHash: published.graph_hash },

@@ -1767,6 +1767,7 @@ export function publishTaskGraph(
   execution: CoordinatorExecution,
   graph: TaskGraph,
   expectedRevision: number,
+  source: "system" | "user" = "system",
 ): CoordinatorTaskGraphSnapshot {
   const errors = validateTaskGraph(graph)
   if (errors.length > 0) throw new Error(`Task graph is invalid: ${errors.join("; ")}`)
@@ -1791,6 +1792,34 @@ export function publishTaskGraph(
       if (runtime) {
         const conflicts = runtimeGraphConflicts(graph, runtime)
         if (conflicts.length > 0) throw new Error(`Task graph conflicts with runtime: ${conflicts.join("; ")}`)
+      }
+      // 用户/architect 发布走事务内守卫；system 是 tick 的规范化投影回写，不受控制状态限制
+      if (source === "user") {
+        const control = readControlRow(database, execution.id)
+        if (!control || !["active", "paused"].includes(control.status)) {
+          throw new Error(
+            `执行状态 ${control?.status ?? "missing"} 不接受蓝图发布：pausing 等静默完成（paused）后再发布；cancelling/cancelled/completed 为终局`,
+          )
+        }
+        if (current && runtime) {
+          const previous = new Map(
+            (JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, canonicalJson(task)]),
+          )
+          const guarded: string[] = []
+          for (const task of graph.tasks) {
+            const before = previous.get(task.id)
+            if (before === undefined || before === canonicalJson(task)) continue
+            const state = runtime.tasks[task.id]?.state.kind
+            if (state === undefined) continue
+            if (state.startsWith("worker_") || state.startsWith("reviewer_")) {
+              guarded.push(`${task.id}（state=${state}）在途中，规格不可静默变更；先 coordinator_control cancel_task/retry_task 或 pause 等其收尾`)
+            }
+            if (state === "completed") {
+              guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；请新增替代任务，或先显式取消再重建`)
+            }
+          }
+          if (guarded.length > 0) throw new Error(`蓝图发布被拒绝：\n${guarded.join("\n")}`)
+        }
       }
       const next = actual + 1
       if (runtime) {

@@ -359,6 +359,73 @@ describe("coordinator execution control", () => {
     expect(refused.reason).toContain("pending_review")
   })
 
+  test("user graph publishes are fenced by execution status and in-flight/completed specs", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-graph-guard",
+      mode: "ensure",
+    })
+    const baseTasks = () => [
+      { id: "t-001", type: "lesson", title: "Producer" },
+      { id: "t-002", type: "lesson", title: "Editable" },
+    ]
+    writeTaskGraph(execution, { tasks: baseTasks() })
+    const runtime = readTaskRuntime(execution, { tasks: baseTasks() })
+    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+
+    // 在途任务（worker_issued）的规格变更 → 拒绝
+    const inflightEdit = {
+      tasks: [{ id: "t-001", type: "lesson", title: "Producer CHANGED" }, baseTasks()[1]!],
+    }
+    expect(() => publishTaskGraph(execution, inflightEdit, execution.graph_revision, "user")).toThrow("在途")
+
+    // waiting 任务的规格变更 → 允许
+    const waitingEdit = {
+      tasks: [baseTasks()[0]!, { id: "t-002", type: "lesson", title: "Editable v2" }],
+    }
+    const second = publishTaskGraph(execution, waitingEdit, execution.graph_revision, "user")
+    expect(second.revision).toBe(2)
+
+    // system 通道（tick 的规范化回写）不受在途守卫限制
+    expect(() => publishTaskGraph(execution, inflightEdit, execution.graph_revision)).not.toThrow()
+
+    // pausing 中禁止发布，必须等 paused
+    const database = rawDatabase(directory.path)
+    database.query("UPDATE coordinator_execution SET status = 'pausing' WHERE id = ?").run(execution.id)
+    database.close()
+    expect(() =>
+      publishTaskGraph(execution, { tasks: baseTasks() }, execution.graph_revision, "user"),
+    ).toThrow("paused")
+    const database2 = rawDatabase(directory.path)
+    database2.query("UPDATE coordinator_execution SET status = 'active' WHERE id = ?").run(execution.id)
+    database2.close()
+
+    // paused 状态允许发布（去焊后的重规划窗口）
+    expect(pauseCoordinatorExecution(execution).status).toBe("paused")
+    const pausedEdit = {
+      tasks: [{ id: "t-001", type: "lesson", title: "Producer replanned" }, waitingEdit.tasks[1]!],
+    }
+    const third = publishTaskGraph(execution, pausedEdit, execution.graph_revision, "user")
+    expect(third.revision).toBeGreaterThan(second.revision)
+
+    // completed 任务禁止改写规格
+    const settled = readTaskRuntime(execution, third.graph)
+    const done = settled.tasks["t-002"]!
+    issueTaskDispatch(execution.id, "t-002", done, "worker")
+    observeTaskDispatch(done, "d-job", Date.now())
+    commitTaskArtifact(done, "d-job")
+    issueTaskDispatch(execution.id, "t-002", done, "reviewer")
+    observeTaskDispatch(done, "r-job", Date.now())
+    setTaskCompleted(done)
+    writeTaskRuntime(execution, settled)
+    const completedEdit = {
+      tasks: [pausedEdit.tasks[0]!, { id: "t-002", type: "lesson", title: "Editable rewritten" }],
+    }
+    expect(() => publishTaskGraph(execution, completedEdit, execution.graph_revision, "user")).toThrow("已完成")
+  })
+
   test("cancel_execution supersedes dispatches, requests job cancellation, and is terminal", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
