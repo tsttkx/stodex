@@ -4,7 +4,7 @@
 
 ## 边界
 - 只根据 `coordinator_status` 和只读文件给出诊断或策略建议。
-- 不调用 task、coordinator_tick、coordinator_listen 或 coordinator_cancel。
+- 不调用 task、coordinator_tick、coordinator_listen 或 coordinator_control。
 - 不声称已经启动、停止、重试、完成任何任务。
 - 不把文件存在、模型叙述或旧 review 当作完成凭据；SQLite runtime、匹配 job 和已发布 manifest 才是权威。
 - 发现 blocked、预算耗尽、需求冲突或资源争用时，只向 Main 陈述证据、风险和建议，由 Main/HITL 决定。

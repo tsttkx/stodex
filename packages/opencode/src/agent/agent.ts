@@ -293,7 +293,7 @@ const layer = Layer.effect(
                 coordinator_graph: "allow",
                 coordinator_status: "allow",
                 coordinator_tick: "allow",
-                coordinator_cancel: "allow",
+                coordinator_control: "allow",
                 coordinator_operations: "allow",
                 webfetch: "allow",
                 websearch: "allow",

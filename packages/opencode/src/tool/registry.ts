@@ -33,7 +33,6 @@ import {
   CoordinatorListenTool,
   CoordinatorStatusTool,
   CoordinatorTickTool,
-  CoordinatorCancelTool,
   CoordinatorExecutionTool,
   CoordinatorGraphTool,
 } from "./coordinator"
@@ -122,7 +121,6 @@ const layer = Layer.effect(
     const coordinatorListen = yield* CoordinatorListenTool
     const coordinatorStatus = yield* CoordinatorStatusTool
     const coordinatorTick = yield* CoordinatorTickTool
-    const coordinatorCancel = yield* CoordinatorCancelTool
     const coordinatorExecution = yield* CoordinatorExecutionTool
     const coordinatorGraph = yield* CoordinatorGraphTool
     const coordinatorOperations = yield* CoordinatorOperationsTool
@@ -237,7 +235,6 @@ const layer = Layer.effect(
           coordinatorListen: Tool.init(coordinatorListen),
           coordinatorStatus: Tool.init(coordinatorStatus),
           coordinatorTick: Tool.init(coordinatorTick),
-          coordinatorCancel: Tool.init(coordinatorCancel),
           coordinatorExecution: Tool.init(coordinatorExecution),
           coordinatorGraph: Tool.init(coordinatorGraph),
           coordinatorOperations: Tool.init(coordinatorOperations),
@@ -268,7 +265,6 @@ const layer = Layer.effect(
             tool.coordinatorListen,
             tool.coordinatorStatus,
             tool.coordinatorTick,
-            tool.coordinatorCancel,
             tool.coordinatorExecution,
             tool.coordinatorGraph,
             tool.coordinatorControl,

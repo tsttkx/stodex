@@ -342,9 +342,10 @@ export function createCoordinatorExecution(input: {
     transaction(database, () => {
       const current = executionForSession(database, projectDir, input.session_id)
       if (current && input.mode === "ensure") return current
-      if (current && input.mode === "new" && current.status === "active" && !input.allow_parallel) {
+      // paused/pausing/cancelling 都算未结束：目标仍挂在该执行上，开新执行必须显式并行
+      if (current && input.mode === "new" && COORDINATOR_UNFINISHED_STATUSES.includes(current.status) && !input.allow_parallel) {
         throw new Error(
-          `Session ${input.session_id} already has active execution ${current.id}; pass allow_parallel=true only for an intentional parallel goal`,
+          `Session ${input.session_id} already has unfinished execution ${current.id} (${current.status}); pass allow_parallel=true only for an intentional parallel goal`,
         )
       }
       const created: CoordinatorExecution = {
@@ -442,9 +443,9 @@ export function importLegacyCoordinatorExecution(input: {
       withDatabase(projectDir, (database) =>
         transaction(database, () => {
           const current = executionForSession(database, projectDir, input.session_id)
-          if (current?.status === "active" && !input.allow_parallel) {
+          if (current && COORDINATOR_UNFINISHED_STATUSES.includes(current.status) && !input.allow_parallel) {
             throw new Error(
-              `Session ${input.session_id} already has active execution ${current.id}; pass allow_parallel=true only for an intentional parallel import`,
+              `Session ${input.session_id} already has unfinished execution ${current.id} (${current.status}); pass allow_parallel=true only for an intentional parallel import`,
             )
           }
           database

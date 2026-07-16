@@ -415,7 +415,20 @@ export const CoordinatorStatusTool = Tool.define(
               job.metadata?.coordinator_execution === execution.id &&
               typeof job.metadata?.coordinator_dispatch === "string",
           )
-          lines.push(`## 执行实例 ${execution.id}`, `产物目录：${execution.directory}`, "")
+          const statusLabel: Record<string, string> = {
+            active: "active（调度中）",
+            pausing: "pausing（静默中：等在途任务收尾，勿发布蓝图）",
+            paused: "paused（已暂停：可改蓝图，resume 恢复）",
+            cancelling: "cancelling（取消中：等在途 job 终止）",
+            cancelled: "cancelled（已取消，终态）",
+            completed: "completed（已完成）",
+          }
+          lines.push(
+            `## 执行实例 ${execution.id}`,
+            `执行状态：${statusLabel[execution.status] ?? execution.status}（control epoch ${execution.control_epoch}）`,
+            `产物目录：${execution.directory}`,
+            "",
+          )
 
           const graph = readTaskGraph(execution)
           const runtime = graph ? readTaskRuntime(execution, graph) : undefined
@@ -435,11 +448,12 @@ export const CoordinatorStatusTool = Tool.define(
               pending: "⏳",
               pending_review: "🔍",
               blocked: "⛔",
+              cancelled: "🚫",
             }
             const count = (status: PublicTaskStatus) =>
               tasks.filter((task) => taskPublicStatus(task.runtime) === status).length
             lines.push(
-              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}`,
+              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
             )
             for (const task of tasks) {
               const status = taskPublicStatus(task.runtime)
@@ -472,11 +486,22 @@ export const CoordinatorStatusTool = Tool.define(
             lines.push("## 后台任务：无")
           }
 
-          // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据
+          // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据；paused/cancelled 单列，不与完成混淆
           const runningJobsCount = jobs.filter((j) => j.status === "running").length
-          const unfinished = tasks.filter((task) => taskPublicStatus(task.runtime) !== "completed")
+          const unfinished = tasks.filter((task) => {
+            const status = taskPublicStatus(task.runtime)
+            return status !== "completed" && status !== "cancelled"
+          })
           lines.push("")
-          if (unfinished.length === 0 && runningJobsCount === 0) {
+          if (execution.status === "cancelled") {
+            lines.push("## 🚫 执行已取消（终态）：不是完成。向用户说明已按要求终止，产物目录仅供查阅。")
+          } else if (execution.status === "paused" || execution.status === "pausing") {
+            lines.push(
+              `## ⏸ 执行${execution.status === "paused" ? "已暂停" : "正在静默"}：不得宣布完成。改蓝图后用 coordinator_control({action:"resume"}) 恢复。`,
+            )
+          } else if (execution.status === "cancelling") {
+            lines.push("## 🚫 执行取消中：等 Reactor 终止全部在途 job 后进入 cancelled。")
+          } else if (unfinished.length === 0 && runningJobsCount === 0) {
             lines.push("## ✅ 可以收工：任务图无未完成项，且无运行中的后台任务。")
           } else {
             lines.push("## ⛔ 不得宣布完成")
@@ -1118,110 +1143,6 @@ function artifactFiles(directory: string, nested = false): string[] {
     })
     .toSorted()
 }
-
-// --- coordinator_cancel ---
-
-const CancelParams = Schema.Struct({
-  task_id: Schema.String.annotate({
-    description: "Task id from task-graph.json. Running jobs are matched by structured coordinator_task metadata.",
-  }),
-  requeue: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "true (default): reset the task to pending for re-dispatch (counts one rework). false: mark it blocked for human handling.",
-  }),
-})
-
-type CancelMetadata = { killed?: number }
-
-export const CoordinatorCancelTool = Tool.define(
-  "coordinator_cancel",
-  Effect.gen(function* () {
-    const background = yield* BackgroundJob.Service
-    return {
-      description: [
-        "Cancel a stuck or runaway task: kills its running background job (located by structured dispatch metadata) and resets the task in task-graph.json.",
-        "If no matching job is found, performs a logical abandon — the state is reset and any stale result will be ignored by the tick idempotency guard.",
-      ].join(" "),
-      parameters: CancelParams,
-      execute: (params: Schema.Schema.Type<typeof CancelParams>, ctx: Tool.Context<CancelMetadata>) =>
-        Effect.gen(function* () {
-          const instance = yield* InstanceState.context
-          const worktree = instance.directory
-          const execution = resolveCoordinatorExecution(worktree, ctx.sessionID)
-          if (!execution) {
-            return {
-              title: "coordinator_cancel",
-              metadata: { killed: 0 },
-              output: "当前会话没有绑定执行实例，未执行取消。",
-            }
-          }
-          return yield* withCoordinatorProcessLock(execution)(
-            Effect.gen(function* () {
-              const graph = readTaskGraph(execution)
-              const spec = graph?.tasks.find((task) => task.id === params.task_id)
-              if (!graph || !spec) {
-                return {
-                  title: "coordinator_cancel",
-                  metadata: {} as CancelMetadata,
-                  output: `任务 ${params.task_id} 不存在于 task-graph.json，未做任何操作。`,
-                }
-              }
-              const runtime = readTaskRuntime(execution, graph)
-              const task = { ...spec, runtime: runtime.tasks[spec.id] }
-
-              const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
-                (job) => job.metadata?.coordinator_execution === execution.id,
-              )
-              const targets = jobs.filter(
-                (job) =>
-                  job.status === "running" &&
-                  job.metadata?.coordinator_execution === execution.id &&
-                  belongsToTask(job, params.task_id),
-              )
-
-              // 护栏：pending_review 且无活 job = 产物完好、只是审查结果待对账——cancel 会白扔已完成的交付物。
-              if (targets.length === 0 && taskPublicStatus(task.runtime) === "pending_review") {
-                return {
-                  title: `coordinator_cancel: ${task.id}`,
-                  metadata: { killed: 0 },
-                  output: `拒绝执行：任务 ${task.id} 处于 pending_review 且没有运行中的 job。产物已在 ${taskArtifactDir(execution.directory, task)}，直接调用 coordinator_tick 使旧凭据失效并重派审查，无需也不应 cancel。`,
-                }
-              }
-
-              const requeue = params.requeue ?? true
-              const lines: string[] = []
-              lines.push(
-                targets.length > 0
-                  ? `已终止 ${targets.length} 个后台任务：${targets.map((j) => j.title ?? j.id).join("、")}`
-                  : "未找到匹配的运行中后台任务（killed:0）——执行逻辑弃单：仅重置状态。**注意**：killed:0 说明本来就没有活 job，不要对同一任务再次 cancel；Reactor 会自动对账。",
-              )
-              if (requeue) {
-                task.runtime.retry_count++
-                setTaskWaiting(task.runtime)
-                lines.push(
-                  `任务 ${task.id} 已重置为 waiting（计入返工：第 ${task.runtime.retry_count} 次）。Reactor 将自动续跑。`,
-                )
-              } else {
-                setTaskBlocked(task.runtime, "用户终止任务并要求人工处理")
-                lines.push(`任务 ${task.id} 已标记 blocked，等待人工处理。`)
-              }
-              writeTaskRuntime(execution, runtime, undefined, {
-                events: [{ type: "cancel", task_id: task.id, killed: targets.length, requeue }],
-                outbox: targets.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
-              })
-              yield* drainCoordinatorOutbox(execution, background)
-
-              return {
-                title: `coordinator_cancel: ${task.id}`,
-                metadata: { killed: targets.length },
-                output: lines.join("\n"),
-              }
-            }),
-          )
-        }),
-    } satisfies Tool.DefWithoutID<typeof CancelParams, CancelMetadata>
-  }),
-)
 
 const TickParams = Schema.Struct({
   resume: Schema.optional(Schema.String).annotate({

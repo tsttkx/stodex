@@ -356,7 +356,7 @@ describe("coordinator task state", () => {
         project_directory: directory.path,
         session_id: "active-import-session",
       }),
-    ).toThrow("already has active execution")
+    ).toThrow("already has unfinished execution")
     expect(resolveCoordinatorExecution(directory.path, "active-import-session")?.id).toBe(current.id)
     expect(listCoordinatorExecutions(directory.path)).toHaveLength(1)
     expect(
@@ -419,7 +419,7 @@ describe("coordinator task state", () => {
         session_id: "history-session",
         mode: "new",
       }),
-    ).toThrow("already has active execution")
+    ).toThrow("already has unfinished execution")
     const second = createCoordinatorExecution({
       project_directory: directory.path,
       session_id: "history-session",

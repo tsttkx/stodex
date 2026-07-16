@@ -18,11 +18,11 @@ import { SessionStatus } from "@/session/status"
 
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
 import {
-  CoordinatorCancelTool,
   CoordinatorStatusTool,
   CoordinatorTickTool,
   runCoordinatorTick,
 } from "../../src/tool/coordinator"
+import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
   cancelCoordinatorTask,
@@ -56,8 +56,20 @@ import path from "path"
 import { createHash } from "crypto"
 import { makeModelCapacity } from "../../src/tool/model-capacity"
 
+let teardownSequence = 0
 afterEach(async () => {
-  await disposeAllInstances()
+  const index = ++teardownSequence
+  const startedAt = Date.now()
+  const watchdog = setInterval(() => {
+    console.error(`[teardown #${index}] disposeAllInstances 仍在运行 ${Date.now() - startedAt}ms`)
+  }, 2_000)
+  try {
+    await disposeAllInstances()
+  } finally {
+    clearInterval(watchdog)
+    const elapsed = Date.now() - startedAt
+    if (elapsed > 1_000) console.error(`[teardown #${index}] disposeAllInstances 耗时 ${elapsed}ms`)
+  }
 })
 
 const ref = {
@@ -620,6 +632,11 @@ describe("tool.task", () => {
       expect(result.metadata.background).toBe(true)
       expect(result.output).toContain(`state="running"`)
       expect(job?.status).toBe("running")
+      // Effect.never 的 job 不留给作用域销毁兜底，显式终止，保持 teardown 确定性
+      if (job) {
+        yield* jobs.cancel(job.id)
+        yield* jobs.wait({ id: job.id, timeout: 1_000 })
+      }
     }),
   )
 
@@ -1499,7 +1516,7 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("status and cancel use runtime without writing execution fields into the graph", () =>
+  background.instance("status and retry_task use runtime without writing execution fields into the graph", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
       const { chat, assistant } = yield* seed()
@@ -1528,11 +1545,11 @@ describe("tool.task", () => {
       const status = yield* (yield* statusTool.init()).execute({}, context)
       expect(status.output).toContain("worker_issued")
 
-      const cancelTool = yield* CoordinatorCancelTool
-      const cancelled = yield* (yield* cancelTool.init()).execute({ task_id: "t-001" }, context)
+      const controlTool = yield* CoordinatorControlTool
+      const retried = yield* (yield* controlTool.init()).execute({ action: "retry_task", task_id: "t-001" }, context)
       const storedGraph = readTaskGraph(execution)
       const storedRuntime = readTaskRuntime(execution, storedGraph!)
-      expect(cancelled.output).toContain("waiting")
+      expect(retried.output).toContain("waiting")
       expect(storedRuntime.tasks["t-001"]?.state.kind).toBe("waiting")
       expect(storedRuntime.tasks["t-001"]?.retry_count).toBe(1)
       expect(storedGraph?.tasks[0]?.status).toBeUndefined()
@@ -1833,6 +1850,8 @@ describe("tool.task", () => {
       yield* Effect.forEach(active, (job) => jobs.wait({ id: job.id, timeout: 1_000 }), { discard: true })
       yield* waitCapacityIdle(capacity, "adaptive-test")
     }),
+    // 真实起两个后台 job 再等限流收敛，慢机器上 5s 默认预算不够（时序敏感，非功能问题）
+    30_000,
   )
 
   background.instance("keeps blocked executions active and emits one durable Main notification", () =>

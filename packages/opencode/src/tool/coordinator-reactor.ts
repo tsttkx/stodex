@@ -1,4 +1,6 @@
 import { Context, Duration, Effect, Layer, Schedule } from "effect"
+import fs from "fs"
+import path from "path"
 import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
 import { InstanceStore } from "@/project/instance-store"
 import { BackgroundJob } from "@/background/job"
@@ -147,7 +149,10 @@ const layer = Layer.effect(
     const cycle = Effect.gen(function* () {
       const now = Date.now()
       const maintenance = knownCoordinatorProjects().filter((project) => now - (sweptAt.get(project) ?? 0) >= 5_000)
-      const projects = [...new Set([...maintenance, ...pending])]
+      // 项目目录或其 coordinator 库已消失（被删除的临时目录/项目）→ 不拉起实例，也不重建空库
+      const projects = [...new Set([...maintenance, ...pending])].filter((project) =>
+        fs.existsSync(path.join(project, ".air", "local", "coordinator.sqlite")),
+      )
       pending.clear()
       yield* Effect.forEach(
         projects,
