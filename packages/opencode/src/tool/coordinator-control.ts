@@ -1,0 +1,117 @@
+import { Effect, Schema } from "effect"
+import * as Tool from "./tool"
+import { InstanceState } from "@/effect/instance-state"
+import { BackgroundJob } from "@/background/job"
+import {
+  cancelCoordinatorExecution,
+  pauseCoordinatorExecution,
+  resolveCoordinatorExecution,
+  resumeCoordinatorExecution,
+  withCoordinatorProcessLock,
+  type CoordinatorControlResult,
+} from "./coordinator-state"
+import { drainCoordinatorOutbox } from "./coordinator-outbox"
+
+const ControlParams = Schema.Struct({
+  action: Schema.Union([
+    Schema.Literal("pause"),
+    Schema.Literal("resume"),
+    Schema.Literal("cancel_execution"),
+  ]).annotate({
+    description:
+      "pause: stop issuing new work and let running workers finish, then hold for replanning; " +
+      "resume: continue a paused execution under the current task graph; " +
+      "cancel_execution: terminate the whole execution — terminal, cannot be resumed.",
+  }),
+  reason: Schema.optional(Schema.String).annotate({
+    description: "Optional user-facing reason recorded in the execution event log.",
+  }),
+})
+
+type ControlMetadata = {
+  status?: string
+  controlEpoch?: number
+  revoked?: number
+  inflightJobs?: number
+}
+
+function renderControlResult(action: string, result: CoordinatorControlResult): string {
+  if (!result.ok) return `控制操作 ${action} 被拒绝：${result.reason}`
+  if (action === "pause") {
+    if (result.status === "paused") {
+      return [
+        `执行已暂停（paused，epoch ${result.control_epoch}）。已撤销 ${result.revoked_dispatches} 个未领取派发，无在途 job。`,
+        "现在可以派 architect 修改蓝图并用 coordinator_graph 按 revision CAS 发布；发布不会触发执行。",
+        "改完后用 coordinator_control({action:\"resume\"}) 恢复调度。",
+      ].join("\n")
+    }
+    return [
+      `执行进入 pausing（epoch ${result.control_epoch}）：已停止签发新任务，撤销 ${result.revoked_dispatches} 个未领取派发。`,
+      `仍有 ${result.inflight_jobs} 个在途 job 在收尾（不强杀）；全部落盘后自动进入 paused 并通知你。`,
+      "pausing 期间不要发布蓝图，等 paused。",
+    ].join("\n")
+  }
+  if (action === "resume") {
+    return `执行已恢复（active，epoch ${result.control_epoch}）：Reactor 将按当前任务图继续调度，旧派发凭据已全部失效。`
+  }
+  if (result.status === "cancelled") {
+    return [
+      `执行已取消（cancelled，终态，epoch ${result.control_epoch}）：废除 ${result.revoked_dispatches} 个派发，无在途 job。`,
+      "该执行不可恢复。如需重新开始，用 coordinator_execution({mode:\"new\"}) 创建新执行实例。",
+    ].join("\n")
+  }
+  return [
+    `执行进入 cancelling（epoch ${result.control_epoch}）：已请求终止 ${result.inflight_jobs} 个在途 job，废除 ${result.revoked_dispatches} 个派发。`,
+    "job 清空后自动进入 cancelled（终态）。",
+  ].join("\n")
+}
+
+export const CoordinatorControlTool = Tool.define(
+  "coordinator_control",
+  Effect.gen(function* () {
+    const background = yield* BackgroundJob.Service
+    return {
+      description: [
+        "Execution-level control for the coordinator: pause (stop dispatching, keep running workers, hold for replanning),",
+        "resume (continue from paused), cancel_execution (terminate the whole execution; terminal).",
+        "All transitions are CAS-guarded in SQLite and bump the control epoch, which fences stale dispatches.",
+      ].join(" "),
+      parameters: ControlParams,
+      execute: (params: Schema.Schema.Type<typeof ControlParams>, ctx: Tool.Context<ControlMetadata>) =>
+        Effect.gen(function* () {
+          const instance = yield* InstanceState.context
+          const execution = resolveCoordinatorExecution(instance.directory, ctx.sessionID)
+          if (!execution) {
+            return {
+              title: "coordinator_control",
+              metadata: {} as ControlMetadata,
+              output: "当前会话没有绑定执行实例，未执行任何控制操作。",
+            }
+          }
+          return yield* withCoordinatorProcessLock(execution)(
+            Effect.gen(function* () {
+              const result =
+                params.action === "pause"
+                  ? pauseCoordinatorExecution(execution)
+                  : params.action === "resume"
+                    ? resumeCoordinatorExecution(execution)
+                    : cancelCoordinatorExecution(execution, params.reason)
+              if (params.action === "cancel_execution" && result.ok) {
+                yield* drainCoordinatorOutbox(execution, background)
+              }
+              return {
+                title: `coordinator_control: ${params.action} → ${result.ok ? result.status : "rejected"}`,
+                metadata: {
+                  status: result.status,
+                  controlEpoch: result.control_epoch,
+                  revoked: result.revoked_dispatches,
+                  inflightJobs: result.inflight_jobs,
+                } as ControlMetadata,
+                output: renderControlResult(params.action, result),
+              }
+            }),
+          )
+        }),
+    } satisfies Tool.DefWithoutID<typeof ControlParams, ControlMetadata>
+  }),
+)

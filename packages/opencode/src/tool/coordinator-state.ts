@@ -158,6 +158,16 @@ export type ClaimDispatchResult =
     }
   | { ok: false; reason: string }
 
+export type CoordinatorExecutionStatus = "active" | "pausing" | "paused" | "cancelling" | "cancelled" | "completed"
+
+/** Statuses that still hold the session's goal: mode="new" without allow_parallel must refuse while one exists. */
+export const COORDINATOR_UNFINISHED_STATUSES: readonly CoordinatorExecutionStatus[] = [
+  "active",
+  "pausing",
+  "paused",
+  "cancelling",
+]
+
 export interface CoordinatorExecution {
   id: string
   project_directory: string
@@ -165,10 +175,11 @@ export interface CoordinatorExecution {
   root_session_id: string
   label?: string
   created_at: number
-  status: "active" | "completed" | "cancelled"
+  status: CoordinatorExecutionStatus
   legacy: boolean
   graph_revision: number
   graph_hash?: string
+  control_epoch: number
 }
 
 export interface CoordinatorTaskGraphSnapshot {
@@ -344,6 +355,7 @@ export function createCoordinatorExecution(input: {
         status: "active",
         legacy: false,
         graph_revision: 0,
+        control_epoch: 1,
       }
       created.directory = executionDirectory(projectDir, created.id)
       database
@@ -392,6 +404,7 @@ export function importLegacyCoordinatorExecution(input: {
     status: "active",
     legacy: true,
     graph_revision: 0,
+    control_epoch: 1,
   }
   created.directory = executionDirectory(projectDir, created.id)
   const staging = `${created.directory}.import-${ulid().toLowerCase()}.tmp`
@@ -466,14 +479,14 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       ? database
           .statement(
             "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
-              "e.graph_revision, e.graph_hash " +
+              "e.graph_revision, e.graph_hash, e.control_epoch " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
           )
           .all<ExecutionRow>(sessionID)
       : database
           .statement(
-            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash " +
+            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
           .all<ExecutionRow>()
@@ -516,12 +529,249 @@ function selectCoordinatorExecution(
   return execution
 }
 
-export function setCoordinatorExecutionStatus(execution: CoordinatorExecution, status: CoordinatorExecution["status"]) {
-  withDatabase(execution.project_directory, (database) =>
-    database.statement("UPDATE coordinator_execution SET status = ? WHERE id = ?").run(status, execution.id),
+export interface CoordinatorControlResult {
+  ok: boolean
+  status: CoordinatorExecutionStatus
+  control_epoch: number
+  revoked_dispatches: number
+  inflight_jobs: number
+  reason?: string
+}
+
+function readControlRow(database: CoordinatorDatabase, executionID: string) {
+  return database
+    .statement("SELECT status, control_epoch FROM coordinator_execution WHERE id = ?")
+    .get<{ status: CoordinatorExecutionStatus; control_epoch: number }>(executionID)
+}
+
+function controlFailure(
+  execution: CoordinatorExecution,
+  reason: string,
+  current?: { status: CoordinatorExecutionStatus; control_epoch: number },
+): CoordinatorControlResult {
+  return {
+    ok: false,
+    status: current?.status ?? execution.status,
+    control_epoch: current?.control_epoch ?? execution.control_epoch,
+    revoked_dispatches: 0,
+    inflight_jobs: 0,
+    reason,
+  }
+}
+
+/** In-flight = a live job or a dispatch someone already claimed; issued-only dispatches are revocable, not in-flight. */
+function countCoordinatorInflight(database: CoordinatorDatabase, executionID: string) {
+  const jobs =
+    database
+      .statement("SELECT COUNT(*) AS n FROM coordinator_job WHERE execution_id = ? AND status IN ('claimed', 'running')")
+      .get<{ n: number }>(executionID)?.n ?? 0
+  const dispatches =
+    database
+      .statement("SELECT COUNT(*) AS n FROM coordinator_dispatch WHERE execution_id = ? AND state IN ('claimed', 'started')")
+      .get<{ n: number }>(executionID)?.n ?? 0
+  return { jobs, dispatches, total: jobs + dispatches }
+}
+
+/**
+ * Revoke runtime dispatch views so persistRuntimeRows supersedes their table rows in the same transaction.
+ * scope "issued" keeps claimed/running work alive (pause: let workers finish); scope "all" tears everything down.
+ */
+function revokeCoordinatorDispatches(
+  database: CoordinatorDatabase,
+  execution: CoordinatorExecution,
+  scope: "issued" | "all",
+): number {
+  const runtime = readRuntimeFile(database, execution)
+  let revoked = 0
+  if (runtime) {
+    Object.values(runtime.tasks).forEach((task) => {
+      const kind = task.state.kind
+      const covered =
+        scope === "all"
+          ? kind.startsWith("worker_") || kind.startsWith("reviewer_")
+          : kind === "worker_issued" || kind === "reviewer_issued"
+      if (!covered) return
+      setTaskState(task, kind.startsWith("worker_") ? { kind: "waiting" } : { kind: "review_ready" })
+      revoked++
+    })
+    Object.values(runtime.phases).forEach((phase) => {
+      const kind = phase.state.kind
+      const covered = scope === "all" ? kind.startsWith("architect_") : kind === "architect_issued"
+      if (!covered) return
+      setPhaseState(phase, { kind: "waiting" })
+      revoked++
+    })
+    if (revoked > 0) writeRuntime(database, execution, runtime)
+  }
+  return revoked
+}
+
+export function pauseCoordinatorExecution(execution: CoordinatorExecution): CoordinatorControlResult {
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorControlResult => {
+      const current = readControlRow(database, execution.id)
+      if (!current) return controlFailure(execution, "执行实例不存在")
+      if (current.status === "paused") {
+        return {
+          ok: true,
+          status: "paused",
+          control_epoch: current.control_epoch,
+          revoked_dispatches: 0,
+          inflight_jobs: 0,
+        }
+      }
+      if (current.status !== "active" && current.status !== "pausing") {
+        return controlFailure(execution, `状态 ${current.status} 的执行不能暂停`, current)
+      }
+      let epoch = current.control_epoch
+      if (current.status === "active") {
+        const updated = database
+          .statement(
+            "UPDATE coordinator_execution SET status = 'pausing', control_epoch = control_epoch + 1 " +
+              "WHERE id = ? AND status = 'active'",
+          )
+          .run(execution.id)
+        if (updated.changes === 0) return controlFailure(execution, "暂停失败：执行状态被并发修改", current)
+        epoch += 1
+      }
+      const revoked = revokeCoordinatorDispatches(database, execution, "issued")
+      const orphaned = database
+        .statement("UPDATE coordinator_dispatch SET state = 'superseded' WHERE execution_id = ? AND state = 'issued'")
+        .run(execution.id).changes
+      const inflight = countCoordinatorInflight(database, execution.id)
+      let status: CoordinatorExecutionStatus = "pausing"
+      if (inflight.total === 0) {
+        database
+          .statement("UPDATE coordinator_execution SET status = 'paused' WHERE id = ? AND status = 'pausing'")
+          .run(execution.id)
+        status = "paused"
+      }
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "pause", status, control_epoch: epoch }],
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_pause", Date.now())
+      return {
+        ok: true,
+        status,
+        control_epoch: epoch,
+        revoked_dispatches: revoked + orphaned,
+        inflight_jobs: inflight.jobs,
+      }
+    }),
   )
-  execution.status = status
-  enqueueCoordinatorWake(execution, `execution_${status}`)
+  if (result.ok) {
+    execution.status = result.status
+    execution.control_epoch = result.control_epoch
+  }
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+export function resumeCoordinatorExecution(execution: CoordinatorExecution): CoordinatorControlResult {
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorControlResult => {
+      const current = readControlRow(database, execution.id)
+      if (!current) return controlFailure(execution, "执行实例不存在")
+      if (current.status === "active") {
+        return {
+          ok: true,
+          status: "active",
+          control_epoch: current.control_epoch,
+          revoked_dispatches: 0,
+          inflight_jobs: 0,
+        }
+      }
+      if (current.status !== "paused" && current.status !== "pausing") {
+        return controlFailure(execution, `状态 ${current.status} 的执行不能恢复`, current)
+      }
+      const updated = database
+        .statement(
+          "UPDATE coordinator_execution SET status = 'active', control_epoch = control_epoch + 1 " +
+            "WHERE id = ? AND status IN ('paused', 'pausing')",
+        )
+        .run(execution.id)
+      if (updated.changes === 0) return controlFailure(execution, "恢复失败：执行状态被并发修改", current)
+      const epoch = current.control_epoch + 1
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "resume", status: "active", control_epoch: epoch }],
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_resume", Date.now())
+      return { ok: true, status: "active", control_epoch: epoch, revoked_dispatches: 0, inflight_jobs: 0 }
+    }),
+  )
+  if (result.ok) {
+    execution.status = result.status
+    execution.control_epoch = result.control_epoch
+  }
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+export function cancelCoordinatorExecution(execution: CoordinatorExecution, reason?: string): CoordinatorControlResult {
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorControlResult => {
+      const current = readControlRow(database, execution.id)
+      if (!current) return controlFailure(execution, "执行实例不存在")
+      if (current.status === "cancelled") {
+        return {
+          ok: true,
+          status: "cancelled",
+          control_epoch: current.control_epoch,
+          revoked_dispatches: 0,
+          inflight_jobs: 0,
+        }
+      }
+      if (current.status === "completed") {
+        return controlFailure(execution, "已完成的执行不能取消", current)
+      }
+      let epoch = current.control_epoch
+      if (current.status !== "cancelling") {
+        const updated = database
+          .statement(
+            "UPDATE coordinator_execution SET status = 'cancelling', control_epoch = control_epoch + 1 " +
+              "WHERE id = ? AND status IN ('active', 'pausing', 'paused')",
+          )
+          .run(execution.id)
+        if (updated.changes === 0) return controlFailure(execution, "取消失败：执行状态被并发修改", current)
+        epoch += 1
+      }
+      const revoked = revokeCoordinatorDispatches(database, execution, "all")
+      const superseded = database
+        .statement(
+          "UPDATE coordinator_dispatch SET state = 'superseded' " +
+            "WHERE execution_id = ? AND state IN ('issued', 'claimed', 'started')",
+        )
+        .run(execution.id).changes
+      const jobs = database
+        .statement("SELECT id FROM coordinator_job WHERE execution_id = ? AND status IN ('claimed', 'running')")
+        .all<{ id: string }>(execution.id)
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "cancel_execution", control_epoch: epoch, ...(reason ? { reason } : {}) }],
+        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+      })
+      let status: CoordinatorExecutionStatus = "cancelling"
+      if (jobs.length === 0) {
+        database
+          .statement("UPDATE coordinator_execution SET status = 'cancelled' WHERE id = ? AND status = 'cancelling'")
+          .run(execution.id)
+        status = "cancelled"
+      }
+      persistWake(database, execution.project_directory, execution.id, "control_cancel", Date.now())
+      return {
+        ok: true,
+        status,
+        control_epoch: epoch,
+        revoked_dispatches: revoked + superseded,
+        inflight_jobs: jobs.length,
+      }
+    }),
+  )
+  if (result.ok) {
+    execution.status = result.status
+    execution.control_epoch = result.control_epoch
+  }
+  signalCoordinatorProject(execution.project_directory)
+  return result
 }
 
 export function resolveCoordinatorExecution(projectDir: string, sessionID: string): CoordinatorExecution | null {
@@ -2105,6 +2355,7 @@ type ExecutionRow = {
   legacy: number
   graph_revision: number
   graph_hash: string | null
+  control_epoch: number
 }
 
 type CoordinatorJobRow = Omit<
@@ -2166,7 +2417,8 @@ function orphanExpiredJobs(database: CoordinatorDatabase, now: number, execution
 function executionForSession(database: CoordinatorDatabase, projectDir: string, sessionID: string) {
   const row = database
     .statement(
-      "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash " +
+      "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
+        "e.control_epoch " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
     )
@@ -2177,7 +2429,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
 function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
   const row = database
     .statement(
-      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash " +
+      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch " +
         "FROM coordinator_execution WHERE id = ?",
     )
     .get<ExecutionRow>(executionID)
@@ -2196,6 +2448,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     legacy: row.legacy === 1,
     graph_revision: row.graph_revision,
     ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
+    control_epoch: row.control_epoch,
   }
 }
 
@@ -2450,8 +2703,9 @@ function persistTaskDispatch(
   database
     .statement(
       "INSERT INTO coordinator_dispatch " +
-        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET " +
+        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision, control_epoch) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " +
+        "(SELECT control_epoch FROM coordinator_execution WHERE id = ?)) ON CONFLICT(key) DO UPDATE SET " +
         "state = excluded.state, job_id = excluded.job_id, claimed_at = excluded.claimed_at, " +
         "started_at = excluded.started_at, artifact_revision = excluded.artifact_revision",
     )
@@ -2466,6 +2720,7 @@ function persistTaskDispatch(
       dispatch.claimed_at ?? null,
       dispatch.started_at ?? null,
       task.artifact_revision ?? null,
+      execution.id,
     )
 }
 
@@ -2487,8 +2742,9 @@ function persistPhaseDispatch(
   database
     .statement(
       "INSERT INTO coordinator_dispatch " +
-        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision) " +
-        "VALUES (?, ?, ?, 'architect', ?, ?, ?, ?, ?, NULL) ON CONFLICT(key) DO UPDATE SET " +
+        "(key, execution_id, subject_id, role, state, job_id, issued_at, claimed_at, started_at, artifact_revision, control_epoch) " +
+        "VALUES (?, ?, ?, 'architect', ?, ?, ?, ?, ?, NULL, " +
+        "(SELECT control_epoch FROM coordinator_execution WHERE id = ?)) ON CONFLICT(key) DO UPDATE SET " +
         "state = excluded.state, job_id = excluded.job_id, claimed_at = excluded.claimed_at, started_at = excluded.started_at",
     )
     .run(
@@ -2500,6 +2756,7 @@ function persistPhaseDispatch(
       dispatch.issued_at,
       dispatch.claimed_at ?? null,
       dispatch.started_at ?? null,
+      execution.id,
     )
 }
 

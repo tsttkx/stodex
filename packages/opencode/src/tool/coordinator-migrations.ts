@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 6
+export const COORDINATOR_SCHEMA_VERSION = 7
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -332,6 +332,14 @@ export const coordinatorMigrations = [
     id: "coordinator-capacity-v6",
     sql: `
       ALTER TABLE coordinator_dispatch_action ADD COLUMN waiting_capacity INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
+  {
+    version: 7,
+    id: "coordinator-control-v7",
+    sql: `
+      ALTER TABLE coordinator_execution ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE coordinator_dispatch ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 1;
     `,
   },
 ] as const

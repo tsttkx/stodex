@@ -570,6 +570,7 @@ describe("coordinator task state", () => {
       { version: 4, id: "coordinator-reactor-v4" },
       { version: 5, id: "coordinator-operations-v5" },
       { version: 6, id: "coordinator-capacity-v6" },
+      { version: 7, id: "coordinator-control-v7" },
     ])
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
@@ -583,7 +584,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 6")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 7")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
