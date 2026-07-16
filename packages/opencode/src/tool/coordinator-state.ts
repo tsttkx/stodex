@@ -1,4 +1,5 @@
 import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
+import { MessageID } from "@/session/schema"
 import type { VerificationMode } from "./domain-profile"
 import { openCoordinatorDatabase } from "#coordinator-database"
 import type { CoordinatorDatabase } from "./coordinator-database"
@@ -11,7 +12,7 @@ import { migrateCoordinatorDatabase } from "./coordinator-migrations"
 import { signalCoordinatorProject } from "./coordinator-signal"
 
 export type DispatchRole = "worker" | "reviewer" | "architect"
-export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked"
+export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked" | "cancelled"
 
 type LegacyTaskStatus = PublicTaskStatus | "failed"
 type LegacyDispatchRecord = {
@@ -91,6 +92,7 @@ export type TaskState =
     }
   | { kind: "completed"; completed_at: number }
   | { kind: "blocked"; reason: string }
+  | { kind: "cancelled"; reason: string; cancelled_at: number }
 
 export interface TaskRuntime {
   state: TaskState
@@ -250,7 +252,7 @@ export type CoordinatorOutboxInput =
       notification_id: string
       message_id: string
       session_id: string
-      status: "completed" | "blocked" | "failed"
+      status: "completed" | "blocked" | "failed" | "paused" | "cancelled"
       text: string
     }
 
@@ -774,6 +776,201 @@ export function cancelCoordinatorExecution(execution: CoordinatorExecution, reas
   return result
 }
 
+export interface CoordinatorTaskControlResult {
+  ok: boolean
+  state?: TaskState["kind"]
+  killed: number
+  reason?: string
+}
+
+function taskControlFailure(reason: string): CoordinatorTaskControlResult {
+  return { ok: false, killed: 0, reason }
+}
+
+function requestTaskJobCancellations(database: CoordinatorDatabase, executionID: string, taskID: string) {
+  return database
+    .statement(
+      "SELECT id FROM coordinator_job WHERE execution_id = ? AND task_id = ? AND status IN ('claimed', 'running')",
+    )
+    .all<{ id: string }>(executionID, taskID)
+}
+
+/** cancel_task：终止单个 DAG 节点（终态，不再自动执行）。completed 不可取消——作废已完成产物走蓝图替代任务。 */
+export function cancelCoordinatorTask(
+  execution: CoordinatorExecution,
+  taskID: string,
+  reason?: string,
+): CoordinatorTaskControlResult {
+  const graph = readTaskGraph(execution)
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorTaskControlResult => {
+      const control = readControlRow(database, execution.id)
+      if (!control) return taskControlFailure("执行实例不存在")
+      if (control.status === "cancelling" || control.status === "cancelled" || control.status === "completed") {
+        return taskControlFailure(`执行状态 ${control.status} 下不能单独取消任务`)
+      }
+      const runtime =
+        readRuntimeFile(database, execution) ??
+        readLegacyRuntime(execution) ??
+        (graph ? migrateRuntime(graph, execution) : null)
+      const task = runtime?.tasks[taskID]
+      if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      if (task.state.kind === "cancelled") return { ok: true, state: "cancelled", killed: 0 }
+      if (task.state.kind === "completed") {
+        return taskControlFailure(
+          `任务 ${taskID} 已完成，有正式产物与下游依赖，不能直接取消；需作废请让 architect 发布替代任务`,
+        )
+      }
+      const jobs = requestTaskJobCancellations(database, execution.id, taskID)
+      setTaskCancelled(task, reason ?? "用户取消该任务")
+      writeRuntime(database, execution, runtime)
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "cancel_task", task_id: taskID, killed: jobs.length }],
+        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_cancel_task", Date.now())
+      return { ok: true, state: "cancelled", killed: jobs.length }
+    }),
+  )
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+/** retry_task：终止当前派发并把任务重置回 waiting（计入返工），Reactor 在 active 状态下自动重派。 */
+export function retryCoordinatorTask(execution: CoordinatorExecution, taskID: string): CoordinatorTaskControlResult {
+  const graph = readTaskGraph(execution)
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorTaskControlResult => {
+      const control = readControlRow(database, execution.id)
+      if (!control) return taskControlFailure("执行实例不存在")
+      if (control.status === "cancelling" || control.status === "cancelled" || control.status === "completed") {
+        return taskControlFailure(`执行状态 ${control.status} 下不能重试任务`)
+      }
+      const runtime =
+        readRuntimeFile(database, execution) ??
+        readLegacyRuntime(execution) ??
+        (graph ? migrateRuntime(graph, execution) : null)
+      const task = runtime?.tasks[taskID]
+      if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      if (task.state.kind === "completed") return taskControlFailure(`任务 ${taskID} 已完成，绝不重做`)
+      if (task.state.kind === "cancelled") {
+        return taskControlFailure(`任务 ${taskID} 已取消（终态）；要恢复它请让 architect 发布替代任务`)
+      }
+      const jobs = requestTaskJobCancellations(database, execution.id, taskID)
+      // 产物完好、只差审查对账时禁止重试：cancel 会白扔已完成的交付物
+      if (jobs.length === 0 && taskPublicStatus(task) === "pending_review") {
+        return taskControlFailure(
+          `任务 ${taskID} 处于 pending_review 且没有运行中的 job；产物已提交，等 Reactor 对账重派审查即可，不应重试`,
+        )
+      }
+      task.retry_count++
+      setTaskWaiting(task)
+      writeRuntime(database, execution, runtime)
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "retry_task", task_id: taskID, killed: jobs.length }],
+        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_retry_task", Date.now())
+      return { ok: true, state: "waiting", killed: jobs.length }
+    }),
+  )
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+/**
+ * Quiesce 模式下代替签发：把任务落回稳定的待派发状态（不新增派发、不丢已提交产物）。
+ * artifact 已提交 → review_ready（欠一次审查）；否则 → waiting。completed/blocked 本身稳定，不动。
+ */
+export function parkTaskForQuiesce(task: TaskRuntime) {
+  const kind = task.state.kind
+  if (kind === "waiting" || kind === "review_ready" || kind === "completed" || kind === "blocked") return
+  if (kind === "cancelled") return
+  setTaskState(task, task.artifact_committed_at !== undefined ? { kind: "review_ready" } : { kind: "waiting" })
+}
+
+/**
+ * Reactor 的收敛转换：pausing→paused（在途 job 与已领取派发全部清空后）、cancelling→cancelled（job 清空后）。
+ * 转换成功时向 Main 发 durable 通知。
+ */
+export function finalizeCoordinatorControl(execution: CoordinatorExecution): {
+  transitioned: boolean
+  status: CoordinatorExecutionStatus
+} {
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): { transitioned: boolean; status: CoordinatorExecutionStatus } => {
+      const current = readControlRow(database, execution.id)
+      if (!current) return { transitioned: false, status: execution.status }
+      if (current.status === "pausing") {
+        const inflight = countCoordinatorInflight(database, execution.id)
+        if (inflight.total > 0) return { transitioned: false, status: current.status }
+        database
+          .statement("UPDATE coordinator_execution SET status = 'paused' WHERE id = ? AND status = 'pausing'")
+          .run(execution.id)
+        persistMutation(database, execution, {
+          events: [{ type: "control", action: "quiesced", status: "paused", control_epoch: current.control_epoch }],
+          outbox: [
+            {
+              kind: "notify_main",
+              notification_id: `${execution.id}:paused:${current.control_epoch}`,
+              message_id: MessageID.ascending(),
+              session_id: execution.root_session_id,
+              status: "paused",
+              text: [
+                `<coordinator-event execution="${execution.id}" status="paused">`,
+                `执行实例 ${execution.id} 已完成静默，进入 paused：在途任务全部安全落盘，不再派发新任务。`,
+                "现在可以按需求变更派 architect 修改蓝图并用 coordinator_graph 按 revision CAS 发布（发布不会触发执行）。",
+                '确认后调用 coordinator_control({action:"resume"}) 恢复调度。',
+                "</coordinator-event>",
+              ].join("\n"),
+            },
+          ],
+        })
+        return { transitioned: true, status: "paused" }
+      }
+      if (current.status === "cancelling") {
+        const inflight = countCoordinatorInflight(database, execution.id)
+        if (inflight.jobs > 0) return { transitioned: false, status: current.status }
+        database
+          .statement(
+            "UPDATE coordinator_dispatch SET state = 'superseded' " +
+              "WHERE execution_id = ? AND state IN ('issued', 'claimed', 'started')",
+          )
+          .run(execution.id)
+        database
+          .statement("UPDATE coordinator_execution SET status = 'cancelled' WHERE id = ? AND status = 'cancelling'")
+          .run(execution.id)
+        persistMutation(database, execution, {
+          events: [{ type: "control", action: "quiesced", status: "cancelled", control_epoch: current.control_epoch }],
+          outbox: [
+            {
+              kind: "notify_main",
+              notification_id: `${execution.id}:cancelled`,
+              message_id: MessageID.ascending(),
+              session_id: execution.root_session_id,
+              status: "cancelled",
+              text: [
+                `<coordinator-event execution="${execution.id}" status="cancelled">`,
+                `执行实例 ${execution.id} 已取消（终态）：全部在途 job 已终止，派发凭据已废除。`,
+                "该执行不可恢复。已产出的正式产物仍保留在 artifacts 目录供查阅。",
+                '如需重新开始，用 coordinator_execution({mode:"new"}) 创建新执行实例。',
+                "</coordinator-event>",
+              ].join("\n"),
+            },
+          ],
+        })
+        return { transitioned: true, status: "cancelled" }
+      }
+      return { transitioned: false, status: current.status }
+    }),
+  )
+  if (result.transitioned) {
+    execution.status = result.status
+    signalCoordinatorProject(execution.project_directory)
+  }
+  return result
+}
+
 export function resolveCoordinatorExecution(projectDir: string, sessionID: string): CoordinatorExecution | null {
   const project = path.resolve(projectDir)
   const execution = withDatabase(project, (database) => executionForSession(database, project, sessionID))
@@ -993,6 +1190,12 @@ export function registerCoordinatorJob(input: {
 }) {
   return withDatabase(input.execution.project_directory, (database) =>
     transaction(database, () => {
+      const control = readControlRow(database, input.execution.id)
+      if (!control || control.status === "cancelling" || control.status === "cancelled") {
+        throw new Error(
+          `Cannot register job ${input.id}: execution ${input.execution.id} is ${control?.status ?? "missing"}`,
+        )
+      }
       const dispatch = database
         .statement("SELECT execution_id, subject_id, role, job_id, state FROM coordinator_dispatch WHERE key = ?")
         .get<{
@@ -1476,7 +1679,9 @@ export function listCoordinatorDispatchActions(execution: CoordinatorExecution):
         "SELECT a.action, d.subject_id AS task_id, a.dispatch_key, a.subagent_type, a.prompt, a.description, " +
           "a.waiting_capacity " +
           "FROM coordinator_dispatch_action a JOIN coordinator_dispatch d ON d.key = a.dispatch_key " +
-          "WHERE d.execution_id = ? AND d.state = 'issued' ORDER BY a.created_at",
+          "JOIN coordinator_execution e ON e.id = d.execution_id " +
+          "WHERE d.execution_id = ? AND d.state = 'issued' " +
+          "AND e.status = 'active' AND d.control_epoch = e.control_epoch ORDER BY a.created_at",
       )
       .all<Omit<CoordinatorDispatchAction, "waiting_capacity"> & { waiting_capacity: number }>(execution.id)
       .map((action) => ({ ...action, waiting_capacity: action.waiting_capacity === 1 })),
@@ -1706,7 +1911,7 @@ function isSafeTaskID(taskID: string) {
 export function runtimeGraphConflicts(graph: TaskGraph, runtime: TaskRuntimeFile): string[] {
   const taskIDs = new Set(graph.tasks.map((task) => task.id))
   return Object.entries(runtime.tasks)
-    .filter(([taskID, task]) => !taskIDs.has(taskID) && task.state.kind !== "waiting")
+    .filter(([taskID, task]) => !taskIDs.has(taskID) && task.state.kind !== "waiting" && task.state.kind !== "cancelled")
     .map(([taskID, task]) => `运行中的任务 ${taskID} 已从静态任务图删除（state=${task.state.kind}）`)
 }
 
@@ -1762,6 +1967,7 @@ export function taskPublicStatus(task: TaskRuntime): PublicTaskStatus {
   if (task.state.kind.startsWith("worker_")) return "running"
   if (task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")) return "pending_review"
   if (task.state.kind === "completed") return "completed"
+  if (task.state.kind === "cancelled") return "cancelled"
   return "blocked"
 }
 
@@ -1842,8 +2048,15 @@ export function observePhaseDispatch(phase: PhaseRuntime, jobID: string, started
 }
 
 export function setTaskWaiting(task: TaskRuntime) {
-  assertTaskTransition(task, task.state.kind !== "completed", "waiting")
+  assertTaskTransition(task, task.state.kind !== "completed" && task.state.kind !== "cancelled", "waiting")
   setTaskState(task, { kind: "waiting" })
+}
+
+export function setTaskCancelled(task: TaskRuntime, reason: string) {
+  // completed 有正式产物和下游依赖，禁止直接取消；需要作废走"蓝图替代任务"或后续的产物失效机制
+  assertTaskTransition(task, task.state.kind !== "completed", "cancelled")
+  if (task.state.kind === "cancelled") return
+  setTaskState(task, { kind: "cancelled", reason: reason.slice(0, 500), cancelled_at: Date.now() })
 }
 
 export function commitTaskArtifact(task: TaskRuntime, jobID: string) {
@@ -1862,7 +2075,7 @@ export function setTaskCompleted(task: TaskRuntime) {
 }
 
 export function setTaskBlocked(task: TaskRuntime, reason: string) {
-  assertTaskTransition(task, task.state.kind !== "completed", "blocked")
+  assertTaskTransition(task, task.state.kind !== "completed" && task.state.kind !== "cancelled", "blocked")
   setTaskState(task, { kind: "blocked", reason })
 }
 
@@ -1923,7 +2136,24 @@ export function claimCoordinatorDispatch(
   if (!execution) return { ok: false, reason: `dispatch ${key} has no valid coordinator execution` }
   const graph = readTaskGraph(execution)
   if (!graph) return { ok: false, reason: "task-graph.json is missing or invalid" }
-  return mutateRuntime(execution, graph, (runtime) => {
+  return mutateRuntime(execution, graph, (runtime, database) => {
+    // 原子派发栅栏：claim 事务内重读执行状态与 epoch，非 active 或跨 epoch 的旧凭据一律拒领
+    const control = readControlRow(database, execution.id)
+    if (!control || control.status !== "active") {
+      return {
+        ok: false,
+        reason: `execution ${execution.id} is ${control?.status ?? "missing"}; dispatch claims are fenced`,
+      }
+    }
+    const issued = database
+      .statement("SELECT control_epoch FROM coordinator_dispatch WHERE key = ?")
+      .get<{ control_epoch: number }>(key)
+    if (issued && issued.control_epoch !== control.control_epoch) {
+      return {
+        ok: false,
+        reason: `dispatch ${key} was issued under control epoch ${issued.control_epoch}; current epoch is ${control.control_epoch}`,
+      }
+    }
     const taskEntry = Object.entries(runtime.tasks).find((entry) => taskDispatch(entry[1])?.key === key)
     const phaseEntry = Object.entries(runtime.phases).find((entry) => phaseDispatch(entry[1])?.key === key)
     const dispatch = taskEntry ? taskDispatch(taskEntry[1]) : phaseEntry ? phaseDispatch(phaseEntry[1]) : undefined
@@ -1952,7 +2182,10 @@ export function confirmCoordinatorDispatch(projectDir: string, key: string, jobI
   if (!execution) return false
   const graph = readTaskGraph(execution)
   if (!graph) return false
-  return mutateRuntime(execution, graph, (runtime) => {
+  return mutateRuntime(execution, graph, (runtime, database) => {
+    // 终局栅栏：执行进入 cancelling/cancelled 后拒绝确认启动；pausing 允许（已领取的在途工作可收尾）
+    const control = readControlRow(database, execution.id)
+    if (!control || control.status === "cancelling" || control.status === "cancelled") return false
     const task = Object.values(runtime.tasks).find((item) => taskDispatch(item)?.key === key)
     const phase = Object.values(runtime.phases).find((item) => phaseDispatch(item)?.key === key)
     return task ? startTask(task, jobID) : phase ? startPhase(phase, jobID) : false
@@ -2552,12 +2785,16 @@ function executionFromDispatch(projectDir: string, key: string) {
   return getCoordinatorExecution(projectDir, key.slice(0, separator))
 }
 
-function mutateRuntime<T>(execution: CoordinatorExecution, graph: TaskGraph, fn: (runtime: TaskRuntimeFile) => T): T {
+function mutateRuntime<T>(
+  execution: CoordinatorExecution,
+  graph: TaskGraph,
+  fn: (runtime: TaskRuntimeFile, database: CoordinatorDatabase) => T,
+): T {
   return withDatabase(execution.project_directory, (database) =>
     transaction(database, () => {
       const runtime =
         readRuntimeFile(database, execution) ?? readLegacyRuntime(execution) ?? migrateRuntime(graph, execution)
-      const result = fn(runtime)
+      const result = fn(runtime, database)
       writeRuntime(database, execution, runtime)
       return result
     }),

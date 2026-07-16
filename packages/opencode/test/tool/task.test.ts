@@ -25,11 +25,14 @@ import {
 } from "../../src/tool/coordinator"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
+  cancelCoordinatorTask,
   claimCoordinatorDispatch,
   commitTaskArtifact,
   confirmCoordinatorDispatch,
   createCoordinatorExecution,
   issueTaskDispatch,
+  pauseCoordinatorExecution,
+  resumeCoordinatorExecution,
   listCoordinatorDispatchActions,
   listCoordinatorJobs,
   listCoordinatorOutbox,
@@ -1555,6 +1558,65 @@ describe("tool.task", () => {
       expect(listCoordinatorDispatchActions(execution)).toEqual([
         expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
       ])
+    }),
+  )
+
+  background.instance("tick self-derives quiesce mode and refuses to issue work until resume", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Quiesce tick")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Quiesce" }] })
+      expect(pauseCoordinatorExecution(execution).status).toBe("paused")
+
+      // 即便传入的 execution 对象声称 active，tick 也会在锁内重读状态并进入 quiesce
+      execution.status = "active"
+      const result = yield* runCoordinatorTick(execution, {}, jobs, "quiesce-engine-test")
+
+      expect(result.metadata.actions).toBe(0)
+      expect(result.output).toContain("Quiesce")
+      expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+      expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.state.kind).toBe("waiting")
+
+      expect(resumeCoordinatorExecution(execution).status).toBe("active")
+      const resumed = yield* runCoordinatorTick(execution, {}, jobs, "quiesce-engine-test")
+      expect(resumed.metadata.actions).toBe(1)
+      expect(listCoordinatorDispatchActions(execution)).toEqual([
+        expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
+      ])
+    }),
+  )
+
+  background.instance("blocks dependents of a cancelled task instead of dispatching them", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Cancelled dependency")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, {
+        tasks: [
+          { id: "t-001", type: "lesson", title: "Cancelled node" },
+          { id: "t-002", type: "lesson", title: "Dependent", dependencies: ["t-001"] },
+        ],
+      })
+      expect(cancelCoordinatorTask(execution, "t-001", "用户取消").ok).toBe(true)
+
+      const result = yield* runCoordinatorTick(execution, {}, jobs, "cancelled-dep-engine-test")
+
+      expect(result.metadata.actions).toBe(0)
+      expect(result.output).toContain("已被取消")
+      const runtime = readTaskRuntime(execution, readTaskGraph(execution)!)
+      expect(runtime.tasks["t-001"]?.state.kind).toBe("cancelled")
+      expect(runtime.tasks["t-002"]?.state.kind).toBe("blocked")
     }),
   )
 

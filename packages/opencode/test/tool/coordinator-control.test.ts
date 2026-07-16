@@ -1,23 +1,36 @@
 import { describe, expect, test } from "bun:test"
 import {
   cancelCoordinatorExecution,
+  cancelCoordinatorTask,
   claimCoordinatorDispatch,
   commitTaskArtifact,
+  confirmCoordinatorDispatch,
   createCoordinatorExecution,
+  finalizeCoordinatorControl,
   finishCoordinatorJob,
   getCoordinatorExecution,
   issueTaskDispatch,
+  listCoordinatorDispatchActions,
   listCoordinatorOutbox,
   observeTaskDispatch,
   pauseCoordinatorExecution,
+  publishTaskGraph,
   readTaskRuntime,
   registerCoordinatorJob,
   resumeCoordinatorExecution,
+  retryCoordinatorTask,
+  setTaskCompleted,
   writeTaskGraph,
   writeTaskRuntime,
   type TaskGraph,
 } from "../../src/tool/coordinator-state"
 import { tmpdir } from "../fixture/fixture"
+import { Database } from "bun:sqlite"
+import path from "path"
+
+function rawDatabase(projectDir: string) {
+  return new Database(path.join(projectDir, ".air", "local", "coordinator.sqlite"))
+}
 
 function graphOf(ids: string[]): TaskGraph {
   return { tasks: ids.map((id) => ({ id, type: "lesson", title: `Task ${id}` })) }
@@ -116,6 +129,234 @@ describe("coordinator execution control", () => {
     expect(paused.ok).toBe(true)
     expect(paused.status).toBe("paused")
     expect(paused.inflight_jobs).toBe(0)
+  })
+
+  test("fences dispatch claims by execution status and by control epoch", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-claim-fence",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+
+    // 状态栅栏：绕过 pause 的撤销逻辑直接把状态改成 pausing，claim 也必须在事务内被拒
+    const database = rawDatabase(directory.path)
+    database.query("UPDATE coordinator_execution SET status = 'pausing' WHERE id = ?").run(execution.id)
+    database.close()
+    const fenced = claimCoordinatorDispatch(directory.path, dispatch, "worker", "fenced-job")
+    expect(fenced.ok).toBe(false)
+    if (!fenced.ok) expect(fenced.reason).toContain("fenced")
+
+    // epoch 栅栏：状态恢复 active 但 epoch 已推进（模拟 pause→resume 之后残留的旧凭据）
+    const database2 = rawDatabase(directory.path)
+    database2
+      .query("UPDATE coordinator_execution SET status = 'active', control_epoch = control_epoch + 1 WHERE id = ?")
+      .run(execution.id)
+    database2.close()
+    const stale = claimCoordinatorDispatch(directory.path, dispatch, "worker", "stale-epoch-job")
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.reason).toContain("epoch")
+  })
+
+  test("register and confirm are fenced once the execution is tearing down", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-register-fence",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "teardown-job").ok).toBe(true)
+
+    const database = rawDatabase(directory.path)
+    database.query("UPDATE coordinator_execution SET status = 'cancelling' WHERE id = ?").run(execution.id)
+    database.close()
+
+    expect(() =>
+      registerCoordinatorJob({
+        execution,
+        id: "teardown-job",
+        dispatch_key: dispatch,
+        task_id: "t-001",
+        role: "worker",
+      }),
+    ).toThrow("cancelling")
+    expect(confirmCoordinatorDispatch(directory.path, dispatch, "teardown-job")).toBe(false)
+  })
+
+  test("pause hides durable dispatch actions from the dispatcher list", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-action-fence",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime, undefined, {
+      dispatch_actions: [
+        {
+          action: "dispatch_worker",
+          task_id: "t-001",
+          dispatch_key: dispatch,
+          subagent_type: "worker",
+          prompt: "produce",
+          description: "produce t-001",
+        },
+      ],
+    })
+    expect(listCoordinatorDispatchActions(execution)).toHaveLength(1)
+
+    pauseCoordinatorExecution(execution)
+    expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+  })
+
+  test("finalize converges pausing→paused and cancelling→cancelled with durable main notifications", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-finalize",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "finalize-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({
+      execution,
+      id: "finalize-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+    })
+
+    expect(pauseCoordinatorExecution(execution).status).toBe("pausing")
+    expect(finalizeCoordinatorControl(execution).transitioned).toBe(false)
+
+    // 模拟 quiesce 对账：worker 提交产物、job 结束、派发视图清空
+    const settled = readTaskRuntime(execution, graph)
+    const worker = settled.tasks["t-001"]!
+    observeTaskDispatch(worker, "finalize-job", Date.now())
+    commitTaskArtifact(worker, "finalize-job")
+    writeTaskRuntime(execution, settled)
+    finishCoordinatorJob(execution, "finalize-job", "completed", "done", ownership.owner_epoch)
+
+    const finalized = finalizeCoordinatorControl(execution)
+    expect(finalized.transitioned).toBe(true)
+    expect(finalized.status).toBe("paused")
+    const notifications = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
+    expect(notifications.length).toBe(1)
+    expect(JSON.stringify(notifications[0]!.payload)).toContain('"paused"')
+
+    // paused → cancel_execution（无 job）→ 直接 cancelled，无需 finalize
+    const cancelled = cancelCoordinatorExecution(execution)
+    expect(cancelled.status).toBe("cancelled")
+  })
+
+  test("cancel_task is terminal, spares completed tasks, and unblocks blueprint deletion", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-cancel-task",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = {
+      tasks: [
+        { id: "t-001", type: "lesson", title: "Node" },
+        { id: "t-002", type: "lesson", title: "Dependent", dependencies: ["t-001"] },
+      ],
+    }
+    writeTaskGraph(execution, graph)
+    readTaskRuntime(execution, graph)
+
+    const cancelled = cancelCoordinatorTask(execution, "t-001", "需求变了")
+    expect(cancelled.ok).toBe(true)
+    expect(cancelled.state).toBe("cancelled")
+    const runtime = readTaskRuntime(execution, graph)
+    expect(runtime.tasks["t-001"]?.state.kind).toBe("cancelled")
+
+    // 终态：不能重试，重复取消幂等
+    expect(retryCoordinatorTask(execution, "t-001").ok).toBe(false)
+    expect(cancelCoordinatorTask(execution, "t-001").ok).toBe(true)
+
+    // 蓝图可以删除 cancelled 节点（非 waiting 任务原本会被 runtimeGraphConflicts 拒绝）
+    const snapshot = publishTaskGraph(
+      execution,
+      { tasks: [{ id: "t-002", type: "lesson", title: "Dependent" }] },
+      execution.graph_revision,
+    )
+    expect(snapshot.revision).toBeGreaterThan(0)
+
+    // completed 任务不可取消
+    const completedGraph: TaskGraph = { tasks: [{ id: "t-002", type: "lesson", title: "Dependent" }] }
+    const after = readTaskRuntime(execution, completedGraph)
+    const task = after.tasks["t-002"]!
+    issueTaskDispatch(execution.id, "t-002", task, "worker")
+    observeTaskDispatch(task, "done-job", Date.now())
+    commitTaskArtifact(task, "done-job")
+    issueTaskDispatch(execution.id, "t-002", task, "reviewer")
+    observeTaskDispatch(task, "review-job", Date.now())
+    setTaskCompleted(task)
+    writeTaskRuntime(execution, after)
+    const refused = cancelCoordinatorTask(execution, "t-002")
+    expect(refused.ok).toBe(false)
+    expect(refused.reason).toContain("不能直接取消")
+  })
+
+  test("retry_task requeues with rework accounting and protects review-pending artifacts", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-retry-task",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "retry-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({
+      execution,
+      id: "retry-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+    })
+
+    const retried = retryCoordinatorTask(execution, "t-001")
+    expect(retried.ok).toBe(true)
+    expect(retried.state).toBe("waiting")
+    expect(retried.killed).toBe(1)
+    expect(listCoordinatorOutbox(execution).some((item) => item.kind === "cancel_job")).toBe(true)
+    const after = readTaskRuntime(execution, graph)
+    expect(after.tasks["t-001"]?.state.kind).toBe("waiting")
+    expect(after.tasks["t-001"]?.retry_count).toBe(1)
+    finishCoordinatorJob(execution, "retry-job", "cancelled", "terminated", ownership.owner_epoch)
+
+    // 产物已提交、只欠审查且无在途 job → 拒绝重试（保护交付物）
+    const settled = readTaskRuntime(execution, graph)
+    const worker = settled.tasks["t-001"]!
+    issueTaskDispatch(execution.id, "t-001", worker, "worker")
+    observeTaskDispatch(worker, "second-job", Date.now())
+    commitTaskArtifact(worker, "second-job")
+    writeTaskRuntime(execution, settled)
+    const refused = retryCoordinatorTask(execution, "t-001")
+    expect(refused.ok).toBe(false)
+    expect(refused.reason).toContain("pending_review")
   })
 
   test("cancel_execution supersedes dispatches, requests job cancellation, and is terminal", async () => {

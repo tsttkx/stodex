@@ -4,11 +4,14 @@ import { InstanceState } from "@/effect/instance-state"
 import { BackgroundJob } from "@/background/job"
 import {
   cancelCoordinatorExecution,
+  cancelCoordinatorTask,
   pauseCoordinatorExecution,
   resolveCoordinatorExecution,
   resumeCoordinatorExecution,
+  retryCoordinatorTask,
   withCoordinatorProcessLock,
   type CoordinatorControlResult,
+  type CoordinatorTaskControlResult,
 } from "./coordinator-state"
 import { drainCoordinatorOutbox } from "./coordinator-outbox"
 
@@ -17,11 +20,18 @@ const ControlParams = Schema.Struct({
     Schema.Literal("pause"),
     Schema.Literal("resume"),
     Schema.Literal("cancel_execution"),
+    Schema.Literal("cancel_task"),
+    Schema.Literal("retry_task"),
   ]).annotate({
     description:
       "pause: stop issuing new work and let running workers finish, then hold for replanning; " +
       "resume: continue a paused execution under the current task graph; " +
-      "cancel_execution: terminate the whole execution — terminal, cannot be resumed.",
+      "cancel_execution: terminate the whole execution — terminal, cannot be resumed; " +
+      "cancel_task: terminate one DAG node permanently (dependents will block until the blueprint changes); " +
+      "retry_task: kill the node's current dispatch and requeue it (counts as rework).",
+  }),
+  task_id: Schema.optional(Schema.String).annotate({
+    description: "Required by cancel_task and retry_task.",
   }),
   reason: Schema.optional(Schema.String).annotate({
     description: "Optional user-facing reason recorded in the execution event log.",
@@ -33,6 +43,22 @@ type ControlMetadata = {
   controlEpoch?: number
   revoked?: number
   inflightJobs?: number
+  taskState?: string
+  killed?: number
+}
+
+function renderTaskControlResult(action: string, taskID: string, result: CoordinatorTaskControlResult): string {
+  if (!result.ok) return `控制操作 ${action}(${taskID}) 被拒绝：${result.reason}`
+  if (action === "cancel_task") {
+    return [
+      `任务 ${taskID} 已取消（终态）${result.killed > 0 ? `，已请求终止 ${result.killed} 个在途 job` : ""}。`,
+      "它不会再被自动调度；依赖它的任务将转为 blocked，直到 architect 修改蓝图（移除依赖或发布替代任务）。",
+    ].join("\n")
+  }
+  return [
+    `任务 ${taskID} 已重置为 waiting（计入返工）${result.killed > 0 ? `，已请求终止 ${result.killed} 个在途 job` : ""}。`,
+    "执行处于 active 时 Reactor 会自动重派；处于 paused 则等 resume 后重派。",
+  ].join("\n")
 }
 
 function renderControlResult(action: string, result: CoordinatorControlResult): string {
@@ -90,6 +116,21 @@ export const CoordinatorControlTool = Tool.define(
           }
           return yield* withCoordinatorProcessLock(execution)(
             Effect.gen(function* () {
+              if (params.action === "cancel_task" || params.action === "retry_task") {
+                if (!params.task_id) throw new Error(`${params.action} requires task_id`)
+                const result =
+                  params.action === "cancel_task"
+                    ? cancelCoordinatorTask(execution, params.task_id, params.reason)
+                    : retryCoordinatorTask(execution, params.task_id)
+                if (result.ok && result.killed > 0) {
+                  yield* drainCoordinatorOutbox(execution, background)
+                }
+                return {
+                  title: `coordinator_control: ${params.action}(${params.task_id}) → ${result.ok ? result.state : "rejected"}`,
+                  metadata: { taskState: result.state, killed: result.killed } as ControlMetadata,
+                  output: renderTaskControlResult(params.action, params.task_id, result),
+                }
+              }
               const result =
                 params.action === "pause"
                   ? pauseCoordinatorExecution(execution)

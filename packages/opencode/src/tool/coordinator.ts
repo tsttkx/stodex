@@ -19,6 +19,7 @@ import {
   listCoordinatorJobs,
   observePhaseDispatch,
   observeTaskDispatch,
+  parkTaskForQuiesce,
   phaseDispatch,
   publishTaskGraph,
   readTaskGraph,
@@ -1270,6 +1271,14 @@ export function runCoordinatorTick(
   )((lease) =>
     Effect.gen(function* () {
       yield* drainCoordinatorOutbox(execution, background)
+      // 调度模式由数据库内的最新执行状态决定，不信任传入对象的旧状态：
+      // active → 正常签发；其余（pausing/paused/cancelling/…）→ quiesce，只对账在途结果、不产生任何新派发。
+      const control = getCoordinatorExecution(worktree, execution.id)
+      if (control) {
+        execution.status = control.status
+        execution.control_epoch = control.control_epoch
+      }
+      const mode: "active" | "quiesce" = control?.status === "active" ? "active" : "quiesce"
       // 导入外部任务图（替代 agent 手动搬文件）：读取 → 写入规范路径，随后走正常流程（含归一化）
       let importNote = ""
       if (params.import_from) {
@@ -1378,6 +1387,12 @@ export function runCoordinatorTick(
         prompt: string | (() => string),
         description: string,
       ) => {
+        if (mode === "quiesce") {
+          // 静默模式禁止一切签发（含返工/重审/恢复）：把任务落回稳定态，resume 后由 active tick 重新签发
+          parkTaskForQuiesce(task.runtime)
+          ingestNotes.push(`${task.id}: quiesce 停发（${action}），任务已落稳定态 ${task.runtime.state.kind}`)
+          return
+        }
         const key = issueTaskDispatch(execution.id, task.id, task.runtime, role)
         actions.push({
           action,
@@ -1718,23 +1733,33 @@ export function runCoordinatorTick(
         }
       }
 
-      tasks
-        .filter((task) => task.runtime.state.kind === "review_ready")
-        .forEach((task) =>
-          dispatchAction(
-            task,
-            "reviewer",
-            "dispatch_reviewer",
-            buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）"),
-            `审查: ${task.title}`,
-          ),
-        )
+      if (mode === "active") {
+        tasks
+          .filter((task) => task.runtime.state.kind === "review_ready")
+          .forEach((task) =>
+            dispatchAction(
+              task,
+              "reviewer",
+              "dispatch_reviewer",
+              buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）"),
+              `审查: ${task.title}`,
+            ),
+          )
+      }
 
-      // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）
+      // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）；依赖被取消的任务阻塞并升级
       const readyTasks: ScheduledTask[] = []
       for (const task of tasks) {
         if (task.runtime.state.kind !== "waiting") continue
         const depIds = getDependencyIds(task)
+        const cancelledDeps = depIds.filter((id) => taskMap.get(id)?.runtime.state.kind === "cancelled")
+        if (cancelledDeps.length > 0) {
+          blockTask(
+            task,
+            `依赖任务已被取消（${cancelledDeps.join(", ")}），无法继续。需 architect 修改蓝图：移除该依赖或发布替代任务。`,
+          )
+          continue
+        }
         const allDepsCompleted = depIds.every((id) => taskMap.get(id)?.runtime.state.kind === "completed")
         if (allDepsCompleted) readyTasks.push(task)
       }
@@ -1744,18 +1769,20 @@ export function runCoordinatorTick(
       const runningNow = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
       const slots = Math.max(0, MAX_PARALLEL - runningNow)
       const deferredCount = Math.max(0, readyTasks.length - slots)
-      for (const task of readyTasks.slice(0, slots)) {
-        dispatchAction(
-          task,
-          "worker",
-          "dispatch_worker",
-          () => buildWorkerPrompt(task, worktree, executionDir, taskMap),
-          task.title,
-        )
+      if (mode === "active") {
+        for (const task of readyTasks.slice(0, slots)) {
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_worker",
+            () => buildWorkerPrompt(task, worktree, executionDir, taskMap),
+            task.title,
+          )
+        }
       }
 
       // Phase 3: 阶段里程碑审查（每阶段最多 2 次，全局最多 5 次）
-      if (graph.phases) {
+      if (graph.phases && mode === "active") {
         for (const phase of graph.phases) {
           const phaseRuntime = runtime.phases[String(phase.id)]
           if (!phase.milestone_review) continue
@@ -1793,8 +1820,15 @@ export function runCoordinatorTick(
         }
       }
 
-      // Phase 4: 整体完成检查
-      const allSucceeded = tasks.every((task) => taskPublicStatus(task.runtime) === "completed")
+      // Phase 4: 整体完成检查（cancelled 视为终态：被显式取消的节点不阻塞收工，但至少要有一个 completed）
+      const completedCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "completed").length
+      const cancelledCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "cancelled").length
+      const allSucceeded =
+        completedCount > 0 &&
+        tasks.every((task) => {
+          const status = taskPublicStatus(task.runtime)
+          return status === "completed" || status === "cancelled"
+        })
       const pendingCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "pending").length
       const runningCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
       const blockedCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "blocked").length
@@ -1830,7 +1864,7 @@ export function runCoordinatorTick(
         blocked: blockedCount,
         actions: actions.length,
       })
-      if (allSucceeded) {
+      if (allSucceeded && mode === "active") {
         outbox.push({
           kind: "notify_main",
           notification_id: `${execution.id}:completed`,
@@ -1839,14 +1873,16 @@ export function runCoordinatorTick(
           status: "completed",
           text: [
             `<coordinator-event execution="${execution.id}" status="completed">`,
-            `执行实例 ${execution.id} 已完成，${tasks.length}/${tasks.length} 个任务通过生产与审查。`,
+            `执行实例 ${execution.id} 已完成，${completedCount}/${tasks.length} 个任务通过生产与审查${cancelledCount > 0 ? `，${cancelledCount} 个任务被用户取消` : ""}。`,
             `正式产物根目录：${path.join(execution.directory, "artifacts")}`,
-            ...tasks.map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),
+            ...tasks
+              .filter((task) => taskPublicStatus(task.runtime) === "completed")
+              .map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),
             "请先调用 coordinator_status 做最终代码判据核验，然后向用户给出交付摘要：完成内容、正式产物路径、验证证据和剩余风险。不要重新派发已完成任务。",
             "</coordinator-event>",
           ].join("\n"),
         })
-      } else if (stalled) {
+      } else if (stalled && mode === "active") {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
         const detail = blockedTasks
           .map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`)
@@ -1876,20 +1912,26 @@ export function runCoordinatorTick(
         events,
         outbox,
         dispatch_actions: actions,
-        ...(allSucceeded ? { execution_status: "completed" as const } : {}),
+        ...(allSucceeded && mode === "active" ? { execution_status: "completed" as const } : {}),
       })
       writeTaskGraph(execution, graph)
       yield* drainCoordinatorOutbox(execution, background)
-      if (allSucceeded) execution.status = "completed"
+      if (allSucceeded && mode === "active") execution.status = "completed"
 
       const lines: string[] = []
       if (importNote) lines.push(importNote, "")
+      if (mode === "quiesce") {
+        lines.push(`## ⏸ Quiesce 模式（执行状态: ${execution.status}）`)
+        lines.push("本轮只对账在途结果、不签发任何新派发；恢复调度需 coordinator_control({action:\"resume\"})。")
+        lines.push("")
+      }
       lines.push(`## 调度状态`)
       lines.push(`- 总任务: ${graph.tasks.length}`)
-      lines.push(`- 已完成: ${tasks.filter((task) => taskPublicStatus(task.runtime) === "completed").length}`)
+      lines.push(`- 已完成: ${completedCount}`)
       lines.push(`- 运行中: ${runningCount}`)
       lines.push(`- 待调度: ${pendingCount}`)
       lines.push(`- 阻塞: ${blockedCount}`)
+      if (cancelledCount > 0) lines.push(`- 已取消: ${cancelledCount}`)
       if (graph.phases?.some((p) => p.milestone_review)) {
         lines.push(`- Architect 派发预算: 已用 ${runtime.architect_dispatch_total}/5（每阶段最多 2 次）`)
       }
@@ -1951,7 +1993,11 @@ export function runCoordinatorTick(
       }
 
       // 唯一停机出口：无可派发且无在途。全干净 → 报完成；否则一次性汇总全部 blocked + 停滞诊断
-      if (!canProgress) {
+      if (!canProgress && mode === "quiesce") {
+        lines.push("## 静默对账完成")
+        lines.push("无在途任务。Reactor 将按执行状态收敛（pausing→paused / cancelling→cancelled）并通知 Main。")
+        releaseCoordinatorLease(execution, leaseOwner)
+      } else if (!canProgress) {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
         if (blockedTasks.length === 0 && allSucceeded) {
           lines.push("## 所有任务已完成")
@@ -1971,7 +2017,7 @@ export function runCoordinatorTick(
           }
           const stuck = tasks.filter((task) => {
             const status = taskPublicStatus(task.runtime)
-            return status !== "completed" && status !== "blocked"
+            return status !== "completed" && status !== "blocked" && status !== "cancelled"
           })
           if (stuck.length > 0) {
             lines.push(`### 停滞诊断（${stuck.length} 个任务无法推进）`)

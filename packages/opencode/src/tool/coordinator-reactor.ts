@@ -8,6 +8,7 @@ import {
   claimCoordinatorWakes,
   completeCoordinatorWake,
   coordinatorExecutionNeedsMaintenance,
+  finalizeCoordinatorControl,
   getCoordinatorExecution,
   listCoordinatorDispatchActions,
   listCoordinatorDeadLetters,
@@ -49,7 +50,8 @@ const layer = Layer.effect(
       const background = yield* BackgroundJob.Service
       orphanStaleCoordinatorJobs(execution)
       yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
-      if (execution.status !== "active") return
+      // paused/终态只做 outbox 维护；active 正常调度；pausing/cancelling 走 quiesce tick + 收敛转换
+      if (execution.status === "paused" || execution.status === "cancelled" || execution.status === "completed") return
       if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
 
       if (runTick) {
@@ -70,6 +72,13 @@ const layer = Layer.effect(
         },
         { discard: true },
       )
+      if (execution.status === "pausing" || execution.status === "cancelling") {
+        if (finalizeCoordinatorControl(execution).transitioned) {
+          yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+        }
+        return
+      }
+      if (execution.status !== "active") return
       yield* Effect.forEach(
         listCoordinatorDispatchActions(execution),
         (action) =>
@@ -95,7 +104,10 @@ const layer = Layer.effect(
         ? listCoordinatorExecutions(project).filter(
             (execution) =>
               !wakes.some((wake) => wake.execution_id === execution.id) &&
-              (execution.status === "active" || coordinatorExecutionNeedsMaintenance(execution)),
+              (execution.status === "active" ||
+                execution.status === "pausing" ||
+                execution.status === "cancelling" ||
+                coordinatorExecutionNeedsMaintenance(execution)),
           )
         : []
 
