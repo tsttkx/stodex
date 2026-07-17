@@ -1451,19 +1451,28 @@ export function runCoordinatorTick(
           }
           return
         }
-        // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）
+        // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）。
+        // 证据返工同样吃重试预算：门禁摩擦不允许无限循环（真实事故：措辞踩不中信号词，attempt 无限重派）
         const evidence = checkWorkerEvidence(task, text, worktree, executionDir)
         if (!evidence.ok) {
+          if (retryCount >= budget) {
+            blockTask(
+              task,
+              `证据门禁多次未通过（${evidence.reason ?? "原因未记录"}），重试预算耗尽，需人工介入。产物可能已合格、只是证据表述不达标——请人工核查 ${taskArtifactDir(executionDir, task)} 后决定放行方式。`,
+            )
+            return
+          }
+          task.runtime.retry_count = retryCount + 1
           dispatchAction(
             task,
             "worker",
             "dispatch_worker",
             () =>
               [
-                `## 补充证据：${evidence.reason ?? task.title}`,
+                evidence.reworkPrompt ?? `## 补充证据：${evidence.reason ?? task.title}`,
                 buildWorkerPrompt(task, worktree, executionDir, taskMap),
               ].join("\n\n"),
-            `补充证据: ${task.title}（${evidence.reason ?? ""}）`,
+            `补充证据: ${task.title}（${evidence.reason ?? ""}，第 ${retryCount + 1}/${budget} 次）`,
           )
           return
         }

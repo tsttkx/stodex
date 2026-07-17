@@ -72,8 +72,14 @@ export interface ModeGate {
 const MODE_GATES: Record<VerificationMode, ModeGate> = {
   executable_check: {
     label: "可执行验证",
-    evidenceSignals: [/独立求解|独立验题|重解|运行结果|运行输出|sandbox|执行输出|对拍/i],
-    reworkHint: "补充【可执行验证】证据：独立再解一遍 / 给出运行输出，确认答案唯一正确。",
+    // 预检目标是"确认 worker 声称真的跑过验证"，识别常见真实表述，别把真验证拒在措辞上（真检由 reviewer 做）
+    evidenceSignals: [
+      /独立求解|独立验题|重解|重跑|运行结果|运行输出|执行输出|sandbox|对拍|编译|compile|逐字节|比对|交叉验证|交叉校验/i,
+      /\d+\s*\/\s*\d+\s*(组|条|项|个)?\s*(全部)?\s*(通过|一致|正确|OK|AC)/i,
+    ],
+    reworkHint:
+      "补充【可执行验证】证据：真正编译/运行一遍（或独立重解、对拍），把运行输出与比对结果写进 evidence.md。" +
+      "证据必须包含明确的验证痕迹（如「运行输出」「对拍」「编译」「逐字节比对」「N/N 全部通过」等字样及对应内容），只写结论不算。",
   },
   factual_verification: {
     label: "事实核查",

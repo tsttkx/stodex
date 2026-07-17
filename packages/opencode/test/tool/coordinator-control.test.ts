@@ -25,6 +25,7 @@ import {
   writeTaskRuntime,
   type TaskGraph,
 } from "../../src/tool/coordinator-state"
+import { getModeGate } from "../../src/tool/domain-profile"
 import { tmpdir } from "../fixture/fixture"
 import { Database } from "bun:sqlite"
 import path from "path"
@@ -38,6 +39,17 @@ function graphOf(ids: string[]): TaskGraph {
 }
 
 describe("coordinator execution control", () => {
+  test("executable_check evidence signals accept real verification narratives", () => {
+    const gate = getModeGate("executable_check")
+    const hit = (text: string) => gate.evidenceSignals.some((re) => re.test(text))
+    // 真实事故样本：真验证却因措辞踩不中旧信号词被无限打回
+    expect(hit("编译 solution.cpp（g++ -O2），逐文件重跑每个 .in 并与 .ans 逐字节比对，15/15 全部通过")).toBe(true)
+    expect(hit("独立 Python 解交叉校验一致，12/12 OK")).toBe(true)
+    expect(hit("用参考程序给出运行输出并对拍")).toBe(true)
+    // 只写结论不算证据
+    expect(hit("已完成，答案正确。")).toBe(false)
+  })
+
   test("pause with no in-flight work lands directly in paused and bumps the control epoch", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
