@@ -32,6 +32,7 @@ import {
   createCoordinatorExecution,
   issueTaskDispatch,
   pauseCoordinatorExecution,
+  publishTaskGraph,
   resumeCoordinatorExecution,
   listCoordinatorDispatchActions,
   listCoordinatorJobs,
@@ -1611,6 +1612,42 @@ describe("tool.task", () => {
       expect(listCoordinatorDispatchActions(execution)).toEqual([
         expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
       ])
+    }),
+  )
+
+  background.instance("labels re-review of an old-spec artifact in the reviewer prompt", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Spec change re-review")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const spec = (criteria: string) => ({
+        id: "t-001",
+        type: "lesson" as const,
+        title: "Spec change",
+        acceptance_criteria: [criteria],
+      })
+      writeTaskGraph(execution, { tasks: [spec("v1")] })
+      // tick 签发 worker：此时盖 artifact_spec_hash / artifact_graph_revision 戳
+      yield* runCoordinatorTick(execution, {}, jobs, "re-review-engine-test")
+      const produced = readTaskRuntime(execution, readTaskGraph(execution)!)
+      const worker = produced.tasks["t-001"]!
+      expect(worker.artifact_spec_hash).toBeDefined()
+      observeTaskDispatch(worker, "spec-job", Date.now())
+      commitTaskArtifact(worker, "spec-job")
+      writeTaskRuntime(execution, produced)
+
+      // 用户改验收标准（review_ready 允许），随后 tick 派复审
+      publishTaskGraph(execution, { tasks: [spec("v2")] }, execution.graph_revision, "user")
+      yield* runCoordinatorTick(execution, {}, jobs, "re-review-engine-test")
+      const review = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")
+      expect(review).toBeDefined()
+      expect(review?.prompt).toContain("规格变更复审")
+      expect(review?.prompt).toContain("v2")
     }),
   )
 

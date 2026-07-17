@@ -426,6 +426,43 @@ describe("coordinator execution control", () => {
     expect(() => publishTaskGraph(execution, completedEdit, execution.graph_revision, "user")).toThrow("已完成")
   })
 
+  test("dependency changes demote review_ready tasks to waiting; criteria changes keep the artifact", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-dep-demote",
+      mode: "ensure",
+    })
+    const spec = (criteria: string, deps: string[] = []) => ({
+      id: "t-001",
+      type: "lesson",
+      title: "Deliverable",
+      acceptance_criteria: [criteria],
+      ...(deps.length ? { dependencies: deps } : {}),
+    })
+    writeTaskGraph(execution, { tasks: [spec("v1")] })
+    const runtime = readTaskRuntime(execution, { tasks: [spec("v1")] })
+    const task = runtime.tasks["t-001"]!
+    issueTaskDispatch(execution.id, "t-001", task, "worker")
+    observeTaskDispatch(task, "prod-job", Date.now())
+    commitTaskArtifact(task, "prod-job")
+    writeTaskRuntime(execution, runtime)
+    expect(readTaskRuntime(execution, { tasks: [spec("v1")] }).tasks["t-001"]?.state.kind).toBe("review_ready")
+
+    // 只改验收标准：保留 review_ready（旧产物按新规格复审）
+    const revised = publishTaskGraph(execution, { tasks: [spec("v2")] }, execution.graph_revision, "user")
+    expect(readTaskRuntime(execution, revised.graph).tasks["t-001"]?.state.kind).toBe("review_ready")
+
+    // 改依赖：退回 waiting 重产（旧产物没读过新上游）
+    const withDep = publishTaskGraph(
+      execution,
+      { tasks: [{ id: "t-000", type: "lesson", title: "New upstream" }, spec("v2", ["t-000"])] },
+      execution.graph_revision,
+      "user",
+    )
+    expect(readTaskRuntime(execution, withDep.graph).tasks["t-001"]?.state.kind).toBe("waiting")
+  })
+
   test("cancel_execution supersedes dispatches, requests job cancellation, and is terminal", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

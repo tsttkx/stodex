@@ -37,6 +37,7 @@ import {
   stripLegacyRuntime,
   taskBlockedReason,
   taskDispatch,
+  taskSpecHash,
   taskArtifactRevision,
   taskPublicStatus,
   taskGraphPath,
@@ -829,6 +830,14 @@ function buildReviewPrompt(
   const lines: string[] = []
   lines.push(`## 审查：${task.title}`)
   lines.push(`验证方式：${gate.label}（${mode}）`)
+  if (task.description) {
+    lines.push("")
+    lines.push("### 任务说明（当前规格）")
+    lines.push(task.description.slice(0, 2000))
+  }
+  if (task.scope?.expected_files?.length) {
+    lines.push(`预期产物范围：${task.scope.expected_files.join("、")}`)
+  }
   lines.push("")
   lines.push("### 产物位置（唯一事实源，用 read 工具逐文件核查）")
   lines.push(path.join(taskArtifactDir(executionDir, task), "deliverables"))
@@ -1319,12 +1328,38 @@ export function runCoordinatorTick(
           return
         }
         const key = issueTaskDispatch(execution.id, task.id, task.runtime, role)
+        let resolved = typeof prompt === "string" ? prompt : prompt()
+        if (role === "worker") {
+          // 审计：记录本 attempt 生产时 worker 看到的规格指纹与图 revision
+          task.runtime.artifact_spec_hash = taskSpecHash(task)
+          task.runtime.artifact_graph_revision = execution.graph_revision
+        }
+        if (role === "reviewer" && task.runtime.artifact_spec_hash !== undefined) {
+          const currentSpec = taskSpecHash(task)
+          if (currentSpec !== task.runtime.artifact_spec_hash) {
+            resolved = [
+              `## ⚠️ 规格变更复审`,
+              `本产物按旧规格（graph revision ${task.runtime.artifact_graph_revision ?? "未知"}）生产，蓝图已更新（当前 revision ${execution.graph_revision}）。`,
+              "严格按下方**当前规格**核验（验收标准/说明/范围可能已变化）；不满足当前规格即判 FAIL，返工将按新规格执行。",
+              "",
+              resolved,
+            ].join("\n")
+            events.push({
+              type: "re_review_new_spec",
+              task_id: task.id,
+              produced_graph_revision: task.runtime.artifact_graph_revision,
+              produced_spec_hash: task.runtime.artifact_spec_hash,
+              reviewed_graph_revision: execution.graph_revision,
+              reviewed_spec_hash: currentSpec,
+            })
+          }
+        }
         actions.push({
           action,
           task_id: task.id,
           dispatch_key: key,
           subagent_type: role,
-          prompt: typeof prompt === "string" ? prompt : prompt(),
+          prompt: resolved,
           description,
         })
       }
@@ -1468,6 +1503,15 @@ export function runCoordinatorTick(
           return
         }
         outbox.push(prepareReviewReport(task, reportText, dispatchKey, jobID, executionDir))
+        events.push({
+          type: "review_audit",
+          task_id: task.id,
+          verdict,
+          produced_graph_revision: task.runtime.artifact_graph_revision,
+          produced_spec_hash: task.runtime.artifact_spec_hash,
+          reviewed_graph_revision: execution.graph_revision,
+          reviewed_spec_hash: taskSpecHash(task),
+        })
         if (verdict === "FAIL") {
           // 审查未通过 → 派 worker 携审查报告返工（预算内）
           const retryCount = task.runtime.retry_count

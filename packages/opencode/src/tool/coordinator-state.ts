@@ -106,6 +106,10 @@ export interface TaskRuntime {
   artifact_revision?: string
   artifact_committed_at?: number
   artifact_job_id?: string
+  /** 生产该 attempt 时 worker 看到的静态规格指纹（审计：规格变更后复审时与当前规格对比） */
+  artifact_spec_hash?: string
+  /** 生产该 attempt 时的任务图 revision */
+  artifact_graph_revision?: number
   clarification?: string
 }
 
@@ -1803,13 +1807,12 @@ export function publishTaskGraph(
           )
         }
         if (current && runtime) {
-          const previous = new Map(
-            (JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, canonicalJson(task)]),
-          )
+          const previous = new Map((JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, task]))
           const guarded: string[] = []
+          const demoted: string[] = []
           for (const task of graph.tasks) {
             const before = previous.get(task.id)
-            if (before === undefined || before === canonicalJson(task)) continue
+            if (before === undefined || canonicalJson(before) === canonicalJson(task)) continue
             const state = runtime.tasks[task.id]?.state.kind
             if (state === undefined) continue
             if (state.startsWith("worker_") || state.startsWith("reviewer_")) {
@@ -1818,8 +1821,21 @@ export function publishTaskGraph(
             if (state === "completed") {
               guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；变更请新增替代任务实现（completed 不可取消）`)
             }
+            // review_ready 改验收标准/范围 → 保留产物按新规格复审；但改依赖 = 旧产物没读过新上游，必须退回重产
+            if (
+              state === "review_ready" &&
+              canonicalJson(before.dependencies ?? []) !== canonicalJson(task.dependencies ?? [])
+            ) {
+              demoted.push(task.id)
+            }
           }
           if (guarded.length > 0) throw new Error(`蓝图发布被拒绝：\n${guarded.join("\n")}`)
+          if (demoted.length > 0) {
+            for (const taskID of demoted) setTaskWaiting(runtime.tasks[taskID]!)
+            persistMutation(database, execution, {
+              events: [{ type: "spec_dependency_rework", tasks: demoted, revision: actual + 1 }],
+            })
+          }
         }
       }
       const next = actual + 1
@@ -1936,6 +1952,27 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
 function isSafeTaskID(taskID: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskID) || taskID.endsWith(".")) return false
   return !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(taskID)
+}
+
+/** 任务静态规格指纹：只覆盖影响生产/审查语义的字段，运行字段与未知扩展字段不参与。 */
+export function taskSpecHash(task: TaskGraphTask): string {
+  return createHash("sha256")
+    .update(
+      canonicalJson({
+        id: task.id,
+        type: task.type,
+        title: task.title,
+        description: task.description,
+        phase: task.phase,
+        dependencies: task.dependencies,
+        verification_mode: task.verification_mode,
+        domain_ref: task.domain_ref,
+        acceptance_criteria: task.acceptance_criteria,
+        scope: task.scope,
+        constraints: task.constraints,
+      }),
+    )
+    .digest("hex")
 }
 
 export function runtimeGraphConflicts(graph: TaskGraph, runtime: TaskRuntimeFile): string[] {
