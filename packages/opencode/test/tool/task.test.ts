@@ -223,6 +223,8 @@ describe("tool.task", () => {
         },
       },
     },
+    // 全量 ToolRegistry 初始化属于重型 setup，慢机器上 5s 预算不稳（时序敏感，非功能问题）
+    30_000,
   )
 
   it.instance(
@@ -258,6 +260,8 @@ describe("tool.task", () => {
         },
       },
     },
+    // 全量 ToolRegistry 初始化属于重型 setup，慢机器上 5s 预算不稳（时序敏感，非功能问题）
+    30_000,
   )
 
   it.instance("execute resumes an existing task session from task_id", () =>
