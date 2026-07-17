@@ -641,10 +641,17 @@ export function pauseCoordinatorExecution(execution: CoordinatorExecution): Coor
         if (updated.changes === 0) return controlFailure(execution, "暂停失败：执行状态被并发修改", current)
         epoch += 1
       }
-      const revoked = revokeCoordinatorDispatches(database, execution, "issued")
+      // 暂停即时生效（与主流 agent 的中断语义一致）：LLM 会话无法冻结续跑，
+      // 在途未提交的工作立即作废（不计返工），已提交产物保留；resume 后由对账重派
+      const revoked = revokeCoordinatorDispatches(database, execution, "all")
       const orphaned = database
-        .statement("UPDATE coordinator_dispatch SET state = 'superseded' WHERE execution_id = ? AND state = 'issued'")
+        .statement(
+          "UPDATE coordinator_dispatch SET state = 'superseded' WHERE execution_id = ? AND state IN ('issued', 'claimed', 'started')",
+        )
         .run(execution.id).changes
+      const jobs = database
+        .statement("SELECT id FROM coordinator_job WHERE execution_id = ? AND status IN ('claimed', 'running')")
+        .all<{ id: string }>(execution.id)
       const inflight = countCoordinatorInflight(database, execution.id)
       let status: CoordinatorExecutionStatus = "pausing"
       if (inflight.total === 0) {
@@ -655,6 +662,7 @@ export function pauseCoordinatorExecution(execution: CoordinatorExecution): Coor
       }
       persistMutation(database, execution, {
         events: [{ type: "control", action: "pause", status, control_epoch: epoch }],
+        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
       })
       persistWake(database, execution.project_directory, execution.id, "control_pause", Date.now())
       return {

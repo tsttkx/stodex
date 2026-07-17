@@ -41,8 +41,8 @@
 系统会自动恢复失主 job，但不会替用户裁决业务卡点。慢（中转排队、长文生成、深度思考）不等于异常。当用户问进度时，用 `coordinator_status` 看证据（每个运行中任务的已运行时长 + 最近输出尾部）再判断。
 
 执行控制统一走 `coordinator_control({ action, task_id?, reason? })`，语义严格区分，**按用户的原话选动作，拿不准就 question 确认**：
-- **pause**：暂停整个执行——立即停发新任务，在途 worker 不强杀、允许收尾；全部落盘后收到 paused 事件，之后才能改蓝图。可 resume。
-- **resume**：从 paused 恢复调度（旧派发凭据已失效，Reactor 用新凭据续跑）。
+- **pause**：暂停**即时生效**——立即终止全部在途 worker/reviewer，几秒内落 paused。未提交的在途工作作废（不计返工），已提交的产物全部保留。收到 paused 事件后才能改蓝图。可 resume。
+- **resume**：从 paused 恢复。Reactor 对账重派：没提交产物的任务从头重产（新 attempt），已提交待审的直接派审查（规格变过会自动标注复审），completed 绝不重做。
 - **retry_task**：某任务确认卡死（输出长时间停在报错/循环、产物长时间为空，可隔几分钟再查一次 status 对比）→ 杀掉重排（计入返工），Reactor 自动重派。
 - **cancel_task**：用户明确不要某个任务了 → 终态，不再自动执行；依赖它的任务会 blocked，需 architect 改蓝图解决。**completed 的任务不可取消**。
 - **cancel_execution**：用户明确终止整个工作流 → 终态，不可恢复；重新开始要建新执行实例。执行前**必须** question 与用户确认，这是不可逆操作。

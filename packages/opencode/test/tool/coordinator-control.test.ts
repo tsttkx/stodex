@@ -87,7 +87,7 @@ describe("coordinator execution control", () => {
     expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("active")
   })
 
-  test("pause keeps claimed workers running and quiesces to paused after they finish", async () => {
+  test("pause takes effect immediately: kills in-flight work, keeps committed artifacts", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
       project_directory: directory.path,
@@ -98,7 +98,11 @@ describe("coordinator execution control", () => {
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
     const running = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
-    const pending = issueTaskDispatch(execution.id, "t-002", runtime.tasks["t-002"]!, "worker")
+    // t-002 产物已提交、只欠审查：暂停必须保留它的交付物
+    const committed = runtime.tasks["t-002"]!
+    issueTaskDispatch(execution.id, "t-002", committed, "worker")
+    observeTaskDispatch(committed, "done-job", Date.now())
+    commitTaskArtifact(committed, "done-job")
     writeTaskRuntime(execution, runtime)
     expect(claimCoordinatorDispatch(directory.path, running, "worker", "live-job").ok).toBe(true)
     const ownership = registerCoordinatorJob({
@@ -113,18 +117,16 @@ describe("coordinator execution control", () => {
     expect(pausing.ok).toBe(true)
     expect(pausing.status).toBe("pausing")
     expect(pausing.inflight_jobs).toBe(1)
-    const midway = readTaskRuntime(execution, graph)
-    expect(midway.tasks["t-001"]?.state.kind).toBe("worker_claimed")
-    expect(midway.tasks["t-002"]?.state.kind).toBe("waiting")
-    expect(claimCoordinatorDispatch(directory.path, pending, "worker", "late-job").ok).toBe(false)
+    // 立即生效：在途 job 收到终止请求、任务落稳定态（未提交→waiting 不计返工；已提交→review_ready 产物保留）
+    expect(listCoordinatorOutbox(execution).some((item) => item.kind === "cancel_job")).toBe(true)
+    const parked = readTaskRuntime(execution, graph)
+    expect(parked.tasks["t-001"]?.state.kind).toBe("waiting")
+    expect(parked.tasks["t-001"]?.retry_count).toBe(0)
+    expect(parked.tasks["t-002"]?.state.kind).toBe("review_ready")
+    expect(claimCoordinatorDispatch(directory.path, running, "worker", "late-job").ok).toBe(false)
 
-    const settled = readTaskRuntime(execution, graph)
-    const worker = settled.tasks["t-001"]!
-    observeTaskDispatch(worker, "live-job", Date.now())
-    commitTaskArtifact(worker, "live-job")
-    writeTaskRuntime(execution, settled)
-    expect(finishCoordinatorJob(execution, "live-job", "completed", "done", ownership.owner_epoch)).toBe(true)
-
+    // job 终止确认后收敛 paused
+    expect(finishCoordinatorJob(execution, "live-job", "cancelled", "terminated", ownership.owner_epoch)).toBe(true)
     const paused = pauseCoordinatorExecution(execution)
     expect(paused.ok).toBe(true)
     expect(paused.status).toBe("paused")
@@ -246,13 +248,8 @@ describe("coordinator execution control", () => {
     expect(pauseCoordinatorExecution(execution).status).toBe("pausing")
     expect(finalizeCoordinatorControl(execution).transitioned).toBe(false)
 
-    // 模拟 quiesce 对账：worker 提交产物、job 结束、派发视图清空
-    const settled = readTaskRuntime(execution, graph)
-    const worker = settled.tasks["t-001"]!
-    observeTaskDispatch(worker, "finalize-job", Date.now())
-    commitTaskArtifact(worker, "finalize-job")
-    writeTaskRuntime(execution, settled)
-    finishCoordinatorJob(execution, "finalize-job", "completed", "done", ownership.owner_epoch)
+    // 暂停已即时停放任务并请求终止 job；job 终止确认后 finalize 收敛
+    finishCoordinatorJob(execution, "finalize-job", "cancelled", "terminated", ownership.owner_epoch)
 
     const finalized = finalizeCoordinatorControl(execution)
     expect(finalized.transitioned).toBe(true)

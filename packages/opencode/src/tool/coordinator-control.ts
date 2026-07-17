@@ -24,8 +24,9 @@ const ControlParams = Schema.Struct({
     Schema.Literal("retry_task"),
   ]).annotate({
     description:
-      "pause: stop issuing new work and let running workers finish, then hold for replanning; " +
-      "resume: continue a paused execution under the current task graph; " +
+      "pause: take effect immediately — kill in-flight workers/reviewers (uncommitted work discarded, no retry cost; " +
+      "committed artifacts kept), then hold for replanning; " +
+      "resume: continue a paused execution — reconciliation re-dispatches from stable states; " +
       "cancel_execution: terminate the whole execution — terminal, cannot be resumed; " +
       "cancel_task: terminate one DAG node permanently (dependents will block until the blueprint changes); " +
       "retry_task: kill the node's current dispatch and requeue it (counts as rework).",
@@ -66,15 +67,15 @@ function renderControlResult(action: string, result: CoordinatorControlResult): 
   if (action === "pause") {
     if (result.status === "paused") {
       return [
-        `执行已暂停（paused，epoch ${result.control_epoch}）。已撤销 ${result.revoked_dispatches} 个未领取派发，无在途 job。`,
+        `执行已暂停（paused，epoch ${result.control_epoch}）。已废除 ${result.revoked_dispatches} 个派发凭据，无在途 job。`,
         "现在可以派 architect 修改蓝图并用 coordinator_graph 按 revision CAS 发布；发布不会触发执行。",
         "改完后用 coordinator_control({action:\"resume\"}) 恢复调度。",
       ].join("\n")
     }
     return [
-      `执行进入 pausing（epoch ${result.control_epoch}）：已停止签发新任务，撤销 ${result.revoked_dispatches} 个未领取派发。`,
-      `仍有 ${result.inflight_jobs} 个在途 job 在收尾（不强杀）；全部落盘后自动进入 paused 并通知你。`,
-      "pausing 期间不要发布蓝图，等 paused。",
+      `暂停即时生效（pausing，epoch ${result.control_epoch}）：已废除 ${result.revoked_dispatches} 个派发凭据，正在终止 ${result.inflight_jobs} 个在途 job。`,
+      "未提交的在途工作已作废（不计返工，已提交产物保留）；job 终止确认后数秒内自动进入 paused 并通知你。",
+      "pausing 通常只持续数秒，进入 paused 后再发布蓝图。",
     ].join("\n")
   }
   if (action === "resume") {
@@ -98,8 +99,8 @@ export const CoordinatorControlTool = Tool.define(
     const background = yield* BackgroundJob.Service
     return {
       description: [
-        "Execution-level control for the coordinator: pause (stop dispatching, keep running workers, hold for replanning),",
-        "resume (continue from paused), cancel_execution (terminate the whole execution; terminal).",
+        "Execution-level control for the coordinator: pause (immediate — kills in-flight work, keeps committed artifacts, holds for replanning),",
+        "resume (continue from paused via reconciliation), cancel_execution (terminate the whole execution; terminal).",
         "All transitions are CAS-guarded in SQLite and bump the control epoch, which fences stale dispatches.",
       ].join(" "),
       parameters: ControlParams,
@@ -137,7 +138,7 @@ export const CoordinatorControlTool = Tool.define(
                   : params.action === "resume"
                     ? resumeCoordinatorExecution(execution)
                     : cancelCoordinatorExecution(execution, params.reason)
-              if (params.action === "cancel_execution" && result.ok) {
+              if ((params.action === "cancel_execution" || params.action === "pause") && result.ok) {
                 yield* drainCoordinatorOutbox(execution, background)
               }
               return {
