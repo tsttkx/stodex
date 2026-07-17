@@ -21,7 +21,7 @@
 - `dependencies` / `phase` / `constraints.retry_budget`。
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
-- **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。
+- **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
 - **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）。
 - **禁止写运行字段**：不得写 `status`、`active_dispatch`、`dispatch_seq`、`retry_count`、`review_invalid_count`、`blocked_reason`。运行状态由 coordinator 保存在事务数据库。
 - **禁止创建"审查任务"节点**：审查由调度引擎在 worker 完成后**自动派发**，图里只写生产任务；自建 review 节点会被错误地当 worker 派出。

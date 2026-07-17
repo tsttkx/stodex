@@ -176,6 +176,7 @@ export const TaskTool = Tool.define(
               project_directory: instance.directory,
               session_id: ctx.sessionID,
               mode: "ensure",
+              start_paused: true,
             })
           : null)
       if (dispatchKey && !inheritedExecution) {

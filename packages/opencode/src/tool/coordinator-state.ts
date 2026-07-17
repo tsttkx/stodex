@@ -340,6 +340,8 @@ export function createCoordinatorExecution(input: {
   mode: "ensure" | "new"
   label?: string
   allow_parallel?: boolean
+  /** true = 创建即 paused（硬确认门闸）：蓝图发布不会自动执行，用户确认后 resume 才启动调度。工具入口一律为 true。 */
+  start_paused?: boolean
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const execution = withDatabase(projectDir, (database) =>
@@ -359,7 +361,7 @@ export function createCoordinatorExecution(input: {
         root_session_id: input.session_id,
         ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
         created_at: Date.now(),
-        status: "active",
+        status: input.start_paused ? "paused" : "active",
         legacy: false,
         graph_revision: 0,
         control_epoch: 1,
@@ -367,9 +369,9 @@ export function createCoordinatorExecution(input: {
       created.directory = executionDirectory(projectDir, created.id)
       database
         .statement(
-          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, 'active', ?)",
+          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, ?, ?)",
         )
-        .run(created.id, created.root_session_id, created.label ?? null, created.created_at, 0)
+        .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status, 0)
       activateSessionExecution(database, input.session_id, created.id, Date.now())
       return created
     }),
@@ -384,6 +386,7 @@ export function importLegacyCoordinatorExecution(input: {
   session_id: string
   label?: string
   allow_parallel?: boolean
+  start_paused?: boolean
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const source = path.join(projectDir, ".air", "shared")
@@ -408,7 +411,7 @@ export function importLegacyCoordinatorExecution(input: {
     root_session_id: input.session_id,
     ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
     created_at: Date.now(),
-    status: "active",
+    status: input.start_paused ? "paused" : "active",
     legacy: true,
     graph_revision: 0,
     control_epoch: 1,
@@ -455,9 +458,9 @@ export function importLegacyCoordinatorExecution(input: {
           database
             .statement(
               "INSERT INTO coordinator_execution " +
-                "(id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, 'active', 1)",
+                "(id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, ?, 1)",
             )
-            .run(created.id, created.root_session_id, created.label ?? null, created.created_at)
+            .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status)
           database
             .statement(
               "INSERT INTO coordinator_legacy_import " +

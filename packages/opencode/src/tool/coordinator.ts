@@ -158,6 +158,7 @@ export const CoordinatorExecutionTool = Tool.define(
             session_id: ctx.sessionID,
             label: params.label,
             allow_parallel: params.allow_parallel,
+            start_paused: true,
           })
           return {
             title: `coordinator_execution: ${execution.id}`,
@@ -166,6 +167,7 @@ export const CoordinatorExecutionTool = Tool.define(
               `执行实例：${execution.id}`,
               `产物根目录：${execution.directory}`,
               "状态：已显式导入 .air/shared；该 legacy 来源不能重复导入",
+              '执行初始为 paused（硬确认门闸）：用户确认后用 coordinator_control({action:"resume"}) 启动调度。',
             ].join("\n"),
           }
         }
@@ -175,18 +177,26 @@ export const CoordinatorExecutionTool = Tool.define(
           mode,
           label: params.label,
           allow_parallel: params.allow_parallel,
+          start_paused: true,
         })
+        const created = !current || current.id !== execution.id
         return {
           title: `coordinator_execution: ${execution.id}`,
           metadata: {
             executionID: execution.id,
             directory: execution.directory,
-            created: !current || current.id !== execution.id,
+            created,
           } as ExecutionMetadata,
           output: [
             `执行实例：${execution.id}`,
             `产物根目录：${execution.directory}`,
-            `状态：${!current || current.id !== execution.id ? "已创建并绑定当前会话" : "沿用当前会话绑定"}`,
+            `状态：${created ? "已创建并绑定当前会话" : "沿用当前会话绑定"}`,
+            ...(created
+              ? [
+                  "执行初始为 paused（硬确认门闸）：规划与蓝图发布都不会触发执行，" +
+                    '用户确认蓝图后用 coordinator_control({action:"resume"}) 启动调度。',
+                ]
+              : []),
           ].join("\n"),
         }
       }),
@@ -255,7 +265,9 @@ export const CoordinatorGraphTool = Tool.define(
             `revision: ${published.revision}`,
             `graph_hash: ${published.graph_hash}`,
             `canonical_path: ${taskGraphPath(execution)}`,
-            "Reactor 已收到 durable wake；无需派 Scheduler。",
+            execution.status === "paused"
+              ? '执行处于 paused：发布不会触发执行。用户确认后由 Main 调 coordinator_control({action:"resume"}) 启动调度。'
+              : "执行处于 active：Reactor 已收到 durable wake，将立即调度；无需派 Scheduler。",
           ].join("\n"),
         }
       }),

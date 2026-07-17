@@ -87,6 +87,28 @@ describe("coordinator execution control", () => {
     expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("active")
   })
 
+  test("start_paused executions are a hard confirm gate: publish never runs, resume starts", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-confirm-gate",
+      mode: "ensure",
+      start_paused: true,
+    })
+    expect(execution.status).toBe("paused")
+    expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("paused")
+
+    // paused 下规划与发布全部合法，但不会触发执行（Reactor 对 paused 只做维护）
+    const published = publishTaskGraph(execution, graphOf(["t-001"]), 0, "user")
+    expect(published.revision).toBe(1)
+    expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+
+    // 用户确认 → resume 才启动
+    const resumed = resumeCoordinatorExecution(execution)
+    expect(resumed.ok).toBe(true)
+    expect(resumed.status).toBe("active")
+  })
+
   test("pause takes effect immediately: kills in-flight work, keeps committed artifacts", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
