@@ -55,9 +55,15 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
 
 export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: PrepareInput) {
   const isOpenaiOauth = input.provider.id === "openai" && input.auth?.type === "oauth"
+  // agent 身份注入：切换 agent 只换权限和工具表，模型自身并不知道"我是谁"——
+  // 被问"当前什么模式"时只能猜。每条消息明示处理它的 agent，身份问题以此为准。
+  const agentIdentity = `[session-agent] 本条消息由 agent「${input.agent.name}」处理${
+    input.agent.description ? `：${input.agent.description}` : ""
+  }。用户可以在消息之间随时切换 agent（本行始终反映当前这条消息的实际执行者）；关于「你现在是什么模式/agent」的问题，以本行为准回答，不要根据对话历史猜测。`
   const system = [
     [
       ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
+      agentIdentity,
       ...input.system,
       ...(input.user.system ? [input.user.system] : []),
     ]
