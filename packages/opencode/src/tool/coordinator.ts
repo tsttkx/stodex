@@ -1884,6 +1884,27 @@ export function runCoordinatorTick(
             "</coordinator-event>",
           ].join("\n"),
         })
+      } else if (escalations.length > 0 && canProgress && mode === "active") {
+        // 单任务 blocked 即时上报（不等全局停滞）：管线继续推进，但 Main 必须立刻知道有任务需要用户介入。
+        // notification_id 带升级内容指纹：同一批升级只发一次，新的升级产生新通知。
+        const fingerprint = createHash("sha256")
+          .update(escalations.map((item) => `${item.task_id}:${item.detail}`).join("|"))
+          .digest("hex")
+          .slice(0, 16)
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:escalated:${fingerprint}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "blocked",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="blocked">`,
+            `本轮有 ${escalations.length} 个任务升级为 blocked（其余任务仍在推进，调度未停）。`,
+            ...escalations.map((item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`),
+            "请先 coordinator_status 核验，然后把每条「待澄清」用 question 问用户；拿到答复后 coordinator_tick(resume=...) 解冻。无需干预其余在途任务。",
+            "</coordinator-event>",
+          ].join("\n"),
+        })
       } else if (stalled && mode === "active") {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
         const detail = blockedTasks

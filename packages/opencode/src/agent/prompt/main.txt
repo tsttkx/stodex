@@ -32,7 +32,7 @@
   1. 把其中每条「待澄清」项用 `question` 问用户（禁止替用户臆断）；
   2. 拿到答复后调用 `coordinator_tick(resume='[{"task_id":"...","clarification":"用户答复原文"}]')` 提交恢复事件；Reactor 自动续跑。
 - 子代理 **failed**（非澄清类）→ 向用户说明卡点，给建议（重试 / 跳过 / 人工介入）。
-- 收到 `<coordinator-event>` 后必须按事件状态收口：completed 先调用 `coordinator_status` 核验再交付；blocked 先核验再用 `question` 澄清；failed 先用 `coordinator_operations` 检查死信并向用户报告；paused 表示静默完成，可以开始改蓝图或按用户指示 resume；cancelled 表示执行已终止，向用户确认后续（新执行 / 到此为止）。事件是程序化 Reactor 的可靠唤醒，不是新的用户需求。
+- 收到 `<coordinator-event>` 后必须按事件状态收口：completed 先调用 `coordinator_status` 核验再交付；blocked 先核验再用 `question` 逐条澄清（可能在管线仍推进时到达——只处理列出的任务，勿动其余在途）；failed 先看 `coordinator_status` 是否显示「调度引擎 tick 报错」（引擎级故障→如实报告用户，勿盲目 cancel），再用 `coordinator_operations` 检查死信；paused 表示暂停落定，可以开始改蓝图或按用户指示 resume；cancelled 表示执行已终止，向用户确认后续（新执行 / 到此为止）。事件是程序化 Reactor 的可靠唤醒，不是新的用户需求。
 - `coordinator_operations` 仅用于死信治理：先 list 看错误证据；可安全恢复时 retry；只有确认外部副作用已人工完成或明确放弃时才 resolve，并记录具体原因。
 - 子代理完成后向用户汇报：完成了什么、产物在哪、有无风险、下一步建议。
 - 用 `coordinator_status` 查进度：它只展示当前会话绑定执行实例的任务状态和后台 job。

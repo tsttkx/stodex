@@ -15,11 +15,13 @@ import {
   listCoordinatorDispatchActions,
   listCoordinatorDeadLetters,
   listCoordinatorExecutions,
+  enqueueCoordinatorMainNotification,
   orphanStaleCoordinatorJobs,
   readTaskGraphSnapshot,
   recordCoordinatorEvent,
   type CoordinatorExecution,
 } from "./coordinator-state"
+import { createHash } from "crypto"
 import { drainCoordinatorOutbox } from "./coordinator-outbox"
 import { knownCoordinatorProjects, signalCoordinatorProject, subscribeCoordinatorProjects } from "./coordinator-signal"
 import { CoordinatorTickEngine } from "./coordinator-tick-engine"
@@ -42,6 +44,7 @@ const layer = Layer.effect(
     const sweptAt = new Map<string, number>()
     const recovered = new Set<string>()
     const reportedDeadLetters = new Set<string>()
+    const tickFailures = new Map<string, number>()
     const ownerID = `reactor-${process.pid}-${ulid().toLowerCase()}`
     const off = subscribeCoordinatorProjects((project) => pending.add(project))
     yield* Effect.addFinalizer(() => Effect.sync(off))
@@ -58,13 +61,32 @@ const layer = Layer.effect(
       if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
 
       if (runTick) {
-        // tick 异常绝不静默：落持久事件（coordinator_status 会展示），再照常向上冒泡进入告警日志
+        // tick 异常绝不静默：落持久事件（coordinator_status 会展示）；连续失败 3 次视为引擎级故障，
+        // durable 通知叫醒 Main 向用户报告——静默停摆是最坏的故障形态
         yield* tick.run(execution).pipe(
           Effect.tapCause((cause) =>
-            Effect.sync(() =>
-              recordCoordinatorEvent(execution, { type: "tick_error", error: String(cause).slice(0, 600) }),
-            ),
+            Effect.sync(() => {
+              const detail = String(cause).slice(0, 600)
+              recordCoordinatorEvent(execution, { type: "tick_error", error: detail })
+              const failures = (tickFailures.get(execution.id) ?? 0) + 1
+              tickFailures.set(execution.id, failures)
+              if (failures === 3) {
+                const fingerprint = createHash("sha256").update(detail).digest("hex").slice(0, 16)
+                enqueueCoordinatorMainNotification(execution, {
+                  notification_id: `${execution.id}:tick_error:${fingerprint}`,
+                  status: "failed",
+                  text: [
+                    `<coordinator-event execution="${execution.id}" status="failed">`,
+                    `调度引擎连续 ${failures} 次 tick 失败，任务无法推进。最近错误：`,
+                    detail.slice(0, 400),
+                    "请调用 coordinator_status 查看「调度引擎最近一次 tick 报错」，把根因如实报告用户；这是引擎级故障，不要盲目 cancel 或重派任务。",
+                    "</coordinator-event>",
+                  ].join("\n"),
+                })
+              }
+            }),
           ),
+          Effect.tap(() => Effect.sync(() => tickFailures.delete(execution.id))),
         )
       }
       yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)

@@ -1660,6 +1660,30 @@ export function resolveCoordinatorDeadLetter(execution: CoordinatorExecution, id
   )
 }
 
+/** 独立向 Main 发一条 durable 通知（走 outbox，幂等键 = notification_id）：Reactor 用它上报引擎级故障。 */
+export function enqueueCoordinatorMainNotification(
+  execution: CoordinatorExecution,
+  input: { notification_id: string; status: "completed" | "blocked" | "failed" | "paused" | "cancelled"; text: string },
+) {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () =>
+      persistMutation(database, execution, {
+        outbox: [
+          {
+            kind: "notify_main",
+            notification_id: input.notification_id,
+            message_id: MessageID.ascending(),
+            session_id: execution.root_session_id,
+            status: input.status,
+            text: input.text,
+          },
+        ],
+      }),
+    ),
+  )
+  signalCoordinatorProject(execution.project_directory)
+}
+
 /** 独立落一条持久事件（不依赖 runtime 写事务）：Reactor 用它把静默异常变成可见证据。 */
 export function recordCoordinatorEvent(execution: CoordinatorExecution, event: CoordinatorEventInput) {
   withDatabase(execution.project_directory, (database) =>

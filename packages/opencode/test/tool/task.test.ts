@@ -1715,17 +1715,24 @@ describe("tool.task", () => {
         tasks: [
           { id: "t-001", type: "lesson", title: "Cancelled node" },
           { id: "t-002", type: "lesson", title: "Dependent", dependencies: ["t-001"] },
+          { id: "t-003", type: "lesson", title: "Independent" },
         ],
       })
       expect(cancelCoordinatorTask(execution, "t-001", "用户取消").ok).toBe(true)
 
       const result = yield* runCoordinatorTick(execution, {}, jobs, "cancelled-dep-engine-test")
 
-      expect(result.metadata.actions).toBe(0)
+      // t-003 照常派发（管线不停），t-002 立即 blocked 并 durable 上报 Main（不等全局停滞）
+      expect(result.metadata.actions).toBe(1)
       expect(result.output).toContain("已被取消")
       const runtime = readTaskRuntime(execution, readTaskGraph(execution)!)
       expect(runtime.tasks["t-001"]?.state.kind).toBe("cancelled")
       expect(runtime.tasks["t-002"]?.state.kind).toBe("blocked")
+      expect(runtime.tasks["t-003"]?.state.kind).toBe("worker_issued")
+      const escalation = listCoordinatorOutbox(execution).find(
+        (item) => item.kind === "notify_main" && JSON.stringify(item.payload).includes("升级为 blocked"),
+      )
+      expect(escalation).toBeDefined()
     }),
   )
 

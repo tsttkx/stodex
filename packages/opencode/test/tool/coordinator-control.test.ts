@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   cancelCoordinatorExecution,
   cancelCoordinatorTask,
+  enqueueCoordinatorMainNotification,
   claimCoordinatorDispatch,
   commitTaskArtifact,
   confirmCoordinatorDispatch,
@@ -85,6 +86,28 @@ describe("coordinator execution control", () => {
     expect(resumed.status).toBe("active")
     expect(resumed.control_epoch).toBe(3)
     expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("active")
+  })
+
+  test("engine-level notifications reach the durable main outbox with idempotency", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-engine-notify",
+      mode: "ensure",
+    })
+    enqueueCoordinatorMainNotification(execution, {
+      notification_id: `${execution.id}:tick_error:abc`,
+      status: "failed",
+      text: "调度引擎连续 3 次 tick 失败",
+    })
+    enqueueCoordinatorMainNotification(execution, {
+      notification_id: `${execution.id}:tick_error:abc`,
+      status: "failed",
+      text: "调度引擎连续 3 次 tick 失败",
+    })
+    const notifications = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
+    expect(notifications).toHaveLength(1)
+    expect(JSON.stringify(notifications[0]!.payload)).toContain("tick 失败")
   })
 
   test("start_paused executions are a hard confirm gate: publish never runs, resume starts", async () => {
