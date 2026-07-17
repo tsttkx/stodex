@@ -1816,7 +1816,7 @@ export function publishTaskGraph(
               guarded.push(`${task.id}（state=${state}）在途中，规格不可静默变更；先 coordinator_control cancel_task/retry_task 或 pause 等其收尾`)
             }
             if (state === "completed") {
-              guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；请新增替代任务，或先显式取消再重建`)
+              guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；变更请新增替代任务实现（completed 不可取消）`)
             }
           }
           if (guarded.length > 0) throw new Error(`蓝图发布被拒绝：\n${guarded.join("\n")}`)

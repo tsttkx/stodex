@@ -61,14 +61,15 @@ afterEach(async () => {
   const index = ++teardownSequence
   const startedAt = Date.now()
   const watchdog = setInterval(() => {
-    console.error(`[teardown #${index}] disposeAllInstances 仍在运行 ${Date.now() - startedAt}ms`)
-  }, 2_000)
+    // 只在逼近 5s 钩子预算时出声：这是实例销毁挂死的绊线（历史上真出过），健康时保持静默
+    const elapsed = Date.now() - startedAt
+    if (elapsed < 3_000) return
+    console.error(`[teardown #${index}] disposeAllInstances 仍在运行 ${elapsed}ms`)
+  }, 1_000)
   try {
     await disposeAllInstances()
   } finally {
     clearInterval(watchdog)
-    const elapsed = Date.now() - startedAt
-    if (elapsed > 1_000) console.error(`[teardown #${index}] disposeAllInstances 耗时 ${elapsed}ms`)
   }
 })
 

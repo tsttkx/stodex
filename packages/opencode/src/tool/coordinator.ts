@@ -1198,6 +1198,8 @@ export function runCoordinatorTick(
       if (control) {
         execution.status = control.status
         execution.control_epoch = control.control_epoch
+        execution.graph_revision = control.graph_revision
+        if (control.graph_hash) execution.graph_hash = control.graph_hash
       }
       const mode: "active" | "quiesce" = control?.status === "active" ? "active" : "quiesce"
       // 导入外部任务图（替代 agent 手动搬文件）：读取 → 写入规范路径，随后走正常流程（含归一化）
@@ -1224,6 +1226,8 @@ export function runCoordinatorTick(
       }
 
       const graph = readTaskGraph(execution)
+      // 记住本轮 tick 基于的蓝图 revision：末尾投影回写按它做 CAS，防止覆盖 tick 期间用户发布的新蓝图
+      const graphRevisionAtStart = execution.graph_revision
       if (!graph || !graph.tasks?.length) {
         const tgPath = taskGraphPath(execution)
         let detail: string
@@ -1835,12 +1839,20 @@ export function runCoordinatorTick(
         dispatch_actions: actions,
         ...(allSucceeded && mode === "active" ? { execution_status: "completed" as const } : {}),
       })
-      writeTaskGraph(execution, graph)
+      // 投影回写以本轮起始 revision 做 CAS：tick 期间用户发布过新蓝图 → 放弃回写（只是幂等规范化），
+      // 用户发布已产生 wake，Reactor 会带新图重新对账。绝不允许旧图以"最新 revision+1"覆盖用户变更。
+      let graphWriteNote = ""
+      try {
+        publishTaskGraph(execution, graph, graphRevisionAtStart)
+      } catch {
+        graphWriteNote = `本轮 tick 期间蓝图已被并发发布（revision 已前移），放弃本轮规范化回写，下轮以新图对账。`
+      }
       yield* drainCoordinatorOutbox(execution, background)
       if (allSucceeded && mode === "active") execution.status = "completed"
 
       const lines: string[] = []
       if (importNote) lines.push(importNote, "")
+      if (graphWriteNote) lines.push(`⚠️ ${graphWriteNote}`, "")
       if (mode === "quiesce") {
         lines.push(`## ⏸ Quiesce 模式（执行状态: ${execution.status}）`)
         lines.push("本轮只对账在途结果、不签发任何新派发；恢复调度需 coordinator_control({action:\"resume\"})。")

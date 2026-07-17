@@ -14,7 +14,10 @@ afterAll(async () => {
   let phase = "AppRuntime.dispose"
   let attempts = 0
   const watchdog = setInterval(() => {
-    console.error(`[preload afterAll] ${phase} 进行中 ${Date.now() - startedAt}ms (rm attempts=${attempts})`)
+    // 只在逼近 5s 钩子预算时出声，避免污染慢速 CI 的正常输出
+    const elapsed = Date.now() - startedAt
+    if (elapsed < 3_000) return
+    console.error(`[preload afterAll] ${phase} 进行中 ${elapsed}ms (rm attempts=${attempts})`)
   }, 1_000)
   try {
     const { AppRuntime } = await import("../src/effect/app-runtime")
