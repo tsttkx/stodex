@@ -19,6 +19,8 @@
 - `competency_ids` + `standard_refs`（**领域可选**）：命题 / 教育类任务写能力点与考纲依据（ECD Competency Model）；通用任务可省略。
 - `acceptance_criteria`：可客观验证的验收标准。
 - `dependencies` / `phase` / `constraints.retry_budget`。
+- **跨任务引用必须写边（硬规则）**：任务 B 要用任务 A 的产物/函数/数据，`dependencies` 里必须有 A——漏边=并行派发=B 拿不到 A 的产物（真实事故）。发布关会拒绝引用不存在任务的依赖。
+- **phase 是硬时序屏障**：低阶段任务全部终态前，高阶段任务不会派发（漏边时的兜底）；同阶段内并行。里程碑审查异步进行，不阻塞下一阶段。
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。

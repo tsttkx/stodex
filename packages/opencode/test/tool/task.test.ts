@@ -35,6 +35,7 @@ import {
   pauseCoordinatorExecution,
   publishTaskGraph,
   resumeCoordinatorExecution,
+  setTaskCompleted,
   taskGraphHash,
   type TaskGraph,
   listCoordinatorDispatchActions,
@@ -1698,6 +1699,50 @@ describe("tool.task", () => {
       expect(review).toBeDefined()
       expect(review?.prompt).toContain("规格变更复审")
       expect(review?.prompt).toContain("v2")
+    }),
+  )
+
+  background.instance("phase barrier holds later-phase tasks until earlier phases are terminal", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Phase barrier")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      // 复刻真实事故形态：config 要用 utils 的产物但 architect 漏写了依赖边——phase 作硬时序兜底
+      writeTaskGraph(execution, {
+        tasks: [
+          { id: "t-utils", type: "item", title: "Utils", phase: 1 },
+          { id: "t-config", type: "item", title: "Config", phase: 2 },
+        ],
+      })
+
+      const first = yield* runCoordinatorTick(execution, {}, jobs, "phase-barrier-engine-test")
+      expect(first.metadata.actions).toBe(1)
+      expect(listCoordinatorDispatchActions(execution)).toEqual([
+        expect.objectContaining({ task_id: "t-utils", subagent_type: "worker" }),
+      ])
+
+      // t-utils 走完生产+审查 → completed，屏障解除
+      const runtime = readTaskRuntime(execution, readTaskGraph(execution)!)
+      const utils = runtime.tasks["t-utils"]!
+      observeTaskDispatch(utils, "utils-job", Date.now())
+      commitTaskArtifact(utils, "utils-job")
+      issueTaskDispatch(execution.id, "t-utils", utils, "reviewer")
+      observeTaskDispatch(utils, "utils-review", Date.now())
+      setTaskCompleted(utils)
+      writeTaskRuntime(execution, runtime)
+
+      const second = yield* runCoordinatorTick(execution, {}, jobs, "phase-barrier-engine-test")
+      expect(second.metadata.actions).toBe(1)
+      expect(
+        listCoordinatorDispatchActions(execution).some(
+          (action) => action.task_id === "t-config" && action.subagent_type === "worker",
+        ),
+      ).toBe(true)
     }),
   )
 

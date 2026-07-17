@@ -1980,7 +1980,16 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       ).size > 1,
   )
   const duplicatePhases = [...new Set(phaseIDs.filter((phaseID, index) => phaseIDs.indexOf(phaseID) !== index))]
+  const knownTaskIDs = new Set(taskIDs.filter((taskID): taskID is string => typeof taskID === "string"))
+  // 悬空依赖在发布时即拒绝：引用不存在的任务 ID 只会在运行时表现为永久停滞（真实事故类别：漏边/错边）
+  const danglingDependencies = graph.tasks.flatMap((task) =>
+    (task.dependencies ?? [])
+      .map((dep) => (typeof dep === "string" ? dep : dep?.task_id))
+      .filter((dep): dep is string => typeof dep === "string" && !knownTaskIDs.has(dep))
+      .map((dep) => `任务 ${(task as { id?: unknown }).id} 依赖不存在的任务: ${dep}`),
+  )
   return [
+    ...danglingDependencies,
     ...taskIDs
       .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),

@@ -480,6 +480,19 @@ describe("coordinator execution control", () => {
     expect(() => publishTaskGraph(execution, completedEdit, execution.graph_revision, "user")).toThrow("已完成")
   })
 
+  test("rejects publishing a graph with dangling dependencies", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-dangling-dep",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = {
+      tasks: [{ id: "t-config", type: "item", title: "Config", dependencies: ["t-utils"] }],
+    }
+    expect(() => publishTaskGraph(execution, graph, 0, "user")).toThrow("依赖不存在的任务: t-utils")
+  })
+
   test("rejects publishing a graph with an unknown verification_mode", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

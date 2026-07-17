@@ -1758,10 +1758,20 @@ export function runCoordinatorTick(
           )
       }
 
-      // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）；依赖被取消的任务阻塞并升级
+      // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）；依赖被取消的任务阻塞并升级。
+      // phase 是硬时序屏障：低阶段任务未全部终态前，高阶段任务不就绪——architect 漏写依赖边时的兜底
+      // （真实事故：config 依赖 utils 的函数但没写边，被并行派发）。里程碑审查保持异步，不参与屏障。
+      const phaseBarrierBlocked = (task: ScheduledTask) =>
+        task.phase !== undefined &&
+        tasks.some((other) => {
+          if (other.phase === undefined || other.phase >= task.phase!) return false
+          const status = taskPublicStatus(other.runtime)
+          return status !== "completed" && status !== "cancelled"
+        })
       const readyTasks: ScheduledTask[] = []
       for (const task of tasks) {
         if (task.runtime.state.kind !== "waiting") continue
+        if (phaseBarrierBlocked(task)) continue
         const depIds = getDependencyIds(task)
         const cancelledDeps = depIds.filter((id) => taskMap.get(id)?.runtime.state.kind === "cancelled")
         if (cancelledDeps.length > 0) {
@@ -2066,8 +2076,9 @@ export function runCoordinatorTick(
                 const unmet = getDependencyIds(task).filter((id) => taskMap.get(id)?.runtime.state.kind !== "completed")
                 const unknown = unmet.filter((id) => !taskMap.has(id))
                 const blockedDeps = unmet.filter((id) => taskMap.get(id)?.runtime.state.kind === "blocked")
+                const barrier = phaseBarrierBlocked(task) ? `前置阶段未完成（本任务 phase ${task.phase}）` : ""
                 lines.push(
-                  `- ${task.id}: ${task.title} — 待依赖: ${unmet.join(", ") || "无（异常）"}${blockedDeps.length ? `（${blockedDeps.join(", ")} 已 blocked，须先澄清解冻）` : ""}${unknown.length ? `；⚠️ 图中不存在的依赖ID: ${unknown.join(", ")}` : ""}`,
+                  `- ${task.id}: ${task.title} — 待依赖: ${unmet.join(", ") || barrier || "无（异常）"}${blockedDeps.length ? `（${blockedDeps.join(", ")} 已 blocked，须先澄清解冻）` : ""}${unknown.length ? `；⚠️ 图中不存在的依赖ID: ${unknown.join(", ")}` : ""}${unmet.length && barrier ? `；${barrier}` : ""}`,
                 )
               } else {
                 lines.push(`- ${task.id}: ${task.title} — state=${task.runtime.state.kind}`)
