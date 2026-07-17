@@ -30,10 +30,13 @@ import {
   commitTaskArtifact,
   confirmCoordinatorDispatch,
   createCoordinatorExecution,
+  getCoordinatorExecution,
   issueTaskDispatch,
   pauseCoordinatorExecution,
   publishTaskGraph,
   resumeCoordinatorExecution,
+  taskGraphHash,
+  type TaskGraph,
   listCoordinatorDispatchActions,
   listCoordinatorJobs,
   listCoordinatorOutbox,
@@ -1612,6 +1615,53 @@ describe("tool.task", () => {
       expect(listCoordinatorDispatchActions(execution)).toEqual([
         expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
       ])
+    }),
+  )
+
+  background.instance("self-heals a stored graph poisoned with an invalid verification_mode", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Poisoned graph")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "item", title: "Poisoned" }] })
+
+      // 复刻真实事故：历史数据里带非法 verification_mode（发布关卡如今会拒绝，故直接篡改权威库与投影）
+      const poisoned = {
+        tasks: [{ id: "t-001", type: "item", title: "Poisoned", verification_mode: "manual_review" }],
+      } as unknown as TaskGraph
+      const poisonedHash = taskGraphHash(poisoned)
+      const { Database: Sqlite } = yield* Effect.promise(() => import("bun:sqlite"))
+      const database = new Sqlite(path.join(test.directory, ".air", "local", "coordinator.sqlite"))
+      database
+        .query("UPDATE coordinator_task_graph SET data = ?, graph_hash = ? WHERE execution_id = ?")
+        .run(JSON.stringify(poisoned), poisonedHash, execution.id)
+      database
+        .query("UPDATE coordinator_execution SET graph_hash = ? WHERE id = ?")
+        .run(poisonedHash, execution.id)
+      database
+        .query("UPDATE coordinator_runtime_meta SET graph_hash = ? WHERE execution_id = ?")
+        .run(poisonedHash, execution.id)
+      database.close()
+      fs.writeFileSync(
+        path.join(execution.directory, "plan", "task-graph.json"),
+        JSON.stringify(poisoned, null, 2),
+        "utf-8",
+      )
+
+      // 修复前：归一化清洗后哈希失配 → readTaskRuntime 抛错 → 调度器永久静默停摆
+      const result = yield* runCoordinatorTick(execution, {}, jobs, "poison-engine-test")
+      expect(result.metadata.actions).toBe(1)
+      expect(result.output).toContain("已自动归一")
+      expect(listCoordinatorDispatchActions(execution)).toEqual([
+        expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
+      ])
+      // 自愈：归一化后的图以新 revision 发布，毒数据不再复现
+      expect(getCoordinatorExecution(test.directory, execution.id)?.graph_revision).toBe(2)
     }),
   )
 

@@ -25,6 +25,7 @@ import {
   readTaskGraph,
   readTaskGraphSnapshot,
   readCoordinatorAttempt,
+  readCoordinatorEvents,
   readTaskRuntime,
   releaseCoordinatorLease,
   renewCoordinatorLease,
@@ -485,6 +486,24 @@ export const CoordinatorStatusTool = Tool.define(
             }
           } else {
             lines.push("## 后台任务：无")
+          }
+
+          // 调度引擎报错可见化：静默停摆是最坏的故障形态，最近的 tick 异常必须直接呈现给 Main
+          const tickError = readCoordinatorEvents(execution)
+            .filter((event) => event.type === "tick_error")
+            .at(-1)
+          if (tickError && Date.now() - tickError.created_at < 15 * 60_000) {
+            const detail = (() => {
+              try {
+                return String((JSON.parse(String(tickError.payload)) as { error?: string }).error ?? tickError.payload)
+              } catch {
+                return String(tickError.payload)
+              }
+            })()
+            lines.push("")
+            lines.push(`## 🛑 调度引擎最近一次 tick 报错（${new Date(tickError.created_at).toISOString()}）`)
+            lines.push(detail.slice(0, 400))
+            lines.push("任务长期停滞多半源于此。请把该错误如实报给用户，不要盲目 cancel 或重派。")
           }
 
           // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据；paused/cancelled 单列，不与完成混淆
@@ -1257,15 +1276,8 @@ export function runCoordinatorTick(
         }
       }
 
-      const schemaFixes = normalizeTaskGraph(graph)
-      const graphErrors = validateTaskGraph(graph)
-      if (graphErrors.length > 0) {
-        return {
-          title: "coordinator_tick: invalid task graph",
-          metadata: {} as TickMetadata,
-          output: ["任务图无法调度：", ...graphErrors.map((error) => `- ${error}`)].join("\n"),
-        }
-      }
+      // 先用"发布时的原样图"配对 runtime（完整性哈希校验必须在归一化之前——归一化会就地改写图，
+      // 之后再算哈希必然与发布哈希失配，调度器会被自己的清洗动作永久卡死。归一化修正由 tick 末尾 CAS 回写自愈）
       const runtime = readTaskRuntime(execution, graph)
       const runtimeConflicts = runtimeGraphConflicts(graph, runtime)
       if (runtimeConflicts.length > 0) {
@@ -1273,6 +1285,15 @@ export function runCoordinatorTick(
           title: "coordinator_tick: runtime conflict",
           metadata: {} as TickMetadata,
           output: ["静态任务图与运行状态冲突：", ...runtimeConflicts.map((error) => `- ${error}`)].join("\n"),
+        }
+      }
+      const schemaFixes = normalizeTaskGraph(graph)
+      const graphErrors = validateTaskGraph(graph)
+      if (graphErrors.length > 0) {
+        return {
+          title: "coordinator_tick: invalid task graph",
+          metadata: {} as TickMetadata,
+          output: ["任务图无法调度：", ...graphErrors.map((error) => `- ${error}`)].join("\n"),
         }
       }
       schemaFixes.push(...stripLegacyRuntime(graph))

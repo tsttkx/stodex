@@ -1,6 +1,6 @@
 import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { MessageID } from "@/session/schema"
-import type { VerificationMode } from "./domain-profile"
+import { isValidVerificationMode, VERIFICATION_MODES, type VerificationMode } from "./domain-profile"
 import { openCoordinatorDatabase } from "#coordinator-database"
 import type { CoordinatorDatabase } from "./coordinator-database"
 import { Effect } from "effect"
@@ -1649,6 +1649,15 @@ export function resolveCoordinatorDeadLetter(execution: CoordinatorExecution, id
   )
 }
 
+/** 独立落一条持久事件（不依赖 runtime 写事务）：Reactor 用它把静默异常变成可见证据。 */
+export function recordCoordinatorEvent(execution: CoordinatorExecution, event: CoordinatorEventInput) {
+  withDatabase(execution.project_directory, (database) =>
+    database
+      .statement("INSERT INTO coordinator_event (id, execution_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(`evt_${ulid().toLowerCase()}`, execution.id, event.type, JSON.stringify(event), Date.now()),
+  )
+}
+
 export function readCoordinatorEvents(execution: CoordinatorExecution) {
   return withDatabase(execution.project_directory, (database) =>
     database
@@ -1942,6 +1951,14 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
     ...duplicateTasks.map((taskID) => `重复任务 ID: ${taskID}`),
     ...duplicateTaskPaths.map((taskID) => `任务 ID 路径冲突: ${taskID}（跨平台按大小写不敏感处理）`),
+    // 带非法 verification_mode 的图禁止发布：入库后 tick 归一化会改变图内容，
+    // 与发布哈希失配导致调度器永久停摆（真实事故：manual_review）
+    ...graph.tasks
+      .filter((task) => task.verification_mode !== undefined && !isValidVerificationMode(task.verification_mode))
+      .map(
+        (task) =>
+          `任务 ${(task as { id?: unknown }).id}: verification_mode「${task.verification_mode}」不在五枚举内（${VERIFICATION_MODES.join("/")}；省略则按 human_judgment 兜底）`,
+      ),
     ...phaseIDs
       .filter((phaseID) => typeof phaseID !== "number" || !Number.isSafeInteger(phaseID) || phaseID < 0)
       .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
@@ -1952,6 +1969,11 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
 function isSafeTaskID(taskID: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskID) || taskID.endsWith(".")) return false
   return !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(taskID)
+}
+
+/** 任务图整体的规范化哈希（与发布/完整性校验同一算法）。 */
+export function taskGraphHash(graph: TaskGraph): string {
+  return createHash("sha256").update(canonicalJson(graph)).digest("hex")
 }
 
 /** 任务静态规格指纹：只覆盖影响生产/审查语义的字段，运行字段与未知扩展字段不参与。 */

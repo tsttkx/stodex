@@ -426,6 +426,20 @@ describe("coordinator execution control", () => {
     expect(() => publishTaskGraph(execution, completedEdit, execution.graph_revision, "user")).toThrow("已完成")
   })
 
+  test("rejects publishing a graph with an unknown verification_mode", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-mode-gate",
+      mode: "ensure",
+    })
+    const poisoned = {
+      tasks: [{ id: "t-001", type: "item", title: "Bad mode", verification_mode: "manual_review" }],
+    } as unknown as TaskGraph
+    expect(() => publishTaskGraph(execution, poisoned, 0, "user")).toThrow("不在五枚举内")
+    expect(() => publishTaskGraph(execution, poisoned, 0)).toThrow("不在五枚举内")
+  })
+
   test("dependency changes demote review_ready tasks to waiting; criteria changes keep the artifact", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

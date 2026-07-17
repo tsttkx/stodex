@@ -17,6 +17,7 @@ import {
   listCoordinatorExecutions,
   orphanStaleCoordinatorJobs,
   readTaskGraphSnapshot,
+  recordCoordinatorEvent,
   type CoordinatorExecution,
 } from "./coordinator-state"
 import { drainCoordinatorOutbox } from "./coordinator-outbox"
@@ -57,7 +58,14 @@ const layer = Layer.effect(
       if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
 
       if (runTick) {
-        yield* tick.run(execution)
+        // tick 异常绝不静默：落持久事件（coordinator_status 会展示），再照常向上冒泡进入告警日志
+        yield* tick.run(execution).pipe(
+          Effect.tapCause((cause) =>
+            Effect.sync(() =>
+              recordCoordinatorEvent(execution, { type: "tick_error", error: String(cause).slice(0, 600) }),
+            ),
+          ),
+        )
       }
       yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
       yield* Effect.forEach(
