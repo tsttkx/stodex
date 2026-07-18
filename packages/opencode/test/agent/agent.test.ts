@@ -88,14 +88,21 @@ it.instance("build does direct work but cannot launch the Stodex pipeline (disti
   }),
 )
 
-it.instance("main delegates planning but cannot launch worker or reviewer directly", () =>
+it.instance("main has full tools and can orchestrate, but never launches worker/reviewer directly", () =>
   Effect.gen(function* () {
     const main = yield* load((svc) => svc.get("main"))
+    // 全工具：小任务亲手做
+    expect(evalPerm(main, "edit")).toBe("allow")
+    expect(evalPerm(main, "write")).toBe("allow")
+    expect(evalPerm(main, "bash")).toBe("allow")
+    // 大任务：能启动流水线
     expect(Permission.evaluate("task", "intake", main!.permission).action).toBe("allow")
     expect(Permission.evaluate("task", "architect", main!.permission).action).toBe("allow")
+    expect(evalPerm(main, "coordinator_execution")).toBe("allow")
+    expect(evalPerm(main, "coordinator_operations")).toBe("allow")
+    // 但 worker/reviewer 只由协调器派发
     expect(Permission.evaluate("task", "worker", main!.permission).action).toBe("deny")
     expect(Permission.evaluate("task", "reviewer", main!.permission).action).toBe("deny")
-    expect(evalPerm(main, "coordinator_operations")).toBe("allow")
   }),
 )
 

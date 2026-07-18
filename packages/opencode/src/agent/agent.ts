@@ -289,34 +289,18 @@ const layer = Layer.effect(
           main: {
             name: "main",
             description:
-              "Stodex 交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。生产任务的唯一交互入口。",
+              "Stodex 主代理：唯一交互入口，拥有完整工具。小任务亲手做（read/write/edit/bash），大任务或用户指定时启动多代理流水线（intake/architect + 协调器驱动 worker/reviewer）。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
-                "*": "deny",
-                // 白名单制下 "*": "deny" 会连带拒掉 external_directory 等二级权限，
-                // 导致 glob/read 碰到项目外路径直接硬拒；比照上游 explore 显式恢复为"弹窗询问"。
-                external_directory: readonlyExternalDirectory,
-                read: "allow",
-                glob: "allow",
-                grep: "allow",
-                list: "allow",
+                // Main 全工具（继承 defaults 的 *: allow）：既能直接改文件跑命令，也能启动编排流水线。
                 question: "allow",
+                plan_enter: "allow",
+                // worker/reviewer 只由协调器派发，Main 不手动 task 它们（避免绕开证据链/沙箱）。
                 task: {
-                  "*": "deny",
-                  intake: "allow",
-                  architect: "allow",
-                  scheduler: "allow",
+                  worker: "deny",
+                  reviewer: "deny",
                 },
-                todowrite: "allow",
-                coordinator_execution: "allow",
-                coordinator_graph: "allow",
-                coordinator_status: "allow",
-                coordinator_tick: "allow",
-                coordinator_control: "allow",
-                coordinator_operations: "allow",
-                webfetch: "allow",
-                websearch: "allow",
               }),
               user,
             ),
