@@ -277,6 +277,9 @@ const layer = Layer.effect(
               defaults,
               Permission.fromConfig({
                 "*": "deny",
+                // 白名单制下 "*": "deny" 会连带拒掉 external_directory 等二级权限，
+                // 导致 glob/read 碰到项目外路径直接硬拒；比照上游 explore 显式恢复为"弹窗询问"。
+                external_directory: readonlyExternalDirectory,
                 read: "allow",
                 glob: "allow",
                 grep: "allow",
@@ -313,6 +316,7 @@ const layer = Layer.effect(
               defaults,
               Permission.fromConfig({
                 "*": "deny",
+                external_directory: readonlyExternalDirectory,
                 read: "allow",
                 glob: "allow",
                 grep: "allow",
@@ -339,6 +343,7 @@ const layer = Layer.effect(
               defaults,
               Permission.fromConfig({
                 "*": "deny",
+                external_directory: readonlyExternalDirectory,
                 read: "allow",
                 glob: "allow",
                 grep: "allow",
@@ -361,6 +366,7 @@ const layer = Layer.effect(
               defaults,
               Permission.fromConfig({
                 "*": "deny",
+                external_directory: readonlyExternalDirectory,
                 read: "allow",
                 glob: "allow",
                 grep: "allow",
@@ -403,6 +409,7 @@ const layer = Layer.effect(
               defaults,
               Permission.fromConfig({
                 "*": "deny",
+                external_directory: readonlyExternalDirectory,
                 read: "allow",
                 glob: "allow",
                 grep: "allow",
