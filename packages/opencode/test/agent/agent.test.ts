@@ -69,6 +69,25 @@ it.instance("build agent has correct default properties", () =>
   }),
 )
 
+it.instance("build does direct work but cannot launch the Stodex pipeline (distinct from main)", () =>
+  Effect.gen(function* () {
+    const build = yield* load((svc) => svc.get("build"))
+    // 直接干活的工具全开
+    expect(evalPerm(build, "write")).toBe("allow")
+    expect(evalPerm(build, "edit")).toBe("allow")
+    // 编排工具与流水线 subagent 全拒——切到 Build 演不了 Main
+    expect(evalPerm(build, "coordinator_execution")).toBe("deny")
+    expect(evalPerm(build, "coordinator_control")).toBe("deny")
+    expect(evalPerm(build, "coordinator_status")).toBe("deny")
+    expect(Permission.evaluate("task", "intake", build!.permission).action).toBe("deny")
+    expect(Permission.evaluate("task", "architect", build!.permission).action).toBe("deny")
+    expect(Permission.evaluate("task", "worker", build!.permission).action).toBe("deny")
+    // 普通研究 subagent 仍可用
+    expect(Permission.evaluate("task", "general", build!.permission).action).toBe("allow")
+    expect(Permission.evaluate("task", "explore", build!.permission).action).toBe("allow")
+  }),
+)
+
 it.instance("main delegates planning but cannot launch worker or reviewer directly", () =>
   Effect.gen(function* () {
     const main = yield* load((svc) => svc.get("main"))

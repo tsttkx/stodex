@@ -146,13 +146,30 @@ const layer = Layer.effect(
         const agents: Record<string, Info> = {
           build: {
             name: "build",
-            description: "The default agent. Executes tools based on configured permissions.",
+            description:
+              "直接执行角色：亲手 read/write/edit/bash 完成小修、微调、单文件改动。不启动 Stodex 多代理流水线（那是 Main 的职责）。",
             options: {},
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
                 question: "allow",
                 plan_enter: "allow",
+                // Build 与 Main 工具集不重叠：Build 直接干活、不碰编排流水线；编排走 Main。
+                // 拿掉这些后切到 Build 就"演不了 Main"，只能直接改文件。
+                coordinator_execution: "deny",
+                coordinator_graph: "deny",
+                coordinator_status: "deny",
+                coordinator_tick: "deny",
+                coordinator_control: "deny",
+                coordinator_operations: "deny",
+                coordinator_listen: "deny",
+                task: {
+                  intake: "deny",
+                  architect: "deny",
+                  worker: "deny",
+                  reviewer: "deny",
+                  scheduler: "deny",
+                },
               }),
               user,
             ),
