@@ -1183,12 +1183,28 @@ function projectDeliverables(task: ScheduledTask, executionDir: string, worktree
     })
 }
 
+// 运行/工具产生的瞬态文件：reviewer（及 worker）真跑 pytest/import 会生成缓存，不属于交付物，
+// 不计入提交清单，也不投影。否则文件集合与清单对不上 → 误判"文件被篡改"、令合格审查作废。
+const TRANSIENT_DIRS = new Set([
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".ipynb_checkpoints",
+  ".tox",
+])
+function isTransientArtifact(name: string, isDirectory: boolean): boolean {
+  if (isDirectory) return TRANSIENT_DIRS.has(name)
+  return /\.(pyc|pyo)$/.test(name) || name === ".DS_Store" || name === "Thumbs.db"
+}
+
 function artifactFiles(directory: string, nested = false): string[] {
   if (!fs.existsSync(directory)) return []
   return fs
     .readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => {
       const target = path.join(directory, entry.name)
+      if (isTransientArtifact(entry.name, entry.isDirectory())) return []
       if (entry.isSymbolicLink()) throw new Error(`Artifact tree rejects symbolic link: ${target}`)
       if (!nested && entry.isDirectory() && !["deliverables", "evidence"].includes(entry.name)) return []
       if (entry.isDirectory()) return artifactFiles(target, true)

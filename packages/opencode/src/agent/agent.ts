@@ -404,23 +404,13 @@ const layer = Layer.effect(
           reviewer: {
             name: "reviewer",
             description:
-              "Stodex 审查角色：对交付物做规格对照 + 独立复核验证，给 PASS/FAIL。只读，不改写产出。",
+              "Stodex 审查角色：对交付物做规格对照 + 独立复核验证（可真跑产物），给 PASS/FAIL。",
             permission: Permission.merge(
               defaults,
-              // 独立审计员：可读、可搜、可 bash 跑独立验证、可联网核查，但 write/edit 保持 deny——
-              // 不能改写产物（改了就能"偷偷修好再判 PASS"，审查独立性失效）。bash 只在 .stodex 外
-              // 跑独立复算/对拍/联网，不得在哈希锁死的 deliverables 目录内执行（会产生缓存文件破坏清单校验）。
-              Permission.fromConfig({
-                "*": "deny",
-                external_directory: readonlyExternalDirectory,
-                read: "allow",
-                glob: "allow",
-                grep: "allow",
-                list: "allow",
-                bash: "allow",
-                webfetch: "allow",
-                websearch: "allow",
-              }),
+              // 与 worker 对称的宽权限：可 read/write/bash/联网，能 import/pytest 真跑产物验证，不再只读。
+              // 项目外文件仍走 defaults 的 external_directory: ask（经 Main 审批）。审查独立性由产物哈希审计
+              // 兜底——改了已交付文件其哈希对不上 → 审查作废，无需靠权限限制。
+              Permission.fromConfig({}),
               user,
             ),
             prompt: PROMPT_REVIEWER,

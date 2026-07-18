@@ -66,7 +66,7 @@ describe("coordinator execution boundary", () => {
     ).toThrow("Shell access")
   })
 
-  test("limits worker writes to its live attempt and keeps reviewer read-only", async () => {
+  test("opens worker and reviewer within their execution but isolates across executions", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
       project_directory: directory.path,
@@ -198,44 +198,40 @@ describe("coordinator execution boundary", () => {
         access: "read",
       }),
     ).not.toThrow()
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "reviewer-session",
-        target: path.join(attempt, "scratch", "probe.ts"),
-        access: "read",
-      }),
-    ).toThrow("formal files")
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "reviewer-session",
-        target: path.join(execution.directory, "artifacts", "another-task", "deliverable.md"),
-        access: "read",
-      }),
-    ).toThrow("assigned attempt")
-
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "reviewer-session",
-        target: path.join(attempt, "review.md"),
-        access: "write",
-      }),
-    ).toThrow("read-only")
+    // reviewer 与 worker 对称：执行实例内读/写/跑测试全放开（可 import/pytest 真跑验证）
+    for (const target of [
+      path.join(attempt, "scratch", "probe.ts"),
+      path.join(execution.directory, "artifacts", "another-task", "deliverable.md"),
+      path.join(attempt, "review.md"),
+    ]) {
+      for (const access of ["read", "write"] as const) {
+        expect(() =>
+          assertCoordinatorPathAccess({ project_directory: directory.path, session_id: "reviewer-session", target, access }),
+        ).not.toThrow()
+      }
+    }
     expect(() =>
       assertCoordinatorShellAccess(directory.path, "reviewer-session", "python -m pytest", attempt),
-    ).toThrow("outside the coordinator worker's own execution directory")
-    // reviewer 可在项目根跑独立验证（不引用 .stodex 路径）——bash 的正当用途
-    expect(() =>
-      assertCoordinatorShellAccess(directory.path, "reviewer-session", 'python -c "print(2+2)"', directory.path),
     ).not.toThrow()
-    // 但引用被审查产物路径仍被拦（避免在哈希锁死目录上做手脚）
     expect(() =>
       assertCoordinatorShellAccess(
         directory.path,
         "reviewer-session",
         `python "${path.join(attempt, "deliverables", "judge.py")}"`,
+        directory.path,
+      ),
+    ).not.toThrow()
+    // 但跨执行实例仍隔离
+    const otherReviewExec = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "other-review-session",
+      mode: "ensure",
+    })
+    expect(() =>
+      assertCoordinatorShellAccess(
+        directory.path,
+        "reviewer-session",
+        `Get-Content "${path.join(otherReviewExec.directory, "plan", "task-graph.json")}"`,
         directory.path,
       ),
     ).toThrow("Shell access")
