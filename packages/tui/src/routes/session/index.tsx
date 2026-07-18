@@ -210,6 +210,17 @@ export function Session() {
       .filter((x) => x.parentID === parentID || x.id === parentID)
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
+  // 子会话循环只保留活跃 agent（busy/retry）；已完成/取消/历史残留不再进循环。
+  // 当前正停留的子会话即使刚结束也保留，避免计数与左右切换瞬间错乱。
+  const aliveChildren = createMemo(() => {
+    const current = session()?.id
+    return children().filter((x) => {
+      if (!x.parentID) return false
+      if (x.id === current) return true
+      const status = sync.data.session_status[x.id]
+      return status?.type === "busy" || status?.type === "retry"
+    })
+  })
   const messages = createMemo(() => sync.data.message[route.sessionID] ?? [])
   const foregroundTasks = createMemo(() =>
     sync.data.capabilities.experimentalBackgroundSubagents
@@ -432,15 +443,14 @@ export function Session() {
   }
 
   function moveFirstChild() {
-    if (children().length === 1) return
-    const next = children().find((x) => !!x.parentID)
+    const next = aliveChildren().find((x) => x.id !== session()?.id)
     if (next) enterChild(next.id)
   }
 
   function moveChild(direction: number) {
-    if (children().length === 1) return
+    const sessions = aliveChildren()
+    if (sessions.length <= 1) return
 
-    const sessions = children().filter((x) => !!x.parentID)
     let next = sessions.findIndex((x) => x.id === session()?.id) - direction
 
     if (next >= sessions.length) next = 0

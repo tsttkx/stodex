@@ -22,8 +22,14 @@ export function SubagentFooter() {
 
     if (!s.parentID) return { label, index: 0, total: 0 }
 
+    // 与会话循环同一口径：只计活跃 agent（busy/retry），当前所在会话保留。
     const siblings = sync.data.session
-      .filter((x) => x.parentID === s.parentID)
+      .filter((x) => {
+        if (x.parentID !== s.parentID) return false
+        if (x.id === s.id) return true
+        const status = sync.data.session_status[x.id]
+        return status?.type === "busy" || status?.type === "retry"
+      })
       .toSorted((a, b) => a.time.created - b.time.created)
     const index = siblings.findIndex((x) => x.id === s.id)
 
