@@ -268,11 +268,11 @@ const layer = Layer.effect(
             ),
             prompt: PROMPT_SUMMARY,
           },
-          // ── TechCode 教育角色 ──
+          // ── TechCode 交付角色 ──
           main: {
             name: "main",
             description:
-              "TechCode 教育交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。教育任务的唯一交互入口。",
+              "TechCode 交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。生产任务的唯一交互入口。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -308,7 +308,7 @@ const layer = Layer.effect(
           intake: {
             name: "intake",
             description:
-              "TechCode 需求澄清角色：把模糊的教育需求澄清成结构化任务契约（学段/方向/标准/交付物）。只读+提问。",
+              "TechCode 需求澄清角色：把模糊需求澄清成结构化任务契约（目标/范围/标准/交付物）。只读+提问。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -356,7 +356,7 @@ const layer = Layer.effect(
           architect: {
             name: "architect",
             description:
-              "TechCode 课程架构师：设计能力图谱/课程蓝图/试卷蓝图，生成 task-graph.json。只读+仅写 plan 目录。",
+              "TechCode 规划架构师：设计交付蓝图与任务拆解，生成 task-graph.json。只读+仅写 plan 目录。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -382,7 +382,7 @@ const layer = Layer.effect(
           worker: {
             name: "worker",
             description:
-              "TechCode 资产生产角色：在独立上下文中生产单项教育资产（题目/讲义/教案），附独立验题与原创性证据。",
+              "TechCode 生产角色：在独立上下文中生产单项交付物（脚本/文档/项目组件），附独立验证证据。",
             permission: Permission.merge(
               defaults,
               // worker 保留项目内宽权限：executable_check 需 bash 运行验证，最终交付物位置由任务指定；
@@ -398,7 +398,7 @@ const layer = Layer.effect(
           reviewer: {
             name: "reviewer",
             description:
-              "TechCode 审查角色：对教育资产做能力点↔考纲对照 + 独立验题复核，给 PASS/FAIL。只读，不改写产出。",
+              "TechCode 审查角色：对交付物做规格对照 + 独立复核验证，给 PASS/FAIL。只读，不改写产出。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({

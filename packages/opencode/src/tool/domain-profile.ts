@@ -5,12 +5,12 @@
  * - 流程层只认 `verification_mode`（验证方式的本质类别，有限枚举，控死）。
  * - 领域层是可独立增删的外部数据（<worktree>/.air/domains/<ref>.json），
  *   本文件只负责「定义数据结构 + 加载校验 + verification_mode 的证据门禁」，
- *   不包含任何具体学科的 if 分支。
+ *   不包含任何具体领域的 if 分支。
  *
  * 理论锚点 Evidence-Centered Design (ECD)：
- * - Competency Model（测什么能力）→ 任务的 competency_ids
- * - Evidence Model（什么证据算掌握）→ verification_mode + DomainProfile.evidence_spec
- * - Task Model（题目如何结构化）→ DomainProfile.production_checklist
+ * - Competency Model（考察什么能力）→ 任务的 competency_ids
+ * - Evidence Model（什么证据算合格）→ verification_mode + DomainProfile.evidence_spec
+ * - Task Model（交付物如何结构化）→ DomainProfile.production_checklist
  */
 
 import fs from "fs"
@@ -21,7 +21,7 @@ export const VERIFICATION_MODES = [
   "executable_check", // 可执行验证：能运行出对错（沙箱/独立求解/对拍）
   "factual_verification", // 事实核查：能查资料核实（权威来源+时效）
   "reproducible_process", // 结构化复现：能重走流程复现（种子/切分/指标/基线）
-  "behavioral_trace", // 行为轨迹：看过程而非最终值（运行轨迹/关键帧，图形化编程）
+  "behavioral_trace", // 行为轨迹：看过程而非最终值（运行轨迹/关键帧/事件序列）
   "human_judgment", // 兜底：无可靠自动验证 → 强制人工门禁
 ] as const
 
@@ -34,30 +34,30 @@ export function isValidVerificationMode(m: unknown): m is VerificationMode {
 /** intake 产出的任务清单：领域无关的结构特征。domain_ref 是不透明查表键。 */
 export interface TaskManifest {
   verification_mode: VerificationMode
-  atomic_unit: string // single_item | trace | experiment | lesson | exam_paper | project
+  atomic_unit: string // single_item | trace | experiment | project | script | document
   requires_ground_truth: boolean
   domain_ref: string
   constraints?: Record<string, unknown>
 }
 
-/** 某学科方向的 ECD Evidence Model + Task Model 数据化。纯数据，不含逻辑。 */
+/** 某领域方向的 ECD Evidence Model + Task Model 数据化。纯数据，不含逻辑。 */
 export interface DomainProfile {
   ref: string
   display_name: string
   default_verification_mode: VerificationMode
-  /** Task Model：题目/资产如何结构化（运行时注入 worker）。 */
+  /** Task Model：交付物如何结构化（运行时注入 worker）。 */
   production_checklist: string[]
-  /** Evidence Model：判定掌握需要什么证据。 */
+  /** Evidence Model：判定合格需要什么证据。 */
   evidence_spec: { required: string[]; optional?: string[] }
   /** 审查端领域专项检查（运行时注入 reviewer）。 */
   review_checklist: string[]
-  /** 审查报告必须包含的内容项（如教育命题域要求"能力点↔考纲对照表"）；缺则退回重审。通用任务留空。 */
+  /** 审查报告必须包含的内容项（领域可在 profile 中要求专项对照内容）；缺则退回重审。通用任务留空。 */
   review_report_must_include?: string[]
   difficulty_dimensions?: string[]
   originality_rules?: string[]
 }
 
-// ── verification_mode → 证据门禁规则（流程层穷举，稳定，不随学科增长）──
+// ── verification_mode → 证据门禁规则（流程层穷举，稳定，不随领域增长）──
 
 export interface ModeGate {
   label: string
@@ -74,7 +74,7 @@ const MODE_GATES: Record<VerificationMode, ModeGate> = {
     label: "可执行验证",
     // 预检目标是"确认 worker 声称真的跑过验证"，识别常见真实表述，别把真验证拒在措辞上（真检由 reviewer 做）
     evidenceSignals: [
-      /独立求解|独立验题|重解|重跑|运行结果|运行输出|执行输出|sandbox|对拍|编译|compile|逐字节|比对|交叉验证|交叉校验/i,
+      /独立求解|独立复核|重解|重跑|运行结果|运行输出|执行输出|sandbox|对拍|编译|compile|逐字节|比对|交叉验证|交叉校验/i,
       /\d+\s*\/\s*\d+\s*(组|条|项|个)?\s*(全部)?\s*(通过|一致|正确|OK|AC)/i,
     ],
     reworkHint:
@@ -93,7 +93,7 @@ const MODE_GATES: Record<VerificationMode, ModeGate> = {
   },
   behavioral_trace: {
     label: "行为轨迹",
-    evidenceSignals: [/运行轨迹|关键帧|事件序列|状态变化|舞台|执行过程/i],
+    evidenceSignals: [/运行轨迹|关键帧|事件序列|状态变化|执行过程/i],
     reworkHint: "补充【行为轨迹】证据：运行轨迹 / 关键帧 / 事件序列，展示过程而非仅最终值。",
   },
   human_judgment: {
