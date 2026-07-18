@@ -103,56 +103,36 @@ describe("coordinator execution boundary", () => {
     })
     const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
 
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(attempt, "deliverable.md"),
-        access: "write",
-      }),
-    ).not.toThrow()
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(execution.directory, "plan", "task-graph.json"),
-        access: "read",
-      }),
-    ).toThrow("assigned attempt")
-    // 上游产物通路：直接依赖的正式产物可读，scratch 与非依赖任务不可读，写仍被拒
+    // worker 在自己执行实例内读/写全放开：自己 attempt、上游产物、scratch、别的任务、plan 都可读写
     const upstream = path.join(execution.directory, "artifacts", "t-000", "attempts", "attempt-001")
+    for (const target of [
+      path.join(attempt, "deliverable.md"),
+      path.join(execution.directory, "plan", "task-graph.json"),
+      path.join(upstream, "deliverables", "out.md"),
+      path.join(upstream, "scratch", "tmp.py"),
+      path.join(execution.directory, "artifacts", "t-002", "attempts", "attempt-001", "deliverables", "x.md"),
+    ]) {
+      for (const access of ["read", "write"] as const) {
+        expect(() =>
+          assertCoordinatorPathAccess({ project_directory: directory.path, session_id: "worker-session", target, access }),
+        ).not.toThrow()
+      }
+    }
+    // 但另一个执行实例仍隔离
+    const otherExecution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "other-session",
+      mode: "ensure",
+    })
     expect(() =>
       assertCoordinatorPathAccess({
         project_directory: directory.path,
         session_id: "worker-session",
-        target: path.join(upstream, "deliverables", "out.md"),
+        target: path.join(otherExecution.directory, "plan", "task-graph.json"),
         access: "read",
       }),
-    ).not.toThrow()
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(upstream, "scratch", "tmp.py"),
-        access: "read",
-      }),
-    ).toThrow("assigned attempt")
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(execution.directory, "artifacts", "t-002", "attempts", "attempt-001", "deliverables", "x.md"),
-        access: "read",
-      }),
-    ).toThrow("assigned attempt")
-    expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(upstream, "deliverables", "out.md"),
-        access: "write",
-      }),
-    ).toThrow("assigned attempt")
+    ).toThrow("boundary denied")
+    // shell：worker 可在自己执行实例内任意目录跑、命令引用本执行实例路径均放行
     expect(() =>
       assertCoordinatorShellAccess(
         directory.path,
@@ -165,8 +145,8 @@ describe("coordinator execution boundary", () => {
       assertCoordinatorShellAccess(
         directory.path,
         "worker-session",
-        `Set-Location "${path.join(attempt, "deliverables")}"; python -m pytest`,
-        directory.path,
+        `python "${path.join(upstream, "deliverables", "run.py")}"`,
+        path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001", "scratch"),
       ),
     ).not.toThrow()
     expect(() =>
@@ -176,15 +156,16 @@ describe("coordinator execution boundary", () => {
         `Get-Content "${path.join(execution.directory, "plan", "task-graph.json")}"`,
         directory.path,
       ),
-    ).toThrow("Shell access")
+    ).not.toThrow()
+    // 但引用另一个执行实例的产物仍被拦
     expect(() =>
-      assertCoordinatorPathAccess({
-        project_directory: directory.path,
-        session_id: "worker-session",
-        target: path.join(execution.directory, "plan", "task-graph.json"),
-        access: "write",
-      }),
-    ).toThrow("assigned attempt")
+      assertCoordinatorShellAccess(
+        directory.path,
+        "worker-session",
+        `Get-Content "${path.join(otherExecution.directory, "plan", "task-graph.json")}"`,
+        directory.path,
+      ),
+    ).toThrow("Shell access")
 
     const claimed = readTaskRuntime(execution, graph)
     observeTaskDispatch(claimed.tasks["t-001"]!, "worker-session", Date.now())
@@ -244,6 +225,19 @@ describe("coordinator execution boundary", () => {
     ).toThrow("read-only")
     expect(() =>
       assertCoordinatorShellAccess(directory.path, "reviewer-session", "python -m pytest", attempt),
-    ).toThrow("outside the coordinator worker's assigned attempt")
+    ).toThrow("outside the coordinator worker's own execution directory")
+    // reviewer 可在项目根跑独立验证（不引用 .stodex 路径）——bash 的正当用途
+    expect(() =>
+      assertCoordinatorShellAccess(directory.path, "reviewer-session", 'python -c "print(2+2)"', directory.path),
+    ).not.toThrow()
+    // 但引用被审查产物路径仍被拦（避免在哈希锁死目录上做手脚）
+    expect(() =>
+      assertCoordinatorShellAccess(
+        directory.path,
+        "reviewer-session",
+        `python "${path.join(attempt, "deliverables", "judge.py")}"`,
+        directory.path,
+      ),
+    ).toThrow("Shell access")
   })
 })
