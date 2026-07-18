@@ -244,7 +244,7 @@ export type CoordinatorOutboxInput =
       expected_sha256: string
       task_id?: string
       artifact_revision?: string
-      /** true = 复制型投影（源保留，目标允许在项目内、禁止 .air）：持续把过闸产物同步到用户可见的工作区 */
+      /** true = 复制型投影（源保留，目标允许在项目内、禁止 .stodex）：持续把过闸产物同步到用户可见的工作区 */
       copy?: boolean
     }
   | {
@@ -391,7 +391,7 @@ export function importLegacyCoordinatorExecution(input: {
   start_paused?: boolean
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
-  const source = path.join(projectDir, ".air", "shared")
+  const source = path.join(projectDir, ".stodex", "shared")
   const sourceGraph = path.join(source, "plan", "task-graph.json")
   const graph = readLegacyTaskGraph(sourceGraph)
   const errors = validateTaskGraph(graph)
@@ -2391,7 +2391,7 @@ function readLegacyRuntime(execution: CoordinatorExecution): TaskRuntimeFile | n
   if (!execution.legacy) return null
   try {
     const runtime = JSON.parse(
-      fs.readFileSync(path.join(execution.project_directory, ".air", "local", "state", "task-runtime.json"), "utf-8"),
+      fs.readFileSync(path.join(execution.project_directory, ".stodex", "local", "state", "task-runtime.json"), "utf-8"),
     ) as TaskRuntimeFile
     if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
     runtime.graph_revision ??= 0
@@ -2627,7 +2627,7 @@ export function taskGraphPath(execution: CoordinatorExecution) {
 }
 
 function executionDirectory(projectDir: string, executionID: string) {
-  return path.join(projectDir, ".air", "executions", executionID)
+  return path.join(projectDir, ".stodex", "executions", executionID)
 }
 
 function ensureExecutionDirectory(execution: CoordinatorExecution) {
@@ -2686,7 +2686,7 @@ function legacyFiles(directory: string): string[] {
 }
 
 function withDatabase<T>(projectDir: string, fn: (database: CoordinatorDatabase) => T): T {
-  const directory = path.join(projectDir, ".air", "local")
+  const directory = path.join(projectDir, ".stodex", "local")
   fs.mkdirSync(directory, { recursive: true })
   const database = openCoordinatorDatabase(path.join(directory, "coordinator.sqlite"))
   try {
@@ -2863,7 +2863,7 @@ function migrateLegacyImport(database: CoordinatorDatabase, projectDir: string) 
     .statement("SELECT id, created_at FROM coordinator_execution WHERE legacy = 1 ORDER BY created_at LIMIT 1")
     .get<{ id: string; created_at: number }>()
   if (!legacy) return
-  const source = path.join(projectDir, ".air", "shared")
+  const source = path.join(projectDir, ".stodex", "shared")
   database
     .statement(
       "INSERT OR IGNORE INTO coordinator_legacy_import " +

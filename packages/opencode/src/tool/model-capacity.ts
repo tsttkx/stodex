@@ -342,7 +342,7 @@ function capacityKey(request: Pick<Request, "provider_id" | "model_id" | "capaci
 }
 
 function dispatchIssued(projectDirectory: string, dispatchKey: string) {
-  if (!fs.existsSync(path.join(projectDirectory, ".air", "local", "coordinator.sqlite"))) return false
+  if (!fs.existsSync(path.join(projectDirectory, ".stodex", "local", "coordinator.sqlite"))) return false
   try {
     return coordinatorDispatchIsIssued(projectDirectory, dispatchKey)
   } catch {

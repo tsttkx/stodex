@@ -32,7 +32,7 @@ import { ModelStatus } from "./model-status"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderError } from "./error"
 
-// TechCode: 上游默认 10s。中转站按 key 限并发时会把超额请求挂在队列里，10s 一到客户端就掐线重试、
+// Stodex: 上游默认 10s。中转站按 key 限并发时会把超额请求挂在队列里，10s 一到客户端就掐线重试、
 // 重新排到队尾，越挤越慢。放宽到 1 小时=安心排队；可用 provider options 里的 headerTimeout 覆盖。
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 3_600_000
 

@@ -266,8 +266,8 @@ describe("coordinator task state", () => {
 
   test("creates a clean execution even when legacy shared data exists", async () => {
     await using directory = await tmpdir()
-    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
-    const legacyArtifacts = path.join(directory.path, ".air", "shared", "artifacts", "old-task")
+    const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
+    const legacyArtifacts = path.join(directory.path, ".stodex", "shared", "artifacts", "old-task")
     fs.mkdirSync(legacyPlan, { recursive: true })
     fs.mkdirSync(legacyArtifacts, { recursive: true })
     fs.writeFileSync(
@@ -293,8 +293,8 @@ describe("coordinator task state", () => {
 
   test("imports legacy shared data only through an explicit one-time operation", async () => {
     await using directory = await tmpdir()
-    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
-    const legacyArtifacts = path.join(directory.path, ".air", "shared", "artifacts", "legacy-task")
+    const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
+    const legacyArtifacts = path.join(directory.path, ".stodex", "shared", "artifacts", "legacy-task")
     fs.mkdirSync(legacyPlan, { recursive: true })
     fs.mkdirSync(legacyArtifacts, { recursive: true })
     fs.writeFileSync(
@@ -315,7 +315,7 @@ describe("coordinator task state", () => {
     expect(fs.readFileSync(path.join(execution.directory, "artifacts", "legacy-task", "deliverable.md"), "utf-8")).toBe(
       "legacy artifact",
     )
-    expect(manifest.legacy_import).toMatchObject({ source: ".air/shared" })
+    expect(manifest.legacy_import).toMatchObject({ source: ".stodex/shared" })
     expect(manifest.legacy_import.fingerprint).toMatch(/^[a-f0-9]{64}$/)
     expect(() =>
       importLegacyCoordinatorExecution({
@@ -325,7 +325,7 @@ describe("coordinator task state", () => {
     ).toThrow(`already imported into ${execution.id}`)
     expect(resolveCoordinatorExecution(directory.path, "another-import-session")).toBeNull()
 
-    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database.exec("PRAGMA foreign_keys = ON")
     database.query("DELETE FROM coordinator_execution WHERE id = ?").run(execution.id)
     database.close()
@@ -339,7 +339,7 @@ describe("coordinator task state", () => {
 
   test("does not leave an execution or binding when explicit legacy import is rejected", async () => {
     await using directory = await tmpdir()
-    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
     fs.mkdirSync(legacyPlan, { recursive: true })
     fs.writeFileSync(
       path.join(legacyPlan, "task-graph.json"),
@@ -361,14 +361,14 @@ describe("coordinator task state", () => {
     expect(listCoordinatorExecutions(directory.path)).toHaveLength(1)
     expect(
       fs
-        .readdirSync(path.join(directory.path, ".air", "executions"))
+        .readdirSync(path.join(directory.path, ".stodex", "executions"))
         .filter((name) => name.includes(".import-") || name.endsWith(".tmp")),
     ).toEqual([])
   })
 
   test("allows only one explicit legacy import when two terminal processes race", async () => {
     await using directory = await tmpdir()
-    const legacyPlan = path.join(directory.path, ".air", "shared", "plan")
+    const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
     fs.mkdirSync(legacyPlan, { recursive: true })
     fs.writeFileSync(
       path.join(legacyPlan, "task-graph.json"),
@@ -450,7 +450,7 @@ describe("coordinator task state", () => {
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
     writeTaskRuntime(execution, runtime)
 
-    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database
       .query("UPDATE coordinator_runtime SET data = ? WHERE execution_id = ?")
       .run(JSON.stringify({ ...runtime, tasks: {} }), execution.id)
@@ -534,7 +534,7 @@ describe("coordinator task state", () => {
 
   test("upgrades an existing v3 database with ordered migration identity", async () => {
     await using directory = await tmpdir()
-    const local = path.join(directory.path, ".air", "local")
+    const local = path.join(directory.path, ".stodex", "local")
     fs.mkdirSync(local, { recursive: true })
     const database = openCoordinatorDatabase(path.join(local, "coordinator.sqlite"))
     database.exec(`
@@ -580,7 +580,7 @@ describe("coordinator task state", () => {
   test("rejects unsupported future coordinator schemas before business access", async () => {
     await using directory = await tmpdir()
     createCoordinatorExecution({ project_directory: directory.path, session_id: "future", mode: "ensure" })
-    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
@@ -626,7 +626,7 @@ describe("coordinator task state", () => {
       task_id: "t-001",
       role: "worker",
     })
-    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database.query("UPDATE coordinator_job SET lease_expires_at = 0 WHERE id = 'epoch-job'").run()
     database.close()
 
@@ -792,7 +792,7 @@ describe("coordinator task state", () => {
     const background = { cancel: () => Effect.succeed(undefined) }
 
     await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-a", notifier))
-    const database = new Database(path.join(directory.path, ".air", "local", "coordinator.sqlite"))
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database.query("UPDATE coordinator_outbox SET next_attempt_at = 0 WHERE execution_id = ?").run(execution.id)
     database.close()
     await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-b", notifier))

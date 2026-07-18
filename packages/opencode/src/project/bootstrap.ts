@@ -35,7 +35,7 @@ const layer = Layer.effect(
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
       yield* Effect.logInfo("bootstrapping", { directory: ctx.directory })
-      if (fs.existsSync(path.join(ctx.directory, ".air", "local", "coordinator.sqlite"))) {
+      if (fs.existsSync(path.join(ctx.directory, ".stodex", "local", "coordinator.sqlite"))) {
         signalCoordinatorProject(ctx.directory)
       }
       // everything depends on config so eager load it for nice traces

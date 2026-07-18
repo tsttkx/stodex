@@ -3,7 +3,7 @@
  *
  * 架构原则：控制流（5 个 prompt + coordinator 状态机）与领域知识彻底解耦。
  * - 流程层只认 `verification_mode`（验证方式的本质类别，有限枚举，控死）。
- * - 领域层是可独立增删的外部数据（<worktree>/.air/domains/<ref>.json），
+ * - 领域层是可独立增删的外部数据（<worktree>/.stodex/domains/<ref>.json），
  *   本文件只负责「定义数据结构 + 加载校验 + verification_mode 的证据门禁」，
  *   不包含任何具体领域的 if 分支。
  *
@@ -109,13 +109,13 @@ export function getModeGate(mode: VerificationMode): ModeGate {
 }
 
 /**
- * 加载 domain profile：<worktree>/.air/domains/<ref>.json，带最小 schema 校验。
+ * 加载 domain profile：<worktree>/.stodex/domains/<ref>.json，带最小 schema 校验。
  * 校验不过或文件缺失返回 null（worker 退化为纯通用流程，不注入领域清单）。
  * 「数据填对没有」的质量责任落在这一层。
  */
 export function loadDomainProfile(worktree: string, ref: string): DomainProfile | null {
   if (!ref) return null
-  const file = path.join(worktree, ".air", "domains", `${ref}.json`)
+  const file = path.join(worktree, ".stodex", "domains", `${ref}.json`)
   let data: unknown
   try {
     data = JSON.parse(fs.readFileSync(file, "utf-8"))

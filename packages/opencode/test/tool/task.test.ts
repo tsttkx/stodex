@@ -1428,7 +1428,7 @@ describe("tool.task", () => {
       }
       yield* definition.execute({}, context)
 
-      // 持续投影：产物过闸的同一轮 tick 就同步到项目工作区，用户随时可见（.air 保留审计）
+      // 持续投影：产物过闸的同一轮 tick 就同步到项目工作区，用户随时可见（.stodex 保留审计）
       expect(fs.readFileSync(path.join(test.directory, "deliverable.md"), "utf-8")).toBe("original lesson")
 
       const reviewRuntime = readTaskRuntime(execution, readTaskGraph(execution)!)
@@ -1640,7 +1640,7 @@ describe("tool.task", () => {
       } as unknown as TaskGraph
       const poisonedHash = taskGraphHash(poisoned)
       const { Database: Sqlite } = yield* Effect.promise(() => import("bun:sqlite"))
-      const database = new Sqlite(path.join(test.directory, ".air", "local", "coordinator.sqlite"))
+      const database = new Sqlite(path.join(test.directory, ".stodex", "local", "coordinator.sqlite"))
       database
         .query("UPDATE coordinator_task_graph SET data = ?, graph_hash = ? WHERE execution_id = ?")
         .run(JSON.stringify(poisoned), poisonedHash, execution.id)

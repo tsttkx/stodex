@@ -35,7 +35,7 @@ import { Database } from "bun:sqlite"
 import path from "path"
 
 function rawDatabase(projectDir: string) {
-  return new Database(path.join(projectDir, ".air", "local", "coordinator.sqlite"))
+  return new Database(path.join(projectDir, ".stodex", "local", "coordinator.sqlite"))
 }
 
 function graphOf(ids: string[]): TaskGraph {
@@ -126,7 +126,7 @@ describe("coordinator execution control", () => {
     expect(JSON.stringify(notifications[0]!.payload)).toContain("tick 失败")
   })
 
-  test("copy-mode projection publishes into the project, overwrites per attempt, and refuses .air targets", async () => {
+  test("copy-mode projection publishes into the project, overwrites per attempt, and refuses .stodex targets", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
       project_directory: directory.path,
@@ -163,8 +163,8 @@ describe("coordinator execution control", () => {
     expect(fs.readFileSync(projected, "utf-8")).toBe("v2")
     expect(fs.existsSync(source)).toBe(true)
 
-    // 投影目标禁入 .air
-    const escape = path.join(directory.path, ".air", "hack.html")
+    // 投影目标禁入 .stodex
+    const escape = path.join(directory.path, ".stodex", "hack.html")
     writeTaskRuntime(execution, runtime, undefined, { outbox: [entry("v2", escape)] })
     await Effect.runPromise(drainCoordinatorOutbox(execution, stub))
     expect(fs.existsSync(escape)).toBe(false)

@@ -57,7 +57,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Plugin") {}
 
 export function experimentalWebSocketsEnabled(input: { enabled: boolean; channel?: string }) {
-  // TechCode: 上游把 WebSocket 传输灰度到 local/dev/beta 渠道默认开启，而本 fork 常年跑 local 渠道；
+  // Stodex: 上游把 WebSocket 传输灰度到 local/dev/beta 渠道默认开启，而本 fork 常年跑 local 渠道；
   // 且部分网关按 WS 连接独占绑定账号，会直接打爆并发。改为仅显式开启（OPENCODE_EXPERIMENTAL_WEBSOCKETS）。
   return input.enabled
 }

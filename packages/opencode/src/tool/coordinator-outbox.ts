@@ -87,7 +87,7 @@ function publishFile(
 
 /**
  * 复制型投影：把过闸产物同步到项目工作区（持续可见，多次 attempt 多次覆盖更新），沙箱源文件保留为审计。
- * 目标必须在项目内且不在 .air；attempt 提交后源文件不可变，哈希校验保证不投影被篡改内容。
+ * 目标必须在项目内且不在 .stodex；attempt 提交后源文件不可变，哈希校验保证不投影被篡改内容。
  */
 function projectFile(
   execution: CoordinatorExecution,
@@ -96,7 +96,7 @@ function projectFile(
   const project = path.resolve(execution.project_directory)
   if (!contains(execution.directory, payload.source)) throw new Error("Projection source escaped its execution")
   if (!contains(project, payload.target)) throw new Error("Projection target escaped the project")
-  if (contains(path.join(project, ".air"), payload.target)) throw new Error("Projection target may not be inside .air")
+  if (contains(path.join(project, ".stodex"), payload.target)) throw new Error("Projection target may not be inside .stodex")
   const sourceHash = fileHash(payload.source)
   if (sourceHash !== payload.expected_sha256) throw new Error(`Projection source hash mismatch for ${payload.source}`)
   if (fs.existsSync(payload.target)) {

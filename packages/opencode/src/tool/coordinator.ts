@@ -166,7 +166,7 @@ export const CoordinatorExecutionTool = Tool.define(
             output: [
               `执行实例：${execution.id}`,
               `产物根目录：${execution.directory}`,
-              "状态：已显式导入 .air/shared；该 legacy 来源不能重复导入",
+              "状态：已显式导入 .stodex/shared；该 legacy 来源不能重复导入",
               '执行初始为 paused（硬确认门闸）：用户确认后用 coordinator_control({action:"resume"}) 启动调度。',
             ].join("\n"),
           }
@@ -245,7 +245,7 @@ export const CoordinatorGraphTool = Tool.define(
         const projectDirectory = fs.realpathSync(execution.project_directory)
         const executionDirectory = fs.realpathSync(execution.directory)
         const projectRelative = path.relative(projectDirectory, source)
-        const executionRelative = path.relative(path.join(projectDirectory, ".air", "executions"), source)
+        const executionRelative = path.relative(path.join(projectDirectory, ".stodex", "executions"), source)
         const planRelative = path.relative(path.join(executionDirectory, "plan"), source)
         const outsideProject = projectRelative.startsWith("..") || path.isAbsolute(projectRelative)
         const anotherExecution =
@@ -1166,7 +1166,7 @@ function prepareReviewReport(
 /**
  * 持续投影：产物过证据闸的同一时刻，把 deliverables（含 legacy 根文件，evidence 除外）
  * 以复制型 publish_file 同步到项目工作区——用户随时可见最新过闸版本，多次 attempt 多次覆盖；
- * .air 沙箱保留全部 attempt 作为审计真相。
+ * .stodex 沙箱保留全部 attempt 作为审计真相。
  */
 function projectDeliverables(task: ScheduledTask, executionDir: string, worktree: string): CoordinatorOutboxInput[] {
   const directory = taskArtifactDir(executionDir, task)
@@ -1921,7 +1921,7 @@ export function runCoordinatorTick(
             `<coordinator-event execution="${execution.id}" status="completed">`,
             `执行实例 ${execution.id} 已完成，${completedCount}/${tasks.length} 个任务通过生产与审查${cancelledCount > 0 ? `，${cancelledCount} 个任务被用户取消` : ""}。`,
             `正式产物根目录：${path.join(execution.directory, "artifacts")}`,
-            "项目工作区已持续同步最新过审产物（每次过闸自动覆盖更新；.air 为完整审计历史）。向用户指认项目内路径，不要让用户去 .air 取文件。",
+            "项目工作区已持续同步最新过审产物（每次过闸自动覆盖更新；.stodex 为完整审计历史）。向用户指认项目内路径，不要让用户去 .stodex 取文件。",
             ...tasks
               .filter((task) => taskPublicStatus(task.runtime) === "completed")
               .map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),

@@ -10,7 +10,7 @@ export function assertCoordinatorPathAccess(input: {
 }) {
   const project = path.resolve(input.project_directory)
   const target = path.resolve(input.target)
-  const executions = path.join(project, ".air", "executions")
+  const executions = path.join(project, ".stodex", "executions")
   if (!contains(executions, target)) return
   const execution = resolveCoordinatorExecution(project, input.session_id)
   if (!execution || !contains(execution.directory, target)) {
@@ -87,21 +87,21 @@ export function assertCoordinatorShellAccess(
   command: string,
   cwd: string,
 ) {
-  const executionRoot = path.join(path.resolve(projectDirectory), ".air", "executions")
+  const executionRoot = path.join(path.resolve(projectDirectory), ".stodex", "executions")
   if (contains(executionRoot, path.resolve(cwd))) {
     throw new Error("Shell execution is disabled inside coordinator execution directories")
   }
   const normalized = command.replaceAll("\\", "/").toLowerCase()
   const relative = path.relative(projectDirectory, executionRoot).replaceAll("\\", "/").toLowerCase()
   const absolute = executionRoot.replaceAll("\\", "/").toLowerCase()
-  const execution = fs.existsSync(path.join(projectDirectory, ".air", "local", "coordinator.sqlite"))
+  const execution = fs.existsSync(path.join(projectDirectory, ".stodex", "local", "coordinator.sqlite"))
     ? resolveCoordinatorExecution(projectDirectory, sessionID)
     : null
   if (
     normalized.includes(relative) ||
     normalized.includes(absolute) ||
-    normalized.includes(".air/executions") ||
-    (execution && normalized.includes(".air"))
+    normalized.includes(".stodex/executions") ||
+    (execution && normalized.includes(".stodex"))
   ) {
     throw new Error(
       `Shell access to coordinator execution artifacts is disabled${execution ? ` for ${execution.id}` : ""}; use guarded file tools`,

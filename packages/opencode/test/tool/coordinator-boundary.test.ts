@@ -55,7 +55,7 @@ describe("coordinator execution boundary", () => {
       false,
     )
     expect(() =>
-      assertCoordinatorShellAccess(directory.path, "session-a", "Get-ChildItem .air/executions", directory.path),
+      assertCoordinatorShellAccess(directory.path, "session-a", "Get-ChildItem .stodex/executions", directory.path),
     ).toThrow("Shell access")
   })
 

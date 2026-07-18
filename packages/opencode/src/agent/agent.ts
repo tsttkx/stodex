@@ -268,11 +268,11 @@ const layer = Layer.effect(
             ),
             prompt: PROMPT_SUMMARY,
           },
-          // ── TechCode 交付角色 ──
+          // ── Stodex 交付角色 ──
           main: {
             name: "main",
             description:
-              "TechCode 交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。生产任务的唯一交互入口。",
+              "Stodex 交付主代理：与用户对话、澄清需求、派发子代理、汇报进度。生产任务的唯一交互入口。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -308,7 +308,7 @@ const layer = Layer.effect(
           intake: {
             name: "intake",
             description:
-              "TechCode 需求澄清角色：把模糊需求澄清成结构化任务契约（目标/范围/标准/交付物）。只读+提问。",
+              "Stodex 需求澄清角色：把模糊需求澄清成结构化任务契约（目标/范围/标准/交付物）。只读+提问。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -321,8 +321,8 @@ const layer = Layer.effect(
                 websearch: "allow",
                 edit: {
                   "*": "deny",
-                  ".air/executions/*/plan/*": "allow",
-                  ".air/executions/*/plan/**": "allow",
+                  ".stodex/executions/*/plan/*": "allow",
+                  ".stodex/executions/*/plan/**": "allow",
                 },
               }),
               user,
@@ -334,7 +334,7 @@ const layer = Layer.effect(
           },
           scheduler: {
             name: "scheduler",
-            description: "TechCode 可选策略顾问：只读分析状态和调度策略，不启动、取消、重试或推进任务。",
+            description: "Stodex 可选策略顾问：只读分析状态和调度策略，不启动、取消、重试或推进任务。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -356,7 +356,7 @@ const layer = Layer.effect(
           architect: {
             name: "architect",
             description:
-              "TechCode 规划架构师：设计交付蓝图与任务拆解，生成 task-graph.json。只读+仅写 plan 目录。",
+              "Stodex 规划架构师：设计交付蓝图与任务拆解，生成 task-graph.json。只读+仅写 plan 目录。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
@@ -368,8 +368,8 @@ const layer = Layer.effect(
                 coordinator_graph: "allow",
                 edit: {
                   "*": "deny",
-                  ".air/executions/*/plan/*": "allow",
-                  ".air/executions/*/plan/**": "allow",
+                  ".stodex/executions/*/plan/*": "allow",
+                  ".stodex/executions/*/plan/**": "allow",
                 },
               }),
               user,
@@ -382,7 +382,7 @@ const layer = Layer.effect(
           worker: {
             name: "worker",
             description:
-              "TechCode 生产角色：在独立上下文中生产单项交付物（脚本/文档/项目组件），附独立验证证据。",
+              "Stodex 生产角色：在独立上下文中生产单项交付物（脚本/文档/项目组件），附独立验证证据。",
             permission: Permission.merge(
               defaults,
               // worker 保留项目内宽权限：executable_check 需 bash 运行验证，最终交付物位置由任务指定；
@@ -398,7 +398,7 @@ const layer = Layer.effect(
           reviewer: {
             name: "reviewer",
             description:
-              "TechCode 审查角色：对交付物做规格对照 + 独立复核验证，给 PASS/FAIL。只读，不改写产出。",
+              "Stodex 审查角色：对交付物做规格对照 + 独立复核验证，给 PASS/FAIL。只读，不改写产出。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({

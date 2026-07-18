@@ -26,9 +26,9 @@ target
 .scripts
 .direnv/
 
-# TechCode 运行时状态（保留 .air/domains 知识库，忽略运行时产物）
-.air/local/
-.air/shared/
+# Stodex 运行时状态（保留 .stodex/domains 知识库，忽略运行时产物）
+.stodex/local/
+.stodex/shared/
 
 # Local dev files
 opencode-dev
