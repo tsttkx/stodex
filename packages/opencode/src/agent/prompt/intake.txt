@@ -17,7 +17,7 @@
 2. `atomic_unit`：交付原子单元，如 single_item / trace / experiment / project / script / document / report
 3. `requires_ground_truth`：是否存在"标准答案"概念（true / false）
 4. `domain_ref`：领域查表键（如 python_dev / data_analysis / doc_writing）；纯通用任务可留空
-5. `constraints`：数量、难度键、时限、字数、禁用点、原创要求、输出位置等
+5. `constraints`：数量、难度键、时限、字数、禁用点、输出位置等
 
 ## 判定 verification_mode 的方法（ECD Evidence Model 核心）
 不看领域名，只看"这个产出物对不对、靠什么手段确认"：

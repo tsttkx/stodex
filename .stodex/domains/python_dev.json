@@ -18,6 +18,5 @@
     "是否有未处理的边界 / 异常 / 资源泄漏",
     "是否存在降级或占位实现（TODO / 假数据 / 硬编码绕过）"
   ],
-  "difficulty_dimensions": ["功能点数量", "外部交互复杂度", "边界情况数量"],
-  "originality_rules": []
+  "difficulty_dimensions": ["功能点数量", "外部交互复杂度", "边界情况数量"]
 }

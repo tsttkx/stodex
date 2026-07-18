@@ -54,7 +54,6 @@ export interface DomainProfile {
   /** 审查报告必须包含的内容项（领域可在 profile 中要求专项对照内容）；缺则退回重审。通用任务留空。 */
   review_report_must_include?: string[]
   difficulty_dimensions?: string[]
-  originality_rules?: string[]
 }
 
 // ── verification_mode → 证据门禁规则（流程层穷举，稳定，不随领域增长）──
