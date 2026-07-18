@@ -1428,6 +1428,9 @@ describe("tool.task", () => {
       }
       yield* definition.execute({}, context)
 
+      // 持续投影：产物过闸的同一轮 tick 就同步到项目工作区，用户随时可见（.air 保留审计）
+      expect(fs.readFileSync(path.join(test.directory, "deliverable.md"), "utf-8")).toBe("original lesson")
+
       const reviewRuntime = readTaskRuntime(execution, readTaskGraph(execution)!)
       const reviewerDispatch = taskDispatch(reviewRuntime.tasks["t-001"]!)!
       expect(claimCoordinatorDispatch(test.directory, reviewerDispatch.key, "reviewer", "review-job").ok).toBe(true)

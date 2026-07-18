@@ -1163,6 +1163,30 @@ function prepareReviewReport(
   }
 }
 
+/**
+ * 持续投影：产物过证据闸的同一时刻，把 deliverables（含 legacy 根文件，evidence 除外）
+ * 以复制型 publish_file 同步到项目工作区——用户随时可见最新过闸版本，多次 attempt 多次覆盖；
+ * .air 沙箱保留全部 attempt 作为审计真相。
+ */
+function projectDeliverables(task: ScheduledTask, executionDir: string, worktree: string): CoordinatorOutboxInput[] {
+  const directory = taskArtifactDir(executionDir, task)
+  return artifactFiles(directory)
+    .map((file) => path.relative(directory, file).replaceAll("\\", "/"))
+    .filter((rel) => !rel.startsWith("evidence/"))
+    .map((rel) => {
+      const source = path.join(directory, rel)
+      return {
+        kind: "publish_file" as const,
+        copy: true,
+        source,
+        target: path.join(worktree, rel.startsWith("deliverables/") ? rel.slice("deliverables/".length) : rel),
+        expected_sha256: createHash("sha256").update(fs.readFileSync(source)).digest("hex"),
+        task_id: task.id,
+        artifact_revision: taskArtifactRevision(task.runtime),
+      }
+    })
+}
+
 function artifactFiles(directory: string, nested = false): string[] {
   if (!fs.existsSync(directory)) return []
   return fs
@@ -1483,6 +1507,7 @@ export function runCoordinatorTick(
             executionDir,
           ),
         )
+        outbox.push(...projectDeliverables(task, executionDir, worktree))
         dispatchAction(
           task,
           "reviewer",
@@ -1896,6 +1921,7 @@ export function runCoordinatorTick(
             `<coordinator-event execution="${execution.id}" status="completed">`,
             `执行实例 ${execution.id} 已完成，${completedCount}/${tasks.length} 个任务通过生产与审查${cancelledCount > 0 ? `，${cancelledCount} 个任务被用户取消` : ""}。`,
             `正式产物根目录：${path.join(execution.directory, "artifacts")}`,
+            "项目工作区已持续同步最新过审产物（每次过闸自动覆盖更新；.air 为完整审计历史）。向用户指认项目内路径，不要让用户去 .air 取文件。",
             ...tasks
               .filter((task) => taskPublicStatus(task.runtime) === "completed")
               .map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),

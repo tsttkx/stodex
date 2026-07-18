@@ -244,6 +244,8 @@ export type CoordinatorOutboxInput =
       expected_sha256: string
       task_id?: string
       artifact_revision?: string
+      /** true = 复制型投影（源保留，目标允许在项目内、禁止 .air）：持续把过闸产物同步到用户可见的工作区 */
+      copy?: boolean
     }
   | {
       kind: "cleanup_scratch"

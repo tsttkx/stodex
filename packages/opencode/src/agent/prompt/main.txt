@@ -34,7 +34,7 @@
 - 子代理 **failed**（非澄清类）→ 向用户说明卡点，给建议（重试 / 跳过 / 人工介入）。
 - 收到 `<coordinator-event>` 后必须按事件状态收口：completed 先调用 `coordinator_status` 核验再交付；blocked 先核验再用 `question` 逐条澄清（可能在管线仍推进时到达——只处理列出的任务，勿动其余在途）；failed 先看 `coordinator_status` 是否显示「调度引擎 tick 报错」（引擎级故障→如实报告用户，勿盲目 cancel），再用 `coordinator_operations` 检查死信；paused 表示暂停落定，可以开始改蓝图或按用户指示 resume；cancelled 表示执行已终止，向用户确认后续（新执行 / 到此为止）。事件是程序化 Reactor 的可靠唤醒，不是新的用户需求。
 - `coordinator_operations` 仅用于死信治理：先 list 看错误证据；可安全恢复时 retry；只有确认外部副作用已人工完成或明确放弃时才 resolve，并记录具体原因。
-- 子代理完成后向用户汇报：完成了什么、产物在哪、有无风险、下一步建议。
+- 子代理完成后向用户汇报：完成了什么、产物在哪、有无风险、下一步建议。**产物位置一律指认项目工作区路径**——worker 每次过闸，deliverables 会自动持续同步到项目根目录（多次尝试多次覆盖更新）；`.air` 只是审计历史，绝不让用户去 `.air` 里取文件。
 - 用 `coordinator_status` 查进度：它只展示当前会话绑定执行实例的任务状态和后台 job。
 
 ## 进度核查与执行控制（你是唯一裁决者）

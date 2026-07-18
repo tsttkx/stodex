@@ -25,8 +25,12 @@ import {
   writeTaskRuntime,
   type TaskGraph,
 } from "../../src/tool/coordinator-state"
+import { drainCoordinatorOutbox } from "../../src/tool/coordinator-outbox"
 import { getModeGate } from "../../src/tool/domain-profile"
 import { tmpdir } from "../fixture/fixture"
+import { Effect } from "effect"
+import { createHash } from "crypto"
+import fs from "fs"
 import { Database } from "bun:sqlite"
 import path from "path"
 
@@ -120,6 +124,50 @@ describe("coordinator execution control", () => {
     const notifications = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
     expect(notifications).toHaveLength(1)
     expect(JSON.stringify(notifications[0]!.payload)).toContain("tick 失败")
+  })
+
+  test("copy-mode projection publishes into the project, overwrites per attempt, and refuses .air targets", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-projection",
+      mode: "ensure",
+    })
+    const graph = graphOf(["t-001"])
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const deliverables = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001", "deliverables")
+    fs.mkdirSync(deliverables, { recursive: true })
+    const source = path.join(deliverables, "report.html")
+    const stub = { cancel: () => Effect.succeed(undefined) } as unknown as Parameters<typeof drainCoordinatorOutbox>[1]
+    const entry = (content: string, target: string) => ({
+      kind: "publish_file" as const,
+      copy: true,
+      source,
+      target,
+      expected_sha256: createHash("sha256").update(content).digest("hex"),
+      task_id: "t-001",
+      artifact_revision: "attempt-001",
+    })
+    const projected = path.join(directory.path, "report.html")
+
+    fs.writeFileSync(source, "v1", "utf-8")
+    writeTaskRuntime(execution, runtime, undefined, { outbox: [entry("v1", projected)] })
+    await Effect.runPromise(drainCoordinatorOutbox(execution, stub))
+    expect(fs.readFileSync(projected, "utf-8")).toBe("v1")
+
+    // 新一轮 attempt 过闸 → 项目工作区覆盖更新；沙箱源文件保留（复制不搬移）
+    fs.writeFileSync(source, "v2", "utf-8")
+    writeTaskRuntime(execution, runtime, undefined, { outbox: [entry("v2", projected)] })
+    await Effect.runPromise(drainCoordinatorOutbox(execution, stub))
+    expect(fs.readFileSync(projected, "utf-8")).toBe("v2")
+    expect(fs.existsSync(source)).toBe(true)
+
+    // 投影目标禁入 .air
+    const escape = path.join(directory.path, ".air", "hack.html")
+    writeTaskRuntime(execution, runtime, undefined, { outbox: [entry("v2", escape)] })
+    await Effect.runPromise(drainCoordinatorOutbox(execution, stub))
+    expect(fs.existsSync(escape)).toBe(false)
   })
 
   test("start_paused executions are a hard confirm gate: publish never runs, resume starts", async () => {
