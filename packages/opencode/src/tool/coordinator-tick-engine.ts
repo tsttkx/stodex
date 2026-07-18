@@ -2,7 +2,7 @@ import { Context, Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
 import { BackgroundJob } from "@/background/job"
 import { runCoordinatorTick, type CoordinatorTickInput } from "./coordinator"
-import { coordinatorLeaseOwner, type CoordinatorExecution } from "./coordinator-state"
+import { coordinatorReactorLeaseOwner, type CoordinatorExecution } from "./coordinator-state"
 
 export interface Interface {
   readonly run: (execution: CoordinatorExecution, input?: CoordinatorTickInput) => ReturnType<typeof runCoordinatorTick>
@@ -16,7 +16,7 @@ const layer = Layer.effect(
     const background = yield* BackgroundJob.Service
     return Service.of({
       run: (execution, input = {}) =>
-        runCoordinatorTick(execution, input, background, coordinatorLeaseOwner(`reactor:${execution.id}`)),
+        runCoordinatorTick(execution, input, background, coordinatorReactorLeaseOwner(execution.id)),
     })
   }),
 )

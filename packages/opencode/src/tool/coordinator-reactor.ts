@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Layer, Schedule } from "effect"
+import { Cause, Context, Duration, Effect, Layer, Schedule } from "effect"
 import fs from "fs"
 import path from "path"
 import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
@@ -9,6 +9,7 @@ import { ulid } from "ulid"
 import {
   claimCoordinatorWakes,
   completeCoordinatorWake,
+  CoordinatorLeaseConflictError,
   coordinatorExecutionNeedsMaintenance,
   finalizeCoordinatorControl,
   getCoordinatorExecution,
@@ -64,8 +65,17 @@ const layer = Layer.effect(
         // tick 异常绝不静默：落持久事件（coordinator_status 会展示）；连续失败 3 次视为引擎级故障，
         // durable 通知叫醒 Main 向用户报告——静默停摆是最坏的故障形态
         yield* tick.run(execution).pipe(
-          Effect.tapCause((cause) =>
-            Effect.sync(() => {
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause)
+            if (error instanceof CoordinatorLeaseConflictError) {
+              tickFailures.delete(execution.id)
+              return Effect.logDebug("coordinator tick deferred to lease owner", {
+                execution: execution.id,
+                owner: error.ownerID,
+                expires_at: error.expiresAt,
+              })
+            }
+            return Effect.sync(() => {
               const detail = String(cause).slice(0, 600)
               recordCoordinatorEvent(execution, { type: "tick_error", error: detail })
               const failures = (tickFailures.get(execution.id) ?? 0) + 1
@@ -84,8 +94,8 @@ const layer = Layer.effect(
                   ].join("\n"),
                 })
               }
-            }),
-          ),
+            }).pipe(Effect.andThen(Effect.failCause(cause)))
+          }),
           Effect.tap(() => Effect.sync(() => tickFailures.delete(execution.id))),
         )
       }

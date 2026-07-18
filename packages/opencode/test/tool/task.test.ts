@@ -29,6 +29,7 @@ import {
   claimCoordinatorDispatch,
   commitTaskArtifact,
   confirmCoordinatorDispatch,
+  coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
   getCoordinatorExecution,
   issueTaskDispatch,
@@ -44,6 +45,7 @@ import {
   observeTaskDispatch,
   readTaskGraph,
   readTaskRuntime,
+  renewCoordinatorLease,
   taskDispatch,
   setTaskBlocked,
   writeTaskGraph,
@@ -60,6 +62,7 @@ import fs from "fs"
 import path from "path"
 import { createHash } from "crypto"
 import { makeModelCapacity } from "../../src/tool/model-capacity"
+import { openCoordinatorDatabase } from "../../src/tool/coordinator-database.bun"
 
 let teardownSequence = 0
 afterEach(async () => {
@@ -610,6 +613,7 @@ describe("tool.task", () => {
   background.instance("execute launches background tasks without waiting for completion", () =>
     Effect.gen(function* () {
       const jobs = yield* BackgroundJob.Service
+      const statuses = yield* SessionStatus.Service
       const { chat, assistant } = yield* seed()
       const tool = yield* TaskTool
       const def = yield* tool.init()
@@ -642,10 +646,12 @@ describe("tool.task", () => {
       expect(result.metadata.background).toBe(true)
       expect(result.output).toContain(`state="running"`)
       expect(job?.status).toBe("running")
+      expect((yield* statuses.get(result.metadata.sessionId)).type).toBe("busy")
       // Effect.never 的 job 不留给作用域销毁兜底，显式终止，保持 teardown 确定性
       if (job) {
         yield* jobs.cancel(job.id)
         yield* jobs.wait({ id: job.id, timeout: 1_000 })
+        expect((yield* statuses.get(result.metadata.sessionId)).type).toBe("idle")
       }
     }),
   )
@@ -1317,6 +1323,47 @@ describe("tool.task", () => {
         expect.objectContaining({ path: "evidence/evidence.md" }),
       ])
       expect(manifest.files.some((file: { path: string }) => file.path.startsWith("scratch/"))).toBe(false)
+
+      const reviewer = taskDispatch(stored.tasks["t-001"]!)!
+      stored.tasks["t-001"]!.review_invalid_count = 2
+      writeTaskRuntime(execution, stored)
+      const database = openCoordinatorDatabase(path.join(test.directory, ".stodex", "local", "coordinator.sqlite"))
+      database
+        .statement(
+          "UPDATE coordinator_attempt SET manifest_sha256 = ? WHERE execution_id = ? AND task_id = ? AND revision = ?",
+        )
+        .run(createHash("sha256").update("complete lesson").digest("hex"), execution.id, "t-001", "attempt-001")
+      database.close()
+      expect(claimCoordinatorDispatch(test.directory, reviewer.key, "reviewer", "review-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, reviewer.key, "review-job")).toBe(true)
+      yield* jobs.start({
+        id: "review-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: reviewer.key,
+          coordinator_task: "t-001",
+          coordinator_role: "reviewer",
+        },
+        run: Effect.succeed("四、领域专项检查\n需人工最终确认\n**审查结论：PASS**"),
+      })
+      yield* jobs.wait({ id: "review-job", timeout: 1_000 })
+      yield* (yield* tool.init()).execute(
+        {},
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "scheduler",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+      const reviewed = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]
+      expect(reviewed?.state).toMatchObject({ kind: "completed" })
+      expect(reviewed?.review_invalid_count).toBe(0)
     }),
   )
 
@@ -1459,6 +1506,38 @@ describe("tool.task", () => {
       expect(result.output).toContain("dispatch_reviewer")
       expect(stored?.state.kind).toBe("reviewer_issued")
       expect(stored?.review_invalid_count).toBe(1)
+      expect(listCoordinatorDispatchActions(execution).at(-1)?.prompt).toContain("### 产物位置")
+    }),
+  )
+
+  background.instance("manual tick shares the process reactor lease", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { chat, assistant } = yield* seed()
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "task", title: "Task" }] })
+      renewCoordinatorLease(execution, coordinatorReactorLeaseOwner(execution.id), 30_000)
+
+      const tool = yield* CoordinatorTickTool
+      const result = yield* (yield* tool.init()).execute(
+        {},
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "scheduler",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain("dispatch_worker")
     }),
   )
 

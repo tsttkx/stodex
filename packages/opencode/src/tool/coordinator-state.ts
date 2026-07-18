@@ -244,6 +244,8 @@ export type CoordinatorOutboxInput =
       expected_sha256: string
       task_id?: string
       artifact_revision?: string
+      /** Only the immutable attempt-manifest publication may commit the attempt identity in SQLite. */
+      commit_artifact?: true
       /** true = 复制型投影（源保留，目标允许在项目内、禁止 .stodex）：持续把过闸产物同步到用户可见的工作区 */
       copy?: boolean
     }
@@ -320,6 +322,23 @@ const PROVIDER_CONCURRENCY = 4
 
 export function coordinatorLeaseOwner(sessionID: string) {
   return `${sessionID}@${coordinatorProcessID}`
+}
+
+export function coordinatorReactorLeaseOwner(executionID: string) {
+  return coordinatorLeaseOwner(`reactor:${executionID}`)
+}
+
+export class CoordinatorLeaseConflictError extends Error {
+  constructor(
+    readonly executionID: string,
+    readonly ownerID: string,
+    readonly expiresAt: number,
+  ) {
+    super(
+      `Coordinator execution ${executionID} is owned by another scheduler until ${new Date(expiresAt).toISOString()}`,
+    )
+    this.name = "CoordinatorLeaseConflictError"
+  }
 }
 
 export const withCoordinatorProcessLock = (execution: CoordinatorExecution) => locks.withLock(execution.id)
@@ -1547,7 +1566,12 @@ export function completeCoordinatorOutbox(
         )
         .run(Date.now(), record.id, ownerID ?? null, ownerID ?? null)
       if (completed.changes === 0) return false
-      if (record.payload.kind === "publish_file" && record.payload.task_id && record.payload.artifact_revision) {
+      if (
+        record.payload.kind === "publish_file" &&
+        record.payload.task_id &&
+        record.payload.artifact_revision &&
+        (record.payload.commit_artifact === true || record.payload.copy !== true)
+      ) {
         database
           .statement(
             "UPDATE coordinator_attempt SET status = 'committed', manifest_path = ?, manifest_sha256 = ? " +
@@ -1720,6 +1744,41 @@ export function readCoordinatorAttempt(execution: CoordinatorExecution, taskID: 
         manifest_path: string | null
         manifest_sha256: string | null
       }>(execution.id, taskID, revision),
+  )
+}
+
+export function repairCoordinatorAttemptManifestHash(
+  execution: CoordinatorExecution,
+  taskID: string,
+  revision: string,
+  storedHash: string,
+  manifestHash: string,
+) {
+  return withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => {
+      const payloads = database
+        .statement(
+          "SELECT payload FROM coordinator_outbox WHERE execution_id = ? AND kind = 'publish_file' AND completed_at IS NOT NULL",
+        )
+        .all<{ payload: string }>(execution.id)
+        .map((row) => JSON.parse(row.payload) as Extract<CoordinatorOutboxInput, { kind: "publish_file" }>)
+        .filter((payload) => payload.task_id === taskID && payload.artifact_revision === revision)
+      const committed = payloads.some(
+        (payload) =>
+          payload.copy !== true &&
+          payload.target.endsWith("attempt-manifest.json") &&
+          payload.expected_sha256 === manifestHash,
+      )
+      const overwritten = payloads.some((payload) => payload.copy === true && payload.expected_sha256 === storedHash)
+      if (!committed || !overwritten) return false
+      return (
+        database
+          .statement(
+            "UPDATE coordinator_attempt SET manifest_sha256 = ? WHERE execution_id = ? AND task_id = ? AND revision = ? AND manifest_sha256 = ?",
+          )
+          .run(manifestHash, execution.id, taskID, revision, storedHash).changes === 1
+      )
+    }),
   )
 }
 
@@ -2880,9 +2939,7 @@ function acquireCoordinatorLease(execution: CoordinatorExecution, ownerID: strin
         .statement("SELECT owner_id, epoch, expires_at FROM coordinator_scheduler_lease WHERE execution_id = ?")
         .get<{ owner_id: string; epoch: number; expires_at: number }>(execution.id)
       if (current && current.owner_id !== ownerID && current.expires_at > now) {
-        throw new Error(
-          `Coordinator execution ${execution.id} is owned by another scheduler until ${new Date(current.expires_at).toISOString()}`,
-        )
+        throw new CoordinatorLeaseConflictError(execution.id, current.owner_id, current.expires_at)
       }
       const epoch = current?.owner_id === ownerID ? current.epoch : (current?.epoch ?? 0) + 1
       database

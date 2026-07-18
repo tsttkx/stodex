@@ -1,6 +1,12 @@
 import fs from "fs"
 import path from "path"
-import { coordinatorSessionJob, coordinatorSessionScope, resolveCoordinatorExecution } from "./coordinator-state"
+import {
+  coordinatorSessionJob,
+  coordinatorSessionScope,
+  readTaskGraph,
+  resolveCoordinatorExecution,
+  type CoordinatorExecution,
+} from "./coordinator-state"
 
 export function assertCoordinatorPathAccess(input: {
   project_directory: string
@@ -22,19 +28,26 @@ export function assertCoordinatorPathAccess(input: {
     throw new Error("Coordinator session scope does not match its active execution")
   }
   if (input.access === "read") {
-    if (scope?.role !== "reviewer") return
-    if (!scope.task_id || !scope.artifact_revision) {
-      throw new Error("Coordinator reviewer has no assigned attempt")
+    if (scope?.role === "worker") {
+      // 任务 prompt 的「上游产物」通路：worker 可读直接依赖任务的产物目录（scratch 除外），写仍限自己 attempt。
+      if (workerDependencyRead(execution, scope, target)) return
+      assertWorkerAttemptAccess(project, input.session_id, scope, target)
+      return
     }
-    const attempt = path.join(execution.directory, "artifacts", scope.task_id, "attempts", scope.artifact_revision)
-    if (!contains(attempt, target) || contains(path.join(attempt, "scratch"), target)) {
-      throw new Error("Coordinator reviewer may read only formal files from its assigned attempt")
-    }
-    const relative = path.relative(attempt, target)
-    const formal = ["deliverables", "evidence"].some((name) => contains(path.join(attempt, name), target))
-    const legacyRootFile = !relative.includes(path.sep)
-    if (relative && !formal && !legacyRootFile) {
-      throw new Error("Coordinator reviewer may read only formal files from its assigned attempt")
+    if (scope?.role === "reviewer") {
+      if (!scope.task_id || !scope.artifact_revision) {
+        throw new Error("Coordinator reviewer has no assigned attempt")
+      }
+      const attempt = path.join(execution.directory, "artifacts", scope.task_id, "attempts", scope.artifact_revision)
+      if (!contains(attempt, target) || contains(path.join(attempt, "scratch"), target)) {
+        throw new Error("Coordinator reviewer may read only formal files from its assigned attempt")
+      }
+      const relative = path.relative(attempt, target)
+      const formal = ["deliverables", "evidence"].some((name) => contains(path.join(attempt, name), target))
+      const legacyRootFile = !relative.includes(path.sep)
+      if (relative && !formal && !legacyRootFile) {
+        throw new Error("Coordinator reviewer may read only formal files from its assigned attempt")
+      }
     }
     return
   }
@@ -47,24 +60,7 @@ export function assertCoordinatorPathAccess(input: {
   if (scope && scope.role !== "worker") {
     throw new Error(`Coordinator ${scope.role} session is read-only inside its execution directory`)
   }
-  const job = coordinatorSessionJob(project, input.session_id)
-  if (!job) {
-    if (scope?.role === "worker") throw new Error("Coordinator worker has no active durable job")
-    return
-  }
-  if (
-    scope?.role === "worker" &&
-    (scope.task_id !== job.task_id || scope.artifact_revision !== job.artifact_revision)
-  ) {
-    throw new Error("Coordinator worker scope does not match its durable job")
-  }
-  if (job.role !== "worker" || !job.artifact_revision || !["claimed", "running"].includes(job.status)) {
-    throw new Error(`Coordinator ${job.role} session is read-only inside its execution directory`)
-  }
-  const attempt = path.join(execution.directory, "artifacts", job.task_id, "attempts", job.artifact_revision)
-  if (!contains(attempt, target)) {
-    throw new Error("Coordinator worker may write only its assigned attempt directory")
-  }
+  if (scope?.role === "worker") assertWorkerAttemptAccess(project, input.session_id, scope, target)
 }
 
 export function canReadCoordinatorPath(projectDirectory: string, sessionID: string, target: string) {
@@ -88,24 +84,86 @@ export function assertCoordinatorShellAccess(
   cwd: string,
 ) {
   const executionRoot = path.join(path.resolve(projectDirectory), ".stodex", "executions")
-  if (contains(executionRoot, path.resolve(cwd))) {
-    throw new Error("Shell execution is disabled inside coordinator execution directories")
-  }
-  const normalized = command.replaceAll("\\", "/").toLowerCase()
-  const relative = path.relative(projectDirectory, executionRoot).replaceAll("\\", "/").toLowerCase()
-  const absolute = executionRoot.replaceAll("\\", "/").toLowerCase()
   const execution = fs.existsSync(path.join(projectDirectory, ".stodex", "local", "coordinator.sqlite"))
     ? resolveCoordinatorExecution(projectDirectory, sessionID)
     : null
+  const scope = execution ? coordinatorSessionScope(projectDirectory, sessionID) : null
+  const job = execution ? coordinatorSessionJob(projectDirectory, sessionID) : null
+  const attempt =
+    execution &&
+    scope?.role === "worker" &&
+    job?.role === "worker" &&
+    job.artifact_revision &&
+    ["claimed", "running"].includes(job.status) &&
+    scope.execution_id === execution.id &&
+    scope.task_id === job.task_id &&
+    scope.artifact_revision === job.artifact_revision
+      ? path.join(execution.directory, "artifacts", job.task_id, "attempts", job.artifact_revision)
+      : undefined
+  const resolvedCwd = path.resolve(cwd)
+  if (contains(executionRoot, resolvedCwd) && (!attempt || !contains(attempt, resolvedCwd))) {
+    throw new Error("Shell execution is disabled outside the coordinator worker's assigned attempt")
+  }
+  if (attempt && contains(attempt, resolvedCwd)) assertNoSymlinkTraversal(attempt, resolvedCwd)
+
+  const normalized = command.replaceAll("\\", "/").toLowerCase()
+  const relative = path.relative(projectDirectory, executionRoot).replaceAll("\\", "/").toLowerCase()
+  const absolute = executionRoot.replaceAll("\\", "/").toLowerCase()
+  const allowed = attempt
+    ? normalized
+        .replaceAll(attempt.replaceAll("\\", "/").toLowerCase(), "")
+        .replaceAll(path.relative(projectDirectory, attempt).replaceAll("\\", "/").toLowerCase(), "")
+    : normalized
   if (
-    normalized.includes(relative) ||
-    normalized.includes(absolute) ||
-    normalized.includes(".stodex/executions") ||
-    (execution && normalized.includes(".stodex"))
+    allowed.includes(relative) ||
+    allowed.includes(absolute) ||
+    allowed.includes(".stodex/executions") ||
+    (execution && allowed.includes(".stodex"))
   ) {
     throw new Error(
       `Shell access to coordinator execution artifacts is disabled${execution ? ` for ${execution.id}` : ""}; use guarded file tools`,
     )
+  }
+}
+
+function workerDependencyRead(
+  execution: CoordinatorExecution,
+  scope: NonNullable<ReturnType<typeof coordinatorSessionScope>>,
+  target: string,
+) {
+  if (!scope.task_id) return false
+  const graph = readTaskGraph(execution)
+  const dependencies = graph?.tasks.find((task) => task.id === scope.task_id)?.dependencies ?? []
+  for (const dependency of dependencies) {
+    const dependencyID = typeof dependency === "string" ? dependency : dependency.task_id
+    if (!dependencyID) continue
+    const root = path.join(execution.directory, "artifacts", dependencyID)
+    if (!contains(root, target)) continue
+    const parts = path.relative(root, target).split(path.sep).filter(Boolean)
+    return !parts.includes("scratch")
+  }
+  return false
+}
+
+function assertWorkerAttemptAccess(
+  projectDirectory: string,
+  sessionID: string,
+  scope: NonNullable<ReturnType<typeof coordinatorSessionScope>>,
+  target: string,
+) {
+  const job = coordinatorSessionJob(projectDirectory, sessionID)
+  if (!job) throw new Error("Coordinator worker has no active durable job")
+  if (scope.task_id !== job.task_id || scope.artifact_revision !== job.artifact_revision) {
+    throw new Error("Coordinator worker scope does not match its durable job")
+  }
+  if (job.role !== "worker" || !job.artifact_revision || !["claimed", "running"].includes(job.status)) {
+    throw new Error(`Coordinator ${job.role} session is read-only inside its execution directory`)
+  }
+  const execution = resolveCoordinatorExecution(projectDirectory, sessionID)
+  if (!execution) throw new Error("Coordinator worker has no active execution")
+  const attempt = path.join(execution.directory, "artifacts", job.task_id, "attempts", job.artifact_revision)
+  if (!contains(attempt, target)) {
+    throw new Error("Coordinator worker may access only its assigned attempt directory")
   }
 }
 

@@ -382,6 +382,7 @@ export const ShellTool = Tool.define(
       ps: boolean,
       shell: string,
       instance: InstanceContext,
+      sessionID: string,
     ) {
       const scan: Scan = {
         dirs: new Set<string>(),
@@ -399,7 +400,14 @@ export const ShellTool = Tool.define(
           for (const arg of pathArgs(command, ps, shellKind === "cmd")) {
             const resolved = yield* argPath(arg, cwd, ps, shell)
             yield* Effect.logInfo("resolved path", { arg, resolved })
-            if (!resolved || containsPath(resolved, instance)) continue
+            if (!resolved) continue
+            assertCoordinatorPathAccess({
+              project_directory: instance.directory,
+              session_id: sessionID,
+              target: resolved,
+              access: "read",
+            })
+            if (containsPath(resolved, instance)) continue
             const dir = (yield* fs.isDir(resolved)) ? resolved : path.dirname(resolved)
             scan.dirs.add(dir)
           }
@@ -624,7 +632,7 @@ export const ShellTool = Tool.define(
                   const tree = yield* Effect.acquireRelease(parse(params.command, ps), (tree) =>
                     Effect.sync(() => tree.delete()),
                   )
-                  const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx)
+                  const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx, ctx.sessionID)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
                   for (const directory of scan.dirs)
                     assertCoordinatorPathAccess({

@@ -6,6 +6,7 @@ import {
   claimCoordinatorWakes,
   commitTaskArtifact,
   completeCoordinatorWake,
+  CoordinatorLeaseConflictError,
   createCoordinatorExecution,
   enqueueCoordinatorWake,
   heartbeatCoordinatorJob,
@@ -211,7 +212,7 @@ describe("coordinator task state", () => {
     expect(() => writeTaskRuntime(execution, stale)).toThrow("runtime revision conflict")
     const fencedRuntime = readTaskRuntime(execution, graph)
     const leaseA = renewCoordinatorLease(execution, "scheduler-a", 30_000)
-    expect(() => renewCoordinatorLease(execution, "scheduler-b", 30_000)).toThrow("owned by another scheduler")
+    expect(() => renewCoordinatorLease(execution, "scheduler-b", 30_000)).toThrow(CoordinatorLeaseConflictError)
     releaseCoordinatorLease(execution, "scheduler-a")
     const leaseB = renewCoordinatorLease(execution, "scheduler-b", 30_000)
     expect(() => writeTaskRuntime(execution, fencedRuntime, leaseA)).toThrow("lease was fenced")

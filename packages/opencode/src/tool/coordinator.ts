@@ -6,7 +6,7 @@ import {
   commitTaskArtifact,
   attachCoordinatorExecution,
   clearPhaseDispatch,
-  coordinatorLeaseOwner,
+  coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
   finishCoordinatorJob,
   getCoordinatorExecution,
@@ -26,9 +26,9 @@ import {
   readTaskGraphSnapshot,
   readCoordinatorAttempt,
   readCoordinatorEvents,
+  repairCoordinatorAttemptManifestHash,
   readTaskRuntime,
   releaseCoordinatorLease,
-  renewCoordinatorLease,
   resolveCoordinatorExecution,
   runtimeGraphConflicts,
   setPhaseSatisfied,
@@ -47,7 +47,6 @@ import {
   writeTaskRuntime,
   writeTaskGraph,
   withCoordinatorLock,
-  withCoordinatorLease,
   withCoordinatorProcessLock,
   type PublicTaskStatus,
   type TaskGraph,
@@ -314,78 +313,68 @@ export const CoordinatorListenTool = Tool.define(
               output: "当前会话没有绑定执行实例。先由 Main 调用 coordinator_execution，再发布任务图。",
             }
           }
-          const leaseOwner = coordinatorLeaseOwner(ctx.sessionID)
+          return yield* Effect.gen(function* () {
+            while (true) {
+              const graph = readTaskGraph(execution)
+              const runtime = graph ? readTaskRuntime(execution, graph) : undefined
+              const dispatches: Array<{ key: string; job_id?: string }> = []
+              graph?.tasks.forEach((task) => {
+                const dispatch = runtime ? taskDispatch(runtime.tasks[task.id]) : undefined
+                if (dispatch) dispatches.push(dispatch)
+              })
+              graph?.phases?.forEach((phase) => {
+                const dispatch = runtime ? phaseDispatch(runtime.phases[String(phase.id)]) : undefined
+                if (dispatch) dispatches.push(dispatch)
+              })
 
-          return yield* withCoordinatorLease(
-            execution,
-            leaseOwner,
-            90_000,
-          )(
-            Effect.gen(function* () {
-              // The bounded wait slice also renews durable scheduler ownership. It is not a state poll.
-              while (true) {
-                renewCoordinatorLease(execution, leaseOwner, 90_000)
-                const graph = readTaskGraph(execution)
-                const runtime = graph ? readTaskRuntime(execution, graph) : undefined
-                const dispatches: Array<{ key: string; job_id?: string }> = []
-                graph?.tasks.forEach((task) => {
-                  const dispatch = runtime ? taskDispatch(runtime.tasks[task.id]) : undefined
-                  if (dispatch) dispatches.push(dispatch)
-                })
-                graph?.phases?.forEach((phase) => {
-                  const dispatch = runtime ? phaseDispatch(runtime.phases[String(phase.id)]) : undefined
-                  if (dispatch) dispatches.push(dispatch)
-                })
-
-                if (dispatches.length === 0) {
-                  return {
-                    title: "coordinator_listen",
-                    metadata: { completedCount: 0, runningCount: 0 },
-                    output: "任务图上没有在途派发凭据。调用 coordinator_tick 对账/派发。",
-                  }
+              if (dispatches.length === 0) {
+                return {
+                  title: "coordinator_listen",
+                  metadata: { completedCount: 0, runningCount: 0 },
+                  output: "任务图上没有在途派发凭据。调用 coordinator_tick 对账/派发。",
                 }
-
-                const jobs = observedCoordinatorJobs(execution, yield* background.list())
-                const matchKey = (j: { id?: string; title?: string; metadata?: Record<string, unknown> }) =>
-                  dispatches.find((dispatch) => matchesDispatch(j, dispatch.key, dispatch.job_id))
-                const matched = jobs.filter((j) => matchKey(j))
-                const finished = matched.filter((j) => j.status !== "running")
-                const running = matched.filter((j) => j.status === "running")
-
-                if (finished.length > 0) {
-                  return {
-                    title: "coordinator_listen",
-                    metadata: { completedCount: finished.length, runningCount: running.length },
-                    output: [
-                      `## ${finished.length} 个在途任务已结束`,
-                      ...finished.map((j) => `- ${j.title ?? j.id} — ${j.status}`),
-                      running.length > 0 ? `仍在运行 ${running.length} 个。` : "",
-                      "**立即调用 coordinator_tick 对账**（结果由 tick 直接从注册表读取，无需转抄）。",
-                    ].join("\n"),
-                  }
-                }
-
-                if (running.length === 0) {
-                  return {
-                    title: "coordinator_listen",
-                    metadata: { completedCount: 0, runningCount: 0 },
-                    output: `有 ${dispatches.length} 个在途凭据但 durable job 表查无对应 job。调用 coordinator_tick 对账；它会按凭据宽限期等待或恢复。`,
-                  }
-                }
-
-                const remaining = deadline - (Date.now() - start)
-                if (remaining <= 0) {
-                  return {
-                    title: "coordinator_listen",
-                    metadata: { completedCount: 0, runningCount: running.length },
-                    output: `等待 ${Math.round(deadline / 60_000)} 分钟后仍无任务完成，${running.length} 个仍在运行。**这不是失败**——慢（排队/长生成）不等于异常；再次调用 coordinator_listen 继续等待，需要了解进展用 coordinator_status。禁止重派或将其标记为 failed。`,
-                  }
-                }
-
-                yield* Effect.sleep(Math.min(remaining, 1_000))
               }
-            }),
-          )
+
+              const jobs = observedCoordinatorJobs(execution, yield* background.list())
+              const matchKey = (j: { id?: string; title?: string; metadata?: Record<string, unknown> }) =>
+                dispatches.find((dispatch) => matchesDispatch(j, dispatch.key, dispatch.job_id))
+              const matched = jobs.filter((j) => matchKey(j))
+              const finished = matched.filter((j) => j.status !== "running")
+              const running = matched.filter((j) => j.status === "running")
+
+              if (finished.length > 0) {
+                return {
+                  title: "coordinator_listen",
+                  metadata: { completedCount: finished.length, runningCount: running.length },
+                  output: [
+                    `## ${finished.length} 个在途任务已结束`,
+                    ...finished.map((j) => `- ${j.title ?? j.id} — ${j.status}`),
+                    running.length > 0 ? `仍在运行 ${running.length} 个。` : "",
+                    "**立即调用 coordinator_tick 对账**（结果由 tick 直接从注册表读取，无需转抄）。",
+                  ].join("\n"),
+                }
+              }
+
+              if (running.length === 0) {
+                return {
+                  title: "coordinator_listen",
+                  metadata: { completedCount: 0, runningCount: 0 },
+                  output: `有 ${dispatches.length} 个在途凭据但 durable job 表查无对应 job。调用 coordinator_tick 对账；它会按凭据宽限期等待或恢复。`,
+                }
+              }
+
+              const remaining = deadline - (Date.now() - start)
+              if (remaining <= 0) {
+                return {
+                  title: "coordinator_listen",
+                  metadata: { completedCount: 0, runningCount: running.length },
+                  output: `等待 ${Math.round(deadline / 60_000)} 分钟后仍无任务完成，${running.length} 个仍在运行。**这不是失败**——慢（排队/长生成）不等于异常；再次调用 coordinator_listen 继续等待，需要了解进展用 coordinator_status。禁止重派或将其标记为 failed。`,
+                }
+              }
+
+              yield* Effect.sleep(Math.min(remaining, 1_000))
+            }
+          })
         }),
     } satisfies Tool.DefWithoutID<typeof ListenParams, ListenMetadata>
   }),
@@ -994,7 +983,9 @@ function checkWorkerEvidence(
  * 两词并存或都缺 → null（无效报告，退回重审）。
  */
 function parseReviewVerdict(text: string): "PASS" | "FAIL" | null {
-  const m = text.match(/审查结论[:：]?\s*(PASS|FAIL)(?!\s*\/)/i)
+  const m = text.match(
+    /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(?:审查结论|review\s+verdict|verdict)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__|`)?(PASS|FAIL)(?:\*\*|__|`)?\s*[。.!！]?\s*$/im,
+  )
   if (m) return m[1].toUpperCase() as "PASS" | "FAIL"
   const hasPass = /\bPASS\b/i.test(text)
   const hasFail = /\bFAIL\b/i.test(text)
@@ -1008,14 +999,14 @@ function checkReviewReport(
   reportText: string,
   worktree: string,
   execution: CoordinatorExecution,
+  verdict: "PASS" | "FAIL",
 ): ReviewGateResult {
   const artifact = verifyArtifactManifest(task, execution)
   if (!artifact.ok) return { ok: false, reason: artifact.reason }
-  const hasPass = /(?:PASS|审查结论.*PASS|通过.*审查)/i.test(reportText)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const required = domain?.review_report_must_include ?? []
   const missing = required.filter((m) => !reportText.includes(m))
-  if (hasPass && missing.length > 0) {
+  if (verdict === "PASS" && missing.length > 0) {
     return {
       ok: false,
       reason: `审查报告缺少本领域要求项：${missing.join("、")}`,
@@ -1064,6 +1055,7 @@ function prepareArtifactCommit(
     expected_sha256: createHash("sha256").update(content).digest("hex"),
     task_id: task.id,
     artifact_revision: taskArtifactRevision(task.runtime),
+    commit_artifact: true,
   }
 }
 
@@ -1079,7 +1071,11 @@ function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecu
   const manifestHash = fs.existsSync(manifestPath)
     ? createHash("sha256").update(fs.readFileSync(manifestPath)).digest("hex")
     : undefined
-  if (manifestHash !== committed.manifest_sha256) {
+  if (
+    manifestHash !== committed.manifest_sha256 &&
+    (!manifestHash ||
+      !repairCoordinatorAttemptManifestHash(execution, task.id, revision, committed.manifest_sha256, manifestHash))
+  ) {
     return { ok: false, reason: "attempt-manifest.json 在发布后发生变化" }
   }
   let manifest: {
@@ -1547,7 +1543,7 @@ export function runCoordinatorTick(
         const reportText = text
         const verdict = parseReviewVerdict(reportText)
         // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
-        const review = checkReviewReport(task, reportText, worktree, execution)
+        const review = verdict ? checkReviewReport(task, reportText, worktree, execution, verdict) : { ok: true }
         if (verdict === null || !review.ok) {
           const invalidCount = task.runtime.review_invalid_count
           if (invalidCount < 2) {
@@ -1556,19 +1552,22 @@ export function runCoordinatorTick(
               task,
               "reviewer",
               "dispatch_reviewer",
-              review.reReviewPrompt ??
-                [
-                  `## 重审（报告无效）：${task.title}`,
-                  "上一次审查未给出明确的「审查结论: PASS」或「审查结论: FAIL」。",
-                  buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）"),
-                ].join("\n"),
+              [
+                review.reReviewPrompt ??
+                  `## 重审（报告无效）：${task.title}\n上一次审查未给出明确的「审查结论: PASS」或「审查结论: FAIL」。`,
+                buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）"),
+              ].join("\n\n"),
               `重审（${review.reason ?? "缺少明确 PASS/FAIL 结论"}）`,
             )
           } else {
-            blockTask(task, "连续多次审查报告无效（缺结论或缺必含项），需人工介入。")
+            blockTask(
+              task,
+              `连续多次审查报告无效，需人工介入。最后一次：${verdict === null ? "未识别到明确 PASS/FAIL 结论" : (review.reason ?? "审查报告未通过合格性门禁")}`,
+            )
           }
           return
         }
+        task.runtime.review_invalid_count = 0
         outbox.push(prepareReviewReport(task, reportText, dispatchKey, jobID, executionDir))
         events.push({
           type: "review_audit",
@@ -2161,7 +2160,7 @@ export const CoordinatorTickTool = Tool.define(
               output: "当前会话没有绑定执行实例。先由 Main 调用 coordinator_execution，再发布任务图。",
             }
           }
-          return yield* runCoordinatorTick(execution, params, background, coordinatorLeaseOwner(ctx.sessionID))
+          return yield* runCoordinatorTick(execution, params, background, coordinatorReactorLeaseOwner(execution.id))
         }),
     } satisfies Tool.DefWithoutID<typeof TickParams, TickMetadata>
   }),

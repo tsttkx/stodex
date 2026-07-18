@@ -481,6 +481,8 @@ export const TaskTool = Tool.define(
           ? `[${dispatchKey}] ${params.description}`
           : params.description
 
+      if (runInBackground) yield* sessionStatus.set(nextSession.id, { type: "busy" })
+
       const info = yield* background
         .start({
           id: nextSession.id,
@@ -497,6 +499,7 @@ export const TaskTool = Tool.define(
                 notify(nextSession.id),
               ]),
           run: capacityRun.pipe(
+            Effect.ensuring(runInBackground ? sessionStatus.set(nextSession.id, { type: "idle" }) : Effect.void),
             Effect.onInterrupt(() =>
               Effect.all([ops.cancel(nextSession.id), capacity ? capacity.release("failure") : Effect.void], {
                 discard: true,
@@ -508,6 +511,7 @@ export const TaskTool = Tool.define(
           Effect.tapError((error) =>
             Effect.all(
               [
+                runInBackground ? sessionStatus.set(nextSession.id, { type: "idle" }) : Effect.void,
                 dispatchKey
                   ? Effect.sync(() => releaseCoordinatorDispatch(instance.directory, dispatchKey, nextSession.id)).pipe(
                       Effect.ignore,
