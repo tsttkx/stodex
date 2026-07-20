@@ -1673,6 +1673,33 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("serializes tasks whose declared outputs overlap, and parallelizes disjoint ones", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Output conflict")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      // t-001 与 t-002 互不依赖、同阶段，但都要写 utils.py —— 依赖/phase 管不到这层
+      writeTaskGraph(execution, {
+        tasks: [
+          { id: "t-001", type: "lesson", title: "CSV", outputs: ["pkg/utils.py", "pkg/csv.py"] },
+          { id: "t-002", type: "lesson", title: "JSON", outputs: ["pkg/utils.py", "pkg/json.py"] },
+          { id: "t-003", type: "lesson", title: "Docs", outputs: ["docs/readme.md"] },
+        ],
+      })
+
+      yield* runCoordinatorTick(execution, {}, jobs, "conflict-engine-test")
+      const dispatched = listCoordinatorDispatchActions(execution).map((action) => action.task_id)
+      // 冲突的两个只放行一个；不冲突的 t-003 照常并行
+      expect(dispatched).toContain("t-003")
+      expect(dispatched.filter((id) => id === "t-001" || id === "t-002")).toHaveLength(1)
+    }),
+  )
+
   background.instance("tick self-derives quiesce mode and refuses to issue work until resume", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

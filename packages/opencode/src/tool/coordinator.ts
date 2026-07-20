@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
 import { loadDomainProfile, getModeGate, isValidVerificationMode, type VerificationMode } from "./domain-profile"
+import { outputsOverlap } from "./coordinator-workspace"
 import {
   commitTaskArtifact,
   attachCoordinatorExecution,
@@ -1825,13 +1826,30 @@ export function runCoordinatorTick(
         if (allDepsCompleted) readyTasks.push(task)
       }
 
+      // 文件冲突串行化：outputs 有重叠的任务不可同时在途。
+      // dependencies/phase 管的是**逻辑先后**，管不到"两个互不依赖的任务碰同一个文件"——
+      // 在直接工作区里那会互相覆盖（沙箱时代是各写各的副本，投影时后者静默胜出，更难发现）。
+      const claimedOutputs = tasks
+        .filter((task) => taskPublicStatus(task.runtime) === "running")
+        .flatMap((task) => task.outputs ?? [])
+      const dispatchable: ScheduledTask[] = []
+      for (const task of readyTasks) {
+        const overlap = outputsOverlap(task.outputs ?? [], claimedOutputs)
+        if (overlap.length > 0) {
+          ingestNotes.push(`${task.id}: 产出与在途任务重叠（${overlap.join("、")}），本轮串行等待`)
+          continue
+        }
+        dispatchable.push(task)
+        claimedOutputs.push(...(task.outputs ?? []))
+      }
+
       // 并发上限：一轮最多派 MAX_PARALLEL 个 worker（含已在跑的），其余留在 pending 下轮补位
       const MAX_PARALLEL = 4
       const runningNow = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
       const slots = Math.max(0, MAX_PARALLEL - runningNow)
-      const deferredCount = Math.max(0, readyTasks.length - slots)
+      const deferredCount = Math.max(0, readyTasks.length - Math.min(dispatchable.length, slots))
       if (mode === "active") {
-        for (const task of readyTasks.slice(0, slots)) {
+        for (const task of dispatchable.slice(0, slots)) {
           dispatchAction(
             task,
             "worker",
