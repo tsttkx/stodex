@@ -1262,7 +1262,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
-            outputs: [],
+            outputs: ["lesson/deliverable.md"],
             verification_mode: "human_judgment" as const,
           },
         ],
@@ -1274,10 +1274,11 @@ describe("tool.task", () => {
       expect(claimCoordinatorDispatch(test.directory, dispatch, "worker", "worker-job").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, dispatch, "worker-job")).toBe(true)
       const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
-      fs.mkdirSync(path.join(attempt, "deliverables"), { recursive: true })
+      // 直接工作区：worker 把交付物写到**项目真实路径**；证据/临时文件仍留在执行实例内
+      fs.mkdirSync(path.join(test.directory, "lesson"), { recursive: true })
+      fs.writeFileSync(path.join(test.directory, "lesson", "deliverable.md"), "complete lesson", "utf-8")
       fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
       fs.mkdirSync(path.join(attempt, "scratch"), { recursive: true })
-      fs.writeFileSync(path.join(attempt, "deliverables", "deliverable.md"), "complete lesson", "utf-8")
       fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "human review evidence", "utf-8")
       fs.writeFileSync(path.join(attempt, "scratch", "probe.ts"), "temporary", "utf-8")
       yield* jobs.start({
@@ -1317,23 +1318,15 @@ describe("tool.task", () => {
       expect(stored.tasks["t-001"]?.artifact_job_id).toBe("worker-job")
       expect(stored.tasks["t-001"]?.artifact_committed_at).toBeNumber()
       expect(manifest.worker_job_id).toBe("worker-job")
-      expect(manifest.schema_version).toBe(3)
-      expect(manifest.files).toEqual([
-        expect.objectContaining({ path: "deliverables/deliverable.md", size: 15 }),
-        expect.objectContaining({ path: "evidence/evidence.md" }),
-      ])
-      expect(manifest.files.some((file: { path: string }) => file.path.startsWith("scratch/"))).toBe(false)
+      // v4：清单记录的是**项目内相对路径**的声明产出；证据/临时文件不再计入
+      expect(manifest.schema_version).toBe(4)
+      expect(manifest.files).toEqual([expect.objectContaining({ path: "lesson/deliverable.md", size: 15 })])
 
       const reviewer = taskDispatch(stored.tasks["t-001"]!)!
       stored.tasks["t-001"]!.review_invalid_count = 2
       writeTaskRuntime(execution, stored)
-      const database = openCoordinatorDatabase(path.join(test.directory, ".stodex", "local", "coordinator.sqlite"))
-      database
-        .statement(
-          "UPDATE coordinator_attempt SET manifest_sha256 = ? WHERE execution_id = ? AND task_id = ? AND revision = ?",
-        )
-        .run(createHash("sha256").update("complete lesson").digest("hex"), execution.id, "t-001", "attempt-001")
-      database.close()
+      // 旧模型里这里要模拟"投影把交付物哈希写进了 manifest_sha256"再验证自动修复；
+      // 去沙箱化后没有投影，这种污染在结构上不可能发生，模拟与修复逻辑一并删除。
       expect(claimCoordinatorDispatch(test.directory, reviewer.key, "reviewer", "review-job").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, reviewer.key, "review-job")).toBe(true)
       yield* jobs.start({
@@ -1437,7 +1430,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
-            outputs: [],
+            outputs: ["deliverable.md"],
             verification_mode: "human_judgment" as const,
           },
         ],
@@ -1450,7 +1443,10 @@ describe("tool.task", () => {
       expect(confirmCoordinatorDispatch(test.directory, workerDispatch, "worker-job")).toBe(true)
       const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
       fs.mkdirSync(attempt, { recursive: true })
-      fs.writeFileSync(path.join(attempt, "deliverable.md"), "original lesson", "utf-8")
+      // 直接工作区：worker 把交付物写到项目真实路径；证据留在执行实例内
+      fs.writeFileSync(path.join(test.directory, "deliverable.md"), "original lesson", "utf-8")
+      fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+      fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "human review evidence", "utf-8")
       yield* jobs.start({
         id: "worker-job",
         type: "task",
@@ -1477,14 +1473,14 @@ describe("tool.task", () => {
       }
       yield* definition.execute({}, context)
 
-      // 持续投影：产物过闸的同一轮 tick 就同步到项目工作区，用户随时可见（.stodex 保留审计）
+      // 交付物本来就在项目里（worker 直接写的），无需投影这一步
       expect(fs.readFileSync(path.join(test.directory, "deliverable.md"), "utf-8")).toBe("original lesson")
 
       const reviewRuntime = readTaskRuntime(execution, readTaskGraph(execution)!)
       const reviewerDispatch = taskDispatch(reviewRuntime.tasks["t-001"]!)!
       expect(claimCoordinatorDispatch(test.directory, reviewerDispatch.key, "reviewer", "review-job").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, reviewerDispatch.key, "review-job")).toBe(true)
-      fs.writeFileSync(path.join(attempt, "deliverable.md"), "tampered lesson", "utf-8")
+      fs.writeFileSync(path.join(test.directory, "deliverable.md"), "tampered lesson", "utf-8")
       const manifestPath = path.join(attempt, "attempt-manifest.json")
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"))
       manifest.files[0].size = 15

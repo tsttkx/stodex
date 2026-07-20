@@ -2,7 +2,13 @@ import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
 import { loadDomainProfile, getModeGate, isValidVerificationMode, type VerificationMode } from "./domain-profile"
-import { captureOutputSnapshot, outputsOverlap, restoreOutputSnapshot } from "./coordinator-workspace"
+import {
+  captureOutputSnapshot,
+  expandOutputs,
+  outputsOverlap,
+  restoreOutputSnapshot,
+  verifyDeclaredOutputs,
+} from "./coordinator-workspace"
 import {
   commitTaskArtifact,
   attachCoordinatorExecution,
@@ -27,7 +33,6 @@ import {
   readTaskGraphSnapshot,
   readCoordinatorAttempt,
   readCoordinatorEvents,
-  repairCoordinatorAttemptManifestHash,
   readTaskRuntime,
   releaseCoordinatorLease,
   resolveCoordinatorExecution,
@@ -816,13 +821,19 @@ function buildWorkerPrompt(
   }
   lines.push("### 产物落盘（必须，缺失会被退回）")
   const dir = taskArtifactDir(executionDir, task)
-  const deliverables = path.join(dir, "deliverables")
   const evidence = path.join(dir, "evidence")
   const scratch = path.join(dir, "scratch")
-  ;[deliverables, evidence, scratch].forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
-  lines.push(`- 正式交付物写入：${deliverables}（代码用对应扩展名，可多文件）`)
+  ;[evidence, scratch].forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
+  const declared = task.outputs ?? []
+  if (declared.length > 0) {
+    lines.push("- **正式交付物直接写到项目里的这些路径**（就是最终位置，不要另找地方放）：")
+    for (const out of declared) lines.push(`    - ${path.join(worktree, out)}`)
+    lines.push("  完成时系统会逐条核验这些文件是否真的存在；缺任何一个都会被退回返工。")
+  } else {
+    lines.push("- 本任务声明不产出项目文件（outputs 为空）：不要往项目里写交付物。")
+  }
   lines.push(`- 验证证据写入：${path.join(evidence, "evidence.md")}（运行输出 / 独立求解 / 来源核对等）`)
-  lines.push(`- 临时脚本和中间文件只写入：${scratch}（不进入提交清单，成功后自动清理）`)
+  lines.push(`- 临时脚本和中间文件只写入：${scratch}（不算交付物，成功后自动清理）`)
   lines.push(
     "- 最终回复**只给**：摘要 + 产物文件清单 + 证据摘录 + 状态（completed/failed/blocked），不要把全文粘进回复。",
   )
@@ -861,8 +872,10 @@ function buildReviewPrompt(
   }
   lines.push("")
   lines.push("### 产物位置（唯一事实源，用 read 工具逐文件核查）")
-  lines.push(path.join(taskArtifactDir(executionDir, task), "deliverables"))
-  lines.push(path.join(taskArtifactDir(executionDir, task), "evidence"))
+  lines.push("交付物就在**项目真实路径**上——可以直接 import / 运行 / pytest 做实质验证：")
+  for (const out of task.outputs ?? []) lines.push(`- ${path.join(worktree, out)}`)
+  lines.push(`验证证据：${path.join(taskArtifactDir(executionDir, task), "evidence")}`)
+  lines.push("注意：不要改动这些交付文件——改了其哈希会对不上提交清单，你的审查会被判无效作废。")
   lines.push("")
   lines.push("### Worker 结果摘要（仅供参考，以产物文件为准）")
   lines.push(workerResultRef.slice(0, 3000))
@@ -922,27 +935,23 @@ function checkWorkerEvidence(
 ): EvidenceGateResult {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
-  // Gate B0: 产物落盘门禁 —— 文件是唯一事实源，reviewer 靠它核查
+  // Gate B0: 证据落盘门禁。交付物本身由 Gate A（verifyDeclaredOutputs）在项目里核验，
+  // 这里只管"验证证据有没有写下来"——证据留在执行实例内，不污染用户项目。
   const dir = taskArtifactDir(executionDir, task)
-  let files: string[] = []
-  let deliverables: string[] = []
   let evidenceFiles: string[] = []
   try {
-    files = artifactFiles(dir)
-    deliverables = artifactFiles(path.join(dir, "deliverables"), true)
     evidenceFiles = artifactFiles(path.join(dir, "evidence"), true)
   } catch {
     /* 目录不存在 */
   }
-  const partitioned = ["scratch", "deliverables", "evidence"].some((name) => fs.existsSync(path.join(dir, name)))
-  if (files.length === 0 || (partitioned && (deliverables.length === 0 || evidenceFiles.length === 0))) {
+  if (evidenceFiles.length === 0) {
     return {
       ok: false,
-      reason: "缺产物落盘",
+      reason: "缺验证证据",
       reworkPrompt: [
-        `## 补产物落盘：${task.title}`,
-        `产物目录不存在或为空：${dir}`,
-        "正式交付物必须写入 deliverables/，验证证据必须写入 evidence/；scratch 内容不计入提交。",
+        `## 补验证证据：${task.title}`,
+        `证据目录不存在或为空：${path.join(dir, "evidence")}`,
+        "交付物写项目内声明路径；**验证证据**（运行输出/独立复核/来源核对）必须写入上面的 evidence 目录。",
       ].join("\n"),
     }
   }
@@ -1002,7 +1011,7 @@ function checkReviewReport(
   execution: CoordinatorExecution,
   verdict: "PASS" | "FAIL",
 ): ReviewGateResult {
-  const artifact = verifyArtifactManifest(task, execution)
+  const artifact = verifyArtifactManifest(task, execution, worktree)
   if (!artifact.ok) return { ok: false, reason: artifact.reason }
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const required = domain?.review_report_must_include ?? []
@@ -1021,28 +1030,38 @@ function checkReviewReport(
   return { ok: true }
 }
 
+/**
+ * 提交清单：记录本次尝试交付的**项目内真实文件**及其哈希。
+ * 产物本体就在项目里（直接工作区），清单只是留在执行实例里的审计凭据。
+ */
 function prepareArtifactCommit(
   task: ScheduledTask,
   jobID: string,
   executionDir: string,
+  worktree: string,
 ): Extract<CoordinatorOutboxInput, { kind: "publish_file" }> {
   if (!jobID) throw new Error(`Task ${task.id} has no active worker job to commit`)
   const directory = taskArtifactDir(executionDir, task)
-  const files = artifactFiles(directory)
+  fs.mkdirSync(directory, { recursive: true })
+  const { files } = expandOutputs(worktree, task.outputs ?? [])
   const manifest = path.join(directory, "attempt-manifest.json")
   const staged = path.join(directory, `.attempt-manifest.${ulid().toLowerCase()}.staged`)
   const content = JSON.stringify(
     {
-      schema_version: 3,
+      // v4：files[].path 语义改为**相对项目根**（v3 时相对 attempt 目录）
+      schema_version: 4,
       task_id: task.id,
       attempt: taskArtifactRevision(task.runtime),
       worker_job_id: jobID,
       committed_at: new Date().toISOString(),
-      files: files.map((file) => ({
-        path: path.relative(directory, file).replaceAll("\\", "/"),
-        size: fs.statSync(file).size,
-        sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
-      })),
+      files: files.map((rel) => {
+        const absolute = path.join(worktree, rel)
+        return {
+          path: rel,
+          size: fs.statSync(absolute).size,
+          sha256: createHash("sha256").update(fs.readFileSync(absolute)).digest("hex"),
+        }
+      }),
     },
     null,
     2,
@@ -1060,7 +1079,11 @@ function prepareArtifactCommit(
   }
 }
 
-function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecution): EvidenceGateResult {
+function verifyArtifactManifest(
+  task: ScheduledTask,
+  execution: CoordinatorExecution,
+  worktree: string,
+): EvidenceGateResult {
   const directory = taskArtifactDir(execution.directory, task)
   const manifestPath = path.join(directory, "attempt-manifest.json")
   const revision = taskArtifactRevision(task.runtime)
@@ -1072,11 +1095,9 @@ function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecu
   const manifestHash = fs.existsSync(manifestPath)
     ? createHash("sha256").update(fs.readFileSync(manifestPath)).digest("hex")
     : undefined
-  if (
-    manifestHash !== committed.manifest_sha256 &&
-    (!manifestHash ||
-      !repairCoordinatorAttemptManifestHash(execution, task.id, revision, committed.manifest_sha256, manifestHash))
-  ) {
+  // 去沙箱化后没有投影，"投影把交付物哈希写进 manifest_sha256"这种污染不可能再发生，
+  // 因此不再需要事后修复逻辑——直接比对即可。
+  if (manifestHash !== committed.manifest_sha256) {
     return { ok: false, reason: "attempt-manifest.json 在发布后发生变化" }
   }
   let manifest: {
@@ -1092,7 +1113,7 @@ function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecu
     return { ok: false, reason: `缺少或无法解析提交清单：${manifestPath}` }
   }
   if (
-    ![2, 3].includes(manifest.schema_version ?? 0) ||
+    ![2, 3, 4].includes(manifest.schema_version ?? 0) ||
     manifest.task_id !== task.id ||
     manifest.attempt !== taskArtifactRevision(task.runtime) ||
     manifest.worker_job_id !== task.runtime.artifact_job_id ||
@@ -1100,22 +1121,21 @@ function verifyArtifactManifest(task: ScheduledTask, execution: CoordinatorExecu
   ) {
     return { ok: false, reason: "attempt-manifest.json 身份与当前已提交 attempt 不一致" }
   }
-  const expected = manifest.files.map((file) => file.path).filter((file): file is string => typeof file === "string")
-  const actual = artifactFiles(directory).map((file) => path.relative(directory, file).replaceAll("\\", "/"))
-  if (expected.length !== manifest.files.length || JSON.stringify(expected.toSorted()) !== JSON.stringify(actual)) {
-    return { ok: false, reason: "attempt 文件集合在提交后发生变化" }
-  }
+  // 直接工作区：清单里的 path 是**项目内相对路径**，逐个比对内容是否仍与提交时一致。
+  // 不再做"目录文件集合相等"校验——产物就在项目里，项目当然还有无数别的文件；
+  // 这一改也顺带消灭了旧模型里"跑测试生成缓存 → 集合对不上 → 合格审查被判作废"的顽疾。
+  const project = path.resolve(worktree)
   const invalid = manifest.files.find((entry) => {
     if (typeof entry.path !== "string" || typeof entry.size !== "number" || typeof entry.sha256 !== "string")
       return true
-    const file = path.resolve(directory, entry.path)
-    if (!file.startsWith(path.resolve(directory) + path.sep) || !fs.existsSync(file)) return true
+    const file = path.resolve(project, entry.path)
+    if (!file.startsWith(project + path.sep) || !fs.existsSync(file)) return true
     return (
       fs.statSync(file).size !== entry.size ||
       createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== entry.sha256
     )
   })
-  if (invalid) return { ok: false, reason: `attempt 文件在提交后被篡改：${invalid.path ?? "未知文件"}` }
+  if (invalid) return { ok: false, reason: `交付文件在提交后被改动：${invalid.path ?? "未知文件"}` }
   return { ok: true }
 }
 
@@ -1160,29 +1180,6 @@ function prepareReviewReport(
   }
 }
 
-/**
- * 持续投影：产物过证据闸的同一时刻，把 deliverables（含 legacy 根文件，evidence 除外）
- * 以复制型 publish_file 同步到项目工作区——用户随时可见最新过闸版本，多次 attempt 多次覆盖；
- * .stodex 沙箱保留全部 attempt 作为审计真相。
- */
-function projectDeliverables(task: ScheduledTask, executionDir: string, worktree: string): CoordinatorOutboxInput[] {
-  const directory = taskArtifactDir(executionDir, task)
-  return artifactFiles(directory)
-    .map((file) => path.relative(directory, file).replaceAll("\\", "/"))
-    .filter((rel) => !rel.startsWith("evidence/"))
-    .map((rel) => {
-      const source = path.join(directory, rel)
-      return {
-        kind: "publish_file" as const,
-        copy: true,
-        source,
-        target: path.join(worktree, rel.startsWith("deliverables/") ? rel.slice("deliverables/".length) : rel),
-        expected_sha256: createHash("sha256").update(fs.readFileSync(source)).digest("hex"),
-        task_id: task.id,
-        artifact_revision: taskArtifactRevision(task.runtime),
-      }
-    })
-}
 
 // 运行/工具产生的瞬态文件：reviewer（及 worker）真跑 pytest/import 会生成缓存，不属于交付物，
 // 不计入提交清单，也不投影。否则文件集合与清单对不上 → 误判"文件被篡改"、令合格审查作废。
@@ -1514,6 +1511,34 @@ export function runCoordinatorTick(
           }
           return
         }
+        // Gate A：产出契约闸门——声明的 outputs 必须真的出现在项目里。
+        // 这是 outputs 契约的机制兑现：不再是"worker 说完成就算完成"，也堵死"绕开约定另找地方写"。
+        const declared = verifyDeclaredOutputs(worktree, task.outputs ?? [])
+        if (!declared.ok) {
+          if (retryCount >= budget) {
+            blockTask(
+              task,
+              `声明的产出始终未落盘（缺少：${declared.missing.join("、")}），重试预算耗尽，需人工介入。`,
+            )
+            return
+          }
+          task.runtime.retry_count = retryCount + 1
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_worker",
+            () =>
+              [
+                `## 产出未落盘：${task.title}`,
+                `本任务声明要产出以下文件，但它们不在项目里：${declared.missing.join("、")}`,
+                "请把交付物写到**项目内声明的路径**（不是执行实例目录），再提交。",
+                "",
+                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+              ].join("\n"),
+            `补产出: ${task.title}（缺 ${declared.missing.length} 个，第 ${retryCount + 1}/${budget} 次）`,
+          )
+          return
+        }
         // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）。
         // 证据返工同样吃重试预算：门禁摩擦不允许无限循环（真实事故：措辞踩不中信号词，attempt 无限重派）
         const evidence = checkWorkerEvidence(task, text, worktree, executionDir)
@@ -1544,14 +1569,15 @@ export function runCoordinatorTick(
             task,
             task.runtime.state.kind === "worker_running" ? task.runtime.state.job_id : "",
             executionDir,
+            worktree,
           ),
         )
-        outbox.push(...projectDeliverables(task, executionDir, worktree))
+        // 产物已经在项目里了——不再需要"持续投影"把沙箱内容搬出来
         dispatchAction(
           task,
           "reviewer",
           "dispatch_reviewer",
-          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读产物目录核查）"),
+          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读项目内产物核查）"),
           `审查: ${task.title}`,
         )
       }
