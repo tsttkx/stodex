@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
 import { loadDomainProfile, getModeGate, isValidVerificationMode, type VerificationMode } from "./domain-profile"
-import { outputsOverlap } from "./coordinator-workspace"
+import { captureOutputSnapshot, outputsOverlap, restoreOutputSnapshot } from "./coordinator-workspace"
 import {
   commitTaskArtifact,
   attachCoordinatorExecution,
@@ -1397,12 +1397,38 @@ export function runCoordinatorTick(
           ingestNotes.push(`${task.id}: quiesce 停发（${action}），任务已落稳定态 ${task.runtime.state.kind}`)
           return
         }
+        const previousAttempt = role === "worker" ? taskArtifactRevision(task.runtime) : undefined
         const key = issueTaskDispatch(execution.id, task.id, task.runtime, role)
         let resolved = typeof prompt === "string" ? prompt : prompt()
         if (role === "worker") {
           // 审计：记录本 attempt 生产时 worker 看到的规格指纹与图 revision
           task.runtime.artifact_spec_hash = taskSpecHash(task)
           task.runtime.artifact_graph_revision = execution.graph_revision
+          // 直接工作区：先把上一次尝试的改动回滚，再为本次尝试建快照——保证每次尝试都从同一基线出发。
+          // 放在这里可一次覆盖全部返工路径（证据返工/审查 FAIL/retry_task/派发恢复）。
+          // 已知边界：若本任务失败后、重试前有别的任务改过同名文件，回滚会覆盖它；
+          // 并发场景已由 outputs 冲突串行化挡住，顺序场景属于蓝图让两个任务共有同一文件，应在规划期避免。
+          const attempt = taskArtifactRevision(task.runtime)
+          const outputs = task.outputs ?? []
+          try {
+            if (previousAttempt) {
+              const rolled = restoreOutputSnapshot({
+                execution,
+                worktree,
+                task_id: task.id,
+                attempt: previousAttempt,
+              })
+              if (rolled && (rolled.restored > 0 || rolled.removed > 0)) {
+                ingestNotes.push(
+                  `${task.id}: 回滚上一次尝试（还原 ${rolled.restored} 个、删除 ${rolled.removed} 个）`,
+                )
+              }
+            }
+            if (attempt) captureOutputSnapshot({ execution, worktree, task_id: task.id, attempt, outputs })
+          } catch (error) {
+            // 快照失败不该让整轮 tick 崩掉：记录并继续，最坏退化为"这次尝试不可回滚"
+            ingestNotes.push(`${task.id}: 工作区快照失败（${String(error).slice(0, 200)}）`)
+          }
         }
         if (role === "reviewer" && task.runtime.artifact_spec_hash !== undefined) {
           const currentSpec = taskSpecHash(task)

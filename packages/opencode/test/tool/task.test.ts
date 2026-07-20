@@ -1673,6 +1673,52 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("snapshots declared outputs on worker dispatch and rolls them back on retry", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("Workspace snapshot")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const existing = path.join(test.directory, "pkg", "existing.py")
+      fs.mkdirSync(path.dirname(existing), { recursive: true })
+      fs.writeFileSync(existing, "original")
+
+      writeTaskGraph(execution, {
+        tasks: [{ id: "t-001", type: "lesson", title: "Mod", outputs: ["pkg/existing.py", "pkg/created.py"] }],
+      })
+
+      // 第一次派发：建立基线快照
+      yield* runCoordinatorTick(execution, {}, jobs, "snapshot-engine-test")
+      // worker 干活：改了已有文件、又新建一个
+      fs.writeFileSync(existing, "worker rewrote")
+      fs.writeFileSync(path.join(test.directory, "pkg", "created.py"), "new file")
+
+      // 重试 → 派发新 attempt 前先回滚上一次
+      const controlTool = yield* CoordinatorControlTool
+      yield* (yield* controlTool.init()).execute(
+        { action: "retry_task", task_id: "t-001" },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+      yield* runCoordinatorTick(execution, {}, jobs, "snapshot-engine-test")
+
+      expect(fs.readFileSync(existing, "utf-8")).toBe("original")
+      expect(fs.existsSync(path.join(test.directory, "pkg", "created.py"))).toBe(false)
+    }),
+  )
+
   background.instance("serializes tasks whose declared outputs overlap, and parallelizes disjoint ones", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
