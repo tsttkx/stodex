@@ -38,6 +38,9 @@ import { Reference } from "@opencode-ai/core/reference"
 import { Location } from "@opencode-ai/core/location"
 import { PluginV2 } from "@opencode-ai/core/plugin"
 
+/** Stodex 默认入口 agent：全工具智能体，小任务直接做、大任务展开多代理流水线。可被 config.default_agent 覆盖。 */
+export const DEFAULT_AGENT = "main"
+
 export const Info = Schema.Struct({
   name: Schema.String,
   description: Schema.optional(Schema.String),
@@ -476,7 +479,8 @@ const layer = Layer.effect(
             agents,
             values(),
             sortBy(
-              [(x) => (cfg.default_agent ? x.name === cfg.default_agent : x.name === "build"), "desc"],
+              // Stodex 默认入口是 main（全工具智能体：小任务直接做，大任务展开流水线）
+              [(x) => (cfg.default_agent ? x.name === cfg.default_agent : x.name === DEFAULT_AGENT), "desc"],
               [(x) => x.name, "asc"],
             ),
           )
@@ -491,6 +495,8 @@ const layer = Layer.effect(
             if (agent.hidden === true) throw new Error(`default agent "${c.default_agent}" is hidden`)
             return agent
           }
+          const preferred = agents[DEFAULT_AGENT]
+          if (preferred && preferred.mode !== "subagent" && preferred.hidden !== true) return preferred
           const visible = Object.values(agents).find((a) => a.mode !== "subagent" && a.hidden !== true)
           if (!visible) throw new Error("no primary visible agent found")
           return visible
