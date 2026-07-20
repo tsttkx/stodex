@@ -39,7 +39,7 @@ function rawDatabase(projectDir: string) {
 }
 
 function graphOf(ids: string[]): TaskGraph {
-  return { tasks: ids.map((id) => ({ id, type: "lesson", title: `Task ${id}` })) }
+  return { tasks: ids.map((id) => ({ id, type: "lesson", title: `Task ${id}`, outputs: [] })) }
 }
 
 describe("coordinator execution control", () => {
@@ -377,8 +377,8 @@ describe("coordinator execution control", () => {
     })
     const graph: TaskGraph = {
       tasks: [
-        { id: "t-001", type: "lesson", title: "Node" },
-        { id: "t-002", type: "lesson", title: "Dependent", dependencies: ["t-001"] },
+        { id: "t-001", type: "lesson", title: "Node", outputs: [] },
+        { id: "t-002", type: "lesson", title: "Dependent", outputs: [], dependencies: ["t-001"] },
       ],
     }
     writeTaskGraph(execution, graph)
@@ -397,13 +397,13 @@ describe("coordinator execution control", () => {
     // 蓝图可以删除 cancelled 节点（非 waiting 任务原本会被 runtimeGraphConflicts 拒绝）
     const snapshot = publishTaskGraph(
       execution,
-      { tasks: [{ id: "t-002", type: "lesson", title: "Dependent" }] },
+      { tasks: [{ id: "t-002", type: "lesson", title: "Dependent", outputs: [] }] },
       execution.graph_revision,
     )
     expect(snapshot.revision).toBeGreaterThan(0)
 
     // completed 任务不可取消
-    const completedGraph: TaskGraph = { tasks: [{ id: "t-002", type: "lesson", title: "Dependent" }] }
+    const completedGraph: TaskGraph = { tasks: [{ id: "t-002", type: "lesson", title: "Dependent", outputs: [] }] }
     const after = readTaskRuntime(execution, completedGraph)
     const task = after.tasks["t-002"]!
     issueTaskDispatch(execution.id, "t-002", task, "worker")
@@ -469,8 +469,8 @@ describe("coordinator execution control", () => {
       mode: "ensure",
     })
     const baseTasks = () => [
-      { id: "t-001", type: "lesson", title: "Producer" },
-      { id: "t-002", type: "lesson", title: "Editable" },
+      { id: "t-001", type: "lesson", title: "Producer", outputs: [] },
+      { id: "t-002", type: "lesson", title: "Editable", outputs: [] },
     ]
     writeTaskGraph(execution, { tasks: baseTasks() })
     const runtime = readTaskRuntime(execution, { tasks: baseTasks() })
@@ -479,13 +479,13 @@ describe("coordinator execution control", () => {
 
     // 在途任务（worker_issued）的规格变更 → 拒绝
     const inflightEdit = {
-      tasks: [{ id: "t-001", type: "lesson", title: "Producer CHANGED" }, baseTasks()[1]!],
+      tasks: [{ id: "t-001", type: "lesson", title: "Producer CHANGED", outputs: [] }, baseTasks()[1]!],
     }
     expect(() => publishTaskGraph(execution, inflightEdit, execution.graph_revision, "user")).toThrow("在途")
 
     // waiting 任务的规格变更 → 允许
     const waitingEdit = {
-      tasks: [baseTasks()[0]!, { id: "t-002", type: "lesson", title: "Editable v2" }],
+      tasks: [baseTasks()[0]!, { id: "t-002", type: "lesson", title: "Editable v2", outputs: [] }],
     }
     const second = publishTaskGraph(execution, waitingEdit, execution.graph_revision, "user")
     expect(second.revision).toBe(2)
@@ -507,7 +507,7 @@ describe("coordinator execution control", () => {
     // paused 状态允许发布（去焊后的重规划窗口）
     expect(pauseCoordinatorExecution(execution).status).toBe("paused")
     const pausedEdit = {
-      tasks: [{ id: "t-001", type: "lesson", title: "Producer replanned" }, waitingEdit.tasks[1]!],
+      tasks: [{ id: "t-001", type: "lesson", title: "Producer replanned", outputs: [] }, waitingEdit.tasks[1]!],
     }
     const third = publishTaskGraph(execution, pausedEdit, execution.graph_revision, "user")
     expect(third.revision).toBeGreaterThan(second.revision)
@@ -523,7 +523,7 @@ describe("coordinator execution control", () => {
     setTaskCompleted(done)
     writeTaskRuntime(execution, settled)
     const completedEdit = {
-      tasks: [pausedEdit.tasks[0]!, { id: "t-002", type: "lesson", title: "Editable rewritten" }],
+      tasks: [pausedEdit.tasks[0]!, { id: "t-002", type: "lesson", title: "Editable rewritten", outputs: [] }],
     }
     expect(() => publishTaskGraph(execution, completedEdit, execution.graph_revision, "user")).toThrow("已完成")
   })
@@ -536,7 +536,7 @@ describe("coordinator execution control", () => {
       mode: "ensure",
     })
     const graph: TaskGraph = {
-      tasks: [{ id: "t-config", type: "item", title: "Config", dependencies: ["t-utils"] }],
+      tasks: [{ id: "t-config", type: "item", title: "Config", outputs: [], dependencies: ["t-utils"] }],
     }
     expect(() => publishTaskGraph(execution, graph, 0, "user")).toThrow("依赖不存在的任务: t-utils")
   })
@@ -549,7 +549,7 @@ describe("coordinator execution control", () => {
       mode: "ensure",
     })
     const poisoned = {
-      tasks: [{ id: "t-001", type: "item", title: "Bad mode", verification_mode: "manual_review" }],
+      tasks: [{ id: "t-001", type: "item", title: "Bad mode", outputs: [], verification_mode: "manual_review" }],
     } as unknown as TaskGraph
     expect(() => publishTaskGraph(execution, poisoned, 0, "user")).toThrow("不在五枚举内")
     expect(() => publishTaskGraph(execution, poisoned, 0)).toThrow("不在五枚举内")
@@ -566,6 +566,7 @@ describe("coordinator execution control", () => {
       id: "t-001",
       type: "lesson",
       title: "Deliverable",
+      outputs: [],
       acceptance_criteria: [criteria],
       ...(deps.length ? { dependencies: deps } : {}),
     })
@@ -585,7 +586,7 @@ describe("coordinator execution control", () => {
     // 改依赖：退回 waiting 重产（旧产物没读过新上游）
     const withDep = publishTaskGraph(
       execution,
-      { tasks: [{ id: "t-000", type: "lesson", title: "New upstream" }, spec("v2", ["t-000"])] },
+      { tasks: [{ id: "t-000", type: "lesson", title: "New upstream", outputs: [] }, spec("v2", ["t-000"])] },
       execution.graph_revision,
       "user",
     )

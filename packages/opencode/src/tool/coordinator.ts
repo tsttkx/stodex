@@ -855,8 +855,8 @@ function buildReviewPrompt(
     lines.push("### 任务说明（当前规格）")
     lines.push(task.description.slice(0, 2000))
   }
-  if (task.scope?.expected_files?.length) {
-    lines.push(`预期产物范围：${task.scope.expected_files.join("、")}`)
+  if (task.outputs?.length) {
+    lines.push(`本任务声明的产出（项目内路径）：${task.outputs.join("、")}`)
   }
   lines.push("")
   lines.push("### 产物位置（唯一事实源，用 read 工具逐文件核查）")

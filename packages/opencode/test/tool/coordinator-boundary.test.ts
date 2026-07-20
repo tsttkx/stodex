@@ -75,9 +75,9 @@ describe("coordinator execution boundary", () => {
     })
     const graph: TaskGraph = {
       tasks: [
-        { id: "t-000", type: "lesson", title: "Upstream" },
-        { id: "t-001", type: "lesson", title: "Lesson", dependencies: ["t-000"] },
-        { id: "t-002", type: "lesson", title: "Unrelated" },
+        { id: "t-000", type: "lesson", title: "Upstream", outputs: [] },
+        { id: "t-001", type: "lesson", title: "Lesson", outputs: [], dependencies: ["t-000"] },
+        { id: "t-002", type: "lesson", title: "Unrelated", outputs: [] },
       ],
     }
     writeTaskGraph(execution, graph)

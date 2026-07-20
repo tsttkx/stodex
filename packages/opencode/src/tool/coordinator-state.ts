@@ -35,11 +35,15 @@ export interface TaskGraphTask {
   verification_mode?: VerificationMode
   domain_ref?: string
   acceptance_criteria?: string[]
-  scope?: {
-    expected_files?: string[]
-    denied_paths?: string[]
-    preserved_paths?: string[]
-  }
+  /**
+   * 本任务要在**项目里**产出的文件，路径相对项目根。这是任务的产出契约，一个字段承担四件事：
+   * ① 告诉 worker 产物该落在哪（消灭揣摩）；② 完成时机械校验是否真的产出；
+   * ③ 派发前快照/失败回滚的范围；④ 并发任务的文件冲突检测（重叠则串行）。
+   *
+   * 必填但可为空数组（= 明确声明"不产出项目文件"，如纯调研任务）。
+   * 以 `/` 结尾表示目录前缀（该目录下全部归本任务），用于文件名事先不确定的场景。
+   */
+  outputs?: string[]
   constraints?: {
     retry_budget?: number
   }
@@ -413,6 +417,8 @@ export function importLegacyCoordinatorExecution(input: {
   const source = path.join(projectDir, ".stodex", "shared")
   const sourceGraph = path.join(source, "plan", "task-graph.json")
   const graph = readLegacyTaskGraph(sourceGraph)
+  // 遗留图产生于 outputs 契约之前：迁移时补空声明，不用新规则卡死老数据（这些任务多半已完成）
+  for (const task of graph.tasks ?? []) if (task.outputs === undefined) task.outputs = []
   const errors = validateTaskGraph(graph)
   if (errors.length > 0) throw new Error(`Legacy task graph is invalid: ${errors.join("; ")}`)
 
@@ -452,6 +458,8 @@ export function importLegacyCoordinatorExecution(input: {
     if (legacyFingerprint(staging) !== fingerprint) {
       throw new Error("Legacy source changed while it was being imported")
     }
+    // plan 是原样复制进来的，落盘的图仍缺 outputs；把补全后的图写回，否则导入的执行实例读图会失败
+    writeJson(path.join(staging, "plan", "task-graph.json"), graph)
     writeJson(path.join(staging, "manifest.json"), {
       schema_version: 4,
       execution_id: created.id,
@@ -2049,8 +2057,23 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       .filter((dep): dep is string => typeof dep === "string" && !knownTaskIDs.has(dep))
       .map((dep) => `任务 ${(task as { id?: unknown }).id} 依赖不存在的任务: ${dep}`),
   )
+  // 产出契约：必须声明（可为空数组）。缺声明 → 无法确定快照/回滚范围，也无法检测并发文件冲突。
+  // 设为必填而非可选，是因为可选字段等于把"要不要声明"交给 architect 自觉——它已有多次漏写前科。
+  const outputIssues = graph.tasks.flatMap((task) => {
+    const id = (task as { id?: unknown }).id
+    if (task.outputs === undefined) {
+      return [`任务 ${id}: 缺少 outputs（必填；不产出项目文件请显式写 []）`]
+    }
+    if (!Array.isArray(task.outputs)) return [`任务 ${id}: outputs 必须是字符串数组`]
+    return task.outputs.flatMap((out) => {
+      if (typeof out !== "string" || out.trim() === "") return [`任务 ${id}: outputs 含空条目`]
+      const reason = unsafeOutputPath(out)
+      return reason ? [`任务 ${id}: 非法 outputs 路径「${out}」——${reason}`] : []
+    })
+  })
   return [
     ...danglingDependencies,
+    ...outputIssues,
     ...taskIDs
       .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
@@ -2069,6 +2092,17 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
     ...duplicatePhases.map((phaseID) => `重复阶段 ID: ${phaseID}`),
   ]
+}
+
+/** 产出路径必须是项目内的相对路径；返回不合法的原因，合法返回 undefined。 */
+function unsafeOutputPath(out: string): string | undefined {
+  const normalized = out.replaceAll("\\", "/")
+  if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return "必须是相对项目根的路径，不能是绝对路径"
+  const segments = normalized.split("/").filter((s) => s !== "" && s !== ".")
+  if (segments.length === 0) return "路径为空"
+  if (segments.includes("..")) return "不能包含 .. （禁止逃出项目根）"
+  if (segments[0] === ".stodex") return "不能指向 .stodex（那是执行实例的内部目录）"
+  return undefined
 }
 
 function isSafeTaskID(taskID: string) {
@@ -2095,7 +2129,8 @@ export function taskSpecHash(task: TaskGraphTask): string {
         verification_mode: task.verification_mode,
         domain_ref: task.domain_ref,
         acceptance_criteria: task.acceptance_criteria,
-        scope: task.scope,
+        // outputs 属于任务规格：改了产出契约要触发复审
+        outputs: task.outputs,
         constraints: task.constraints,
       }),
     )

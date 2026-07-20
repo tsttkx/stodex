@@ -477,12 +477,9 @@ describe("tool.task", () => {
         const child = yield* sessions.get(result.metadata.sessionId)
         expect(child.parentID).toBe(chat.id)
         expect(child.agent).toBe("reviewer")
+        // todowrite 不再出现在会话层：reviewer 已在 agent 层自带 todowrite: deny（省派发 schema token），
+        // task 工具只为「自身没有该规则」的子代理补会话级 deny，故此处不再叠加冗余规则。效果不变。
         expect(child.permission).toEqual([
-          {
-            permission: "todowrite",
-            pattern: "*",
-            action: "deny",
-          },
           {
             permission: "bash",
             pattern: "*",
@@ -984,6 +981,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
           },
         ],
       }
@@ -1045,7 +1043,7 @@ describe("tool.task", () => {
         session_id: owner.chat.id,
         mode: "ensure",
       })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
       writeTaskGraph(execution, graph)
       const runtime = readTaskRuntime(execution, graph)
       const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -1086,7 +1084,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
       writeTaskGraph(execution, graph)
       const runtime = readTaskRuntime(execution, graph)
       issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -1132,7 +1130,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "First" }] }
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "First", outputs: [] }] }
       writeTaskGraph(first, graph)
       const runtime = readTaskRuntime(first, graph)
       const dispatch = issueTaskDispatch(first.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -1188,6 +1186,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
             status: "running",
             verification_mode: "human_judgment",
             dispatch_seq: 1,
@@ -1263,6 +1262,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
             verification_mode: "human_judgment" as const,
           },
         ],
@@ -1383,6 +1383,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
             status: "running",
             dispatch_seq: 1,
             active_dispatch: {
@@ -1436,6 +1437,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
             verification_mode: "human_judgment" as const,
           },
         ],
@@ -1519,7 +1521,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "task", title: "Task" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "task", title: "Task", outputs: [] }] })
       renewCoordinatorLease(execution, coordinatorReactorLeaseOwner(execution.id), 30_000)
 
       const tool = yield* CoordinatorTickTool
@@ -1557,6 +1559,7 @@ describe("tool.task", () => {
             id: "t-001",
             type: "lesson",
             title: "Lesson",
+            outputs: [],
             status: "pending_review",
             dispatch_seq: 1,
             active_dispatch: {
@@ -1617,7 +1620,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
       writeTaskGraph(execution, graph)
       const runtime = readTaskRuntime(execution, graph)
       issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -1659,7 +1662,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Direct" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Direct", outputs: [] }] })
 
       const result = yield* runCoordinatorTick(execution, {}, jobs, "direct-engine-test")
 
@@ -1680,7 +1683,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Quiesce" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Quiesce", outputs: [] }] })
       expect(pauseCoordinatorExecution(execution).status).toBe("paused")
 
       // 即便传入的 execution 对象声称 active，tick 也会在锁内重读状态并进入 quiesce
@@ -1711,11 +1714,11 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "item", title: "Poisoned" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "item", title: "Poisoned", outputs: [] }] })
 
       // 复刻真实事故：历史数据里带非法 verification_mode（发布关卡如今会拒绝，故直接篡改权威库与投影）
       const poisoned = {
-        tasks: [{ id: "t-001", type: "item", title: "Poisoned", verification_mode: "manual_review" }],
+        tasks: [{ id: "t-001", type: "item", title: "Poisoned", outputs: [], verification_mode: "manual_review" }],
       } as unknown as TaskGraph
       const poisonedHash = taskGraphHash(poisoned)
       const { Database: Sqlite } = yield* Effect.promise(() => import("bun:sqlite"))
@@ -1762,6 +1765,7 @@ describe("tool.task", () => {
         id: "t-001",
         type: "lesson" as const,
         title: "Spec change",
+        outputs: [],
         acceptance_criteria: [criteria],
       })
       writeTaskGraph(execution, { tasks: [spec("v1")] })
@@ -1797,8 +1801,8 @@ describe("tool.task", () => {
       // 复刻真实事故形态：config 要用 utils 的产物但 architect 漏写了依赖边——phase 作硬时序兜底
       writeTaskGraph(execution, {
         tasks: [
-          { id: "t-utils", type: "item", title: "Utils", phase: 1 },
-          { id: "t-config", type: "item", title: "Config", phase: 2 },
+          { id: "t-utils", type: "item", title: "Utils", outputs: [], phase: 1 },
+          { id: "t-config", type: "item", title: "Config", outputs: [], phase: 2 },
         ],
       })
 
@@ -1840,9 +1844,9 @@ describe("tool.task", () => {
       })
       writeTaskGraph(execution, {
         tasks: [
-          { id: "t-001", type: "lesson", title: "Cancelled node" },
-          { id: "t-002", type: "lesson", title: "Dependent", dependencies: ["t-001"] },
-          { id: "t-003", type: "lesson", title: "Independent" },
+          { id: "t-001", type: "lesson", title: "Cancelled node", outputs: [] },
+          { id: "t-002", type: "lesson", title: "Dependent", outputs: [], dependencies: ["t-001"] },
+          { id: "t-003", type: "lesson", title: "Independent", outputs: [] },
         ],
       })
       expect(cancelCoordinatorTask(execution, "t-001", "用户取消").ok).toBe(true)
@@ -1875,7 +1879,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Dispatch" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Dispatch", outputs: [] }] })
       yield* runCoordinatorTick(execution, {}, jobs, "dispatcher-engine-test")
       const action = listCoordinatorDispatchActions(execution)[0]!
       const dependencies = {
@@ -1914,7 +1918,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Duplicate" }] })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Duplicate", outputs: [] }] })
       yield* runCoordinatorTick(execution, {}, jobs, "duplicate-capacity-test")
       const action = listCoordinatorDispatchActions(execution)[0]!
       const capacity = makeModelCapacity(path.join(test.directory, "duplicate-model-capacity.sqlite"))
@@ -1960,8 +1964,8 @@ describe("tool.task", () => {
       })
       writeTaskGraph(execution, {
         tasks: [
-          { id: "t-001", type: "lesson", title: "First" },
-          { id: "t-002", type: "lesson", title: "Second" },
+          { id: "t-001", type: "lesson", title: "First", outputs: [] },
+          { id: "t-002", type: "lesson", title: "Second", outputs: [] },
         ],
       })
       yield* runCoordinatorTick(execution, {}, jobs, "serial-dispatcher-test")
@@ -2030,8 +2034,8 @@ describe("tool.task", () => {
       })
       writeTaskGraph(execution, {
         tasks: [
-          { id: "t-001", type: "lesson", title: "First" },
-          { id: "t-002", type: "lesson", title: "Second" },
+          { id: "t-001", type: "lesson", title: "First", outputs: [] },
+          { id: "t-002", type: "lesson", title: "Second", outputs: [] },
         ],
       })
       yield* runCoordinatorTick(execution, {}, jobs, "adaptive-dispatcher-test")
@@ -2090,7 +2094,7 @@ describe("tool.task", () => {
         session_id: chat.id,
         mode: "ensure",
       })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Needs input" }] }
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Needs input", outputs: [] }] }
       writeTaskGraph(execution, graph)
       const runtime = readTaskRuntime(execution, graph)
       setTaskBlocked(runtime.tasks["t-001"]!, "Missing acceptance threshold")
@@ -2135,7 +2139,7 @@ describe("tool.task", () => {
         mode: "ensure",
       })
       writeTaskGraph(execution, {
-        tasks: [{ id: "t-001", type: "lesson", title: "Delivered", status: "completed" }],
+        tasks: [{ id: "t-001", type: "lesson", title: "Delivered", outputs: [], status: "completed" }],
       })
 
       const result = yield* runCoordinatorTick(execution, {}, jobs, "completed-engine-test")

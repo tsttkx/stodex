@@ -65,6 +65,7 @@ describe("coordinator task state", () => {
           id: "t-001",
           type: "lesson",
           title: "Completed lesson",
+          outputs: [],
           status: "completed",
           retry_count: 2,
         },
@@ -72,6 +73,7 @@ describe("coordinator task state", () => {
           id: "t-002",
           type: "lesson",
           title: "Review lesson",
+          outputs: [],
           status: "pending_review",
           dispatch_seq: 3,
           active_dispatch: {
@@ -114,7 +116,7 @@ describe("coordinator task state", () => {
       session_id: "session-transition",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     const task = readTaskRuntime(execution, graph).tasks["t-001"]!
 
     expect(() => setTaskCompleted(task)).toThrow("waiting -> completed")
@@ -141,24 +143,24 @@ describe("coordinator task state", () => {
     })
     const duplicate: TaskGraph = {
       tasks: [
-        { id: "t-001", type: "lesson", title: "A" },
-        { id: "t-001", type: "lesson", title: "B" },
+        { id: "t-001", type: "lesson", title: "A", outputs: [] },
+        { id: "t-001", type: "lesson", title: "B", outputs: [] },
       ],
     }
     expect(validateTaskGraph(duplicate)).toEqual(["重复任务 ID: t-001"])
-    expect(validateTaskGraph({ tasks: [{ id: "../escape", type: "lesson", title: "Unsafe" }] })).toEqual([
+    expect(validateTaskGraph({ tasks: [{ id: "../escape", type: "lesson", title: "Unsafe", outputs: [] }] })).toEqual([
       "非法任务 ID: ../escape（必须是安全的跨平台 ASCII 路径段）",
     ])
     expect(
       validateTaskGraph({
         tasks: [
-          { id: "t-A", type: "lesson", title: "Upper" },
-          { id: "t-a", type: "lesson", title: "Lower" },
+          { id: "t-A", type: "lesson", title: "Upper", outputs: [] },
+          { id: "t-a", type: "lesson", title: "Lower", outputs: [] },
         ],
       }),
     ).toEqual(["任务 ID 路径冲突: t-a（跨平台按大小写不敏感处理）"])
 
-    const original: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A" }] }
+    const original: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A", outputs: [] }] }
     const runtime = readTaskRuntime(execution, original)
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
     expect(runtimeGraphConflicts({ tasks: [] }, runtime)).toEqual([
@@ -178,8 +180,8 @@ describe("coordinator task state", () => {
       session_id: "session-b",
       mode: "ensure",
     })
-    const graphA: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A" }] }
-    const graphB: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "B" }] }
+    const graphA: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A", outputs: [] }] }
+    const graphB: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "B", outputs: [] }] }
     writeTaskGraph(first, graphA)
     writeTaskGraph(second, graphB)
     const runtimeA = readTaskRuntime(first, graphA)
@@ -203,7 +205,7 @@ describe("coordinator task state", () => {
       session_id: "session-cas",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     const first = readTaskRuntime(execution, graph)
     const stale = readTaskRuntime(execution, graph)
     issueTaskDispatch(execution.id, "t-001", first.tasks["t-001"]!, "worker")
@@ -229,7 +231,7 @@ describe("coordinator task state", () => {
     fs.mkdirSync(path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-007"), {
       recursive: true,
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
 
@@ -446,7 +448,7 @@ describe("coordinator task state", () => {
       session_id: "normalized-session",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     const runtime = readTaskRuntime(execution, graph)
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
     writeTaskRuntime(execution, runtime)
@@ -467,7 +469,7 @@ describe("coordinator task state", () => {
       session_id: "atomic-mutation-session",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     const current = readTaskRuntime(execution, graph)
     const stale = readTaskRuntime(execution, graph)
     issueTaskDispatch(execution.id, "t-001", current.tasks["t-001"]!, "worker")
@@ -490,7 +492,7 @@ describe("coordinator task state", () => {
       session_id: "durable-job-session",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
     const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -595,12 +597,12 @@ describe("coordinator task state", () => {
       session_id: "graph-cas",
       mode: "ensure",
     })
-    const first = publishTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "First" }] }, 0)
+    const first = publishTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "First", outputs: [] }] }, 0)
     const runtime = readTaskRuntime(execution, first.graph)
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
     writeTaskRuntime(execution, runtime)
 
-    expect(() => publishTaskGraph(execution, { tasks: [{ id: "t-002", type: "lesson", title: "Other" }] }, 1)).toThrow(
+    expect(() => publishTaskGraph(execution, { tasks: [{ id: "t-002", type: "lesson", title: "Other", outputs: [] }] }, 1)).toThrow(
       "conflicts with runtime",
     )
     expect(() => publishTaskGraph(execution, first.graph, 0)).toThrow("revision conflict")
@@ -614,7 +616,7 @@ describe("coordinator task state", () => {
       session_id: "epoch",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Epoch" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Epoch", outputs: [] }] }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
     const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
@@ -645,7 +647,7 @@ describe("coordinator task state", () => {
         session_id: `project-limit-${index}`,
         mode: "ensure",
       })
-      const graph: TaskGraph = { tasks: [{ id: taskID, type: "lesson", title: taskID }] }
+      const graph: TaskGraph = { tasks: [{ id: taskID, type: "lesson", title: taskID, outputs: [] }] }
       writeTaskGraph(execution, graph)
       const runtime = readTaskRuntime(execution, graph)
       const dispatch = issueTaskDispatch(execution.id, taskID, runtime.tasks[taskID]!, "worker")
@@ -691,7 +693,7 @@ describe("coordinator task state", () => {
       session_id: "scratch-cleanup",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Scratch" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Scratch", outputs: [] }] }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
     const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
@@ -730,7 +732,7 @@ describe("coordinator task state", () => {
       session_id: "dead-letter-operations",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Dead letter" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Dead letter", outputs: [] }] }
     const runtime = readTaskRuntime(execution, graph)
     writeTaskRuntime(execution, runtime, undefined, {
       outbox: [{ kind: "cancel_job", job_id: "unavailable-job" }],
@@ -768,7 +770,7 @@ describe("coordinator task state", () => {
       session_id: "main-notification-redelivery",
       mode: "ensure",
     })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Notify" }] }
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Notify", outputs: [] }] }
     const runtime = readTaskRuntime(execution, graph)
     writeTaskRuntime(execution, runtime, undefined, {
       outbox: [
@@ -821,4 +823,26 @@ describe("coordinator task state", () => {
     expect(completeCoordinatorWake(first[0]!, "reactor-a")).toBe(false)
     expect(completeCoordinatorWake(second[0]!, "reactor-b")).toBe(true)
   })
+})
+
+test("outputs is a required publish contract: missing rejected, empty allowed, unsafe paths rejected", () => {
+  const task = (outputs?: unknown) => ({ id: "t-001", type: "lesson", title: "T", ...(outputs !== undefined ? { outputs } : {}) }) as never
+  // 缺声明 → 拒绝发布（不能靠 architect 自觉，它有多次漏写前科）
+  expect(validateTaskGraph({ tasks: [task()] })).toEqual([
+    "任务 t-001: 缺少 outputs（必填；不产出项目文件请显式写 []）",
+  ])
+  // 空数组是合法声明：明确表示"不产出项目文件"
+  expect(validateTaskGraph({ tasks: [task([])] })).toEqual([])
+  // 正常路径与目录前缀都合法
+  expect(validateTaskGraph({ tasks: [task(["pkg/mod.py", "reports/"])] })).toEqual([])
+  // 逃逸／绝对路径／指向 .stodex 一律拒绝
+  expect(validateTaskGraph({ tasks: [task(["../outside.py"])] })).toEqual([
+    "任务 t-001: 非法 outputs 路径「../outside.py」——不能包含 .. （禁止逃出项目根）",
+  ])
+  expect(validateTaskGraph({ tasks: [task(["/etc/passwd"])] })).toEqual([
+    "任务 t-001: 非法 outputs 路径「/etc/passwd」——必须是相对项目根的路径，不能是绝对路径",
+  ])
+  expect(validateTaskGraph({ tasks: [task([".stodex/executions/x"])] })).toEqual([
+    "任务 t-001: 非法 outputs 路径「.stodex/executions/x」——不能指向 .stodex（那是执行实例的内部目录）",
+  ])
 })
