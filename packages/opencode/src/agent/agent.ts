@@ -41,6 +41,23 @@ import { PluginV2 } from "@opencode-ai/core/plugin"
 /** Stodex 默认入口 agent：全工具智能体，小任务直接做、大任务展开多代理流水线。可被 config.default_agent 覆盖。 */
 export const DEFAULT_AGENT = "main"
 
+/**
+ * worker / reviewer 用不到的编排类工具。被 deny 的工具不会进入模型请求，
+ * 因此每砍一个就省下它在**每次派发**里的描述与参数 schema（task 还附带全部 agent 类型清单）。
+ * 只砍编排能力，不动它们真正干活的读写/编辑/bash/搜索/联网。
+ */
+const WORKER_SIDE_DENIES = {
+  task: "deny",
+  todowrite: "deny",
+  coordinator_execution: "deny",
+  coordinator_graph: "deny",
+  coordinator_status: "deny",
+  coordinator_tick: "deny",
+  coordinator_control: "deny",
+  coordinator_operations: "deny",
+  coordinator_listen: "deny",
+} as const
+
 export const Info = Schema.Struct({
   name: Schema.String,
   description: Schema.optional(Schema.String),
@@ -395,9 +412,9 @@ const layer = Layer.effect(
               "Stodex 生产角色：在独立上下文中生产单项交付物（脚本/文档/项目组件），附独立验证证据。",
             permission: Permission.merge(
               defaults,
-              // worker 保留项目内宽权限：executable_check 需 bash 运行验证，最终交付物位置由任务指定；
-              // 项目外目录已被 defaults 限制。TODO: 细粒度收窄需按任务 scope 动态授权。
-              Permission.fromConfig({}),
+              // 干活工具（读写/编辑/bash/搜索/联网）全开：executable_check 需真跑验证。
+              // 但砍掉它永远用不到的编排类工具——被 deny 的工具不会进请求，省下每次派发的 schema token。
+              Permission.fromConfig(WORKER_SIDE_DENIES),
               user,
             ),
             prompt: PROMPT_WORKER,
@@ -414,7 +431,8 @@ const layer = Layer.effect(
               // 与 worker 对称的宽权限：可 read/write/bash/联网，能 import/pytest 真跑产物验证，不再只读。
               // 项目外文件仍走 defaults 的 external_directory: ask（经 Main 审批）。审查独立性由产物哈希审计
               // 兜底——改了已交付文件其哈希对不上 → 审查作废，无需靠权限限制。
-              Permission.fromConfig({}),
+              // 同样砍掉用不到的编排类工具，减少每次派发的 schema token。
+              Permission.fromConfig(WORKER_SIDE_DENIES),
               user,
             ),
             prompt: PROMPT_REVIEWER,
