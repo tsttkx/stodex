@@ -1246,6 +1246,146 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("end-to-end: worker produces at the real project path, gate A passes, review completes", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("E2E direct workspace")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const tickTool = yield* CoordinatorTickTool
+      const tickDef = yield* tickTool.init()
+
+      writeTaskGraph(execution, {
+        tasks: [
+          { id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"], verification_mode: "human_judgment" as const },
+        ],
+      })
+
+      // 1) tick 派发 worker
+      yield* tickDef.execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+      expect(workerAction).toBeDefined()
+      // 派发词应指认项目内真实路径
+      expect(workerAction.prompt).toContain(path.join(test.directory, "src", "mod.py"))
+
+      // 2) 模拟 worker：把交付物写到**项目真实路径**、证据写执行实例
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+      fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
+      fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
+      const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+      fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+      fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "独立运行输出：f()=1", "utf-8")
+      yield* jobs.start({
+        id: "w-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: workerAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "worker",
+          coordinator_artifact_revision: "attempt-001",
+        },
+        run: Effect.succeed("完成，已写 src/mod.py"),
+      })
+      yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+      // 3) tick 对账：Gate A 过（文件真在项目里）→ 提交 → 派审查
+      yield* tickDef.execute({}, ctx)
+      const reviewAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
+      expect(reviewAction).toBeDefined()
+      expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.state.kind).toBe("reviewer_issued")
+
+      // 4) 模拟 reviewer PASS → completed
+      expect(claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "r-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
+      yield* jobs.start({
+        id: "r-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: reviewAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "reviewer",
+        },
+        run: Effect.succeed("一、验收标准核对\n独立运行 f()=1，与声称一致\n**审查结论：PASS**"),
+      })
+      yield* jobs.wait({ id: "r-job", timeout: 1_000 })
+      yield* tickDef.execute({}, ctx)
+
+      expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.state.kind).toBe("completed")
+      // 交付物留在项目真实路径
+      expect(fs.readFileSync(path.join(test.directory, "src", "mod.py"), "utf-8")).toContain("return 1")
+    }),
+  )
+
+  background.instance("gate A reworks when the declared output never lands in the project", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("E2E missing output")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      writeTaskGraph(execution, {
+        tasks: [{ id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"] }],
+      })
+      const tickTool = yield* CoordinatorTickTool
+      yield* (yield* tickTool.init()).execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+      // worker 谎称完成，但没把 src/mod.py 写进项目
+      yield* jobs.start({
+        id: "w-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: workerAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "worker",
+          coordinator_artifact_revision: "attempt-001",
+        },
+        run: Effect.succeed("完成了（其实没写文件）"),
+      })
+      yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+      yield* (yield* tickTool.init()).execute({}, ctx)
+
+      // Gate A 拦下：不派审查，重新派 worker 补产出
+      const actions = listCoordinatorDispatchActions(execution)
+      expect(actions.some((a) => a.subagent_type === "reviewer")).toBe(false)
+      const rework = actions.find((a) => a.subagent_type === "worker" && a.dispatch_key.endsWith("#2"))
+      expect(rework).toBeDefined()
+      expect(rework!.prompt).toContain("src/mod.py")
+    }),
+  )
+
   background.instance("commits the matching worker attempt before issuing review", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
