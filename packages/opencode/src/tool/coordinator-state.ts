@@ -250,8 +250,6 @@ export type CoordinatorOutboxInput =
       artifact_revision?: string
       /** Only the immutable attempt-manifest publication may commit the attempt identity in SQLite. */
       commit_artifact?: true
-      /** true = 复制型投影（源保留，目标允许在项目内、禁止 .stodex）：持续把过闸产物同步到用户可见的工作区 */
-      copy?: boolean
     }
   | {
       kind: "cleanup_scratch"
@@ -1578,7 +1576,7 @@ export function completeCoordinatorOutbox(
         record.payload.kind === "publish_file" &&
         record.payload.task_id &&
         record.payload.artifact_revision &&
-        (record.payload.commit_artifact === true || record.payload.copy !== true)
+        record.payload.commit_artifact === true
       ) {
         database
           .statement(
@@ -1752,41 +1750,6 @@ export function readCoordinatorAttempt(execution: CoordinatorExecution, taskID: 
         manifest_path: string | null
         manifest_sha256: string | null
       }>(execution.id, taskID, revision),
-  )
-}
-
-export function repairCoordinatorAttemptManifestHash(
-  execution: CoordinatorExecution,
-  taskID: string,
-  revision: string,
-  storedHash: string,
-  manifestHash: string,
-) {
-  return withDatabase(execution.project_directory, (database) =>
-    transaction(database, () => {
-      const payloads = database
-        .statement(
-          "SELECT payload FROM coordinator_outbox WHERE execution_id = ? AND kind = 'publish_file' AND completed_at IS NOT NULL",
-        )
-        .all<{ payload: string }>(execution.id)
-        .map((row) => JSON.parse(row.payload) as Extract<CoordinatorOutboxInput, { kind: "publish_file" }>)
-        .filter((payload) => payload.task_id === taskID && payload.artifact_revision === revision)
-      const committed = payloads.some(
-        (payload) =>
-          payload.copy !== true &&
-          payload.target.endsWith("attempt-manifest.json") &&
-          payload.expected_sha256 === manifestHash,
-      )
-      const overwritten = payloads.some((payload) => payload.copy === true && payload.expected_sha256 === storedHash)
-      if (!committed || !overwritten) return false
-      return (
-        database
-          .statement(
-            "UPDATE coordinator_attempt SET manifest_sha256 = ? WHERE execution_id = ? AND task_id = ? AND revision = ? AND manifest_sha256 = ?",
-          )
-          .run(manifestHash, execution.id, taskID, revision, storedHash).changes === 1
-      )
-    }),
   )
 }
 

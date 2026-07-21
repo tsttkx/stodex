@@ -59,7 +59,7 @@ function executeOutbox(
     })
   }
   if (payload.kind === "publish_file") {
-    return Effect.sync(() => (payload.copy ? projectFile(execution, payload) : publishFile(execution, payload)))
+    return Effect.sync(() => publishFile(execution, payload))
   }
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
   return notifier.notify(payload)
@@ -69,7 +69,6 @@ function publishFile(
   execution: CoordinatorExecution,
   payload: Extract<CoordinatorOutboxInput, { kind: "publish_file" }>,
 ) {
-  if (payload.copy) return projectFile(execution, payload)
   if (!contains(execution.directory, payload.source) || !contains(execution.directory, payload.target)) {
     throw new Error("Outbox publish path escaped its execution")
   }
@@ -83,28 +82,6 @@ function publishFile(
   if (fs.lstatSync(payload.source).isSymbolicLink()) throw new Error("Outbox source may not be a symbolic link")
   fs.mkdirSync(path.dirname(payload.target), { recursive: true })
   fs.renameSync(payload.source, payload.target)
-}
-
-/**
- * 复制型投影：把过闸产物同步到项目工作区（持续可见，多次 attempt 多次覆盖更新），沙箱源文件保留为审计。
- * 目标必须在项目内且不在 .stodex；attempt 提交后源文件不可变，哈希校验保证不投影被篡改内容。
- */
-function projectFile(
-  execution: CoordinatorExecution,
-  payload: Extract<CoordinatorOutboxInput, { kind: "publish_file" }>,
-) {
-  const project = path.resolve(execution.project_directory)
-  if (!contains(execution.directory, payload.source)) throw new Error("Projection source escaped its execution")
-  if (!contains(project, payload.target)) throw new Error("Projection target escaped the project")
-  if (contains(path.join(project, ".stodex"), payload.target)) throw new Error("Projection target may not be inside .stodex")
-  const sourceHash = fileHash(payload.source)
-  if (sourceHash !== payload.expected_sha256) throw new Error(`Projection source hash mismatch for ${payload.source}`)
-  if (fs.existsSync(payload.target)) {
-    if (fs.lstatSync(payload.target).isSymbolicLink()) throw new Error("Projection target may not be a symbolic link")
-    if (fileHash(payload.target) === payload.expected_sha256) return
-  }
-  fs.mkdirSync(path.dirname(payload.target), { recursive: true })
-  fs.copyFileSync(payload.source, payload.target)
 }
 
 function fileHash(file: string) {

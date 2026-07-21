@@ -904,7 +904,7 @@ function buildReviewPrompt(
   }
   lines.push("")
   lines.push("### 报告提交")
-  lines.push("Reviewer 为只读角色，只能读取 deliverables、evidence 和 attempt-manifest.json；scratch 不可见。")
+  lines.push("交付物在项目真实路径上，可直接 import/运行/pytest 验证；验证证据与提交清单在执行实例内。")
   lines.push("调度引擎会把当前 dispatch/job 身份与报告一起写入独立 reviews 目录。")
   lines.push("")
   lines.push("### 结论")
@@ -940,7 +940,7 @@ function checkWorkerEvidence(
   const dir = taskArtifactDir(executionDir, task)
   let evidenceFiles: string[] = []
   try {
-    evidenceFiles = artifactFiles(path.join(dir, "evidence"), true)
+    evidenceFiles = artifactFiles(path.join(dir, "evidence"))
   } catch {
     /* 目录不存在 */
   }
@@ -1181,39 +1181,16 @@ function prepareReviewReport(
 }
 
 
-// 运行/工具产生的瞬态文件：reviewer（及 worker）真跑 pytest/import 会生成缓存，不属于交付物，
-// 不计入提交清单，也不投影。否则文件集合与清单对不上 → 误判"文件被篡改"、令合格审查作废。
-const TRANSIENT_DIRS = new Set([
-  "__pycache__",
-  ".pytest_cache",
-  ".mypy_cache",
-  ".ruff_cache",
-  ".ipynb_checkpoints",
-  ".tox",
-])
-function isTransientArtifact(name: string, isDirectory: boolean): boolean {
-  if (isDirectory) return TRANSIENT_DIRS.has(name)
-  return /\.(pyc|pyo)$/.test(name) || name === ".DS_Store" || name === "Thumbs.db"
-}
-
-function artifactFiles(directory: string, nested = false): string[] {
+/** 递归列出目录下的文件。去沙箱化后仅用于判断 evidence/ 是否有落盘（交付物已移到项目真实路径）。 */
+function artifactFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return []
   return fs
     .readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => {
       const target = path.join(directory, entry.name)
-      if (isTransientArtifact(entry.name, entry.isDirectory())) return []
-      if (entry.isSymbolicLink()) throw new Error(`Artifact tree rejects symbolic link: ${target}`)
-      if (!nested && entry.isDirectory() && !["deliverables", "evidence"].includes(entry.name)) return []
-      if (entry.isDirectory()) return artifactFiles(target, true)
-      if (
-        !entry.isFile() ||
-        entry.name === "attempt-manifest.json" ||
-        entry.name.startsWith(".attempt-manifest.") ||
-        entry.name === "review.md"
-      )
-        return []
-      return [target]
+      if (entry.isSymbolicLink()) return []
+      if (entry.isDirectory()) return artifactFiles(target)
+      return entry.isFile() ? [target] : []
     })
     .toSorted()
 }
