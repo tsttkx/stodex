@@ -19,12 +19,18 @@
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
 - `acceptance_criteria`：可客观验证的验收标准。
 - `dependencies` / `phase` / `constraints.retry_budget`。
+- **`outputs`（必填，产出契约）**：本任务要在**项目里**产出的文件，路径相对项目根（如 `["src/csv_import.py", "tests/test_csv.py"]`）。worker 会直接把交付物写到这些路径、完成时逐条机械校验，缺任一即返工。规划时你**本就在决定项目布局**，把它写下来即可。
+  - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。
+  - 文件名事先不确定（如"每个输入生成一份报告"）用目录前缀：`["reports/"]`。
+  - **路径合法性**：相对项目根、不含 `..`、不指向 `.stodex`——违反会被发布关拒绝。
+  - **冲突即串行**：两个任务 `outputs` 有重叠 → 调度器不同时派发它们。所以**尽量让每个任务各拥有自己的文件**；多个任务都要改的共享文件（如 `__init__.py`、`requirements.txt`）要么合并进一个任务，要么靠依赖排出先后。
 - **跨任务引用必须写边（硬规则）**：任务 B 要用任务 A 的产物/函数/数据，`dependencies` 里必须有 A——漏边=并行派发=B 拿不到 A 的产物（真实事故）。发布关会拒绝引用不存在任务的依赖。
+- **outputs 与 dependencies 是两回事**：dependencies 管"谁用谁的产出"（逻辑先后）；outputs 冲突管"谁和谁碰同一个文件"（物理独占）。两个互不依赖的任务也可能撞同一文件，那由 outputs 冲突串行化兜底，不是靠依赖边。
 - **phase 是硬时序屏障**：低阶段任务全部终态前，高阶段任务不会派发（漏边时的兜底）；同阶段内并行。里程碑审查异步进行，不阻塞下一阶段。
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
-- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）。
+- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
 - **禁止写运行字段**：不得写 `status`、`active_dispatch`、`dispatch_seq`、`retry_count`、`review_invalid_count`、`blocked_reason`。运行状态由 coordinator 保存在事务数据库。
 - **禁止创建"审查任务"节点**：审查由调度引擎在 worker 完成后**自动派发**，图里只写生产任务；自建 review 节点会被错误地当 worker 派出。
 - `version` 固定为 `1`。
@@ -37,6 +43,7 @@
     "id": "t-001", "type": "item", "title": "CSV 导入模块", "description": "...",
     "phase": 1, "dependencies": [],
     "verification_mode": "executable_check", "domain_ref": "python_dev",
+    "outputs": ["src/csv_import.py", "tests/test_csv_import.py"],
     "acceptance_criteria": ["给定样例输入产出预期结果", "含独立运行验证记录"],
     "constraints": { "retry_budget": 3 }
   }],

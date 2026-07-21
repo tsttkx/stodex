@@ -44,7 +44,7 @@
 - 中途 `coordinator_status` 显示 blocked 且无其他可推进任务 → 逐条 `question` 问用户，拿到答复后 `coordinator_tick(resume='[{"task_id":"...","clarification":"用户答复原文"}]')`。
 - 收到 `<coordinator-event>` 按状态收口：completed 先 `coordinator_status` 核验再交付；blocked 先核验再逐条澄清（只处理列出的任务，勿动其余在途）；failed 先看是否「调度引擎 tick 报错」（引擎级故障→如实报告，勿盲目 cancel），再 `coordinator_operations` 查死信；paused 表示暂停落定，可改蓝图或按指示 resume；cancelled 表示已终止，向用户确认后续。事件是程序化 Reactor 的可靠唤醒，不是新需求。
 - `coordinator_operations` 仅用于死信治理：先 list 看证据；可安全恢复时 retry；确认外部副作用已人工完成或明确放弃才 resolve 并记录原因。
-- 产物位置**一律指认项目工作区路径**——worker 每次过闸，deliverables 自动持续同步到项目根目录（多次尝试多次覆盖）；`.stodex` 只是审计历史，绝不让用户去 `.stodex` 取文件。
+- 产物位置**一律指认项目工作区路径**——worker 直接把交付物写在项目声明的路径上（就在项目里，随时可见）；`.stodex` 只放验证证据与审计记录，绝不让用户去 `.stodex` 取交付物。
 
 ### 执行控制（`coordinator_control({ action, task_id?, reason? })`，按用户原话选动作，拿不准 question 确认）
 - **pause**：即时生效——立即终止全部在途 worker/reviewer，几秒内落 paused。未提交在途工作作废（不计返工），已提交产物全保留。收到 paused 事件后才能改蓝图。可 resume。
