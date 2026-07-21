@@ -106,7 +106,6 @@ export interface TaskRuntime {
   review_failure_count: number
   review_invalid_count: number
   dispatch_recovery_count: number
-  artifact_seq: number
   artifact_revision?: string
   artifact_committed_at?: number
   artifact_job_id?: string
@@ -1972,10 +1971,6 @@ export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGrap
   graph.tasks.forEach((task) => {
     if (!runtime.tasks[task.id]) runtime.tasks[task.id] = migrateTask(task)
     runtime.tasks[task.id].review_failure_count ??= 0
-    runtime.tasks[task.id].artifact_seq = Math.max(
-      runtime.tasks[task.id].artifact_seq ?? 0,
-      artifactSequence(execution, task.id),
-    )
   })
   graph.phases?.forEach((phase) => {
     if (!runtime.phases[String(phase.id)]) runtime.phases[String(phase.id)] = migratePhase(phase)
@@ -2175,6 +2170,9 @@ export function taskBlockedReason(task: TaskRuntime) {
   if (task.state.kind === "blocked") return task.state.reason
 }
 
+/** 去 attempt 化后产物身份固定为每任务一份；DB 的 revision 列退化为这个常量。 */
+export const ARTIFACT_REVISION = "current"
+
 export function taskArtifactRevision(task: TaskRuntime) {
   return task.artifact_revision
 }
@@ -2277,13 +2275,14 @@ export function issueTaskDispatch(executionID: string, taskID: string, task: Tas
   const reviewerAllowed = task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")
   assertTaskTransition(task, role === "worker" ? workerAllowed : reviewerAllowed, `${role}_issued`)
   if (role === "worker") {
-    task.artifact_seq++
-    task.artifact_revision = `attempt-${String(task.artifact_seq).padStart(3, "0")}`
+    // 去 attempt 化：不再按次编号。产物身份固定为每任务一份（"current"），返工就地覆盖。
+    // 仅重置"本次是否已提交"标记，供 reviewer 门禁判断。
+    task.artifact_revision = ARTIFACT_REVISION
     task.artifact_committed_at = undefined
     task.artifact_job_id = undefined
   }
-  if (role === "reviewer" && (!task.artifact_revision || task.artifact_committed_at === undefined)) {
-    throw new Error(`Task ${taskID} has no committed artifact revision for review`)
+  if (role === "reviewer" && task.artifact_committed_at === undefined) {
+    throw new Error(`Task ${taskID} has no committed artifact for review`)
   }
   task.dispatch_seq++
   const key = `${executionID}/${taskID}#${task.dispatch_seq}`
@@ -2479,7 +2478,6 @@ function migrateTask(task: TaskGraphTask): TaskRuntime {
     review_failure_count: 0,
     review_invalid_count: task.review_invalid_count ?? 0,
     dispatch_recovery_count: task.dispatch_recovery_count ?? 0,
-    artifact_seq: 0,
     ...(task.status && task.status !== "pending" && task.status !== "failed"
       ? { artifact_revision: "legacy", artifact_committed_at: 0, artifact_job_id: "legacy" }
       : task.active_dispatch
@@ -2663,21 +2661,6 @@ function dispatchSequence(key?: string) {
   return Number.isInteger(sequence) && sequence > 0 ? sequence : 0
 }
 
-function artifactSequence(execution: CoordinatorExecution, taskID: string) {
-  try {
-    return Math.max(
-      0,
-      ...fs
-        .readdirSync(path.join(execution.directory, "artifacts", taskID, "attempts"), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => /^attempt-(\d+)$/.exec(entry.name)?.[1])
-        .filter((value): value is string => value !== undefined)
-        .map(Number),
-    )
-  } catch {
-    return 0
-  }
-}
 
 export function taskGraphPath(execution: CoordinatorExecution) {
   return path.join(execution.directory, "plan", "task-graph.json")

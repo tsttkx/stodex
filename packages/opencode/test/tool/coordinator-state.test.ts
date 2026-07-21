@@ -121,16 +121,16 @@ describe("coordinator task state", () => {
 
     expect(() => setTaskCompleted(task)).toThrow("waiting -> completed")
     expect(issueTaskDispatch(execution.id, "t-001", task, "worker")).toBe(`${execution.id}/t-001#1`)
-    expect(task.artifact_revision).toBe("attempt-001")
+    expect(task.artifact_revision).toBe("current")
     expect(() => issueTaskDispatch(execution.id, "t-001", task, "reviewer")).toThrow("worker_issued -> reviewer_issued")
     observeTaskDispatch(task, "worker-job", 10)
     commitTaskArtifact(task, "worker-job")
     expect(issueTaskDispatch(execution.id, "t-001", task, "reviewer")).toBe(`${execution.id}/t-001#2`)
-    expect(task.artifact_revision).toBe("attempt-001")
+    expect(task.artifact_revision).toBe("current")
     observeTaskDispatch(task, "review-job", 20)
     setTaskCompleted(task)
     expect(task.state.kind).toBe("completed")
-    expect(task.artifact_revision).toBe("attempt-001")
+    expect(task.artifact_revision).toBe("current")
     expect(() => issueTaskDispatch(execution.id, "t-001", task, "worker")).toThrow("completed -> worker_issued")
   })
 
@@ -219,24 +219,6 @@ describe("coordinator task state", () => {
     const leaseB = renewCoordinatorLease(execution, "scheduler-b", 30_000)
     expect(() => writeTaskRuntime(execution, fencedRuntime, leaseA)).toThrow("lease was fenced")
     expect(() => writeTaskRuntime(execution, fencedRuntime, leaseB)).not.toThrow()
-  })
-
-  test("continues attempt numbering from isolated artifacts on disk", async () => {
-    await using directory = await tmpdir()
-    const execution = createCoordinatorExecution({
-      project_directory: directory.path,
-      session_id: "session-attempt",
-      mode: "ensure",
-    })
-    fs.mkdirSync(path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-007"), {
-      recursive: true,
-    })
-    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
-    writeTaskGraph(execution, graph)
-    const runtime = readTaskRuntime(execution, graph)
-
-    issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
-    expect(runtime.tasks["t-001"]?.artifact_revision).toBe("attempt-008")
   })
 
   test("atomically ensures one execution when two terminal processes race", async () => {
@@ -504,7 +486,7 @@ describe("coordinator task state", () => {
       dispatch_key: dispatch,
       task_id: "t-001",
       role: "worker",
-      artifact_revision: "attempt-001",
+      artifact_revision: "current",
     })
 
     const module = pathToFileURL(path.resolve(import.meta.dir, "../../src/tool/coordinator-state.ts")).href
@@ -696,7 +678,7 @@ describe("coordinator task state", () => {
     const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Scratch", outputs: [] }] }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
-    const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+    const attempt = path.join(execution.directory, "artifacts", "t-001")
     const scratch = path.join(attempt, "scratch")
     fs.mkdirSync(path.join(attempt, "deliverables"), { recursive: true })
     fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
@@ -709,7 +691,7 @@ describe("coordinator task state", () => {
         {
           kind: "cleanup_scratch",
           task_id: "t-001",
-          artifact_revision: "attempt-001",
+          artifact_revision: "current",
           path: scratch,
         },
       ],

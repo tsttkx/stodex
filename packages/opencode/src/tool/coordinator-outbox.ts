@@ -42,14 +42,7 @@ function executeOutbox(
   if (payload.kind === "cancel_job") return background.cancel(payload.job_id).pipe(Effect.asVoid)
   if (payload.kind === "cleanup_scratch") {
     return Effect.sync(() => {
-      const expected = path.join(
-        execution.directory,
-        "artifacts",
-        payload.task_id,
-        "attempts",
-        payload.artifact_revision,
-        "scratch",
-      )
+      const expected = path.join(execution.directory, "artifacts", payload.task_id, "scratch")
       if (path.resolve(payload.path) !== path.resolve(expected))
         throw new Error("Scratch cleanup path identity mismatch")
       if (!contains(execution.directory, expected)) throw new Error("Scratch cleanup escaped its execution")

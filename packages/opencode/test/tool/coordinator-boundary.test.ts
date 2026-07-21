@@ -91,7 +91,7 @@ describe("coordinator execution boundary", () => {
       dispatch_key: workerDispatch,
       task_id: "t-001",
       role: "worker",
-      artifact_revision: "attempt-001",
+      artifact_revision: "current",
     })
     bindCoordinatorSession(execution, "worker-session")
     setCoordinatorSessionScope({
@@ -99,18 +99,18 @@ describe("coordinator execution boundary", () => {
       session_id: "worker-session",
       role: "worker",
       task_id: "t-001",
-      artifact_revision: "attempt-001",
+      artifact_revision: "current",
     })
-    const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+    const attempt = path.join(execution.directory, "artifacts", "t-001")
 
     // worker 在自己执行实例内读/写全放开：自己 attempt、上游产物、scratch、别的任务、plan 都可读写
-    const upstream = path.join(execution.directory, "artifacts", "t-000", "attempts", "attempt-001")
+    const upstream = path.join(execution.directory, "artifacts", "t-000")
     for (const target of [
       path.join(attempt, "deliverable.md"),
       path.join(execution.directory, "plan", "task-graph.json"),
       path.join(upstream, "deliverables", "out.md"),
       path.join(upstream, "scratch", "tmp.py"),
-      path.join(execution.directory, "artifacts", "t-002", "attempts", "attempt-001", "deliverables", "x.md"),
+      path.join(execution.directory, "artifacts", "t-002", "deliverables", "x.md"),
     ]) {
       for (const access of ["read", "write"] as const) {
         expect(() =>
@@ -146,7 +146,7 @@ describe("coordinator execution boundary", () => {
         directory.path,
         "worker-session",
         `python "${path.join(upstream, "deliverables", "run.py")}"`,
-        path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001", "scratch"),
+        path.join(execution.directory, "artifacts", "t-001", "scratch"),
       ),
     ).not.toThrow()
     expect(() =>
@@ -179,7 +179,7 @@ describe("coordinator execution boundary", () => {
       dispatch_key: reviewerDispatch,
       task_id: "t-001",
       role: "reviewer",
-      artifact_revision: "attempt-001",
+      artifact_revision: "current",
     })
     bindCoordinatorSession(execution, "reviewer-session")
     setCoordinatorSessionScope({
@@ -187,7 +187,7 @@ describe("coordinator execution boundary", () => {
       session_id: "reviewer-session",
       role: "reviewer",
       task_id: "t-001",
-      artifact_revision: "attempt-001",
+      artifact_revision: "current",
     })
 
     expect(() =>

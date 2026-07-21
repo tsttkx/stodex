@@ -1022,7 +1022,7 @@ describe("tool.task", () => {
       expect(job?.metadata?.coordinator_execution).toBe(execution.id)
       expect(job?.metadata?.coordinator_task).toBe("t-001")
       expect(job?.metadata?.coordinator_role).toBe("worker")
-      expect(job?.metadata?.coordinator_artifact_revision).toBe("attempt-001")
+      expect(job?.metadata?.coordinator_artifact_revision).toBe("current")
       expect(runtime?.tasks["t-001"]?.state.kind).toBe("worker_running")
       expect(runtime?.tasks["t-001"]?.state).toMatchObject({ job_id: result.metadata.sessionId })
 
@@ -1221,7 +1221,6 @@ describe("tool.task", () => {
 
       expect(result.output).toContain("dispatch_worker")
       expect(result.output).not.toContain("dispatch_reviewer")
-      expect(result.output).toContain("attempt-001")
       expect(task?.state.kind).toBe("worker_issued")
       expect(task?.state).toMatchObject({ key: `${execution.id}/t-001#2` })
       expect(graph?.tasks[0]?.status).toBeUndefined()
@@ -1287,7 +1286,7 @@ describe("tool.task", () => {
       expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
       fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
       fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
-      const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+      const attempt = path.join(execution.directory, "artifacts", "t-001")
       fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
       fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "独立运行输出：f()=1", "utf-8")
       yield* jobs.start({
@@ -1298,7 +1297,7 @@ describe("tool.task", () => {
           coordinator_dispatch: workerAction.dispatch_key,
           coordinator_task: "t-001",
           coordinator_role: "worker",
-          coordinator_artifact_revision: "attempt-001",
+          coordinator_artifact_revision: "current",
         },
         run: Effect.succeed("完成，已写 src/mod.py"),
       })
@@ -1370,7 +1369,7 @@ describe("tool.task", () => {
           coordinator_dispatch: workerAction.dispatch_key,
           coordinator_task: "t-001",
           coordinator_role: "worker",
-          coordinator_artifact_revision: "attempt-001",
+          coordinator_artifact_revision: "current",
         },
         run: Effect.succeed("完成了（其实没写文件）"),
       })
@@ -1413,7 +1412,7 @@ describe("tool.task", () => {
       writeTaskRuntime(execution, runtime)
       expect(claimCoordinatorDispatch(test.directory, dispatch, "worker", "worker-job").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, dispatch, "worker-job")).toBe(true)
-      const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+      const attempt = path.join(execution.directory, "artifacts", "t-001")
       // 直接工作区：worker 把交付物写到**项目真实路径**；证据/临时文件仍留在执行实例内
       fs.mkdirSync(path.join(test.directory, "lesson"), { recursive: true })
       fs.writeFileSync(path.join(test.directory, "lesson", "deliverable.md"), "complete lesson", "utf-8")
@@ -1430,7 +1429,7 @@ describe("tool.task", () => {
           coordinator_dispatch: dispatch,
           coordinator_task: "t-001",
           coordinator_role: "worker",
-          coordinator_artifact_revision: "attempt-001",
+          coordinator_artifact_revision: "current",
         },
         run: Effect.succeed("任务完成，产物已落盘"),
       })
@@ -1581,7 +1580,7 @@ describe("tool.task", () => {
       writeTaskRuntime(execution, runtime)
       expect(claimCoordinatorDispatch(test.directory, workerDispatch, "worker", "worker-job").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, workerDispatch, "worker-job")).toBe(true)
-      const attempt = path.join(execution.directory, "artifacts", "t-001", "attempts", "attempt-001")
+      const attempt = path.join(execution.directory, "artifacts", "t-001")
       fs.mkdirSync(attempt, { recursive: true })
       // 直接工作区：worker 把交付物写到项目真实路径；证据留在执行实例内
       fs.writeFileSync(path.join(test.directory, "deliverable.md"), "original lesson", "utf-8")

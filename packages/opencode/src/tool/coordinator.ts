@@ -757,14 +757,14 @@ interface ReviewGateResult {
 }
 
 /** 每任务一格的产物目录（文件是唯一事实源，消息只传摘要+引用）。 */
-function artifactDir(executionDir: string, taskId: string, revision = "legacy"): string {
-  const base = path.join(executionDir, "artifacts", taskId)
-  if (revision === "legacy") return base
-  return path.join(base, "attempts", revision)
+function artifactDir(executionDir: string, taskId: string): string {
+  // 去 attempt 化：每任务一份工作区（evidence/scratch/manifest/reviews），返工就地覆盖，
+  // 不再有 attempts/<attempt-001> 嵌套。
+  return path.join(executionDir, "artifacts", taskId)
 }
 
 function taskArtifactDir(executionDir: string, task: ScheduledTask) {
-  return artifactDir(executionDir, task.id, taskArtifactRevision(task.runtime))
+  return artifactDir(executionDir, task.id)
 }
 
 function buildWorkerPrompt(
@@ -920,7 +920,7 @@ function buildReworkPrompt(task: ScheduledTask, errorInfo: string): string {
     "### 要求",
     "1. 逐条修正，不得用「先这样/以后再改/临时方案」等降级措辞蒙混。",
     "2. 重新提供对应验证方式的证据。",
-    "3. 在本次新 attempt 目录完整写入产物；不得修改或覆盖任何旧 attempt。",
+    "3. 直接在项目声明路径上就地覆盖上一次的产物，完整写入本次修正版。",
     `4. 本次为第 ${task.runtime.retry_count + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - task.runtime.retry_count - 1} 次机会。`,
   ].join("\n")
 }
@@ -1144,13 +1144,7 @@ function prepareReviewReport(
   jobID: string,
   executionDir: string,
 ): Extract<CoordinatorOutboxInput, { kind: "publish_file" }> {
-  const directory = path.join(
-    executionDir,
-    "artifacts",
-    task.id,
-    "reviews",
-    taskArtifactRevision(task.runtime) ?? "legacy",
-  )
+  const directory = path.join(executionDir, "artifacts", task.id, "reviews")
   fs.mkdirSync(directory, { recursive: true })
   const identity = createHash("sha256").update(`${dispatchKey}\0${jobID}`).digest("hex").slice(0, 24)
   const target = path.join(directory, `${identity}.json`)
@@ -1738,7 +1732,7 @@ export function runCoordinatorTick(
             () =>
               [
                 "## 派发中断恢复",
-                "上一次派发没有对应的已注册后台任务。旧凭据已经失效，请在新的 attempt 目录重新提交。",
+                "上一次派发没有对应的已注册后台任务。旧凭据已经失效，请在项目声明路径上重新完整写入产物。",
                 "",
                 buildWorkerPrompt(task, worktree, executionDir, taskMap),
               ].join("\n"),
