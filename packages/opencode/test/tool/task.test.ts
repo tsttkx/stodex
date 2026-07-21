@@ -1809,31 +1809,26 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("snapshots declared outputs on worker dispatch and rolls them back on retry", () =>
+  background.instance("retry does not roll back the project: prior work stays until worker overwrites it", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
       const jobs = yield* BackgroundJob.Service
-      const { chat, assistant } = yield* seed("Workspace snapshot")
+      const { chat, assistant } = yield* seed("No rollback")
       const execution = createCoordinatorExecution({
         project_directory: test.directory,
         session_id: chat.id,
         mode: "ensure",
       })
-      const existing = path.join(test.directory, "pkg", "existing.py")
-      fs.mkdirSync(path.dirname(existing), { recursive: true })
-      fs.writeFileSync(existing, "original")
-
       writeTaskGraph(execution, {
-        tasks: [{ id: "t-001", type: "lesson", title: "Mod", outputs: ["pkg/existing.py", "pkg/created.py"] }],
+        tasks: [{ id: "t-001", type: "lesson", title: "Mod", outputs: ["pkg/mod.py"] }],
       })
 
-      // 第一次派发：建立基线快照
-      yield* runCoordinatorTick(execution, {}, jobs, "snapshot-engine-test")
-      // worker 干活：改了已有文件、又新建一个
-      fs.writeFileSync(existing, "worker rewrote")
-      fs.writeFileSync(path.join(test.directory, "pkg", "created.py"), "new file")
+      yield* runCoordinatorTick(execution, {}, jobs, "no-rollback-test")
+      // worker 在项目里就地产出
+      fs.mkdirSync(path.join(test.directory, "pkg"), { recursive: true })
+      fs.writeFileSync(path.join(test.directory, "pkg", "mod.py"), "v1 work")
 
-      // 重试 → 派发新 attempt 前先回滚上一次
+      // 重试后：不做回滚——上一次的产物原样保留，直到 worker 覆盖它（git 是安全网）
       const controlTool = yield* CoordinatorControlTool
       yield* (yield* controlTool.init()).execute(
         { action: "retry_task", task_id: "t-001" },
@@ -1848,10 +1843,9 @@ describe("tool.task", () => {
           ask: () => Effect.void,
         },
       )
-      yield* runCoordinatorTick(execution, {}, jobs, "snapshot-engine-test")
+      yield* runCoordinatorTick(execution, {}, jobs, "no-rollback-test")
 
-      expect(fs.readFileSync(existing, "utf-8")).toBe("original")
-      expect(fs.existsSync(path.join(test.directory, "pkg", "created.py"))).toBe(false)
+      expect(fs.readFileSync(path.join(test.directory, "pkg", "mod.py"), "utf-8")).toBe("v1 work")
     }),
   )
 
