@@ -17,6 +17,7 @@ import { SessionStatus } from "@/session/status"
 import type { ModelCapacity } from "./model-capacity"
 import { Database } from "@opencode-ai/core/database/database"
 import { InstanceState } from "@/effect/instance-state"
+import { harvestToolExecutions, persistToolExecutions } from "./coordinator-evidence"
 import {
   bindCoordinatorSession,
   claimCoordinatorDispatch,
@@ -375,6 +376,24 @@ export const TaskTool = Tool.define(
           agent: next.name,
           parts,
         })
+        // 采集执行证据：从**运行时记录的工具调用**里提取命令原文、退出码、时间戳。
+        // 这是门禁的信任根——代理无法伪造一条它没发起过的调用；而它自己写的 evidence.md
+        // 只是说明材料。失败不得影响任务本身（证据是附属产物）。
+        if (execution && dispatch?.ok) {
+          try {
+            persistToolExecutions({
+              executionDir: execution.directory,
+              taskID: dispatch.task_id,
+              role: dispatch.role,
+              executionID: execution.id,
+              dispatchKey: dispatchKey!,
+              sessionID: nextSession.id,
+              executions: harvestToolExecutions(result.parts as never),
+            })
+          } catch {
+            /* 证据落盘失败不影响任务结果 */
+          }
+        }
         // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
         // 会导致后台 job 完成通知"只有标题没有内容"。
         return (

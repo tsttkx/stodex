@@ -61,6 +61,11 @@ export interface TaskGraphTask {
   outputs?: string[]
   constraints?: {
     retry_budget?: number
+    /**
+     * 本任务/仓库的验证器命令前缀（如 ["bun test", "pytest"]）。执行证据门禁认它为"覆盖变更集"：
+     * `bun test` 通过时不会打印产物文件名，纯文本匹配会误判为未覆盖。
+     */
+    verifiers?: string[]
   }
   status?: LegacyTaskStatus
   retry_count?: number

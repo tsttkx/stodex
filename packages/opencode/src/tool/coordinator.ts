@@ -8,6 +8,13 @@ import {
   verifyDeclaredOutputs,
 } from "./coordinator-workspace"
 import {
+  hasSuccessfulExecution,
+  readToolExecutions,
+  verificationCoversOutputs,
+  SHELL_TOOLS,
+  WEB_TOOLS,
+} from "./coordinator-evidence"
+import {
   commitTaskArtifact,
   attachCoordinatorExecution,
   clearPhaseDispatch,
@@ -1074,6 +1081,41 @@ function checkWorkerEvidence(
   } catch {
     /* 无 evidence.md，仅按消息文本判 */
   }
+  // Gate B1：**运行时事实**门禁。上面那些都是在读代理自己写的文字；这里读的是运行时
+  // 记录的工具调用（命令原文、退出码、时间戳），代理伪造不了没发起过的调用。
+  // 只对"该靠执行来验证"的模式生效；事实核查类认 fetch/search，人工判定类无工具证据可采。
+  const toolExecutions = readToolExecutions(executionDir, task.id, "worker")
+  if (toolExecutions.length > 0) {
+    if (mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace") {
+      const coverage = verificationCoversOutputs(toolExecutions, {
+        worktree,
+        outputs: task.outputs ?? [],
+        verifiers: task.constraints?.verifiers,
+      })
+      if (!coverage.ok) {
+        return {
+          ok: false,
+          reason: `执行证据未覆盖产物（${coverage.reason ?? "原因未记录"}）`,
+          reworkPrompt: [
+            `## 补执行验证：${task.title}`,
+            coverage.reason ?? "没有覆盖本任务产物的成功执行记录。",
+            "请**真的运行一遍**来验证本任务的产物（跑测试、执行脚本、编译等），命令要覆盖到声明的产出文件。",
+            "系统读取的是运行时记录的工具调用与退出码，不是你写在 evidence.md 里的描述——只写文字不算。",
+          ].join("\n"),
+        }
+      }
+    } else if (mode === "factual_verification" && !hasSuccessfulExecution(toolExecutions, WEB_TOOLS)) {
+      return {
+        ok: false,
+        reason: "事实核查类任务没有任何成功的资料查询记录",
+        reworkPrompt: [
+          `## 补事实核查证据：${task.title}`,
+          "本任务按【事实核查】验证，但会话里没有任何成功的 fetch/search 调用记录。",
+          "请真的去查权威来源核对，而不是仅凭记忆陈述。系统读的是运行时调用记录，写「据权威来源」不算。",
+        ].join("\n"),
+      }
+    }
+  }
   // 未声明证据信号的模式（human_judgment）：模式层没有可自动判定的信号，视为该层无要求——
   // 但**不再豁免整个证据门禁**。此前这里对 requiresHuman 直接 return ok，而 human_judgment
   // 又是 `verification_mode ?? "human_judgment"` 的默认兜底，等于「architect 没分类的任务」
@@ -1120,6 +1162,35 @@ function checkReviewReport(
 ): ReviewGateResult {
   const artifact = verifyArtifactManifest(task, execution, worktree)
   if (!artifact.ok) return { ok: false, reason: artifact.reason }
+  // G3：独立探测门禁。reviewer 的价值在于**自己动手验一遍**（写小测试跑、或重新查源），
+  // 而不是读一遍代码写句 PASS。这里读它自己会话的工具调用记录来核实。
+  // 只在判 PASS 时要求——FAIL 不需要探测证据（发现问题本就可能靠阅读）。
+  const mode: VerificationMode = task.verification_mode ?? "human_judgment"
+  if (verdict === "PASS") {
+    const probes = readToolExecutions(execution.directory, task.id, "reviewer")
+    const needsShellProbe =
+      mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace"
+    const needsWebProbe = mode === "factual_verification"
+    if (probes.length > 0 && (needsShellProbe || needsWebProbe)) {
+      const tools = needsWebProbe ? WEB_TOOLS : SHELL_TOOLS
+      if (!hasSuccessfulExecution(probes, tools)) {
+        return {
+          ok: false,
+          reason: needsWebProbe ? "审查未做独立查证（无成功的 fetch/search 记录）" : "审查未做独立验证（无成功的命令执行记录）",
+          reReviewPrompt: [
+            `## 重审（缺独立验证）：${task.title}`,
+            needsWebProbe
+              ? "上一次审查判了 PASS，但会话里没有任何成功的资料查询记录——只凭阅读下结论不足以放行。"
+              : "上一次审查判了 PASS，但会话里没有任何成功的命令执行记录——只读代码不足以放行。",
+            needsWebProbe
+              ? "请**自己去核对权威来源**（fetch/search），再给结论。"
+              : "请**自己写小测试或直接运行产物**来实证（import 它、跑它、pytest 它），再给结论。",
+            "系统读取的是运行时记录的工具调用，不是审查报告里的描述。",
+          ].join("\n"),
+        }
+      }
+    }
+  }
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const required = domain?.review_report_must_include ?? []
   const missing = required.filter((m) => !reportText.includes(m))

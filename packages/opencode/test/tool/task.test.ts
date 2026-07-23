@@ -1581,6 +1581,141 @@ describe("tool.task", () => {
   )
 
   background.instance(
+    "execution evidence gate: prose-only evidence is rejected, real tool records pass",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E execution evidence")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [
+            {
+              id: "t-001",
+              type: "code",
+              title: "模块",
+              outputs: ["src/mod.py"],
+              verification_mode: "executable_check" as const,
+            },
+          ],
+        })
+
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+        fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
+        fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
+        const attempt = path.join(execution.directory, "artifacts", "t-001")
+        fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+        // 散文证据写得很漂亮，措辞全中——旧门禁靠正则匹这些词就会放行
+        fs.writeFileSync(
+          path.join(attempt, "evidence", "evidence.md"),
+          "编译并运行输出：f()=1，1/1 全部通过，已对拍验证",
+          "utf-8",
+        )
+        // 但运行时记录显示：唯一那条命令是伪造的（echo 而非真验证），且发生在产物写入之前
+        fs.mkdirSync(path.join(attempt, "tool-calls"), { recursive: true })
+        const staleTime = Date.now() - 600_000
+        fs.writeFileSync(
+          path.join(attempt, "tool-calls", "worker.json"),
+          JSON.stringify({
+            schema_version: 1,
+            executions: [
+              {
+                tool: "bash",
+                ok: true,
+                command: 'echo "verified"',
+                exitCode: 0,
+                startedAt: staleTime,
+                endedAt: staleTime,
+                outputExcerpt: "verified",
+              },
+            ],
+          }),
+          "utf-8",
+        )
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed("完成，已写 src/mod.py；1/1 全部通过"),
+        })
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+        yield* tickDef.execute({}, ctx)
+
+        // 散文过关但运行时事实不支持 → 必须退回补执行验证
+        const rejected = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(rejected.retry_count).toBe(1)
+        expect(rejected.state.kind).toBe("worker_issued")
+        expect(listCoordinatorDispatchActions(execution).some((a) => a.subagent_type === "reviewer")).toBe(false)
+        const rework = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(rework.prompt).toContain("补执行验证")
+
+        // 换成真实的执行记录：命令指向产物且退出码为 0 → 放行去审查
+        const retryAction = rework
+        expect(claimCoordinatorDispatch(test.directory, retryAction.dispatch_key, "worker", "w-job2").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, retryAction.dispatch_key, "w-job2")).toBe(true)
+        fs.writeFileSync(
+          path.join(attempt, "tool-calls", "worker.json"),
+          JSON.stringify({
+            schema_version: 1,
+            executions: [
+              {
+                tool: "bash",
+                ok: true,
+                command: "pytest src/mod.py -q",
+                exitCode: 0,
+                startedAt: Date.now(),
+                endedAt: Date.now(),
+                outputExcerpt: "1 passed",
+              },
+            ],
+          }),
+          "utf-8",
+        )
+        yield* jobs.start({
+          id: "w-job2",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: retryAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed("已按要求真实运行验证"),
+        })
+        yield* jobs.wait({ id: "w-job2", timeout: 1_000 })
+        yield* tickDef.execute({}, ctx)
+
+        expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.state.kind).toBe("reviewer_issued")
+      }),
+  )
+
+  background.instance(
     "human_judgment no longer bypasses the domain evidence gate",
     () =>
       Effect.gen(function* () {
