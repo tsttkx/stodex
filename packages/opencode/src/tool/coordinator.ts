@@ -38,6 +38,7 @@ import {
   runtimeGraphConflicts,
   setPhaseSatisfied,
   setTaskBlocked,
+  setTaskAwaitingApproval,
   setTaskCompleted,
   setTaskWaiting,
   stripLegacyRuntime,
@@ -457,12 +458,19 @@ export const CoordinatorStatusTool = Tool.define(
               pending_review: "🔍",
               blocked: "⛔",
               cancelled: "🚫",
+              awaiting_approval: "🖐",
             }
             const count = (status: PublicTaskStatus) =>
               tasks.filter((task) => taskPublicStatus(task.runtime) === status).length
             lines.push(
-              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
+              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("awaiting_approval") > 0 ? ` · 待人工批准 ${count("awaiting_approval")}` : ""}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
             )
+            if (count("awaiting_approval") > 0) {
+              lines.push(
+                `> 🖐 有 ${count("awaiting_approval")} 个任务审查已通过、等待**人工批准**：把审查结论呈现给用户，用户明确同意后调用 ` +
+                  `coordinator_control({action:"approve_task", task_id:"..."})。代理不得代替用户批准。`,
+              )
+            }
             for (const task of tasks) {
               const status = taskPublicStatus(task.runtime)
               const dispatch = taskDispatch(task.runtime)
@@ -669,6 +677,10 @@ function normalizeTaskGraph(graph: TaskGraph): string[] {
     if (t.verification_mode !== undefined && !isValidVerificationMode(t.verification_mode)) {
       fixes.push(`${t.id}: verification_mode「${t.verification_mode}」不在五枚举内，已清除（按 human_judgment 兜底）`)
       t.verification_mode = undefined
+    }
+    if (t.approval_mode !== undefined && t.approval_mode !== "automatic" && t.approval_mode !== "human") {
+      fixes.push(`${t.id}: approval_mode「${t.approval_mode}」非法，已清除（按 automatic 兜底）`)
+      t.approval_mode = undefined
     }
   })
   return fixes
@@ -962,6 +974,21 @@ function fatalErrorAdvice(text: string): string {
   ].join("\n")
 }
 
+/**
+ * 是否需要人工放行——**只认显式声明**，绝不从 verification_mode 推导。
+ *
+ * 曾让 verification_mode === "human_judgment" 隐含要求人工批准（"保留其原本意图"），
+ * 但那条规则有两处致命问题：
+ * ① human_judgment 同时是 `verification_mode ?? "human_judgment"` 的兜底默认值，
+ *    architect 漏标或标错的任务全落在这里 → 等于"忘了标注就要人逐个点头"，流水线卡死；
+ * ② 从 verification_mode 推导 approval，等于根本没把两个轴拆开，只是给同一件事加了第二种说法。
+ * approval 是独立的轴：要人工放行就显式写 approval_mode:"human"，由 architect 为高风险/
+ * 不可逆动作主动声明。
+ */
+function requiresHumanApproval(task: ScheduledTask): boolean {
+  return task.approval_mode === "human"
+}
+
 /** 记一笔跨轮失败履历（最近 5 条）。必须在构建返工提示词**之前**调用，本次失败才会进上文。 */
 function recordTaskFailure(task: ScheduledTask, kind: string, detail: string) {
   const history = (task.runtime.failure_history ??= [])
@@ -1033,8 +1060,6 @@ function checkWorkerEvidence(
       ].join("\n"),
     }
   }
-  // 人工门禁仍要求实际产物存在，只跳过无法自动判定的证据语义。
-  if (gate.requiresHuman) return { ok: true }
   // 证据信号检测：消息摘要 + evidence.md 一起参与（避免 2000 字截断误伤）
   let evidenceText = outputText
   try {
@@ -1049,7 +1074,11 @@ function checkWorkerEvidence(
   } catch {
     /* 无 evidence.md，仅按消息文本判 */
   }
-  const hasModeEvidence = gate.evidenceSignals.some((re) => re.test(evidenceText))
+  // 未声明证据信号的模式（human_judgment）：模式层没有可自动判定的信号，视为该层无要求——
+  // 但**不再豁免整个证据门禁**。此前这里对 requiresHuman 直接 return ok，而 human_judgment
+  // 又是 `verification_mode ?? "human_judgment"` 的默认兜底，等于「architect 没分类的任务」
+  // 拿到全系统最宽松的处理：不查领域必需证据、也没有真正的人工批准（后者见 approval 状态改造）。
+  const hasModeEvidence = gate.evidenceSignals.length === 0 || gate.evidenceSignals.some((re) => re.test(evidenceText))
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const missingDomain = (domain?.evidence_spec?.required ?? []).filter((e) => !evidenceText.includes(e))
   if (!hasModeEvidence || missingDomain.length > 0) {
@@ -1785,6 +1814,15 @@ export function runCoordinatorTick(
             artifact_revision: artifactRevision,
             path: path.join(taskArtifactDir(executionDir, task), "scratch"),
           })
+        }
+        // 人工放行：审查 PASS 只能把任务送到"等人批准"，真正完成必须经 approve_task。
+        // 这是把「机器判不了」从提示词文案变成状态机约束——此前 human_judgment 只是在
+        // 审查提示词里写一句"需人工最终确认"，reviewer 照样能 PASS 直接把任务判完成。
+        if (requiresHumanApproval(task)) {
+          setTaskAwaitingApproval(task.runtime, reportText)
+          events.push({ type: "awaiting_human_approval", task_id: task.id })
+          ingestNotes.push(`${task.id}: 审查通过，但本任务要求人工批准，已停在 awaiting_human_approval`)
+          return
         }
         setTaskCompleted(task.runtime)
       }

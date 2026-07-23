@@ -15,6 +15,12 @@
 每个任务节点必须包含：
 - 具体操作（"实现 CSV 导入函数并附运行证据" / "编写第 2 章使用文档"），**禁用"整理 / 优化 / 完善"等歧义词**。
 - `verification_mode`：从 manifest 继承或按任务性质选（五枚举之一）。
+- `approval_mode`（可选，默认 `automatic`）：**与 verification_mode 正交的另一个轴**——前者管「要什么证据」，后者管「谁放行」。
+  写 `"human"` 表示审查通过后仍必须由**用户**明确批准才算完成（任务会停在 `awaiting_human_approval`，
+  其下游依赖在批准前不会被调度）。用于不可逆或高风险的动作：删数据、改生产配置、对外发布、涉钱涉权限的变更。
+  普通编码任务省略即可。注意：这两个轴不互斥，一个任务完全可以既是 `executable_check` 又要求 `approval_mode: "human"`。
+  **必须显式写**：把 `verification_mode` 标成 `human_judgment` 并不会带来人工批准（它只是"没有可靠自动验证"的证据分类）。
+  需要用户拍板就写 `approval_mode: "human"`，别指望其他字段隐含。
 - `domain_ref`：领域查表键（worker 据此加载生产要点）。
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
 - `acceptance_criteria`：可客观验证的验收标准。
@@ -30,7 +36,7 @@
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
-- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
+- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`approval_mode`（只能是 `automatic` / `human`，省略即 automatic）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
 - **禁止写运行字段**：不得写 `status`、`active_dispatch`、`dispatch_seq`、`retry_count`、`review_invalid_count`、`blocked_reason`。运行状态由 coordinator 保存在事务数据库。
 - **禁止创建"审查任务"节点**：审查由调度引擎在 worker 完成后**自动派发**，图里只写生产任务；自建 review 节点会被错误地当 worker 派出。
 - `version` 固定为 `1`。

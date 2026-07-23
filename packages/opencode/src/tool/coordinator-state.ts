@@ -12,7 +12,14 @@ import { migrateCoordinatorDatabase } from "./coordinator-migrations"
 import { signalCoordinatorProject } from "./coordinator-signal"
 
 export type DispatchRole = "worker" | "reviewer" | "architect"
-export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked" | "cancelled"
+export type PublicTaskStatus =
+  | "pending"
+  | "running"
+  | "pending_review"
+  | "awaiting_approval"
+  | "completed"
+  | "blocked"
+  | "cancelled"
 
 type LegacyTaskStatus = PublicTaskStatus | "failed"
 type LegacyDispatchRecord = {
@@ -33,6 +40,14 @@ export interface TaskGraphTask {
   phase?: number
   dependencies?: Array<string | { task_id: string; type?: string }>
   verification_mode?: VerificationMode
+  /**
+   * 放行策略——与 verification_mode 正交的**另一个轴**。
+   * verification_mode 管「要什么证据」，approval_mode 管「谁放行」：
+   * 一个安全敏感的编码任务完全可能既要可执行证据、又要人工批准，两者不该二选一。
+   * "human" → 审查 PASS 后停在 awaiting_human_approval，必须经 approve_task 才完成。
+   * 省略 = automatic。verification_mode 为 human_judgment 时隐含要求人工批准（向后兼容原意图）。
+   */
+  approval_mode?: "automatic" | "human"
   domain_ref?: string
   acceptance_criteria?: string[]
   /**
@@ -94,6 +109,13 @@ export type TaskState =
       claimed_at: number
       started_at: number
     }
+  /**
+   * 审查已通过，但本任务要求人工批准 → 停在这里等人拍板。
+   * 工作已完成（产物已提交、审查 PASS），区别于 blocked（出了问题卡住）。
+   * 调度上等同 blocked：下游依赖只认 completed，阶段屏障也只放行 completed/cancelled，
+   * 所以停在此处不会让未批准的产物流向下游。只能由显式的人工批准动作转 completed。
+   */
+  | { kind: "awaiting_human_approval"; review_report: string; since: number }
   | { kind: "completed"; completed_at: number }
   | { kind: "blocked"; reason: string }
   | { kind: "cancelled"; reason: string; cancelled_at: number }
@@ -927,12 +949,59 @@ export function retryCoordinatorTask(execution: CoordinatorExecution, taskID: st
 }
 
 /**
+ * approve_task：人工批准停在 awaiting_human_approval 的任务 → completed。
+ * 这是把"机器判不了"从提示词文案变成状态机约束的兑现点：审查 PASS 只能把任务送到
+ * 等待批准，真正放行必须由人经此显式动作。note 记入事件供审计。
+ */
+export function approveCoordinatorTask(
+  execution: CoordinatorExecution,
+  taskID: string,
+  note?: string,
+): CoordinatorTaskControlResult {
+  const graph = readTaskGraph(execution)
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorTaskControlResult => {
+      const control = readControlRow(database, execution.id)
+      if (!control) return taskControlFailure("执行实例不存在")
+      if (control.status === "cancelling" || control.status === "cancelled") {
+        return taskControlFailure(`执行状态 ${control.status} 下不能批准任务`)
+      }
+      const runtime =
+        readRuntimeFile(database, execution) ??
+        readLegacyRuntime(execution) ??
+        (graph ? migrateRuntime(graph, execution) : null)
+      const task = runtime?.tasks[taskID]
+      if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      if (task.state.kind === "completed") return taskControlFailure(`任务 ${taskID} 已完成，无需批准`)
+      if (task.state.kind !== "awaiting_human_approval") {
+        return taskControlFailure(
+          `任务 ${taskID} 当前状态 ${task.state.kind}，不在等待人工批准；只有审查通过且要求人工批准的任务才需要 approve_task`,
+        )
+      }
+      setTaskHumanApproved(task)
+      writeRuntime(database, execution, runtime)
+      persistMutation(database, execution, {
+        events: [
+          { type: "control", action: "approve_task", task_id: taskID, ...(note ? { note: note.slice(0, 500) } : {}) },
+        ],
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_approve_task", Date.now())
+      return { ok: true, state: "completed", killed: 0 }
+    }),
+  )
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+/**
  * Quiesce 模式下代替签发：把任务落回稳定的待派发状态（不新增派发、不丢已提交产物）。
  * artifact 已提交 → review_ready（欠一次审查）；否则 → waiting。completed/blocked 本身稳定，不动。
  */
 export function parkTaskForQuiesce(task: TaskRuntime) {
   const kind = task.state.kind
   if (kind === "waiting" || kind === "review_ready" || kind === "completed" || kind === "blocked") return
+  // 等人批准本身就是稳定态：产物已提交、审查已过，回退成 waiting 会白扔已完成的工作
+  if (kind === "awaiting_human_approval") return
   if (kind === "cancelled") return
   setTaskState(task, task.artifact_committed_at !== undefined ? { kind: "review_ready" } : { kind: "waiting" })
 }
@@ -2051,6 +2120,15 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
         (task) =>
           `任务 ${(task as { id?: unknown }).id}: verification_mode「${task.verification_mode}」不在五枚举内（${VERIFICATION_MODES.join("/")}；省略则按 human_judgment 兜底）`,
       ),
+    // 同理：非法 approval_mode 若入库后被 tick 归一化会改变图内容 → 与发布哈希失配
+    ...graph.tasks
+      .filter(
+        (task) => task.approval_mode !== undefined && task.approval_mode !== "automatic" && task.approval_mode !== "human",
+      )
+      .map(
+        (task) =>
+          `任务 ${(task as { id?: unknown }).id}: approval_mode「${task.approval_mode}」非法（只能是 automatic / human；省略则按 automatic）`,
+      ),
     ...phaseIDs
       .filter((phaseID) => typeof phaseID !== "number" || !Number.isSafeInteger(phaseID) || phaseID < 0)
       .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
@@ -2091,6 +2169,8 @@ export function taskSpecHash(task: TaskGraphTask): string {
         phase: task.phase,
         dependencies: task.dependencies,
         verification_mode: task.verification_mode,
+        // 放行策略属于任务规格：从自动改成需人工（或反之）必须触发复审
+        approval_mode: task.approval_mode,
         domain_ref: task.domain_ref,
         acceptance_criteria: task.acceptance_criteria,
         // outputs 属于任务规格：改了产出契约要触发复审
@@ -2159,6 +2239,7 @@ export function taskPublicStatus(task: TaskRuntime): PublicTaskStatus {
   if (task.state.kind === "waiting") return "pending"
   if (task.state.kind.startsWith("worker_")) return "running"
   if (task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")) return "pending_review"
+  if (task.state.kind === "awaiting_human_approval") return "awaiting_approval"
   if (task.state.kind === "completed") return "completed"
   if (task.state.kind === "cancelled") return "cancelled"
   return "blocked"
@@ -2267,6 +2348,26 @@ export function commitTaskArtifact(task: TaskRuntime, jobID: string) {
 
 export function setTaskCompleted(task: TaskRuntime) {
   assertTaskTransition(task, task.state.kind === "reviewer_running", "completed")
+  setTaskState(task, { kind: "completed", completed_at: Date.now() })
+}
+
+/** 审查 PASS 但本任务要求人工批准：停在 awaiting_human_approval，等显式批准动作。 */
+export function setTaskAwaitingApproval(task: TaskRuntime, reviewReport: string) {
+  assertTaskTransition(task, task.state.kind === "reviewer_running", "awaiting_human_approval")
+  setTaskState(task, {
+    kind: "awaiting_human_approval",
+    review_report: reviewReport.slice(0, 2000),
+    since: Date.now(),
+  })
+}
+
+/**
+ * 人工批准 → completed。**唯一**能离开 awaiting_human_approval 走向完成的路径，
+ * 且只由 coordinator_control({action:"approve_task"}) 这个显式控制动作调用——
+ * 任何代理生成的文本（审查报告、worker 自述）都不能替代它。
+ */
+export function setTaskHumanApproved(task: TaskRuntime) {
+  assertTaskTransition(task, task.state.kind === "awaiting_human_approval", "completed")
   setTaskState(task, { kind: "completed", completed_at: Date.now() })
 }
 

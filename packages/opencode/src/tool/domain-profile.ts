@@ -64,7 +64,13 @@ export interface ModeGate {
   evidenceSignals: RegExp[]
   /** 缺证据时的返工指引。 */
   reworkHint: string
-  /** 强制人工门禁（不自动 PASS）。 */
+  /**
+   * 仅用于**审查提示词措辞**：提醒 reviewer 此类无可靠自动验证、结论需标注待人工确认。
+   * 它**不构成门禁**——真正的人工放行由任务的 `approval_mode: "human"` 显式声明，
+   * 走 awaiting_human_approval 状态 + approve_task 控制动作。
+   * （不要把它接回门禁：human_judgment 同时是 verification_mode 的兜底默认值，
+   * 挂门禁会让所有漏标任务都需要人工逐个批准。）
+   */
   requiresHuman?: boolean
 }
 
