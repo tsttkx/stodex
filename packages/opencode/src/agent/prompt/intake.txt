@@ -23,6 +23,13 @@
 不看领域名，只看"这个产出物对不对、靠什么手段确认"：
 能跑起来验证 → executable_check；查资料核实 → factual_verification；重走流程复现 → reproducible_process；看运行过程/状态序列 → behavioral_trace；只能靠人判断 → human_judgment。
 
+**这个字段是整体倾向，不是每个任务的权威**：manifest 只有一个 verification_mode，而一个需求拆开后
+往往是混合的（写代码的任务、查资料的任务、纯设计的任务各不相同）。下游 architect 会**逐任务重新判定**，
+不会照抄你这个值。所以：
+- 按"这个需求的**主体产出**靠什么确认"来填，不要因为整体听起来"开放/探索性"就填 `human_judgment`；
+- 只有当主体产出确实无法自动验证（纯设计、纯文案、开放式取舍）时才填 `human_judgment`。
+- 需要用户逐项拍板的高风险动作，写进 `constraints` 说明，由 architect 转成任务级 `approval_mode`。
+
 ## 需求变更 = 增量更新（不可推倒重来）
 开工先看任务 prompt 注入的执行实例 `plan/manifest.json` 是否已存在：
 - **已存在** → 变更模式：先读旧 manifest，对比新需求，**只用 edit 修改受影响的字段**；需求没提到的字段一律保留原值。**禁止删除重建、禁止整文件重写**——旧 manifest 里承载着此前多轮澄清的结果。

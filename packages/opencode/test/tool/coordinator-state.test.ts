@@ -160,6 +160,32 @@ describe("coordinator task state", () => {
       }),
     ).toEqual(["任务 ID 路径冲突: t-a（跨平台按大小写不敏感处理）"])
 
+    // approval_mode 非法值必须在发布关拦下：入库后 tick 归一化会改变图内容，
+    // 与发布哈希失配会让调度器永久停摆（verification_mode 曾出过这个真实事故）
+    expect(
+      validateTaskGraph({
+        tasks: [
+          {
+            id: "t-001",
+            type: "lesson",
+            title: "A",
+            outputs: [],
+            approval_mode: "manual" as unknown as "human",
+          },
+        ],
+      }),
+    ).toEqual(["任务 t-001: approval_mode「manual」非法（只能是 automatic / human；省略则按 automatic）"])
+    // 合法值与省略都不报错
+    expect(
+      validateTaskGraph({
+        tasks: [
+          { id: "t-001", type: "lesson", title: "A", outputs: [], approval_mode: "human" as const },
+          { id: "t-002", type: "lesson", title: "B", outputs: [], approval_mode: "automatic" as const },
+          { id: "t-003", type: "lesson", title: "C", outputs: [] },
+        ],
+      }),
+    ).toEqual([])
+
     const original: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A", outputs: [] }] }
     const runtime = readTaskRuntime(execution, original)
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")

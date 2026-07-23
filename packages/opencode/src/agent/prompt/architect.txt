@@ -14,7 +14,18 @@
 ## 任务描述规范（面向弱模型）
 每个任务节点必须包含：
 - 具体操作（"实现 CSV 导入函数并附运行证据" / "编写第 2 章使用文档"），**禁用"整理 / 优化 / 完善"等歧义词**。
-- `verification_mode`：从 manifest 继承或按任务性质选（五枚举之一）。
+- `verification_mode`（**逐任务判，不要整图照抄 manifest 的那一个值**）：判据是"**这个任务的产出物**靠什么手段确认对错"，不是整个项目的调性。
+  - 写/改代码、写脚本、任何能跑一遍或写测试看对错的 → `executable_check`（**编码项目里绝大多数任务属此类**）
+  - 查资料 / 核实事实 / 确认库版本或 API 用法 → `factual_verification`
+  - 跑实验 / 数据分析，要种子和基线才能复现 → `reproducible_process`
+  - 结果是过程而非最终值（交互流程、界面行为、状态序列） → `behavioral_trace`
+  - 只能靠人判断好坏 / 取舍、开放式设计或文案 → `human_judgment`
+
+  ⚠️ **最常见的错误**：整个项目听起来"开放/主观"，就把每个具体编码任务也标成 `human_judgment`——错。
+  "实现 U-Net 模型并跑通前向传播"是 `executable_check`，哪怕它属于一个探索性的研究项目。
+  manifest 里的 mode 只是整体倾向，**仅当某个任务确实说不清时**才拿它兜底。
+  另外注意：`human_judgment` 是省略时的兜底默认值，它的证据信号为空——**标成它等于放弃模式层的自动验证**，
+  能判出更具体类别就不要用它。
 - `approval_mode`（可选，默认 `automatic`）：**与 verification_mode 正交的另一个轴**——前者管「要什么证据」，后者管「谁放行」。
   写 `"human"` 表示审查通过后仍必须由**用户**明确批准才算完成（任务会停在 `awaiting_human_approval`，
   其下游依赖在批准前不会被调度）。用于不可逆或高风险的动作：删数据、改生产配置、对外发布、涉钱涉权限的变更。
@@ -52,6 +63,13 @@
     "outputs": ["src/csv_import.py", "tests/test_csv_import.py"],
     "acceptance_criteria": ["给定样例输入产出预期结果", "含独立运行验证记录"],
     "constraints": { "retry_budget": 3 }
+  }, {
+    "id": "t-002", "type": "item", "title": "执行数据库迁移脚本", "description": "...",
+    "phase": 2, "dependencies": ["t-001"],
+    "verification_mode": "executable_check", "approval_mode": "human",
+    "outputs": ["migrations/001_init.sql"],
+    "acceptance_criteria": ["迁移可回滚", "在样例库上执行成功"],
+    "constraints": { "retry_budget": 2 }
   }],
   "phases": [{ "id": 1, "name": "基础模块", "milestone_review": true }]
 }
