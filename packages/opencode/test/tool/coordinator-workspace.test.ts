@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs"
 import path from "path"
-import { expandOutputs, outputsOverlap, verifyDeclaredOutputs } from "../../src/tool/coordinator-workspace"
+import {
+  captureOutputBaseline,
+  expandOutputs,
+  outputsChangedSinceBaseline,
+  outputsOverlap,
+  verifyDeclaredOutputs,
+} from "../../src/tool/coordinator-workspace"
 import { tmpdir } from "../fixture/fixture"
 
 function write(root: string, rel: string, content: string) {
@@ -9,6 +15,58 @@ function write(root: string, rel: string, content: string) {
   fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.writeFileSync(target, content)
 }
+
+describe("coordinator output baseline (真的产出了吗)", () => {
+  test("产物原封不动 → 判定未变更；只查存在性分不清这种情况", async () => {
+    await using directory = await tmpdir()
+    const worktree = directory.path
+    write(worktree, "pkg/mod.py", "def f(): return 1")
+    const baseline = captureOutputBaseline(worktree, ["pkg/mod.py"])
+    expect(Object.keys(baseline)).toEqual(["pkg/mod.py"])
+
+    // 文件存在 → 旧闸门放行；但内容与派发前逐字节一致 → 本轮其实什么都没干
+    expect(verifyDeclaredOutputs(worktree, ["pkg/mod.py"])).toEqual({ ok: true })
+    expect(outputsChangedSinceBaseline(worktree, ["pkg/mod.py"], baseline)).toEqual({
+      changed: false,
+      unchanged: ["pkg/mod.py"],
+    })
+  })
+
+  test("内容改变或新增文件 → 判定已变更", async () => {
+    await using directory = await tmpdir()
+    const worktree = directory.path
+    write(worktree, "pkg/mod.py", "def f(): return 1")
+    const baseline = captureOutputBaseline(worktree, ["pkg/mod.py", "pkg/new.py"])
+
+    write(worktree, "pkg/mod.py", "def f(): return 2")
+    expect(outputsChangedSinceBaseline(worktree, ["pkg/mod.py"], baseline)).toEqual({ changed: true })
+
+    // 派发前不存在、完成时出现 = 新增
+    const fresh = captureOutputBaseline(worktree, ["pkg/new.py"])
+    expect(fresh).toEqual({})
+    write(worktree, "pkg/new.py", "x")
+    expect(outputsChangedSinceBaseline(worktree, ["pkg/new.py"], fresh)).toEqual({ changed: true })
+  })
+
+  test("目录前缀产物：新增文件算变更", async () => {
+    await using directory = await tmpdir()
+    const worktree = directory.path
+    write(worktree, "reports/a.md", "a")
+    const baseline = captureOutputBaseline(worktree, ["reports/"])
+    expect(outputsChangedSinceBaseline(worktree, ["reports/"], baseline)).toEqual({
+      changed: false,
+      unchanged: ["reports/a.md"],
+    })
+    write(worktree, "reports/b.md", "b")
+    expect(outputsChangedSinceBaseline(worktree, ["reports/"], baseline)).toEqual({ changed: true })
+  })
+
+  test("无基线（老实例/迁移）不判死", async () => {
+    await using directory = await tmpdir()
+    write(directory.path, "pkg/mod.py", "x")
+    expect(outputsChangedSinceBaseline(directory.path, ["pkg/mod.py"], undefined)).toEqual({ changed: true })
+  })
+})
 
 describe("coordinator direct workspace (outputs contract)", () => {
   test("verifyDeclaredOutputs is the completion gate: reports exactly what is missing", async () => {

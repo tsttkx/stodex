@@ -47,6 +47,7 @@ import {
   observePhaseDispatch,
   issuePhaseDispatch,
   setPhaseFailed,
+  setPhaseSatisfied,
   clearPhaseDispatch,
   resetFailedPhase,
   setTaskAwaitingApproval,
@@ -1633,6 +1634,68 @@ describe("tool.task", () => {
         // 只有重新发布蓝图（架构师给出修复任务）才复位
         expect(resetFailedPhase(phase1)).toBe(true)
         expect(phase1.state.kind).toBe("waiting")
+      }),
+  )
+
+  background.instance(
+    "milestone barrier actually withholds higher-phase dispatch until the phase is satisfied",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { chat, assistant } = yield* seed("E2E milestone gating")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const graph = {
+          tasks: [
+            { id: "t-001", type: "code", title: "阶段1", outputs: [], phase: 1 },
+            { id: "t-002", type: "code", title: "阶段2", outputs: [], phase: 2 },
+          ],
+          phases: [
+            { id: 1, name: "基础", milestone_review: true },
+            { id: 2, name: "上层" },
+          ],
+        }
+        writeTaskGraph(execution, graph)
+        // 把阶段 1 的任务推到 completed，但里程碑尚未通过
+        const runtime = readTaskRuntime(execution, graph)
+        const t1 = runtime.tasks["t-001"]!
+        issueTaskDispatch(execution.id, "t-001", t1, "worker")
+        observeTaskDispatch(t1, "w1", Date.now())
+        commitTaskArtifact(t1, "w1")
+        issueTaskDispatch(execution.id, "t-001", t1, "reviewer")
+        observeTaskDispatch(t1, "r1", Date.now())
+        setTaskCompleted(t1)
+        writeTaskRuntime(execution, runtime)
+
+        const tickTool = yield* CoordinatorTickTool
+        yield* (yield* tickTool.init()).execute({}, ctx)
+        // 关键：阶段 1 的里程碑还没 satisfied → 阶段 2 的任务不得被派发
+        const actions = listCoordinatorDispatchActions(execution)
+        expect(actions.some((a) => a.task_id === "t-002")).toBe(false)
+        // 而里程碑审查本身应当被派出去（architect）
+        expect(actions.some((a) => a.subagent_type === "architect")).toBe(true)
+
+        // 里程碑通过后，阶段 2 才放行
+        const after = readTaskRuntime(execution, readTaskGraph(execution)!)
+        const phase1 = after.phases["1"]!
+        observePhaseDispatch(phase1, "a1", Date.now())
+        setPhaseSatisfied(phase1)
+        writeTaskRuntime(execution, after)
+        yield* (yield* tickTool.init()).execute({}, ctx)
+        expect(listCoordinatorDispatchActions(execution).some((a) => a.task_id === "t-002")).toBe(true)
       }),
   )
 

@@ -3,7 +3,9 @@ import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
 import { loadDomainProfile, getModeGate, isValidVerificationMode, type VerificationMode } from "./domain-profile"
 import {
+  captureOutputBaseline,
   expandOutputs,
+  outputsChangedSinceBaseline,
   outputsOverlap,
   verifyDeclaredOutputs,
 } from "./coordinator-workspace"
@@ -1552,6 +1554,12 @@ export function runCoordinatorTick(
           // 审计：记录本次生产时 worker 看到的规格指纹与图 revision
           task.runtime.artifact_spec_hash = taskSpecHash(task)
           task.runtime.artifact_graph_revision = execution.graph_revision
+          // 抓产物基线：完成时据此判断"相对**本任务开工前**"是否真的产出了东西，
+          // 挡住"文件本来就在、worker 一个字没动"却通过完成闸门的情况。
+          // **每个任务只抓一次**：返工时若重抓，基线就变成了上一轮的产物，
+          // 而因证据/措辞问题触发的返工本就不需要再改交付物（代码是好的、只是没跑验证），
+          // 重抓会把它误判成"没干活"，逼 worker 做无意义的改动才能过闸门。
+          task.runtime.output_baseline ??= captureOutputBaseline(worktree, task.outputs ?? [])
           // 返工 = worker 直接在项目里就地覆盖（和正常 agent 一样，git 是安全网）。
           // 不做快照/回滚：保留上一次的产物直到 worker 覆盖它，终态失败也不会把已产出的文件删空。
         }
@@ -1732,6 +1740,40 @@ export function runCoordinatorTick(
             `补产出: ${task.title}（缺 ${declared.missing.length} 个，第 ${retryCount + 1}/${budget} 次）`,
           )
           return
+        }
+        // Gate A2：产物相对派发前基线必须真的变了。只查"文件存在"分不清
+        // "本轮真的产出了东西"和"这文件本来就在、worker 一个字没动"。
+        if ((task.outputs ?? []).length > 0 && task.constraints?.adopt_existing_outputs !== true) {
+          const drift = outputsChangedSinceBaseline(worktree, task.outputs ?? [], task.runtime.output_baseline)
+          if (!drift.changed) {
+            recordTaskFailure(task, "产物未变更", `声明的产物与派发前完全一致：${drift.unchanged.join("、")}`)
+            if (retryCount >= budget) {
+              blockTask(
+                task,
+                `声明的产物始终与派发前一致（${drift.unchanged.join("、")}），未见本轮产出，重试预算耗尽，需人工介入。` +
+                  `若本任务本就无需改动这些文件（如只做校验/只读分析），请让 architect 加 constraints.adopt_existing_outputs: true。`,
+              )
+              return
+            }
+            task.runtime.retry_count = retryCount + 1
+            dispatchAction(
+              task,
+              "worker",
+              "dispatch_worker",
+              () =>
+                [
+                  `## 产物未发生变更：${task.title}`,
+                  `声明的这些文件与派发前逐字节一致，未见本轮产出：${drift.unchanged.join("、")}`,
+                  "请真正完成本任务的改动并写入声明路径；若你认为无需改动，请以 blocked 说明理由，不要空转。",
+                  "",
+                  failureGuidance(task),
+                  "",
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                ].join("\n"),
+              `产物未变更: ${task.title}（第 ${retryCount + 1}/${budget} 次）`,
+            )
+            return
+          }
         }
         // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）。
         // 证据返工同样吃重试预算：门禁摩擦不允许无限循环（真实事故：措辞踩不中信号词，attempt 无限重派）

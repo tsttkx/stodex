@@ -66,6 +66,11 @@ export interface TaskGraphTask {
      * `bun test` 通过时不会打印产物文件名，纯文本匹配会误判为未覆盖。
      */
     verifiers?: string[]
+    /**
+     * 显式声明"沿用既有产物"：本任务可能不改动声明的文件（如只做校验、只读分析）。
+     * 置 true 后完成闸门不再要求产物相对派发前发生变化。
+     */
+    adopt_existing_outputs?: boolean
   }
   status?: LegacyTaskStatus
   retry_count?: number
@@ -147,6 +152,11 @@ export interface TaskRuntime {
    * （真实事故：下载超时 → 每轮返工都原样重跑下载 → 烧光预算毫无进展）。
    */
   failure_history?: Array<{ at: number; kind: string; detail: string }>
+  /**
+   * 派发 worker 前抓的产物基线（路径 → 内容哈希）。完成闸门据此判断本轮是否真的
+   * 产出了东西——只查"文件存在"分不清"真产出"和"文件本来就在、一个字没动"。
+   */
+  output_baseline?: Record<string, string>
 }
 
 export type PhaseState =
