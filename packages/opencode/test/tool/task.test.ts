@@ -44,6 +44,11 @@ import {
   listCoordinatorJobs,
   listCoordinatorOutbox,
   observeTaskDispatch,
+  observePhaseDispatch,
+  issuePhaseDispatch,
+  setPhaseFailed,
+  clearPhaseDispatch,
+  resetFailedPhase,
   setTaskAwaitingApproval,
   readTaskGraph,
   readTaskRuntime,
@@ -1577,6 +1582,57 @@ describe("tool.task", () => {
         const result = approveCoordinatorTask(execution, "t-001")
         expect(result.ok).toBe(false)
         expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.state.kind).toBe("waiting")
+      }),
+  )
+
+  background.instance(
+    "milestone FAIL fails the phase and the barrier holds back higher phases",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { chat } = yield* seed("E2E milestone barrier")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const graph = {
+          tasks: [
+            { id: "t-001", type: "code", title: "阶段1任务", outputs: [], phase: 1 },
+            { id: "t-002", type: "code", title: "阶段2任务", outputs: [], phase: 2, dependencies: ["t-001"] },
+          ],
+          phases: [
+            { id: 1, name: "基础", milestone_review: true },
+            { id: 2, name: "上层" },
+          ],
+        }
+        writeTaskGraph(execution, graph)
+        const runtime = readTaskRuntime(execution, graph)
+        // 阶段 1 的任务完成，但里程碑尚未通过
+        const t1 = runtime.tasks["t-001"]!
+        issueTaskDispatch(execution.id, "t-001", t1, "worker")
+        observeTaskDispatch(t1, "w1", Date.now())
+        commitTaskArtifact(t1, "w1")
+        issueTaskDispatch(execution.id, "t-001", t1, "reviewer")
+        observeTaskDispatch(t1, "r1", Date.now())
+        setTaskCompleted(t1)
+        expect(t1.state.kind).toBe("completed")
+
+        // 里程碑审查判 FAIL → 阶段进入 failed
+        const phase1 = runtime.phases["1"]!
+        issuePhaseDispatch(execution.id, 1, phase1)
+        observePhaseDispatch(phase1, "a1", Date.now())
+        setPhaseFailed(phase1, "跨任务接口不一致\n**审查结论：FAIL**")
+        expect(phase1.state.kind).toBe("failed")
+
+        // failed 是稳定态：例行凭据清理不得把它抹回 waiting，
+        // 否则"判了不通过"会被自动重试悄悄掩盖
+        clearPhaseDispatch(phase1)
+        expect(phase1.state.kind).toBe("failed")
+
+        // 只有重新发布蓝图（架构师给出修复任务）才复位
+        expect(resetFailedPhase(phase1)).toBe(true)
+        expect(phase1.state.kind).toBe("waiting")
       }),
   )
 

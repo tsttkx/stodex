@@ -162,6 +162,12 @@ export type PhaseState =
       started_at: number
     }
   | { kind: "satisfied"; completed_at: number }
+  /**
+   * 里程碑审查给出否定结论。此前只要 architect 的 job 跑完就无条件 satisfied——
+   * 结论只字不看，报告"发现 5 个严重问题"照样放行，里程碑审查等于装饰品。
+   * 进入本状态后阶段屏障不放行更高阶段，需人工决定：改蓝图补修复任务、或显式放行。
+   */
+  | { kind: "failed"; report: string; failed_at: number }
 
 export interface PhaseRuntime {
   state: PhaseState
@@ -2424,9 +2430,27 @@ export function setPhaseSatisfied(phase: PhaseRuntime) {
   setPhaseState(phase, { kind: "satisfied", completed_at: Date.now() })
 }
 
+/** 里程碑审查判定不通过 → 阶段进入 failed，屏障不放行更高阶段，等人工处置。 */
+export function setPhaseFailed(phase: PhaseRuntime, report: string) {
+  if (phase.state.kind !== "architect_running") {
+    throw new Error(`Invalid phase transition: ${phase.state.kind} -> failed`)
+  }
+  setPhaseState(phase, { kind: "failed", report: report.slice(0, 2000), failed_at: Date.now() })
+}
+
 export function clearPhaseDispatch(phase: PhaseRuntime) {
   if (phase.state.kind === "satisfied") throw new Error("Invalid phase transition: satisfied -> waiting")
+  // failed 是需人工处置的稳定态：不能被例行的凭据清理悄悄抹成 waiting 重新走一遍，
+  // 否则"审查判过不通过"这件事会被自动重试掩盖掉。复位只能靠重新发布蓝图。
+  if (phase.state.kind === "failed") return
   setPhaseState(phase, { kind: "waiting" })
+}
+
+/** 重新发布蓝图时复位失败阶段：架构师给出修复任务后，该阶段应重新接受审查。 */
+export function resetFailedPhase(phase: PhaseRuntime) {
+  if (phase.state.kind !== "failed") return false
+  setPhaseState(phase, { kind: "waiting" })
+  return true
 }
 
 export function claimCoordinatorDispatch(

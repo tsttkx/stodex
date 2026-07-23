@@ -43,6 +43,7 @@ import {
   releaseCoordinatorLease,
   resolveCoordinatorExecution,
   runtimeGraphConflicts,
+  setPhaseFailed,
   setPhaseSatisfied,
   setTaskBlocked,
   setTaskAwaitingApproval,
@@ -2073,8 +2074,32 @@ export function runCoordinatorTick(
           const phaseFinished = phaseMatch.find((j) => j.status !== "running")
           if (phaseFinished) {
             observePhaseDispatch(phaseRuntime, phaseFinished.id, phaseFinished.started_at)
-            if (phaseFinished.status === "completed") setPhaseSatisfied(phaseRuntime)
-            else clearPhaseDispatch(phaseRuntime)
+            if (phaseFinished.status === "completed") {
+              // 解析里程碑结论——此前只看 job 跑完没有，结论只字不看：architect 报告
+              // "发现 5 个严重问题"照样把阶段标为 satisfied，里程碑审查形同虚设。
+              const report = phaseFinished.output ?? ""
+              const milestoneVerdict = parseReviewVerdict(report)
+              if (milestoneVerdict === "FAIL") {
+                setPhaseFailed(phaseRuntime, report)
+                escalations.push({
+                  task_id: `phase-${phase.id}`,
+                  title: `阶段 ${phase.id} 里程碑审查未通过`,
+                  detail: [
+                    `阶段 ${phase.id} 的里程碑审查判定 FAIL，更高阶段已被屏障挡住，不会继续派发。`,
+                    `审查报告摘录：${report.slice(0, 800)}`,
+                    "处置选项（由 Main 原文呈现给用户）：(a) 让 architect 增量发布修复任务（重新发布蓝图会复位本阶段）；" +
+                      "(b) 用 coordinator_control 重试相关任务；(c) 放弃该阶段目标并改蓝图。",
+                  ].join("\n"),
+                })
+                ingestNotes.push(`phase-${phase.id}: 里程碑审查 FAIL，阶段进入 failed，更高阶段暂停派发`)
+              } else if (milestoneVerdict === "PASS") {
+                setPhaseSatisfied(phaseRuntime)
+              } else {
+                // 无明确结论 = 无效报告：不放行也不判死，清掉凭据等下轮重审（受 review_count 预算约束）
+                clearPhaseDispatch(phaseRuntime)
+                ingestNotes.push(`phase-${phase.id}: 里程碑报告缺少明确「审查结论：PASS/FAIL」，将重审`)
+              }
+            } else clearPhaseDispatch(phaseRuntime)
             events.push({
               type: "result",
               task_id: `phase-${phase.id}`,
@@ -2109,13 +2134,26 @@ export function runCoordinatorTick(
       // Phase 2: 找出就绪任务（DAG 入度=0，依赖全部 completed）；依赖被取消的任务阻塞并升级。
       // phase 是硬时序屏障：低阶段任务未全部终态前，高阶段任务不就绪——architect 漏写依赖边时的兜底
       // （真实事故：config 依赖 utils 的函数但没写边，被并行派发）。里程碑审查保持异步，不参与屏障。
-      const phaseBarrierBlocked = (task: ScheduledTask) =>
-        task.phase !== undefined &&
-        tasks.some((other) => {
+      const phaseBarrierBlocked = (task: ScheduledTask) => {
+        if (task.phase === undefined) return false
+        const lowerTaskPending = tasks.some((other) => {
           if (other.phase === undefined || other.phase >= task.phase!) return false
           const status = taskPublicStatus(other.runtime)
           return status !== "completed" && status !== "cancelled"
         })
+        if (lowerTaskPending) return true
+        // 里程碑审查现在**参与屏障**：声明了 milestone_review 的低阶段未通过审查前，
+        // 不放行更高阶段。此前它被明确排除在屏障外，加上结论从不被解析，
+        // 等于跨任务一致性问题永远拦不住任何东西。
+        return (graph.phases ?? []).some((phase) => {
+          if (!phase.milestone_review || phase.id >= task.phase!) return false
+          const phaseRuntime = runtime.phases[String(phase.id)]
+          if (!phaseRuntime) return false
+          // 该阶段没有任务（空阶段）不构成屏障
+          if (!tasks.some((other) => other.phase === phase.id)) return false
+          return phaseRuntime.state.kind !== "satisfied"
+        })
+      }
       const readyTasks: ScheduledTask[] = []
       for (const task of tasks) {
         if (task.runtime.state.kind !== "waiting") continue
@@ -2173,6 +2211,32 @@ export function runCoordinatorTick(
           const phaseRuntime = runtime.phases[String(phase.id)]
           if (!phase.milestone_review) continue
           if (phaseRuntime.state.kind === "satisfied") continue
+          // 里程碑现在参与屏障 → 预算耗尽而阶段仍未通过会让更高阶段永远不就绪。
+          // 必须升级上报，把处置权交回用户，绝不静默停摆（这个仓库反复栽在这类无声卡死上）。
+          const phaseTasksForBudget = tasks.filter((task) => task.phase === phase.id)
+          const budgetExhausted = phaseRuntime.review_count >= 2 || runtime.architect_dispatch_total >= 5
+          if (
+            budgetExhausted &&
+            phaseTasksForBudget.length > 0 &&
+            phaseTasksForBudget.every((task) => task.runtime.state.kind === "completed") &&
+            tasks.some((task) => task.phase !== undefined && task.phase > phase.id)
+          ) {
+            escalations.push({
+              task_id: `phase-${phase.id}`,
+              title: `阶段 ${phase.id} 里程碑审查预算耗尽但未通过`,
+              detail: [
+                `阶段 ${phase.id} 的任务已全部完成，但里程碑审查预算已耗尽（本阶段 ${phaseRuntime.review_count}/2，` +
+                  `全局 ${runtime.architect_dispatch_total}/5）而阶段仍未判定通过。`,
+                "更高阶段被屏障挡住，不会自动继续——需要人工决定。",
+                phaseRuntime.state.kind === "failed"
+                  ? `上次审查结论 FAIL：${(phaseRuntime.state as { report: string }).report.slice(0, 500)}`
+                  : "尚未取得明确的审查结论。",
+                "处置选项（由 Main 原文呈现给用户）：(a) 让 architect 增量发布修复任务并重新发布蓝图（会复位本阶段）；" +
+                  "(b) 若确认无需修复，改蓝图去掉该阶段的 milestone_review 后重新发布。",
+              ].join("\n"),
+            })
+            continue
+          }
           if (phaseRuntime.state.kind !== "waiting") continue
           if (phaseRuntime.review_count >= 2) continue
           if (runtime.architect_dispatch_total >= 5) continue
