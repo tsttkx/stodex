@@ -1332,6 +1332,330 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance(
+    "executable_check still gets an independent reviewer (no auto-complete shortcut)",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E tiered review")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+
+        // 可执行验证类 = 编码任务，最该被独立复核；机械门禁（正则查 worker 自述）不足以豁免审查
+        writeTaskGraph(execution, {
+          tasks: [
+            {
+              id: "t-001",
+              type: "code",
+              title: "模块",
+              outputs: ["src/mod.py"],
+              verification_mode: "executable_check" as const,
+            },
+          ],
+        })
+
+        // 1) tick 派 worker
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(workerAction).toBeDefined()
+
+        // 2) 模拟 worker：交付物落项目真实路径 + 可执行验证证据落执行实例
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+        fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
+        fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
+        const attempt = path.join(execution.directory, "artifacts", "t-001")
+        fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+        fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed("完成，已写 src/mod.py；编译运行输出 f()=1，1/1 全部通过"),
+        })
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+        // 3) tick 对账：机械门禁过 → 提交产物后**必须派 reviewer**，不得直接判 completed
+        yield* tickDef.execute({}, ctx)
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(runtime.state.kind).toBe("reviewer_issued")
+        expect(runtime.state.kind).not.toBe("completed")
+        const reviewAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")
+        expect(reviewAction).toBeDefined()
+        // 审查提示词指向项目真实路径，reviewer 可直接 import/运行/pytest 实证
+        expect(reviewAction!.prompt).toContain(path.join(test.directory, "src", "mod.py"))
+        // 交付物留在项目真实路径
+        expect(fs.readFileSync(path.join(test.directory, "src", "mod.py"), "utf-8")).toContain("return 1")
+      }),
+  )
+
+  background.instance(
+    "externally cancelled worker job re-dispatches without burning the retry budget",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E external cancel")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [{ id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"] }],
+        })
+
+        // 1) tick 派 worker
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+
+        // 2) worker job 跑着跑着被外部取消（真实事故：Esc 打断 Main 级联杀 worker）
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.never,
+        })
+        yield* jobs.cancel("w-job")
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+        // 3) tick 对账：不得把取消当"worker 完成但输出为空"送进门禁烧预算
+        yield* tickDef.execute({}, ctx)
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(runtime.retry_count).toBe(0) // 预算完好
+        expect(runtime.dispatch_recovery_count).toBe(1) // 走恢复计数，防外部反复取消无限重派
+        expect(runtime.state.kind).toBe("worker_issued") // 换新凭据重派
+        const recovery = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(recovery.dispatch_key).toBe(`${execution.id}/t-001#2`)
+        expect(recovery.prompt).toContain("外部取消恢复")
+      }),
+  )
+
+  background.instance(
+    "failed worker rework carries the error text and cross-round failure history",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E failure history")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [{ id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"] }],
+        })
+
+        // 1) 派 worker，job 以真实错误失败（下载超时场景）
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.fail(new Error("wget 下载预训练权重 exceeded timeout 120000 ms")),
+        })
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+        // 2) tick 摄入：返工提示词必须带错误原文 + 失败履历 + 转向指令（修复"失忆返工"）
+        yield* tickDef.execute({}, ctx)
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(runtime.retry_count).toBe(1)
+        expect(runtime.failure_history).toHaveLength(1)
+        expect(runtime.failure_history![0]!.kind).toBe("job 失败")
+        expect(runtime.failure_history![0]!.detail).toContain("下载预训练权重")
+        const rework = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(rework.prompt).toContain("下载预训练权重") // 错误原文进了返工提示词
+        expect(rework.prompt).toContain("已失败的尝试") // 跨轮履历
+        expect(rework.prompt).toContain("禁止原样重复") // 强制转向指令
+      }),
+  )
+
+  background.instance(
+    "fatal provider error blocks the task and pauses the whole execution without burning retries",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E fatal error")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [
+            { id: "t-001", type: "code", title: "模块A", outputs: ["src/a.py"] },
+            { id: "t-002", type: "code", title: "模块B", outputs: ["src/b.py"] },
+          ],
+        })
+
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find(
+          (a) => a.subagent_type === "worker" && a.task_id === "t-001",
+        )!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+        // 模拟致命错误：API 余额不足（重试无用，且会波及所有任务）
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.fail(new Error("402 Payment Required: Your credit balance is too low to access the API")),
+        })
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+        yield* tickDef.execute({}, ctx)
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        // 不返工不扣预算：直接 blocked，附人话操作指引
+        expect(runtime.retry_count).toBe(0)
+        expect(runtime.state.kind).toBe("blocked")
+        expect(runtime.state.kind === "blocked" && runtime.state.reason).toContain("充值")
+        // 执行级熔断：整个执行进入暂停（pausing/paused），t-002 不会再被派出去撞同一堵墙
+        const paused = getCoordinatorExecution(test.directory, execution.id)!
+        expect(["pausing", "paused"]).toContain(paused.status)
+      }),
+  )
+
+  background.instance(
+    "transient provider error re-dispatches without burning the retry budget",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E transient error")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [{ id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"] }],
+        })
+
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+        // 模拟瞬时故障：限流（系统自愈类，不是 worker 的质量问题）
+        yield* jobs.start({
+          id: "w-job",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.fail(new Error("429 Too Many Requests: rate limit exceeded, please slow down")),
+        })
+        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+
+        yield* tickDef.execute({}, ctx)
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(runtime.retry_count).toBe(0) // 预算完好
+        expect(runtime.dispatch_recovery_count).toBe(1) // 恢复计数防持续故障无限重派
+        expect(runtime.state.kind).toBe("worker_issued") // 换新凭据重派
+        expect(getCoordinatorExecution(test.directory, execution.id)!.status).toBe("active") // 不熔断
+        const recovery = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(recovery.prompt).toContain("瞬时故障恢复")
+      }),
+  )
+
   background.instance("gate A reworks when the declared output never lands in the project", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

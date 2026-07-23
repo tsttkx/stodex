@@ -345,7 +345,10 @@ export const ShellTool = Tool.define(
     const trunc = yield* Truncate.Service
     const plugin = yield* Plugin.Service
     const flags = yield* RuntimeFlags.Service
-    const defaultTimeoutMs = flags.bashDefaultTimeoutMs ?? 2 * 60 * 1000
+    // 默认 10 分钟（上游为 2 分钟）：worker 常跑下载/编译/装依赖，2 分钟频繁误杀长命令
+    // （真实事故：下载预训练权重 2 分钟被掐 → worker 当失败返工 → 烧光重试预算）。
+    // 模型仍可按需传更大的显式 timeout；OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS 可覆盖。
+    const defaultTimeoutMs = flags.bashDefaultTimeoutMs ?? 10 * 60 * 1000
 
     const cygpath = Effect.fn("ShellTool.cygpath")(function* (shell: string, text: string) {
       const lines = yield* spawner

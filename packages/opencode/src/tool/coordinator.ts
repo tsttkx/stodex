@@ -25,6 +25,7 @@ import {
   observePhaseDispatch,
   observeTaskDispatch,
   parkTaskForQuiesce,
+  pauseCoordinatorExecution,
   phaseDispatch,
   publishTaskGraph,
   readTaskGraph,
@@ -910,13 +911,92 @@ function buildReviewPrompt(
   return lines.join("\n")
 }
 
+/**
+ * 主流三分法（Claude Code 语义）：按「谁能解决它」分类 job 终错。
+ * - transient：系统自愈类（限流/过载/瞬时网络）——自动调节，不算任务失败、不扣重试预算；
+ * - fatal：只有人能解决（没钱/凭据失效/模型下线）——重试一万次也不会好，且会波及后续所有任务，
+ *   必须立即暂停整个执行并给人可执行动作；
+ * - task：任务级失败（产出不合格/工具用错）——带失败履历返工，扣预算。
+ * 只对 job 的**错误文本**（provider/工具报错）分类，不碰 worker 的正常输出。
+ */
+type JobErrorClass = "transient" | "fatal" | "task"
+
+export function classifyJobError(text: string): JobErrorClass {
+  const t = text.toLowerCase()
+  if (
+    /insufficient[_ ]quota|quota exceeded|exceeded your current quota|billing|credit balance|insufficient balance|payment required|余额不足|欠费/.test(
+      t,
+    ) ||
+    /invalid api key|incorrect api key|invalid x-api-key|authentication[_ ]error|api key.{0,20}(invalid|expired|revoked)/.test(
+      t,
+    ) ||
+    /model.{0,40}(not found|does not exist|not_found|decommissioned|no longer available)/.test(t)
+  ) {
+    return "fatal"
+  }
+  if (
+    /rate.?limit|too many requests|overloaded|internal server error|service unavailable|bad gateway|econnreset|etimedout|econnrefused|fetch failed|socket hang up|network error|connection (reset|closed|refused)/.test(
+      t,
+    )
+  ) {
+    return "transient"
+  }
+  return "task"
+}
+
+/** 致命错误 → 人话动作指引（由 Main 原文呈现给用户；blocked 理由即操作手册）。 */
+function fatalErrorAdvice(text: string): string {
+  const t = text.toLowerCase()
+  const money = /quota|billing|balance|payment|余额|欠费/.test(t)
+  const auth = /key|auth/.test(t)
+  const what = money ? "API 余额/配额不足" : auth ? "API 凭据无效或过期" : "模型不可用（不存在或已下线）"
+  const actions = money
+    ? "(a) 充值后 coordinator_control({action:\"resume\"}) 恢复，再 coordinator_control({action:\"retry_task\"}) 重派本任务；(b) 用 /models 换其他模型后同上；(c) coordinator_control({action:\"cancel_execution\"}) 放弃。"
+    : auth
+      ? "(a) /connect 重新认证后 resume + retry_task；(b) /models 换模型后同上；(c) cancel_execution 放弃。"
+      : "(a) /models 换可用模型后 resume + retry_task；(b) cancel_execution 放弃。"
+  return [
+    `致命错误（重试无用）：${what}。已暂停整个执行——继续派发只会让每个任务撞同一堵墙。`,
+    `错误原文：${text.slice(0, 300)}`,
+    `人工处理选项（由 Main 原文呈现给用户选择）：${actions}`,
+  ].join("\n")
+}
+
+/** 记一笔跨轮失败履历（最近 5 条）。必须在构建返工提示词**之前**调用，本次失败才会进上文。 */
+function recordTaskFailure(task: ScheduledTask, kind: string, detail: string) {
+  const history = (task.runtime.failure_history ??= [])
+  history.push({ at: Date.now(), kind, detail: detail.slice(0, 500) })
+  if (history.length > 5) history.splice(0, history.length - 5)
+}
+
+/**
+ * 失败上文 + 强制转向指令。注入所有返工类提示词：新 worker 是全新上下文，
+ * 没有这段就会失忆重撞同一堵墙（原样重跑同一条超时命令直到预算耗尽）。
+ */
+function failureGuidance(task: ScheduledTask): string {
+  const history = task.runtime.failure_history ?? []
+  if (history.length === 0) return ""
+  return [
+    "### 已失败的尝试（禁止原样重复）",
+    ...history.map((f) => `- [${f.kind}] ${f.detail}`),
+    "",
+    "### 本轮硬性要求（转向）",
+    "- 上述做法已被证伪，**禁止原样重复**同一命令/同一方法。",
+    "- 要么**换方法**（断点续传 wget -c / curl -C -、换下载源、显式加大命令 timeout、调整实现方案），并在回复开头写明「本轮改变：…」；",
+    "- 要么判断没有可行替代、或需要外部条件（网络、凭据、人工提供文件），**立即报 blocked**（单独一行「状态：blocked」），写清需要人工做什么。",
+    "- 禁止把重试预算耗在同一条已证伪的路上。",
+  ].join("\n")
+}
+
 function buildReworkPrompt(task: ScheduledTask, errorInfo: string): string {
+  const guidance = failureGuidance(task)
   return [
     `## 返工：${task.title}`,
     "",
     "### 上一轮问题",
     errorInfo.slice(0, 2000),
     "",
+    ...(guidance ? [guidance, ""] : []),
     "### 要求",
     "1. 逐条修正，不得用「先这样/以后再改/临时方案」等降级措辞蒙混。",
     "2. 重新提供对应验证方式的证据。",
@@ -1345,6 +1425,8 @@ export function runCoordinatorTick(
       // A task advances only from the matching registered job. Missing jobs are reissued with a new
       // credential; disk contents never prove that the current dispatch completed.
       let transitions = 0
+      // 致命错误（余额/凭据/模型级）→ 本轮收尾后暂停整个执行，防止后续任务排队撞同一堵墙
+      let fatalStop = false
       const ingestNotes: string[] = []
       const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
         (job) => job.metadata?.coordinator_execution === execution.id,
@@ -1403,8 +1485,24 @@ export function runCoordinatorTick(
       }
 
       const blockTask = (task: ScheduledTask, detail: string) => {
-        setTaskBlocked(task.runtime, detail.slice(0, 1500))
-        escalations.push({ task_id: task.id, title: task.title, detail })
+        // 上报必须给人完整故事和出路：历次死因 + 可执行的人工选项，
+        // 而不是只有最后一次错误摘要（否则用户面对 blocked 无从下手，弱 Main 只会盲目重试）。
+        const history = task.runtime.failure_history ?? []
+        const parts = [detail.slice(0, 800)]
+        if (history.length > 0) {
+          parts.push("", "历次失败：")
+          history.forEach((f) => parts.push(`- [${f.kind}] ${f.detail.slice(0, 160)}`))
+        }
+        parts.push(
+          "",
+          "人工处理选项（由 Main 原文呈现给用户选择）：",
+          "(a) 人工完成缺失步骤（如手动下载文件放到任务声明路径），再用 coordinator_tick 的 resume 附澄清恢复（例：「权重已放至 weights/model.pt，跳过下载直接继续」）；",
+          "(b) coordinator_control({action:\"retry_task\"}) 换思路重派；",
+          "(c) coordinator_control({action:\"cancel_task\"}) 放弃该任务（下游依赖会阻塞，需改蓝图）。",
+        )
+        const full = parts.join("\n")
+        setTaskBlocked(task.runtime, full.slice(0, 2500))
+        escalations.push({ task_id: task.id, title: task.title, detail: full })
       }
 
       const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean) => {
@@ -1417,6 +1515,49 @@ export function runCoordinatorTick(
           return
         }
         if (jobFailed) {
+          const errorClass = classifyJobError(text)
+          if (errorClass === "fatal") {
+            // 只有人能解决（没钱/凭据失效/模型下线）：不返工、不扣预算，
+            // 阻塞本任务并暂停整个执行——这是执行级故障，接下来每个任务都会撞同一堵墙。
+            recordTaskFailure(task, "致命错误", text || "（无错误输出）")
+            blockTask(task, fatalErrorAdvice(text))
+            events.push({ type: "fatal_error", task_id: task.id, detail: text.slice(0, 300) })
+            fatalStop = true
+            return
+          }
+          if (errorClass === "transient") {
+            // 系统自愈类（限流/过载/瞬时网络）：不是 worker 的质量问题，不扣重试预算。
+            // 会话内退避已经重试过才走到这一步；换新凭据重派，AIMD 容量层同时在降并发。
+            // 与 owner takeover 共用 dispatch_recovery_count 上限，防持续故障无限重派。
+            const recoveryCount = task.runtime.dispatch_recovery_count
+            if (recoveryCount >= 3) {
+              blockTask(
+                task,
+                `持续限流/网络故障（会话内退避 + 3 次换凭据重派均未成功），需人工介入。最后错误：${text.slice(0, 500)}\n可等待一段时间后 coordinator_control({action:"retry_task"}) 重试，或 /models 换模型。`,
+              )
+              return
+            }
+            task.runtime.dispatch_recovery_count = recoveryCount + 1
+            dispatchAction(
+              task,
+              "worker",
+              "dispatch_worker",
+              () =>
+                [
+                  "## 瞬时故障恢复",
+                  "上一个生产 job 因限流/网络等瞬时故障中断（非任务失败），请重新完整执行本任务。",
+                  "",
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                ].join("\n"),
+              `瞬时故障恢复: ${task.title}`,
+            )
+            events.push({ type: "recover", task_id: task.id, via: "transient_error", role: "worker" })
+            ingestNotes.push(`${task.id}: worker job 因瞬时故障（限流/网络）中断，已换新凭据重派（不计入重试预算）`)
+            return
+          }
+          // 修复"失忆返工"：错误原文必须进履历和返工提示词（旧代码只写"生产失败，第 N 次返工"，
+          // 新 worker 不知道上次死在哪，只会原样重跑同一条超时命令直到预算耗尽）。
+          recordTaskFailure(task, "job 失败", text || "（无错误输出）")
           if (retryCount < budget) {
             task.runtime.retry_count = retryCount + 1
             dispatchAction(
@@ -1425,7 +1566,10 @@ export function runCoordinatorTick(
               "dispatch_rework",
               () =>
                 [
-                  buildReworkPrompt(task, `生产失败，第 ${retryCount + 1}/${budget} 次返工`),
+                  buildReworkPrompt(
+                    task,
+                    `生产失败（第 ${retryCount + 1}/${budget} 次返工）。错误摘要：\n${text.slice(0, 1500) || "（无错误输出）"}`,
+                  ),
                   buildWorkerPrompt(task, worktree, executionDir, taskMap),
                 ].join("\n\n"),
               `返工: ${task.title}`,
@@ -1438,6 +1582,7 @@ export function runCoordinatorTick(
         // Gate A: 通用降级措辞检测
         const fallbackHits = text ? detectFallbackKeywords(text) : []
         if (fallbackHits.length > 0) {
+          recordTaskFailure(task, "降级措辞", `检测到：${fallbackHits.join("、")}`)
           if (retryCount < budget) {
             task.runtime.retry_count = retryCount + 1
             dispatchAction(
@@ -1460,6 +1605,7 @@ export function runCoordinatorTick(
         // 这是 outputs 契约的机制兑现：不再是"worker 说完成就算完成"，也堵死"绕开约定另找地方写"。
         const declared = verifyDeclaredOutputs(worktree, task.outputs ?? [])
         if (!declared.ok) {
+          recordTaskFailure(task, "产出未落盘", `缺少：${declared.missing.join("、")}`)
           if (retryCount >= budget) {
             blockTask(
               task,
@@ -1478,6 +1624,8 @@ export function runCoordinatorTick(
                 `本任务声明要产出以下文件，但它们不在项目里：${declared.missing.join("、")}`,
                 "请把交付物写到**项目内声明的路径**（不是执行实例目录），再提交。",
                 "",
+                failureGuidance(task),
+                "",
                 buildWorkerPrompt(task, worktree, executionDir, taskMap),
               ].join("\n"),
             `补产出: ${task.title}（缺 ${declared.missing.length} 个，第 ${retryCount + 1}/${budget} 次）`,
@@ -1488,6 +1636,7 @@ export function runCoordinatorTick(
         // 证据返工同样吃重试预算：门禁摩擦不允许无限循环（真实事故：措辞踩不中信号词，attempt 无限重派）
         const evidence = checkWorkerEvidence(task, text, worktree, executionDir)
         if (!evidence.ok) {
+          recordTaskFailure(task, "证据门禁", evidence.reason ?? "证据不达标")
           if (retryCount >= budget) {
             blockTask(
               task,
@@ -1503,12 +1652,15 @@ export function runCoordinatorTick(
             () =>
               [
                 evidence.reworkPrompt ?? `## 补充证据：${evidence.reason ?? task.title}`,
+                failureGuidance(task),
                 buildWorkerPrompt(task, worktree, executionDir, taskMap),
               ].join("\n\n"),
             `补充证据: ${task.title}（${evidence.reason ?? ""}，第 ${retryCount + 1}/${budget} 次）`,
           )
           return
         }
+        // 门禁全过：生产阶段的失败履历清零（审查若 FAIL 会另起新账，不背旧债）
+        task.runtime.failure_history = undefined
         outbox.push(
           prepareArtifactCommit(
             task,
@@ -1517,7 +1669,10 @@ export function runCoordinatorTick(
             worktree,
           ),
         )
-        // 产物已经在项目里了——不再需要"持续投影"把沙箱内容搬出来
+        // 产物已经在项目里了——不再需要"持续投影"把沙箱内容搬出来。
+        // 一律派 reviewer：曾按 verification_mode 给 executable_check 免审，但那恰恰把审查
+        // 从最该审的编码任务上摘掉了，而免审依据只是"正则在 worker 自述里匹到了运行痕迹词"——
+        // 用最弱的证据豁免最重要的核验。降成本应走快模型（按角色配 model），不是取消 reviewer。
         dispatchAction(
           task,
           "reviewer",
@@ -1527,9 +1682,16 @@ export function runCoordinatorTick(
         )
       }
 
-      const ingestReviewerFailure = (task: ScheduledTask) => {
+      const ingestReviewerFailure = (task: ScheduledTask, errorText: string) => {
         transitions++
         task.runtime.dispatch_recovery_count = 0
+        if (classifyJobError(errorText) === "fatal") {
+          // 执行级致命错误（没钱/凭据/模型）：审查再重试 2 次也一样死，直接阻塞并暂停执行
+          blockTask(task, fatalErrorAdvice(errorText))
+          events.push({ type: "fatal_error", task_id: task.id, detail: errorText.slice(0, 300) })
+          fatalStop = true
+          return
+        }
         const failureCount = task.runtime.review_failure_count
         if (failureCount < 2) {
           task.runtime.review_failure_count = failureCount + 1
@@ -1594,6 +1756,7 @@ export function runCoordinatorTick(
         })
         if (verdict === "FAIL") {
           // 审查未通过 → 派 worker 携审查报告返工（预算内）
+          recordTaskFailure(task, "审查 FAIL", reportText)
           const retryCount = task.runtime.retry_count
           const budget = task.constraints?.retry_budget ?? 3
           if (retryCount < budget) {
@@ -1686,6 +1849,44 @@ export function runCoordinatorTick(
             ingestNotes.push(`${task.id}: ${role} owner lease 失效，已用新凭据接管`)
             continue
           }
+          if (finished.status === "cancelled") {
+            // 被外部取消（主会话打断的级联、手工 kill）不是 worker/reviewer 的质量问题：
+            // 禁止走正常摄入——空输出会被证据门禁误判成"返工"烧掉重试预算（真实事故：
+            // 用户连续打断 Main 三次，t-003 预算被烧光落 blocked）。换新凭据重派，不扣预算；
+            // 与 owner takeover 共用 dispatch_recovery_count 上限，防外部反复取消造成无限重派。
+            const recoveryCount = task.runtime.dispatch_recovery_count
+            if (recoveryCount >= 3) {
+              blockTask(task, `${role === "worker" ? "生产" : "审查"} job 连续 3 次被外部取消，需人工介入。`)
+              continue
+            }
+            task.runtime.dispatch_recovery_count = recoveryCount + 1
+            if (role === "worker") {
+              dispatchAction(
+                task,
+                "worker",
+                "dispatch_worker",
+                () =>
+                  [
+                    "## 外部取消恢复",
+                    "上一个生产 job 被外部取消（非任务失败），请重新完整执行本任务。",
+                    "",
+                    buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  ].join("\n"),
+                `外部取消恢复: ${task.title}`,
+              )
+            } else {
+              dispatchAction(
+                task,
+                "reviewer",
+                "dispatch_reviewer",
+                buildReviewPrompt(task, worktree, executionDir, "（审查 job 被外部取消后重新核查）"),
+                `外部取消恢复重审: ${task.title}`,
+              )
+            }
+            events.push({ type: "recover", task_id: task.id, via: "external_cancel", role })
+            ingestNotes.push(`${task.id}: ${role} job 被外部取消，已换新凭据重派（不计入重试预算）`)
+            continue
+          }
           observeTaskDispatch(task.runtime, finished.id, finished.started_at)
           const failed = finished.status === "error"
           const text = failed ? (finished.error ?? "") : (finished.output ?? "").slice(0, 60_000)
@@ -1697,7 +1898,7 @@ export function runCoordinatorTick(
             key: d.key,
           })
           if (role === "worker") ingestWorker(task, text, failed)
-          else if (failed) ingestReviewerFailure(task)
+          else if (failed) ingestReviewerFailure(task, text)
           else ingestReviewer(task, text, d.key, finished.id)
           continue
         }
@@ -2020,12 +2221,24 @@ export function runCoordinatorTick(
       } catch {
         graphWriteNote = `本轮 tick 期间蓝图已被并发发布（revision 已前移），放弃本轮规范化回写，下轮以新图对账。`
       }
+      // 致命错误 → 用完整暂停原语（撤在途凭据、取消 job、bump control_epoch），
+      // 而不是裸改状态字段——继续跑只会让每个后续任务重复撞同一堵墙（没钱/凭据失效/模型下线）。
+      if (fatalStop && (execution.status === "active" || execution.status === "pausing")) {
+        pauseCoordinatorExecution(execution)
+        execution.status = getCoordinatorExecution(worktree, execution.id)?.status ?? execution.status
+      }
       yield* drainCoordinatorOutbox(execution, background)
       if (allSucceeded && mode === "active") execution.status = "completed"
 
       const lines: string[] = []
       if (importNote) lines.push(importNote, "")
       if (graphWriteNote) lines.push(`⚠️ ${graphWriteNote}`, "")
+      if (fatalStop) {
+        lines.push(`## 🛑 致命错误——已暂停整个执行（状态: ${execution.status}）`)
+        lines.push("余额/凭据/模型级故障重试无用，继续派发只会让每个任务失败一遍。")
+        lines.push("请把阻塞任务理由中的「人工处理选项」原文呈现给用户，等用户处理后 resume。")
+        lines.push("")
+      }
       if (mode === "quiesce") {
         lines.push(`## ⏸ Quiesce 模式（执行状态: ${execution.status}）`)
         lines.push("本轮只对账在途结果、不签发任何新派发；恢复调度需 coordinator_control({action:\"resume\"})。")

@@ -26,7 +26,12 @@ export type Retryable = {
 export const RETRY_INITIAL_DELAY = 2000
 export const RETRY_BACKOFF_FACTOR = 2
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
-export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
+// 单次退避上限 15 分钟（原为 setTimeout 的 32 位上限 ≈ 24.8 天）：服务商 retry-after 提示仍被尊重，
+// 但病态的超长提示不该让会话无声睡到天荒地老——超出上限的等待截断后由重试次数上限兜底转为可见失败。
+export const RETRY_MAX_DELAY = 900_000
+// 重试总次数上限（Claude Code 语义：瞬时错误客户端自动退避，但耗尽后必须浮出为可见错误，
+// 而不是无限重试卡死——上层各有自己的恢复机制：交互会话给人看，流水线 worker 由协调器换凭据重派）。
+export const RETRY_MAX_ATTEMPTS = 10
 
 function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
@@ -183,6 +188,7 @@ export function policy(opts: {
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
+      if (meta.attempt >= RETRY_MAX_ATTEMPTS) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis

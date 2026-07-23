@@ -114,6 +114,12 @@ export interface TaskRuntime {
   /** 生产该 attempt 时的任务图 revision */
   artifact_graph_revision?: number
   clarification?: string
+  /**
+   * 跨轮失败履历（最近 5 条）：每次返工记录"死于什么"。注入返工提示词，
+   * 让新 worker 带上文转向（换方法/报 blocked），而不是失忆重撞同一堵墙
+   * （真实事故：下载超时 → 每轮返工都原样重跑下载 → 烧光预算毫无进展）。
+   */
+  failure_history?: Array<{ at: number; kind: string; detail: string }>
 }
 
 export type PhaseState =
