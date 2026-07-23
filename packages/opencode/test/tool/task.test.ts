@@ -2262,17 +2262,19 @@ describe("tool.task", () => {
         message: "Too Many Requests",
         next: Date.now() + 5_000,
       })
+      const capacitySnapshot = () =>
+        capacity.snapshot({
+          provider_id: ref.providerID,
+          model_id: ref.modelID,
+          capacity_key: "adaptive-test",
+        })
+      // 等容量被压低（AIMD 乘性降级：4 → 2；旧行为是一次限流直接砸到 1）
       yield* Effect.gen(function* () {
-        while (
-          (yield* capacity.snapshot({
-            provider_id: ref.providerID,
-            model_id: ref.modelID,
-            capacity_key: "adaptive-test",
-          })).effective_limit !== 1
-        ) {
+        while ((yield* capacitySnapshot()).effective_limit >= 4) {
           yield* Effect.sleep(25)
         }
       }).pipe(Effect.timeout("4 seconds"))
+      expect((yield* capacitySnapshot()).effective_limit).toBe(2)
 
       const runtime = readTaskRuntime(execution, readTaskGraph(execution)!)
       expect(runtime.tasks["t-001"]?.retry_count).toBe(0)

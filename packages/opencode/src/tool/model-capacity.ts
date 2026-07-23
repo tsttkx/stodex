@@ -10,7 +10,14 @@ import { ulid } from "ulid"
 import { coordinatorDispatchIsIssued, enqueueCoordinatorWake, getCoordinatorExecution } from "./coordinator-state"
 
 const LEASE_MS = 30_000
-const SUCCESS_THRESHOLD = 10
+/** 连续成功多少次爬升一档（原为 10：从 1 爬回 4 要 30 次连续成功，实际永远爬不上来）。 */
+const SUCCESS_THRESHOLD = 3
+/**
+ * 冷却结束后静默这么久没再触发限流，就自动爬升一档。
+ * 时间自愈是关键：只靠"连续成功"计数时，限流频繁的模型 streak 永远归零，
+ * effective_limit 会被永久钉死在 1，限流早过去了流水线仍全程串行。
+ */
+const RECOVERY_IDLE_MS = 60_000
 const DEFAULT_LIMIT = 4
 const processOwner = `capacity-${process.pid}-${ulid().toLowerCase()}`
 
@@ -105,7 +112,10 @@ export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) =
           if (!active) return
           database
             .statement(
-              "UPDATE model_capacity_state SET effective_limit = 1, cooldown_until = MAX(cooldown_until, ?), " +
+              // 乘性降级（AIMD）：减半而非一步砸到 1。单次限流就完全串行化过于粗暴，
+              // 叠加"爬升极慢"会让流水线在限流过去后依然永久串行。
+              "UPDATE model_capacity_state SET effective_limit = MAX(1, effective_limit / 2), " +
+                "cooldown_until = MAX(cooldown_until, ?), " +
                 "success_streak = 0, failure_streak = failure_streak + 1, updated_at = ? WHERE key = ?",
             )
             .run(Math.max(Date.now() + 2_000, retryAt ?? 0), Date.now(), active.capacity_key)
@@ -232,6 +242,17 @@ function acquireLease(database: CoordinatorDatabase, request: Request): Acquisit
         "updated_at = excluded.updated_at",
     )
     .run(key, request.provider_id, request.model_id, request.capacity_key ?? "default", configured, configured, now)
+  // 时间自愈：距上次容量调整已静默足够久 → 爬升一档（不依赖连续成功计数）。
+  // 锚点用 cooldown_until 而非 updated_at：上面的 upsert 每次 acquire 都会刷新 updated_at，
+  // 拿它当"静默多久"会被自己抹掉，繁忙流水线永远等不到自愈。
+  // 自愈时把 cooldown_until 推到 now（不是未来，不阻塞获取），下一档还需再静默一个窗口。
+  database
+    .statement(
+      "UPDATE model_capacity_state SET effective_limit = MIN(configured_limit, effective_limit + 1), " +
+        "failure_streak = 0, cooldown_until = ?, updated_at = ? " +
+        "WHERE key = ? AND effective_limit < configured_limit AND cooldown_until <= ?",
+    )
+    .run(now, now, key, now - RECOVERY_IDLE_MS)
   const existing = database
     .statement("SELECT id, owner_id FROM model_capacity_lease WHERE dispatch_key = ? AND expires_at > ?")
     .get<{ id: string; owner_id: string }>(request.dispatch_key, now)
