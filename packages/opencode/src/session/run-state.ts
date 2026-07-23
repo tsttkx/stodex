@@ -108,7 +108,7 @@ const layer = Layer.effect(
   }),
 )
 
-const cancelBackgroundJobs = Effect.fn("SessionRunState.cancelBackgroundJobs")(function* (
+export const cancelBackgroundJobs = Effect.fn("SessionRunState.cancelBackgroundJobs")(function* (
   background: BackgroundJob.Interface,
   sessionID: SessionID,
 ) {
@@ -117,6 +117,10 @@ const cancelBackgroundJobs = Effect.fn("SessionRunState.cancelBackgroundJobs")(f
   const cancelled = new Set<string>()
   const matches = (job: BackgroundJob.Info) => {
     if (job.status !== "running") return false
+    // 协调器流水线 job 归 Reactor/SQLite 状态机所有：打断主会话只中止 Main 的当前回合，
+    // 不得级联屠掉流水线（真实事故：Esc 打断 Main 连坐 worker，被误记成返工烧光重试预算）。
+    // 流水线的暂停/取消走 coordinator_control → outbox cancel_job → background.cancel 直达通道。
+    if (typeof job.metadata?.coordinator_execution === "string") return false
     if (cancelled.has(job.id)) return false
     if (pending.has(job.id)) return true
     if (typeof job.metadata?.sessionId === "string" && pending.has(job.metadata.sessionId)) return true
