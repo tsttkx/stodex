@@ -1587,11 +1587,13 @@ describe("tool.task", () => {
   )
 
   background.instance(
-    "milestone FAIL fails the phase and the barrier holds back higher phases",
+    // phase_failed 状态与 reset 原语保留给"用户显式要求停某阶段"的场景（里程碑不再自动置 failed）；
+    // 本测试锁其状态机语义：failed 是稳定态、不被例行清理抹掉、只能重新发布蓝图复位。
+    "phase_failed state machine: stable, not auto-cleared, reset only via republish",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
-        const { chat } = yield* seed("E2E milestone barrier")
+        const { chat } = yield* seed("E2E phase failed state")
         const execution = createCoordinatorExecution({
           project_directory: test.directory,
           session_id: chat.id,
@@ -1638,7 +1640,7 @@ describe("tool.task", () => {
   )
 
   background.instance(
-    "milestone barrier actually withholds higher-phase dispatch until the phase is satisfied",
+    "milestone review is advisory: it dispatches with a verdict instruction but does NOT block higher phases",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -1682,25 +1684,16 @@ describe("tool.task", () => {
 
         const tickTool = yield* CoordinatorTickTool
         yield* (yield* tickTool.init()).execute({}, ctx)
-        // 关键：阶段 1 的里程碑还没 satisfied → 阶段 2 的任务不得被派发
         const actions = listCoordinatorDispatchActions(execution)
-        expect(actions.some((a) => a.task_id === "t-002")).toBe(false)
-        // 而里程碑审查本身应当被派出去（architect）
+        // 里程碑审查被派出（architect），且提示词要求输出可解析结论
+        // （真实事故：G4 加了"读结论"却漏改"产结论"，Phase 门闸卡死）
         const milestoneAction = actions.find((a) => a.subagent_type === "architect")
         expect(milestoneAction).toBeDefined()
-        // 里程碑提示词必须要求输出可解析的结论——否则 satisfied 永远达不到、屏障永久卡住
-        // （真实事故：G4 加了"读结论"却漏改"产结论"的提示词，Phase 门闸卡死）
         expect(milestoneAction!.prompt).toContain("审查结论：PASS")
         expect(milestoneAction!.prompt).toContain("审查结论：FAIL")
-
-        // 里程碑通过后，阶段 2 才放行
-        const after = readTaskRuntime(execution, readTaskGraph(execution)!)
-        const phase1 = after.phases["1"]!
-        observePhaseDispatch(phase1, "a1", Date.now())
-        setPhaseSatisfied(phase1)
-        writeTaskRuntime(execution, after)
-        yield* (yield* tickTool.init()).execute({}, ctx)
-        expect(listCoordinatorDispatchActions(execution).some((a) => a.task_id === "t-002")).toBe(true)
+        // 关键：里程碑是**顾问**，不阻塞——阶段 1 任务完成后，阶段 2 任务照常派发，
+        // 不等里程碑 satisfied（此前硬屏障就是在这里把弱模型漏格式变成死锁的）
+        expect(actions.some((a) => a.task_id === "t-002" && a.subagent_type === "worker")).toBe(true)
       }),
   )
 
