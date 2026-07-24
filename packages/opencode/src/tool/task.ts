@@ -83,6 +83,32 @@ export const Parameters = Schema.Struct({
   }),
 })
 
+/**
+ * 从各种错误形态里尽量抽出**可读的 provider 消息**，供协调器错误分类（fatal/transient）匹配。
+ * 直接 String(error) 对某些包装/标签错误会丢成 "[object Object]"，让"额度耗尽/没钱"这类
+ * 关键信号漏判 → fatal 分类收不到 → 执行不暂停。这个函数把 data.message / responseBody /
+ * message 逐层兜出来，保证信号传得到协调器。
+ */
+function coordinatorErrorText(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error
+  const record = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined
+  const data = record?.["data"]
+  const dataRecord = data && typeof data === "object" ? (data as Record<string, unknown>) : undefined
+  const candidates = [
+    typeof dataRecord?.["message"] === "string" ? (dataRecord["message"] as string) : "",
+    typeof dataRecord?.["responseBody"] === "string" ? (dataRecord["responseBody"] as string) : "",
+    typeof record?.["message"] === "string" ? (record["message"] as string) : "",
+  ].filter((s) => s.trim())
+  if (candidates.length > 0) return candidates.join("\n").slice(0, 4000)
+  const s = String(error)
+  if (s && s !== "[object Object]") return s
+  try {
+    return JSON.stringify(error).slice(0, 4000)
+  } catch {
+    return s
+  }
+}
+
 function renderOutput(input: {
   sessionID: SessionID
   state: "running" | "completed" | "error"
@@ -415,7 +441,7 @@ export const TaskTool = Tool.define(
               ),
               Effect.tapError((error) =>
                 Effect.sync(() =>
-                  finishCoordinatorJob(execution, nextSession.id, "error", String(error), ownership?.owner_epoch),
+                  finishCoordinatorJob(execution, nextSession.id, "error", coordinatorErrorText(error), ownership?.owner_epoch),
                 ),
               ),
               Effect.onInterrupt(() =>
@@ -538,7 +564,7 @@ export const TaskTool = Tool.define(
                   : Effect.void,
                 dispatchKey && execution
                   ? Effect.sync(() =>
-                      finishCoordinatorJob(execution, nextSession.id, "error", String(error), ownership?.owner_epoch),
+                      finishCoordinatorJob(execution, nextSession.id, "error", coordinatorErrorText(error), ownership?.owner_epoch),
                     )
                   : Effect.void,
               ],
