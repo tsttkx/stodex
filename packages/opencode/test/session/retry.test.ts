@@ -117,6 +117,40 @@ describe("session.retry.delay", () => {
   )
 })
 
+describe("session.retry.retryable — 额度耗尽绝不重试", () => {
+  function quotaApiError(message: string): SessionV1.APIError {
+    return Schema.decodeUnknownSync(SessionV1.APIError.Schema)(
+      // 关键：额度耗尽常以 429 + isRetryable:true 返回（和限流同形），若不看消息就会被当限流重试
+      new SessionV1.APIError({ message, statusCode: 429, isRetryable: true }).toObject(),
+    )
+  }
+
+  test("insufficient_quota（429/isRetryable）不重试 → 浮出为 fatal", () => {
+    expect(SessionRetry.retryable(quotaApiError("You exceeded your current quota (insufficient_quota)"), retryProvider)).toBeUndefined()
+  })
+
+  test("Insufficient Balance / 余额不足 不重试", () => {
+    expect(SessionRetry.retryable(quotaApiError("Insufficient Balance"), retryProvider)).toBeUndefined()
+    expect(SessionRetry.retryable(quotaApiError("账户余额不足，请充值"), retryProvider)).toBeUndefined()
+  })
+
+  test("credit balance too low 不重试", () => {
+    expect(SessionRetry.retryable(quotaApiError("Your credit balance is too low to access the API"), retryProvider)).toBeUndefined()
+  })
+
+  test("真限流仍然重试（不误伤）", () => {
+    // 普通限流：没有余额/配额字样 → 该重试
+    expect(SessionRetry.retryable(quotaApiError("Rate limit exceeded, too many requests"), retryProvider)).toBeDefined()
+  })
+
+  test("isQuotaExhausted 只认永久耗尽的强信号，不认普通限流", () => {
+    expect(SessionRetry.isQuotaExhausted(wrap("insufficient_quota"))).toBe(true)
+    expect(SessionRetry.isQuotaExhausted(wrap("余额不足"))).toBe(true)
+    expect(SessionRetry.isQuotaExhausted(wrap("rate limit exceeded"))).toBe(false)
+    expect(SessionRetry.isQuotaExhausted(wrap("too many requests"))).toBe(false)
+  })
+})
+
 describe("session.retry.retryable", () => {
   test("maps too_many_requests json messages", () => {
     const error = wrap(JSON.stringify({ type: "error", error: { type: "too_many_requests" } }))

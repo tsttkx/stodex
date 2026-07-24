@@ -70,9 +70,34 @@ export function delay(attempt: number, error?: SessionV1.APIError) {
   return cap(Math.min(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1), RETRY_MAX_DELAY_NO_HEADERS))
 }
 
+/**
+ * 额度/余额/账单类耗尽的信号。这类是**永久性**失败：重试一万次也不会好，钱不会自己回来。
+ * 很多 provider（含 DeepSeek 等）用 429 返回它——和"限流"同一个状态码，若不看消息体就会被
+ * 下面的"限流 → 可重试"逻辑吞掉、无限重试，永远变不成一次真正的失败。
+ * 刻意只匹配"永久耗尽"的强信号（余额/配额/账单/信用额度），**不碰**普通限流（那才该重试）。
+ */
+export function isQuotaExhausted(error: Err): boolean {
+  const data = isRecord(error.data) ? error.data : {}
+  const text = [typeof data.message === "string" ? data.message : "", typeof data.responseBody === "string" ? data.responseBody : ""]
+    .join("\n")
+    .toLowerCase()
+  if (!text.trim()) return false
+  return (
+    /insufficient[_ ]?quota|quota (exceeded|exhausted)|exceeded your (current )?quota|out of quota/.test(text) ||
+    /insufficient[_ ]?balance|balance is too low|credit balance|insufficient (credit|funds)|out of credit/.test(text) ||
+    /payment required|billing (hard limit|not active)/.test(text) ||
+    /余额不足|余额已用尽|账户余额|欠费/.test(text)
+  )
+}
+
 export function retryable(error: Err, provider: string) {
   // context overflow errors should not be retried
   if (SessionV1.ContextOverflowError.isInstance(error)) return undefined
+  // 额度/余额耗尽 = 永久失败，绝不重试——让它浮出为错误，由上层（协调器 fatal 分类）停掉整个执行、
+  // 交回用户换模型。OpenCode 自家的 Free/Go 额度由下面带 upsell 的分支处理，不在此拦截。
+  const body = SessionV1.APIError.isInstance(error) ? (error.data.responseBody ?? "") : ""
+  const isOpencodeOwnLimit = body.includes("FreeUsageLimitError") || body.includes("GoUsageLimitError")
+  if (!isOpencodeOwnLimit && isQuotaExhausted(error)) return undefined
   if (SessionV1.APIError.isInstance(error)) {
     const status = error.data.statusCode
     // 5xx errors are transient server failures and should always be retried,
