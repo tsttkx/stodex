@@ -822,11 +822,19 @@ function buildWorkerPrompt(
   const depIds = getDependencyIds(task)
   if (depIds.length > 0) {
     lines.push("### 上游产物（先用 read 读取，再生产）")
+    lines.push("上游交付物就在**项目真实路径**上，直接 read 这些文件：")
     for (const dependencyID of depIds) {
       const dependency = taskMap.get(dependencyID)
-      lines.push(
-        `- ${dependencyID}: ${dependency ? taskArtifactDir(executionDir, dependency) : artifactDir(executionDir, dependencyID)}`,
-      )
+      // 去沙箱化后交付物在项目真实路径（dependency.outputs），不在执行实例 artifact 目录——
+      // 后者现在只放 evidence/scratch/manifest。列真实产物文件，让 worker 读得到上游。
+      const depOutputs = dependency?.outputs ?? []
+      if (depOutputs.length > 0) {
+        lines.push(`- ${dependencyID}：`)
+        for (const out of depOutputs) lines.push(`    - ${path.join(worktree, out)}`)
+      } else {
+        // 依赖不产出项目文件（纯分析/调研）：其证据在执行实例内，指过去供参考
+        lines.push(`- ${dependencyID}（无项目产物，参考其验证证据）：${path.join(artifactDir(executionDir, dependencyID), "evidence")}`)
+      }
     }
     lines.push("")
   }

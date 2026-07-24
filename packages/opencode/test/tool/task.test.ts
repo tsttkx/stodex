@@ -1700,6 +1700,59 @@ describe("tool.task", () => {
   )
 
   background.instance(
+    "downstream worker prompt points at the upstream's real project output paths",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { chat, assistant } = yield* seed("E2E upstream paths")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const graph = {
+          tasks: [
+            { id: "t-001", type: "code", title: "基础模块", outputs: ["src/base.py"] },
+            { id: "t-002", type: "code", title: "派生模块", outputs: ["src/derived.py"], dependencies: ["t-001"] },
+          ],
+        }
+        writeTaskGraph(execution, graph)
+        // 把 t-001 推到 completed
+        const runtime = readTaskRuntime(execution, graph)
+        const t1 = runtime.tasks["t-001"]!
+        issueTaskDispatch(execution.id, "t-001", t1, "worker")
+        observeTaskDispatch(t1, "w1", Date.now())
+        commitTaskArtifact(t1, "w1")
+        issueTaskDispatch(execution.id, "t-001", t1, "reviewer")
+        observeTaskDispatch(t1, "r1", Date.now())
+        setTaskCompleted(t1)
+        writeTaskRuntime(execution, runtime)
+
+        // tick 派发 t-002 → 其提示词的"上游产物"应指向 t-001 的真实项目路径，
+        // 而不是去沙箱化后已不含交付物的执行实例 artifact 目录
+        const tickTool = yield* CoordinatorTickTool
+        yield* (yield* tickTool.init()).execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find(
+          (a) => a.subagent_type === "worker" && a.task_id === "t-002",
+        )!
+        expect(workerAction).toBeDefined()
+        expect(workerAction.prompt).toContain(path.join(test.directory, "src", "base.py"))
+        // 不再把上游交付物指向 artifact 目录（那里现在只有 evidence/scratch/manifest）
+        expect(workerAction.prompt).not.toContain(path.join(execution.directory, "artifacts", "t-001", "attempt"))
+      }),
+  )
+
+  background.instance(
     "execution evidence gate: prose-only evidence is rejected, real tool records pass",
     () =>
       Effect.gen(function* () {

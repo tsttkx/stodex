@@ -34,7 +34,7 @@
   需要用户拍板就写 `approval_mode: "human"`，别指望其他字段隐含。
 - `domain_ref`：领域查表键（worker 据此加载生产要点）。
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
-- `acceptance_criteria`：可客观验证的验收标准。
+- `acceptance_criteria`：可客观验证的验收标准。**不要把"下载预训练权重/大数据集"写进验收**——验证代码用随机初始化 + dummy 前向、合成小样本即可；真权重/真数据留到运行时人工训练时再下，否则会逼 worker 卡在下载上。
 - `dependencies` / `phase` / `constraints.retry_budget`。
 - **`outputs`（必填，产出契约）**：本任务要在**项目里**产出的文件，路径相对项目根（如 `["src/csv_import.py", "tests/test_csv.py"]`）。worker 会直接把交付物写到这些路径、完成时逐条机械校验，缺任一即返工。规划时你**本就在决定项目布局**，把它写下来即可。
   - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。
