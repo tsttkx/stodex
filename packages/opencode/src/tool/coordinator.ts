@@ -2312,6 +2312,11 @@ export function runCoordinatorTick(
                 "",
                 "### 本阶段任务",
                 ...phaseTasks.map((t) => `- ${t.id}: ${t.title}`),
+                "",
+                "### 结论（必须，缺了会被判无效并重审）",
+                "在报告最后**单独一行**写「审查结论：PASS」或「审查结论：FAIL」（二选一，不得写成「PASS / FAIL」）。",
+                "PASS = 本阶段跨任务一致、可进入下一阶段（**在此之前后续阶段被屏障挡住不会启动**）；",
+                "FAIL = 存在需修复的问题，会挡住后续阶段并上报用户；请在报告里列出问题与建议的修复任务。",
               ].join("\n"),
               description: `里程碑审查: Phase ${phase.name}`,
             })

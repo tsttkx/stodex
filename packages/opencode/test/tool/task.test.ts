@@ -1686,7 +1686,12 @@ describe("tool.task", () => {
         const actions = listCoordinatorDispatchActions(execution)
         expect(actions.some((a) => a.task_id === "t-002")).toBe(false)
         // 而里程碑审查本身应当被派出去（architect）
-        expect(actions.some((a) => a.subagent_type === "architect")).toBe(true)
+        const milestoneAction = actions.find((a) => a.subagent_type === "architect")
+        expect(milestoneAction).toBeDefined()
+        // 里程碑提示词必须要求输出可解析的结论——否则 satisfied 永远达不到、屏障永久卡住
+        // （真实事故：G4 加了"读结论"却漏改"产结论"的提示词，Phase 门闸卡死）
+        expect(milestoneAction!.prompt).toContain("审查结论：PASS")
+        expect(milestoneAction!.prompt).toContain("审查结论：FAIL")
 
         // 里程碑通过后，阶段 2 才放行
         const after = readTaskRuntime(execution, readTaskGraph(execution)!)
