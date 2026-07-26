@@ -444,8 +444,9 @@ export function generateSystem(colors: TerminalColors, mode: "dark" | "light"): 
       markdownLink: ansiColors.blue,
       markdownLinkText: ansiColors.cyan,
       markdownCode: ansiColors.green,
-      markdownBlockQuote: ansiColors.yellow,
-      markdownEmph: ansiColors.yellow,
+      // Claude Code 式：强调/引用不用彩色高亮——粗体/斜体属性本身已是区分，颜色保持默认前景
+      markdownBlockQuote: fg,
+      markdownEmph: fg,
       markdownStrong: fg,
       markdownHorizontalRule: grays[7],
       markdownListItem: ansiColors.blue,

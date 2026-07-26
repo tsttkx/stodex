@@ -5,6 +5,9 @@ import { useDirectory } from "../../context/directory"
 import { useConnected } from "../../component/use-connected"
 import { createStore } from "solid-js/store"
 import { useRoute } from "../../context/route"
+import { useCoordinator } from "../../context/coordinator"
+import { useDialog } from "../../ui/dialog"
+import { DialogCoordinator } from "../../component/dialog-coordinator"
 
 export function Footer() {
   const { theme } = useTheme()
@@ -19,6 +22,29 @@ export function Footer() {
   })
   const directory = useDirectory()
   const connected = useConnected()
+  const dialog = useDialog()
+  const coordinator = useCoordinator()
+  // 流水线段：仅当项目存在协调器执行实例时出现（非流水线会话零侵入），点击展开任务面板
+  const pipeline = createMemo(() => {
+    const snapshot = coordinator.snapshot()
+    if (!snapshot?.execution) return undefined
+    const count = (status: string) => snapshot.tasks.filter((task) => task.status === status).length
+    return {
+      status: snapshot.execution.status,
+      total: snapshot.tasks.length,
+      completed: count("completed"),
+      running: count("running"),
+      review: count("pending_review"),
+      blocked: count("blocked"),
+      awaiting: count("awaiting_approval"),
+    }
+  })
+  const pipelineGlyph = (status: string) => {
+    if (status === "active") return { glyph: "◆", color: theme.success }
+    if (status === "completed") return { glyph: "✓", color: theme.textMuted }
+    if (status === "cancelling" || status === "cancelled") return { glyph: "⊘", color: theme.textMuted }
+    return { glyph: "⏸", color: theme.warning }
+  }
 
   const [store, setStore] = createStore({
     welcome: false,
@@ -60,6 +86,18 @@ export function Footer() {
             </text>
           </Match>
           <Match when={connected()}>
+            <Show when={pipeline()}>
+              {(item) => (
+                <text fg={theme.text} onMouseUp={() => dialog.replace(() => <DialogCoordinator />)}>
+                  <span style={{ fg: pipelineGlyph(item().status).color }}>{pipelineGlyph(item().status).glyph}</span>{" "}
+                  {item().completed}/{item().total}
+                  {item().running > 0 ? <span style={{ fg: theme.success }}> ▶{item().running}</span> : ""}
+                  {item().review > 0 ? <span style={{ fg: theme.textMuted }}> ◇{item().review}</span> : ""}
+                  {item().blocked > 0 ? <span style={{ fg: theme.error }}> ⊘{item().blocked}</span> : ""}
+                  {item().awaiting > 0 ? <span style={{ fg: theme.warning }}> ✋{item().awaiting}</span> : ""}
+                </text>
+              )}
+            </Show>
             <Show when={permissions().length > 0}>
               <text fg={theme.warning}>
                 <span style={{ fg: theme.warning }}>△</span> {permissions().length} Permission

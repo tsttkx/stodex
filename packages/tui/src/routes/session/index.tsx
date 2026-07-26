@@ -257,7 +257,9 @@ export function Session() {
   })
 
   const dimensions = useTerminalDimensions()
-  const [sidebar, setSidebar] = kv.signal<"auto" | "hide">("sidebar", "auto")
+  // Claude Code 式默认：不自动弹侧边栏（宽屏也不弹）——转录流 + 输入框 + 一条状态行。
+  // todo/文件/LSP 在转录流和 footer 里都有呈现；要侧边栏用 toggle 命令，选择经 kv 持久化。
+  const [sidebar, setSidebar] = kv.signal<"auto" | "hide">("sidebar", "hide")
   const [sidebarOpen, setSidebarOpen] = createSignal(false)
   const [conceal, setConceal] = createSignal(true)
   const thinking = useThinkingMode()
@@ -1263,16 +1265,6 @@ export function Session() {
                       <Match when={message.role === "user"}>
                         <UserMessage
                           index={index()}
-                          onMouseUp={() => {
-                            if (renderer.getSelection()?.getSelectedText()) return
-                            dialog.replace(() => (
-                              <DialogMessage
-                                messageID={message.id}
-                                sessionID={route.sessionID}
-                                setPrompt={(promptInfo) => prompt?.set(promptInfo)}
-                              />
-                            ))
-                          }}
                           message={message as UserMessage}
                           parts={sync.data.part[message.id] ?? []}
                           pending={pending()}
@@ -1295,6 +1287,12 @@ export function Session() {
                     request={permissions()[0]}
                     directory={sync.session.get(permissions()[0].sessionID)?.directory}
                   />
+                </Show>
+                {/* Claude Code 式工作指示：✻ 脉冲行接在回答区域末尾（替代底部左右跳动的进度条） */}
+                <Show when={(sync.data.session_status?.[route.sessionID] ?? { type: "idle" }).type !== "idle"}>
+                  <box paddingTop={1} flexShrink={0}>
+                    <Spinner color={theme.textMuted}>工作中… (esc 中断)</Spinner>
+                  </box>
                 </Show>
                 <Show when={permissions().length === 0 && questions().length > 0}>
                   <QuestionPrompt
@@ -1360,7 +1358,7 @@ export function Session() {
 function UserMessage(props: {
   message: UserMessage
   parts: Part[]
-  onMouseUp: () => void
+  onMouseUp?: () => void
   index: number
   pending?: string
 }) {
@@ -1390,29 +1388,23 @@ function UserMessage(props: {
   return (
     <>
       <Show when={text()}>
+        {/* Claude Code 式用户消息：`> ` 前缀 + 弱化前景，无边条、无底色面板 */}
         <box
           id={props.message.id}
           ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
-          border={["left"]}
-          borderColor={color()}
-          customBorderChars={SplitBorder.customBorderChars}
           marginTop={props.index === 0 ? 0 : 1}
         >
-          <box
-            onMouseOver={() => {
-              setHover(true)
-            }}
-            onMouseOut={() => {
-              setHover(false)
-            }}
-            onMouseUp={props.onMouseUp}
-            paddingTop={1}
-            paddingBottom={1}
-            paddingLeft={2}
-            backgroundColor={hover() ? theme.backgroundElement : theme.backgroundPanel}
-            flexShrink={0}
-          >
-            <text fg={theme.text}>{text()}</text>
+          {/* 点击不再弹消息详情窗（CC 式：转录流只读，纯文本可直接选中复制）。
+              与 Claude Code 一致：用户消息带一条浅灰底色标识，与助手内容在视觉上分层 */}
+          <box flexShrink={0} backgroundColor={theme.backgroundPanel} paddingLeft={1} paddingRight={1}>
+            <box flexDirection="row">
+              <text flexShrink={0} fg={theme.textMuted}>
+                {"> "}
+              </text>
+              <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
+                {text()}
+              </text>
+            </box>
             <Show when={files().length}>
               <box flexDirection="row" paddingBottom={metadataVisible() ? 1 : 0} paddingTop={1} gap={1} flexWrap="wrap">
                 <For each={files()}>
@@ -1526,47 +1518,25 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
           </text>
         </box>
       </Show>
+      {/* Claude Code 式错误：一行红点提示，无面板底色 */}
       <Show when={props.message.error && props.message.error.name !== "MessageAbortedError"}>
-        <box
-          ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
-          border={["left"]}
-          paddingTop={1}
-          paddingBottom={1}
-          paddingLeft={2}
-          marginTop={1}
-          backgroundColor={theme.backgroundPanel}
-          customBorderChars={SplitBorder.customBorderChars}
-          borderColor={theme.error}
-        >
-          <text fg={theme.textMuted}>{errorMessage(props.message.error)}</text>
+        <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} flexDirection="row" marginTop={1}>
+          <text flexShrink={0} fg={theme.error}>
+            {"⏺ "}
+          </text>
+          <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
+            {errorMessage(props.message.error)}
+          </text>
         </box>
       </Show>
-      <Switch>
-        <Match when={props.last || final() || props.message.error?.name === "MessageAbortedError"}>
-          <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} paddingLeft={3}>
-            <text marginTop={1}>
-              <span
-                style={{
-                  fg:
-                    props.message.error?.name === "MessageAbortedError"
-                      ? theme.textMuted
-                      : local.agent.color(props.message.agent),
-                }}
-              >
-                ▣{" "}
-              </span>{" "}
-              <span style={{ fg: theme.text }}>{Locale.titlecase(props.message.mode)}</span>
-              <span style={{ fg: theme.textMuted }}> · {model()}</span>
-              <Show when={duration()}>
-                <span style={{ fg: theme.textMuted }}> · {Locale.duration(duration())}</span>
-              </Show>
-              <Show when={props.message.error?.name === "MessageAbortedError"}>
-                <span style={{ fg: theme.textMuted }}> · interrupted</span>
-              </Show>
-            </text>
-          </box>
-        </Match>
-      </Switch>
+      {/* Claude Code 式：消息层不放元信息（模式/模型/耗时都不进转录流），只保留中断提示 */}
+      <Show when={props.message.error?.name === "MessageAbortedError"}>
+        <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} paddingLeft={2}>
+          <text marginTop={1} fg={theme.textMuted}>
+            ⎿ interrupted{duration() ? ` · ${Locale.duration(duration())}` : ""}
+          </text>
+        </box>
+      </Show>
     </>
   )
 }
@@ -1607,10 +1577,12 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
   }
 
   return (
-    <Show when={content()}>
+    // Claude Code 式思考块：只在思考进行中显示（顶格 ✻ 脉冲行），完成即从转录流消失——
+    // CC 不在终端留下 "Thought" 痕迹，思考的价值在过程可见，不在事后陈列。
+    <Show when={content() && !isDone()}>
       <box
         ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
-        paddingLeft={3}
+        paddingLeft={0}
         marginTop={1}
         flexDirection="column"
         flexShrink={0}
@@ -1659,7 +1631,8 @@ function ReasoningHeader(props: {
     <Switch>
       <Match when={!props.done}>
         <box flexDirection="row">
-          <Spinner color={fg()}>{props.title ? "Thinking: " + props.title : "Thinking"}</Spinner>
+          {/* Claude Code 式：思考行暗淡呈现（✻ 脉冲 + 灰字），不用警示色 */}
+          <Spinner color={theme.textMuted}>{props.title ? "Thinking: " + props.title : "Thinking"}</Spinner>
         </box>
       </Match>
       <Match when={true}>
@@ -1691,17 +1664,29 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
   const { theme, syntax } = useTheme()
   return (
     <Show when={props.part.text.trim()}>
-      <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} paddingLeft={3} marginTop={1} flexShrink={0}>
-        <markdown
-          syntaxStyle={syntax()}
-          streaming={true}
-          internalBlockMode="top-level"
-          content={props.part.text.trim()}
-          tableOptions={{ style: "grid" }}
-          conceal={ctx.conceal()}
-          fg={theme.markdownText}
-          bg={theme.background}
-        />
+      {/* Claude Code 式助手文本：`⏺ ` 圆点 + 悬挂缩进，正文即内容，无额外框饰 */}
+      <box
+        ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
+        flexDirection="row"
+        paddingLeft={0}
+        marginTop={1}
+        flexShrink={0}
+      >
+        <text flexShrink={0} fg={theme.text}>
+          {"⏺ "}
+        </text>
+        <box flexGrow={1}>
+          <markdown
+            syntaxStyle={syntax()}
+            streaming={true}
+            internalBlockMode="top-level"
+            content={props.part.text.trim()}
+            tableOptions={{ style: "grid" }}
+            conceal={ctx.conceal()}
+            fg={theme.markdownText}
+            bg={theme.background}
+          />
+        </box>
       </box>
     </Show>
   )
@@ -1886,7 +1871,7 @@ function InlineTool(props: {
   return (
     <InlineToolRow
       icon={props.icon}
-      iconColor={props.iconColor}
+      iconColor={props.iconColor ?? theme.success}
       color={fg()}
       errorColor={theme.error}
       failed={failed()}
@@ -1933,9 +1918,11 @@ export function InlineToolRow(props: {
   onMouseOut?: () => void
   onMouseUp?: () => void
 }) {
+  // Claude Code 式：所有工具统一 ⏺ 圆点（成功绿/失败红），不再按工具各配图标（$ ✱ % ◈…）。
+  // 颜色一律走 props（iconColor/errorColor 由 InlineTool 从主题传入）——本组件被测试裸渲染，不进主题上下文。
   return (
     <box
-      paddingLeft={3}
+      paddingLeft={0}
       onMouseOver={props.onMouseOver}
       onMouseOut={props.onMouseOut}
       onMouseUp={props.onMouseUp}
@@ -1956,12 +1943,9 @@ export function InlineToolRow(props: {
         <Match when={true}>
           <Show
             fallback={
-              <text
-                paddingLeft={3}
-                fg={props.color}
-                attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
-              >
-                ~ {props.pending}
+              <text fg={props.color} attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}>
+                {"⏺ "}
+                {props.pending}
               </text>
             }
             when={props.complete || props.failed}
@@ -1972,7 +1956,7 @@ export function InlineToolRow(props: {
                 fg={props.failed ? props.errorColor : (props.iconColor ?? props.color)}
                 attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
               >
-                {props.icon}
+                ⏺
               </text>
               <text
                 flexGrow={1}
@@ -2005,18 +1989,12 @@ function BlockTool(props: {
   const renderer = useRenderer()
   const [hover, setHover] = createSignal(false)
   const error = createMemo(() => (props.part?.state.status === "error" ? props.part.state.error : undefined))
+  // Claude Code 式块工具：⏺ 标题行 + 内容缩进，无左边条、无面板底色（hover 仅提亮标题）
   return (
     <box
       ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
-      border={["left"]}
-      paddingTop={1}
-      paddingBottom={1}
-      paddingLeft={2}
       marginTop={1}
       gap={1}
-      backgroundColor={hover() ? theme.backgroundMenu : theme.backgroundPanel}
-      customBorderChars={SplitBorder.customBorderChars}
-      borderColor={theme.background}
       onMouseOver={() => props.onClick && setHover(true)}
       onMouseOut={() => setHover(false)}
       onMouseUp={() => {
@@ -2029,8 +2007,9 @@ function BlockTool(props: {
           <Show
             when={props.spinner}
             fallback={
-              <text paddingLeft={3} fg={theme.textMuted}>
-                {title()}
+              <text fg={hover() ? theme.text : theme.textMuted}>
+                <span style={{ fg: theme.success }}>{"⏺ "}</span>
+                {title().replace(/^# /, "")}
               </text>
             }
           >
@@ -2038,9 +2017,16 @@ function BlockTool(props: {
           </Show>
         )}
       </Show>
-      {props.children}
+      <box paddingLeft={2}>{props.children}</box>
       <Show when={error()}>
-        <text fg={theme.error}>{error()}</text>
+        <box flexDirection="row" paddingLeft={2}>
+          <text flexShrink={0} fg={theme.error}>
+            {"⎿ "}
+          </text>
+          <text flexGrow={1} fg={theme.error} wrapMode="word">
+            {error()}
+          </text>
+        </box>
       </Show>
     </box>
   )

@@ -7,7 +7,8 @@ import { registerOpencodeSpinner } from "./register-spinner"
 
 registerOpencodeSpinner()
 
-export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+// Claude Code 式脉冲星：✻ 呼吸闪烁，替代盲文转轮
+export const SPINNER_FRAMES = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
 
 export function Spinner(props: { children?: JSX.Element; color?: RGBA }) {
   const { theme } = useTheme()

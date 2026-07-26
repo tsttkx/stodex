@@ -3,7 +3,28 @@ import { For, type JSX } from "solid-js"
 import { tint, useTheme } from "../context/theme"
 import { logo } from "../logo"
 
+/** Claude Code 式首屏：小欢迎框替代大块字 logo（版本信息在框内，低调）。 */
 export function Logo() {
+  const { theme } = useTheme()
+  return (
+    <box
+      border={true}
+      borderColor={theme.textMuted}
+      paddingLeft={2}
+      paddingRight={2}
+      paddingTop={0}
+      paddingBottom={0}
+      flexShrink={0}
+    >
+      <text fg={theme.text}>
+        <span style={{ fg: theme.success }}>✻</span> 欢迎使用 <b>Stodex</b>
+        <span style={{ fg: theme.textMuted }}> · opencode 内核</span>
+      </text>
+    </box>
+  )
+}
+
+export function LogoLegacy() {
   const { theme } = useTheme()
 
   const renderLine = (line: string, fg: RGBA, bold: boolean): JSX.Element[] => {

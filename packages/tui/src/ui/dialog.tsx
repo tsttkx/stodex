@@ -37,15 +37,17 @@ export function Dialog(
         }
         props.onClose?.()
       }}
+      // Claude Code 式内联卡片流：不再居中悬浮 + 全屏压暗——卡片沉底停靠在输入区上方，
+      // 圆角细框、无底色填充，转录流保持可见（backdrop 透明仅用于点外部关闭）
       width={dimensions().width}
       height={dimensions().height}
       alignItems="center"
       position="absolute"
       zIndex={3000}
-      paddingTop={dimensions().height / 4}
+      justifyContent="flex-end"
+      paddingBottom={4}
       left={0}
       top={0}
-      backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
     >
       <box
         onMouseUp={(e: { stopPropagation(): void }) => {
@@ -57,7 +59,10 @@ export function Dialog(
         }}
         width={width()}
         maxWidth={dimensions().width - 2}
-        backgroundColor={theme.backgroundPanel}
+        border={true}
+        borderStyle="rounded"
+        borderColor={theme.textMuted}
+        backgroundColor={theme.background}
         paddingTop={1}
       >
         {props.children}
