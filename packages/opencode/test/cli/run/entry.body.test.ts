@@ -66,6 +66,7 @@ describe("run entry body", () => {
       content: "# Title\n\nHello **world**",
     })
 
+    // Claude Code 式：思考不进 scrollback（内联落盘即永久，进行态由 footer 承担）
     const reasoning = entryBody(
       commit({
         kind: "reasoning",
@@ -75,23 +76,9 @@ describe("run entry body", () => {
         partID: "reason-1",
       }),
     )
-    expect(reasoning).toEqual({
-      type: "code",
-      filetype: "markdown",
-      content: "_Thinking:_ plan next steps",
-    })
-    expect(
-      entryCanStream(
-        commit({
-          kind: "reasoning",
-          text: "Thinking: plan next steps",
-          phase: "progress",
-          source: "reasoning",
-        }),
-        reasoning,
-      ),
-    ).toBe(true)
+    expect(reasoning).toEqual({ type: "none" })
 
+    // Claude Code 式用户回显：`> ` 前缀
     expect(
       entryBody(
         commit({
@@ -103,7 +90,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "› Inspect footer tabs",
+      content: "> Inspect footer tabs",
     })
   })
 
@@ -126,7 +113,7 @@ describe("run entry body", () => {
       }),
       snapshot: {
         kind: "code",
-        title: "# Wrote src/a.ts",
+        title: "⏺ Wrote src/a.ts",
         content: "const x = 1\n",
         file: "src/a.ts",
       },
@@ -152,7 +139,7 @@ describe("run entry body", () => {
         kind: "diff",
         items: [
           {
-            title: "# Edited src/a.ts",
+            title: "⏺ Edited src/a.ts",
             diff: "@@ -1 +1 @@\n-old\n+new\n",
             file: "src/a.ts",
           },
@@ -185,7 +172,7 @@ describe("run entry body", () => {
         kind: "diff",
         items: [
           {
-            title: "# Patched src/a.ts",
+            title: "⏺ Patched src/a.ts",
             diff: "@@ -1 +1 @@\n-old\n+new\n",
             file: "src/a.ts",
             deletions: 0,
@@ -276,7 +263,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       kind: "task",
-      title: "# Explore Task",
+      title: "⏺ Explore Task",
       rows: ["Inspect reducer"],
       tail: "",
     })
@@ -374,7 +361,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "$ ls",
+      content: "⏺ Bash(ls)",
     })
   })
 
@@ -397,7 +384,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "$ pwd",
+      content: "⏺ Bash(pwd)",
     })
 
     expect(
@@ -418,7 +405,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "\n/tmp/demo",
+      content: "  ⎿ /tmp/demo",
     })
   })
 
@@ -450,7 +437,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "~ Patched src/a.ts",
+      content: "  ⎿ ~ Patched src/a.ts",
     })
   })
 
@@ -487,7 +474,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "+ Created README-demo.md",
+      content: "  ⎿ + Created README-demo.md",
     })
   })
 
@@ -512,7 +499,7 @@ describe("run entry body", () => {
       ),
     ).toEqual({
       type: "text",
-      content: "No such file or directory: '/tmp/demo/run'",
+      content: "  ⎿ No such file or directory: '/tmp/demo/run'",
     })
   })
 

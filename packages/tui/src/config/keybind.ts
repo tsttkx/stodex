@@ -100,10 +100,13 @@ export const Definitions = {
   session_toggle_timestamps: keybind("none", "Toggle message timestamps"),
   session_toggle_generic_tool_output: keybind("none", "Toggle generic tool output"),
   session_queued_prompts: keybind("<leader>q", "Manage queued prompts"),
-  session_child_first: keybind("<leader>down", "Go to first child session"),
-  session_child_cycle: keybind("right", "Go to next child session"),
-  session_child_cycle_reverse: keybind("left", "Go to previous child session"),
-  session_parent: keybind("up", "Go to parent session"),
+  // 主/子界面导航默认全部去键位（真实反馈：裸方向键/ctrl+x 随手一按就在界面间瞬移，混乱）——
+  // 子代理导航由输入栏下方 strip（↓ 选择 · 回车进入）承担，返回主界面用子会话内 esc；
+  // 命令仍在面板里，需要键位可在配置里自行绑
+  session_child_first: keybind("none", "Go to first child session"),
+  session_child_cycle: keybind("none", "Go to next child session"),
+  session_child_cycle_reverse: keybind("none", "Go to previous child session"),
+  session_parent: keybind("none", "Go to parent session"),
   session_pin_toggle: keybind("ctrl+f", "Pin or unpin session in the session list"),
   session_quick_switch_1: keybind("<leader>1", "Switch to session in quick slot 1"),
   session_quick_switch_2: keybind("<leader>2", "Switch to session in quick slot 2"),

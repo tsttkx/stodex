@@ -125,6 +125,11 @@ export const TuiThreadCommand = cmd({
         describe: "start the minimal interactive interface",
         default: false,
       })
+      .option("full", {
+        type: "boolean",
+        describe: "start the full-screen TUI (opentui renderer, default)",
+        default: false,
+      })
       .option("replay", {
         type: "boolean",
         hidden: true,
@@ -149,6 +154,8 @@ export const TuiThreadCommand = cmd({
     }
     const noReplay = args.replay === false || args.noReplay === true
 
+    // 默认仍是全屏 TUI。mini 默认化已回滚：plain mini（无 --demo/--prompt）启动存在白屏问题，
+    // 查清修复并验收后再翻转。显式 --mini 仍可用。
     if (args.mini) {
       const network = ["--port", "--hostname", "--mdns", "--no-mdns", "--mdns-domain", "--cors"].find((option) =>
         process.argv.some((arg) => arg === option || arg.startsWith(option + "=")),

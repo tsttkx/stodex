@@ -55,23 +55,8 @@ function userBody(raw: string): RunEntryBody {
 
   const lead = raw.match(/^\n+/)?.[0] ?? ""
   const body = lead ? raw.slice(lead.length) : raw
-  return textBody(`${lead}› ${body}`)
-}
-
-function reasoningBody(raw: string): RunEntryBody {
-  const clean = raw.replace(/\[REDACTED\]/g, "")
-  if (!clean) {
-    return RUN_ENTRY_NONE
-  }
-
-  const lead = clean.match(/^\n+/)?.[0] ?? ""
-  const body = lead ? clean.slice(lead.length) : clean
-  const mark = "Thinking:"
-  if (body.startsWith(mark)) {
-    return codeBody(`${lead}_Thinking:_ ${body.slice(mark.length).trimStart()}`, "markdown")
-  }
-
-  return codeBody(clean, "markdown")
+  // Claude Code 式用户回显：`> ` 前缀
+  return textBody(`${lead}> ${body}`)
 }
 
 function systemBody(raw: string, phase: StreamCommit["phase"]): RunEntryBody {
@@ -190,15 +175,9 @@ export function entryBody(commit: StreamCommit): RunEntryBody {
   }
 
   if (commit.kind === "reasoning") {
-    if (commit.phase === "start") {
-      return RUN_ENTRY_NONE
-    }
-
-    if (commit.phase === "final") {
-      return commit.interrupted ? textBody("reasoning interrupted") : RUN_ENTRY_NONE
-    }
-
-    return reasoningBody(raw)
+    // Claude Code 式：思考不进 scrollback（内联架构里落盘即永久）——进行态由 footer 的
+    // ✻ 工作指示承担，思考结束终端上不留痕迹
+    return commit.phase === "final" && commit.interrupted ? textBody("reasoning interrupted") : RUN_ENTRY_NONE
   }
 
   return systemBody(raw, commit.phase)

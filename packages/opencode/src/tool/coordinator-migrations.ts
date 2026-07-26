@@ -387,6 +387,16 @@ export function migrateCoordinatorDatabase(database: CoordinatorDatabase) {
 
     database.exec("BEGIN IMMEDIATE")
     try {
+      // 事务外的 current 读取只是快路径——两个进程可能同时读到旧版本号，都走到这里。
+      // BEGIN IMMEDIATE 拿到写锁后**必须复查**：后到的进程此刻能看到先行者已提交的
+      // 迁移记录，直接跳过；不复查就会重放 ALTER TABLE 而崩溃（竞态测试 ~50% 失败的根因）。
+      const appliedNow = database
+        .statement("SELECT 1 AS ok FROM coordinator_migration WHERE version = ?")
+        .get<{ ok: number }>(migration.version)
+      if (appliedNow) {
+        database.exec("ROLLBACK")
+        continue
+      }
       database.exec(migration.sql)
       const now = Date.now()
       database

@@ -29,9 +29,14 @@ export const { use: useCoordinator, provider: CoordinatorProvider } = createSimp
     async function refresh() {
       const current = ++generation
       const session = sessionID()
-      const result = await sdk.client.experimental.coordinator
-        .state(session ? { sessionID: session } : {})
-        .catch(() => undefined)
+      // 非会话路由（home 等）不拉取：无 sessionID 的查询在服务端回退「项目最新执行」，
+      // 那是程序化调用的语义——UI 在 home 拉它只会把无关执行灌进 store，
+      // 让之后进入任何未绑定会话都闪现别人的流水线（审查工作流实锤）
+      if (!session) {
+        setStore("snapshot", undefined)
+        return
+      }
+      const result = await sdk.client.experimental.coordinator.state({ sessionID: session }).catch(() => undefined)
       if (current !== generation) return // 过期响应（期间又触发了新刷新）直接丢弃
       const data = result?.data
       if (!data?.execution) {
@@ -43,6 +48,8 @@ export const { use: useCoordinator, provider: CoordinatorProvider } = createSimp
 
     createEffect(() => {
       void sessionID()
+      // 切会话先同步清空：等响应回来才清，会让旧执行的面板在新会话闪现一个 RTT（审查工作流实锤）
+      setStore("snapshot", undefined)
       void refresh()
     })
 

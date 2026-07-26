@@ -1,14 +1,17 @@
 import { RGBA, TextAttributes } from "@opentui/core"
 import { For, type JSX } from "solid-js"
 import { tint, useTheme } from "../context/theme"
+import { useDirectory } from "../context/directory"
 import { logo } from "../logo"
 
-/** Claude Code 式首屏：小欢迎框替代大块字 logo（版本信息在框内，低调）。 */
+/** Claude Code 式首屏：小欢迎框替代大块字 logo（cwd 在框内，与 CC 同构；tips/版本号不再出现）。 */
 export function Logo() {
   const { theme } = useTheme()
+  const directory = useDirectory()
   return (
     <box
       border={true}
+      borderStyle="rounded"
       borderColor={theme.textMuted}
       paddingLeft={2}
       paddingRight={2}
@@ -18,8 +21,8 @@ export function Logo() {
     >
       <text fg={theme.text}>
         <span style={{ fg: theme.success }}>✻</span> 欢迎使用 <b>Stodex</b>
-        <span style={{ fg: theme.textMuted }}> · opencode 内核</span>
       </text>
+      <text fg={theme.textMuted}>cwd: {directory()}</text>
     </box>
   )
 }

@@ -92,12 +92,33 @@ export type PromptRef = {
   blur(): void
   focus(): void
   submit(): void
+  /**
+   * 只隐藏光标、不移交焦点：subagent 条的选择态用它做「同一时刻一个光标」——
+   * blur 会让后续打字掉进虚空，且 prompt 的自动 refocus 会跟它打架，都不可靠。
+   * 可选：插件替换的 prompt 可不实现（选择态仍可用，只是光标不隐藏）。
+   */
+  setCursorHidden?(hidden: boolean): void
 }
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 })
+
+// 上下文占用圆环（真实反馈：SVG 式「轨道环 + 弧线扫过」的中空环）——
+// 单字符画不了双色叠环，用纯弧线字符表示扫过位置：
+// ◌ 轨道（近空）→ ◝ 顶部起第一象限弧 → ◞ 扫到半程 → ◟ 三刻 → ◯ 满环
+const CONTEXT_RING = ["◌", "◝", "◞", "◟", "◯"] as const
+function contextRing(ratio: number): string {
+  const clamped = Math.min(1, Math.max(0, ratio))
+  return CONTEXT_RING[Math.min(CONTEXT_RING.length - 1, Math.round(clamped * (CONTEXT_RING.length - 1)))]
+}
+function contextRingColor<T>(theme: { error: T; warning: T; secondary: T }, ratio: number): T {
+  if (ratio >= 0.9) return theme.error
+  if (ratio >= 0.7) return theme.warning
+  // 常态用强调色——对应 SVG 参考图里灰色轨道上的蓝色进度弧
+  return theme.secondary
+}
 
 const DRAFT_RETENTION_MIN_CHARS = 20
 
@@ -244,10 +265,12 @@ export function Prompt(props: PromptProps) {
     }, 0)
   })
 
+  const [cursorHidden, setCursorHidden] = createSignal(false)
+
   createEffect(() => {
     if (!input || input.isDestroyed) return
-    if (props.disabled) input.cursorColor = theme.backgroundElement
-    if (!props.disabled) input.cursorColor = theme.text
+    if (props.disabled || cursorHidden()) input.cursorColor = theme.backgroundElement
+    else input.cursorColor = theme.text
   })
 
   const lastUserMessage = createMemo(() => {
@@ -269,10 +292,11 @@ export function Prompt(props: PromptProps) {
     if (tokens <= 0) return
 
     const model = sync.data.provider.find((item) => item.id === last.providerID)?.models[last.modelID]
-    const pct = model?.limit.context ? `${Math.round((tokens / model.limit.context) * 100)}%` : undefined
     const cost = session?.cost ?? 0
     return {
-      context: pct ? `${Locale.number(tokens)} (${pct})` : Locale.number(tokens),
+      tokens: Locale.number(tokens),
+      // 上下文占用比例：状态行用圆环字符呈现（CC 式简洁），不再打印百分比数字
+      ratio: model?.limit.context ? tokens / model.limit.context : undefined,
       cost: cost > 0 ? money.format(cost) : undefined,
     }
   })
@@ -605,6 +629,9 @@ export function Prompt(props: PromptProps) {
     },
     submit() {
       void submit()
+    },
+    setCursorHidden(hidden) {
+      setCursorHidden(hidden)
     },
   }
 
@@ -1612,24 +1639,24 @@ export function Prompt(props: PromptProps) {
                     <Match when={usage()}>
                       {(item) => (
                         <text fg={theme.textMuted} wrapMode="none">
-                          {[item().context, item().cost].filter(Boolean).join(" · ")}
+                          <Show when={typeof item().ratio === "number"}>
+                            <span style={{ fg: contextRingColor(theme, item().ratio!) }}>
+                              {contextRing(item().ratio!)}{" "}
+                            </span>
+                          </Show>
+                          {item().tokens}
+                          {item().cost ? ` · ${item().cost}` : ""}
                         </text>
                       )}
                     </Match>
                     <Match when={true}>
-                      <text fg={theme.text}>
-                        {agentShortcut()} <span style={{ fg: theme.textMuted }}>agents</span>
-                      </text>
+                      <text fg={theme.textMuted}>{agentShortcut()} agents</text>
                     </Match>
                   </Switch>
-                  <text fg={theme.text}>
-                    {paletteShortcut()} <span style={{ fg: theme.textMuted }}>commands</span>
-                  </text>
+                  <text fg={theme.textMuted}>{paletteShortcut()} commands</text>
                 </Match>
                 <Match when={store.mode === "shell"}>
-                  <text fg={theme.text}>
-                    esc <span style={{ fg: theme.textMuted }}>exit shell mode</span>
-                  </text>
+                  <text fg={theme.textMuted}>esc exit shell mode</text>
                 </Match>
               </Switch>
             </box>

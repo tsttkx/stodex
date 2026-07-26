@@ -24,6 +24,8 @@ import { useEvent } from "../../context/event"
 import { SplitBorder } from "../../ui/border"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner } from "../../component/spinner"
+import { CoordinatorPanel } from "../../component/coordinator-panel"
+import { SubagentStrip } from "../../component/subagent-strip"
 import { createSyntaxStyleMemo, generateSubtleSyntax, selectedForeground, useTheme } from "../../context/theme"
 import { BoxRenderable, ScrollBoxRenderable, addDefaultParsers, TextAttributes, RGBA } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
@@ -54,7 +56,6 @@ import { DialogTimeline } from "./dialog-timeline"
 import { DialogForkFromTimeline } from "./dialog-fork-from-timeline"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
 import { Sidebar } from "./sidebar"
-import { SubagentFooter } from "./subagent-footer.tsx"
 import { filetype } from "../../util/filetype"
 import parsers from "../../parsers-config"
 import { errorMessage } from "../../util/error"
@@ -76,6 +77,7 @@ import { useClipboard } from "../../context/clipboard"
 import { nextThinkingMode, reasoningSummary, useThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
 import { collapseToolOutput } from "../../util/collapse-tool-output"
+import { truncateDiff } from "../../util/diff"
 import { usePluginRuntime } from "../../plugin/runtime"
 import { DialogRetryAction } from "../../component/dialog-retry-action"
 import { getRevertDiffFiles } from "../../util/revert-diff"
@@ -245,6 +247,26 @@ export function Session() {
   })
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
   const disabled = createMemo(() => permissions().length > 0 || questions().length > 0)
+
+  // 子 agent 界面唯一的返回方式：↑ 回主界面（CC 风格，真实反馈）。旧的 Parent/Prev/Next
+  // 按钮行与裸方向键会话瞬移（← → 轮换兄弟、ctrl+x↓ 跳子会话）已全部拆除。
+  useBindings(() => ({
+    mode: OPENCODE_BASE_MODE,
+    priority: 1,
+    enabled: !!session()?.parentID,
+    commands: [],
+    bindings: [
+      {
+        key: "up",
+        desc: "返回主界面",
+        group: "Subagent",
+        cmd: () => {
+          const parentID = session()?.parentID
+          if (parentID) navigate({ type: "session", sessionID: parentID })
+        },
+      },
+    ],
+  }))
 
   const pending = createMemo(() => {
     const completed = messages().findLast((x) => x.role === "assistant" && x.time.completed)?.id
@@ -1294,14 +1316,16 @@ export function Session() {
                     <Spinner color={theme.textMuted}>工作中… (esc 中断)</Spinner>
                   </box>
                 </Show>
+                {/* 常驻流水线面板：输入区上方、工作指示之下；只在主界面显示——
+                    子 agent 界面不放流水线（真实反馈：主/子界面职责分清） */}
+                <Show when={!session()?.parentID}>
+                  <CoordinatorPanel />
+                </Show>
                 <Show when={permissions().length === 0 && questions().length > 0}>
                   <QuestionPrompt
                     request={questions()[0]}
                     directory={sync.session.get(questions()[0].sessionID)?.directory}
                   />
-                </Show>
-                <Show when={session()?.parentID}>
-                  <SubagentFooter />
                 </Show>
                 <Show when={visible()}>
                   <pluginRuntime.Slot
@@ -1324,6 +1348,11 @@ export function Session() {
                       right={<pluginRuntime.Slot name="session_prompt_right" session_id={route.sessionID} />}
                     />
                   </pluginRuntime.Slot>
+                </Show>
+                {/* Claude Code 式 subagent 呼出条：输入栏下方，角色名 + tokens + 时长，完成自动消失。
+                    只在主界面显示（真实反馈：子 agent 界面不放 subagent 条，导航职责全在主界面） */}
+                <Show when={!session()?.parentID}>
+                  <SubagentStrip sessionID={route.sessionID} />
                 </Show>
               </box>
             </Show>
@@ -1355,6 +1384,8 @@ export function Session() {
   )
 }
 
+const USER_MESSAGE_MAX_LINES = 8
+
 function UserMessage(props: {
   message: UserMessage
   parts: Part[]
@@ -1376,6 +1407,16 @@ function UserMessage(props: {
     return texts.join("\n\n")
   })
   const files = createMemo(() => props.parts.flatMap((x) => (x.type === "file" ? [x] : [])))
+  // CC 式长消息缩略：超长用户消息（典型是 worker 会话里的整墙派发提示词）只展示开头
+  const display = createMemo(() => {
+    const full = text()
+    const lines = full.split("\n")
+    if (lines.length <= USER_MESSAGE_MAX_LINES + 2) return { text: full, hidden: 0 }
+    return {
+      text: lines.slice(0, USER_MESSAGE_MAX_LINES).join("\n"),
+      hidden: lines.length - USER_MESSAGE_MAX_LINES,
+    }
+  })
   const { theme } = useTheme()
   const [hover, setHover] = createSignal(false)
   const queued = createMemo(() => props.pending && props.message.id > props.pending)
@@ -1402,9 +1443,14 @@ function UserMessage(props: {
                 {"> "}
               </text>
               <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
-                {text()}
+                {display().text}
               </text>
             </box>
+            <Show when={display().hidden > 0}>
+              <box paddingLeft={2}>
+                <text fg={theme.textMuted}>… +{display().hidden} 行</text>
+              </box>
+            </Show>
             <Show when={files().length}>
               <box flexDirection="row" paddingBottom={metadataVisible() ? 1 : 0} paddingTop={1} gap={1} flexWrap="wrap">
                 <For each={files()}>
@@ -1474,7 +1520,6 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     return props.message.time.completed - user.time.created
   })
 
-  const childShortcut = useCommandShortcut("session.child.first")
   const backgroundShortcut = useCommandShortcut("session.background")
 
   return (
@@ -1494,27 +1539,24 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
           )
         }}
       </For>
-      <Show when={props.parts.some((x) => x.type === "tool" && x.tool === "task")}>
+      {/* 「ctrl+x view subagents」提示已删：子代理导航由输入栏下方的 strip 承担（↑↓ 选择 · 回车进入）；
+          仅保留后台化提示（运行中的前台 task 才显示） */}
+      <Show
+        when={
+          sync.data.capabilities.experimentalBackgroundSubagents &&
+          props.parts.some(
+            (x) =>
+              x.type === "tool" &&
+              x.tool === "task" &&
+              x.state.status === "running" &&
+              x.state.metadata?.background !== true,
+          )
+        }
+      >
         <box paddingTop={1} paddingLeft={3}>
           <text fg={theme.text}>
-            {childShortcut()}
-            <span style={{ fg: theme.textMuted }}> view subagents</span>
-            <Show
-              when={
-                sync.data.capabilities.experimentalBackgroundSubagents &&
-                props.parts.some(
-                  (x) =>
-                    x.type === "tool" &&
-                    x.tool === "task" &&
-                    x.state.status === "running" &&
-                    x.state.metadata?.background !== true,
-                )
-              }
-            >
-              <span style={{ fg: theme.textMuted }}> · </span>
-              {backgroundShortcut()}
-              <span style={{ fg: theme.textMuted }}> background</span>
-            </Show>
+            {backgroundShortcut()}
+            <span style={{ fg: theme.textMuted }}> background</span>
           </text>
         </box>
       </Show>
@@ -2046,6 +2088,19 @@ function Shell(props: ToolProps) {
     if (expanded() || !collapsed().overflow) return output()
     return collapsed().output
   })
+  // 命令本体同样默认缩略（真实反馈：多行内联脚本整墙铺出）——折叠时只显示首行 + …
+  const command = createMemo(() => stringValue(props.input.command) ?? "")
+  const commandLines = createMemo(() => command().split("\n"))
+  const commandDisplay = createMemo(() => {
+    if (expanded() || commandLines().length <= 1) return command()
+    return `${commandLines()[0]} …`
+  })
+  const anyOverflow = createMemo(() => collapsed().overflow || commandLines().length > 1)
+  const hiddenCount = createMemo(() => {
+    const cmdHidden = commandLines().length > 1 ? commandLines().length - 1 : 0
+    const outHidden = Math.max(0, output().split("\n").length - maxLines)
+    return cmdHidden + outHidden
+  })
 
   const workdirDisplay = createMemo(() => {
     const workdir = stringValue(props.input.workdir)
@@ -2067,17 +2122,23 @@ function Shell(props: ToolProps) {
         <BlockTool
           title={title()}
           part={props.part}
-          onClick={collapsed().overflow ? () => setExpanded((prev) => !prev) : undefined}
+          onClick={anyOverflow() ? () => setExpanded((prev) => !prev) : undefined}
         >
           <box gap={1}>
-            <Show when={isRunning()} fallback={<text fg={theme.text}>$ {stringValue(props.input.command)}</text>}>
-              <Spinner color={theme.text}>{stringValue(props.input.command)}</Spinner>
+            <Show when={isRunning()} fallback={<text fg={theme.text}>$ {commandDisplay()}</text>}>
+              <Spinner color={theme.text}>{commandDisplay()}</Spinner>
             </Show>
             <Show when={output()}>
               <text fg={theme.text}>{limited()}</text>
             </Show>
-            <Show when={collapsed().overflow}>
-              <text fg={theme.textMuted}>{expanded() ? "Click to collapse" : "Click to expand"}</text>
+            <Show when={anyOverflow()}>
+              <text fg={theme.textMuted}>
+                {(() => {
+                  if (expanded()) return "收起"
+                  // 溢出可能来自行数或单行超长（字符预算截断）——后者报行数会离谱地失真，改报「已截断」
+                  return hiddenCount() > 0 ? `… +${hiddenCount()} 行 · 点击展开` : "… 已截断 · 点击展开"
+                })()}
+              </text>
             </Show>
           </box>
         </BlockTool>
@@ -2094,23 +2155,49 @@ function Shell(props: ToolProps) {
 function Write(props: ToolProps) {
   const { theme, syntax } = useTheme()
   const pathFormatter = usePathFormatter()
-  const code = createMemo(() => {
-    return stringValue(props.input.content) ?? ""
+  const [expanded, setExpanded] = createSignal(false)
+  const code = createMemo(() => stringValue(props.input.content) ?? "")
+  const lineCount = createMemo(() => {
+    const content = code()
+    if (!content) return 0
+    const lines = content.split("\n").length
+    // 以换行结尾的文件 split 会多出一个空尾元素——对齐 wc -l 的口径（真实反馈：多报 1 行）
+    return content.endsWith("\n") ? lines - 1 : lines
   })
 
   return (
     <Switch>
       <Match when={props.metadata.diagnostics !== undefined}>
-        <BlockTool title={"# Wrote " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
-          <line_number fg={theme.textMuted} minWidth={3} paddingRight={1}>
-            <code
-              conceal={false}
-              fg={theme.text}
-              filetype={filetype(stringValue(props.input.filePath))}
-              syntaxStyle={syntax()}
-              content={code()}
-            />
-          </line_number>
+        {/* CC 式写入结果：默认只报行数不铺全文，点击展开完整内容（真实反馈：折叠后要有详情入口） */}
+        <BlockTool
+          title={"# Wrote " + pathFormatter.format(stringValue(props.input.filePath))}
+          part={props.part}
+          onClick={lineCount() > 0 ? () => setExpanded((prev) => !prev) : undefined}
+        >
+          <Show
+            when={expanded()}
+            fallback={
+              <box flexDirection="row">
+                <text flexShrink={0} fg={theme.textMuted}>
+                  {"⎿ "}
+                </text>
+                <text flexGrow={1} fg={theme.textMuted}>
+                  共 {lineCount()} 行{lineCount() > 0 ? " · 点击展开" : ""}
+                </text>
+              </box>
+            }
+          >
+            <line_number fg={theme.textMuted} minWidth={3} paddingRight={1}>
+              <code
+                conceal={false}
+                fg={theme.text}
+                filetype={filetype(stringValue(props.input.filePath))}
+                syntaxStyle={syntax()}
+                content={code()}
+              />
+            </line_number>
+            <text fg={theme.textMuted}>收起</text>
+          </Show>
           <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.filePath) ?? ""} />
         </BlockTool>
       </Match>
@@ -2395,15 +2482,23 @@ function Edit(props: ToolProps) {
 
   const ft = createMemo(() => filetype(stringValue(props.input.filePath)))
 
-  const diffContent = createMemo(() => stringValue(props.metadata.diff) ?? "")
+  const [expanded, setExpanded] = createSignal(false)
+  const truncated = createMemo(() => truncateDiff(stringValue(props.metadata.diff) ?? ""))
+  const diffContent = createMemo(() =>
+    expanded() ? { diff: stringValue(props.metadata.diff) ?? "", hidden: 0 } : truncated(),
+  )
 
   return (
     <Switch>
       <Match when={stringValue(props.metadata.diff) !== undefined}>
-        <BlockTool title={"← Edit " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
+        <BlockTool
+          title={"← Edit " + pathFormatter.format(stringValue(props.input.filePath))}
+          part={props.part}
+          onClick={truncated().hidden > 0 ? () => setExpanded((prev) => !prev) : undefined}
+        >
           <box paddingLeft={1}>
             <diff
-              diff={diffContent()}
+              diff={diffContent().diff}
               view={view()}
               filetype={ft()}
               syntaxStyle={syntax()}
@@ -2421,6 +2516,9 @@ function Edit(props: ToolProps) {
               addedLineNumberBg={theme.diffAddedLineNumberBg}
               removedLineNumberBg={theme.diffRemovedLineNumberBg}
             />
+            <Show when={truncated().hidden > 0}>
+              <text fg={theme.textMuted}>{expanded() ? "收起" : `… +${truncated().hidden} 行 · 点击展开`}</text>
+            </Show>
           </box>
           <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.filePath) ?? ""} />
         </BlockTool>
@@ -2448,10 +2546,20 @@ function ApplyPatch(props: ToolProps) {
   })
 
   function Diff(p: { diff: string; filePath: string }) {
+    const renderer = useRenderer()
+    const [expanded, setExpanded] = createSignal(false)
+    const truncated = createMemo(() => truncateDiff(p.diff))
+    const limited = createMemo(() => (expanded() ? { diff: p.diff, hidden: 0 } : truncated()))
     return (
-      <box paddingLeft={1}>
+      <box
+        paddingLeft={1}
+        onMouseUp={() => {
+          if (renderer.getSelection()?.getSelectedText()) return
+          if (truncated().hidden > 0) setExpanded((prev) => !prev)
+        }}
+      >
         <diff
-          diff={p.diff}
+          diff={limited().diff}
           view={view()}
           filetype={filetype(p.filePath)}
           syntaxStyle={syntax()}
@@ -2469,6 +2577,9 @@ function ApplyPatch(props: ToolProps) {
           addedLineNumberBg={theme.diffAddedLineNumberBg}
           removedLineNumberBg={theme.diffRemovedLineNumberBg}
         />
+        <Show when={truncated().hidden > 0}>
+          <text fg={theme.textMuted}>{expanded() ? "收起" : `… +${truncated().hidden} 行 · 点击展开`}</text>
+        </Show>
       </box>
     )
   }

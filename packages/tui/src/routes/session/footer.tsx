@@ -6,8 +6,6 @@ import { useConnected } from "../../component/use-connected"
 import { createStore } from "solid-js/store"
 import { useRoute } from "../../context/route"
 import { useCoordinator } from "../../context/coordinator"
-import { useDialog } from "../../ui/dialog"
-import { DialogCoordinator } from "../../component/dialog-coordinator"
 
 export function Footer() {
   const { theme } = useTheme()
@@ -22,12 +20,16 @@ export function Footer() {
   })
   const directory = useDirectory()
   const connected = useConnected()
-  const dialog = useDialog()
   const coordinator = useCoordinator()
   // 流水线段：仅当项目存在协调器执行实例时出现（非流水线会话零侵入），点击展开任务面板
   const pipeline = createMemo(() => {
+    // 子 agent 界面不显示流水线（真实反馈：只有主界面才承担流水线视图）
+    if (route.data.type === "session" && sync.session.get(route.data.sessionID)?.parentID) return undefined
     const snapshot = coordinator.snapshot()
     if (!snapshot?.execution) return undefined
+    // 只在执行未结束且已有任务时显示（与常驻面板同规则）：历史执行与 0 任务的规划期不占 footer
+    if (!["active", "pausing", "paused", "cancelling"].includes(snapshot.execution.status)) return undefined
+    if (snapshot.tasks.length === 0) return undefined
     const count = (status: string) => snapshot.tasks.filter((task) => task.status === status).length
     return {
       status: snapshot.execution.status,
@@ -88,7 +90,7 @@ export function Footer() {
           <Match when={connected()}>
             <Show when={pipeline()}>
               {(item) => (
-                <text fg={theme.text} onMouseUp={() => dialog.replace(() => <DialogCoordinator />)}>
+                <text fg={theme.text}>
                   <span style={{ fg: pipelineGlyph(item().status).color }}>{pipelineGlyph(item().status).glyph}</span>{" "}
                   {item().completed}/{item().total}
                   {item().running > 0 ? <span style={{ fg: theme.success }}> ▶{item().running}</span> : ""}

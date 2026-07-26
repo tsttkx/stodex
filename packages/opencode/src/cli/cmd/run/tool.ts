@@ -621,20 +621,21 @@ function snapQuestion(p: ToolProps<typeof QuestionTool>): ToolSnapshot {
   }
 }
 
+// Claude Code 式 bash 标题：单行 ⏺ Bash(cmd)，工作目录并入同行（不再拆两行 # Running in …）
 function scrollBashStart(p: ToolProps<typeof BashTool>): string {
   const cmd = p.input.command ?? ""
   const wd = p.input.workdir ?? ""
   const formatted = wd && wd !== "." ? toolPath(wd) : ""
   const dir = formatted === "." ? "" : formatted
   if (cmd && !dir) {
-    return `$ ${cmd}`
+    return `⏺ Bash(${cmd})`
   }
 
   if (!cmd) {
-    return dir ? `# Running in ${dir}` : ""
+    return dir ? `⏺ Bash — in ${dir}` : ""
   }
 
-  return `# Running in ${dir}\n$ ${cmd}`
+  return `⏺ Bash(${cmd}) — in ${dir}`
 }
 
 function scrollBashProgress(p: ToolProps<typeof BashTool>): string {
@@ -1364,7 +1365,20 @@ export function toolSnapshot(commit: StreamCommit, raw: string): ToolSnapshot | 
   }
 
   try {
-    return draw(props(ctx))
+    const snap = draw(props(ctx))
+    // 快照标题同样走 CC 变换：`# Wrote src/x.ts` → `⏺ Wrote src/x.ts`（diff 快照的 items[].title 一并）
+    if (snap && "title" in snap && typeof snap.title === "string") {
+      return { ...snap, title: ccTitle(snap.title) } as typeof snap
+    }
+    if (snap && "items" in snap && Array.isArray(snap.items)) {
+      return {
+        ...snap,
+        items: snap.items.map((item) =>
+          "title" in item && typeof item.title === "string" ? { ...item, title: ccTitle(item.title) } : item,
+        ),
+      } as typeof snap
+    }
+    return snap
   } catch {
     return undefined
   }
@@ -1417,14 +1431,36 @@ function shellOutput(command: string, raw: string): string | undefined {
   return `\n${body}`
 }
 
+/**
+ * Claude Code 式滚动条目变换（中央出口，所有工具一次传播）：
+ * - 标题行：剥掉旧标记（# $ ⚙ ✱ % ◈ ← →）统一 `⏺ ` 圆点
+ * - 结果行：`⎿ ` 悬挂缩进（首行 ⎿，续行对齐）
+ */
+function ccTitle(content: string): string {
+  if (!content.trim()) return ""
+  if (content.startsWith("⏺")) return content
+  // shell 类标题：`$ cmd` → `⏺ Bash(cmd)`
+  const shell = content.match(/^\$\s+(.+)$/s)
+  if (shell) return `⏺ Bash(${shell[1]})`
+  const stripped = content.replace(/^[#⚙✱%◈←→✓✖]+\s*/, "").trim()
+  return stripped ? `⏺ ${stripped}` : ""
+}
+
+function ccResult(content: string): string {
+  if (!content.trim()) return ""
+  const lines = content.replace(/^\n+/, "").replace(/\n+$/, "").split("\n")
+  return lines.map((line, index) => (index === 0 ? `  ⎿ ${line}` : `    ${line}`)).join("\n")
+}
+
 export function toolEntryBody(commit: StreamCommit, raw: string): RunEntryBody | undefined {
   if (commit.shell) {
     if (commit.phase === "start") {
-      return textBody(`$ ${commit.shell.command}`)
+      return textBody(`⏺ Bash(${commit.shell.command})`)
     }
 
     if (commit.phase === "progress") {
-      return textBody(shellOutput(commit.shell.command, raw) ?? "")
+      const output = shellOutput(commit.shell.command, raw) ?? ""
+      return textBody(output ? ccResult(output) : "")
     }
 
     return undefined
@@ -1452,7 +1488,7 @@ export function toolEntryBody(commit: StreamCommit, raw: string): RunEntryBody |
 
   if (commit.phase === "final") {
     if (ctx.status === "error") {
-      return textBody(toolScroll("final", ctx))
+      return textBody(ccResult(toolScroll("final", ctx)))
     }
 
     if (!view.final) {
@@ -1460,15 +1496,20 @@ export function toolEntryBody(commit: StreamCommit, raw: string): RunEntryBody |
     }
 
     if (ctx.status && ctx.status !== "completed") {
-      return textBody(ctx.raw.trim())
+      return textBody(ccResult(ctx.raw.trim()))
     }
 
     if (toolStructuredFinal(commit)) {
-      return structuredBody(commit, raw) ?? textBody(toolScroll("final", ctx))
+      return structuredBody(commit, raw) ?? textBody(ccResult(toolScroll("final", ctx)))
     }
   }
 
-  return textBody(toolScroll(commit.phase, ctx))
+  const content = toolScroll(commit.phase, ctx)
+  // progress 是流式追加块（同一行可能分多块到达）——逐块加 ⎿ 会撕碎行合并，保持原样；
+  // start 走 ⏺ 标题变换，final 走 ⎿ 结果缩进
+  if (commit.phase === "start") return textBody(ccTitle(content))
+  if (commit.phase === "final") return textBody(ccResult(content))
+  return textBody(content)
 }
 
 export function toolFiletype(input?: string): string | undefined {

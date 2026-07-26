@@ -31,6 +31,35 @@ type Snapshot = Schema.Schema.Type<typeof CoordinatorState>
 const EMPTY: Snapshot = { tasks: [], jobs: [] }
 
 /**
+ * 按终端显示宽度截断（CJK 计 2 列）。码点迭代——按 UTF-16 码元 slice 会劈开代理对，
+ * 面板渲染出 �（审查工作流实锤）。
+ */
+function clipDisplayWidth(text: string, maxColumns: number): string {
+  let width = 0
+  let out = ""
+  for (const ch of text) {
+    width += (ch.codePointAt(0) ?? 0) > 0xff ? 2 : 1
+    if (width > maxColumns) return `${out}…`
+    out += ch
+  }
+  return out
+}
+
+/**
+ * 展示用标题：architect 常把 title 直接写成任务 id（t-001），面板上「t-001 t-001」谁也看不懂
+ * （真实反馈）——title 没有信息量时依次回退 label → description 截断，保证行内容是人话简介。
+ */
+function displayTitle(task: { id: string; title?: string; label?: string; description?: string }): string {
+  const title = task.title?.trim()
+  if (title && title !== task.id) return title
+  const label = task.label?.trim()
+  if (label && label !== task.id) return label
+  const description = task.description?.trim().replace(/\s+/g, " ")
+  if (description) return clipDisplayWidth(description, 60)
+  return task.id
+}
+
+/**
  * 只读快照组装。硬性约束：**GET 不得产生副作用地创建协调器库**——
  * coordinator-state 的 withDatabase 会按需建库建目录，没有 coordinator.sqlite 的
  * 项目（绝大多数）必须在触库前短路返回空，否则 TUI 打开任何项目都会撒一个 .stodex。
@@ -58,7 +87,7 @@ function readCoordinatorSnapshot(directory: string, sessionID?: string, executio
       return [
         {
           id: task.id,
-          title: task.title,
+          title: displayTitle(task),
           status: taskPublicStatus(taskRuntime),
           stateKind: taskRuntime.state.kind,
           retryCount: taskRuntime.retry_count,
@@ -100,14 +129,16 @@ function latestExecution(directory: string): CoordinatorExecution | null {
   return executions.find((item) => COORDINATOR_UNFINISHED_STATUSES.includes(item.status)) ?? executions[0] ?? null
 }
 
-/** 与快照相同的执行实例解析：显式 executionID → 会话绑定 → 项目最新未结束执行。 */
+/**
+ * 执行实例解析：显式 executionID → 会话严格绑定 → （仅当两者都未给时）项目最新执行。
+ * 给了 sessionID 就**只**认会话绑定，不再兜底项目最新执行——兜底会让项目里**任何**
+ * 会话都顶着同一条流水线（真实反馈：切换多个会话依然显示同一个面板）。
+ */
 function resolveTarget(directory: string, sessionID?: string, executionID?: string): CoordinatorExecution | null {
   if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return null
-  return (
-    (executionID ? getCoordinatorExecution(directory, executionID) : null) ??
-    (sessionID ? resolveCoordinatorExecution(directory, sessionID) : null) ??
-    latestExecution(directory)
-  )
+  if (executionID) return getCoordinatorExecution(directory, executionID)
+  if (sessionID) return resolveCoordinatorExecution(directory, sessionID)
+  return latestExecution(directory)
 }
 
 type ControlOutcome = { ok: boolean; status?: string; reason?: string }
@@ -179,7 +210,13 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
         return yield* Effect.try({
           try: (): ControlOutcome => {
             const execution = resolveTarget(directory, ctx.payload.sessionID, ctx.payload.executionID)
-            if (!execution) return { ok: false, reason: "当前项目没有协调器执行实例" }
+            if (!execution) {
+              // 拒绝理由要区分三种 null 来源，否则「会话未绑定」被报成「执行不存在」误导排查（审查实锤）
+              if (ctx.payload.executionID) return { ok: false, reason: `执行实例 ${ctx.payload.executionID} 不存在` }
+              if (ctx.payload.sessionID)
+                return { ok: false, reason: "该会话未绑定协调器执行——请在启动流水线的会话里操作，或改传 executionID" }
+              return { ok: false, reason: "当前项目没有协调器执行实例" }
+            }
             return runControl(execution, ctx.payload)
           },
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

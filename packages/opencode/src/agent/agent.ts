@@ -346,8 +346,12 @@ const layer = Layer.effect(
                 websearch: "allow",
                 edit: {
                   "*": "deny",
+                  // 前缀容忍：非 git 目录会把 worktree 上溯到父目录，相对路径带上项目名前缀，
+                  // 只写死根锚定模式会让 plan 写入全被 deny → intake/architect 颤振（真实事故：demo 目录未 git init）
                   ".stodex/executions/*/plan/*": "allow",
                   ".stodex/executions/*/plan/**": "allow",
+                  "**/.stodex/executions/*/plan/*": "allow",
+                  "**/.stodex/executions/*/plan/**": "allow",
                 },
               }),
               user,
@@ -395,8 +399,12 @@ const layer = Layer.effect(
                 coordinator_graph: "allow",
                 edit: {
                   "*": "deny",
+                  // 前缀容忍：非 git 目录会把 worktree 上溯到父目录，相对路径带上项目名前缀，
+                  // 只写死根锚定模式会让 plan 写入全被 deny → intake/architect 颤振（真实事故：demo 目录未 git init）
                   ".stodex/executions/*/plan/*": "allow",
                   ".stodex/executions/*/plan/**": "allow",
+                  "**/.stodex/executions/*/plan/*": "allow",
+                  "**/.stodex/executions/*/plan/**": "allow",
                 },
               }),
               user,

@@ -73,10 +73,9 @@ function View(props: { api: TuiPluginApi }) {
       flexShrink={0}
       gap={2}
     >
-      <Directory api={props.api} />
+      {/* Claude Code 式首屏收敛：目录移入欢迎框（cwd: 行）、右下角版本号（local）移除 */}
       <Mcp api={props.api} />
       <box flexGrow={1} />
-      <Version api={props.api} />
     </box>
   )
 }

@@ -2,10 +2,9 @@ import { createStore } from "solid-js/store"
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useRenderer } from "@opentui/solid"
 import type { TextareaRenderable } from "@opentui/core"
-import { selectedForeground, tint, useTheme } from "../../context/theme"
+import { selectedForeground, useTheme } from "../../context/theme"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useSDK } from "../../context/sdk"
-import { SplitBorder } from "../../ui/border"
 import { useTuiConfig } from "../../config"
 import { useBindings, useOpencodeModeStack } from "../../keymap"
 
@@ -286,12 +285,8 @@ export function QuestionPrompt(props: { request: QuestionRequest; directory?: st
   })
 
   return (
-    <box
-      backgroundColor={theme.backgroundPanel}
-      border={["left"]}
-      borderColor={theme.accent}
-      customBorderChars={SplitBorder.customBorderChars}
-    >
+    // Claude Code 式问题卡：圆角细框、无底色填充（与输入框/弹窗同语言），不再用彩色左边条
+    <box border={true} borderStyle="rounded" borderColor={theme.border}>
       <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1}>
         <Show when={!single()}>
           <box flexDirection="row" gap={1} paddingLeft={1}>
@@ -374,23 +369,21 @@ export function QuestionPrompt(props: { request: QuestionRequest; directory?: st
                         selectOption()
                       }}
                     >
+                      {/* Claude Code 式选项行：❯ 游标 + 编号，不用底色高亮块 */}
                       <box flexDirection="row">
-                        <box backgroundColor={active() ? theme.backgroundElement : undefined} paddingRight={1}>
-                          <text fg={active() ? tint(theme.textMuted, theme.secondary, 0.6) : theme.textMuted}>
-                            {`${i() + 1}.`}
-                          </text>
-                        </box>
-                        <box backgroundColor={active() ? theme.backgroundElement : undefined}>
-                          <text fg={active() ? theme.secondary : picked() ? theme.success : theme.text}>
-                            {multi() ? `[${picked() ? "✓" : " "}] ${opt.label}` : opt.label}
-                          </text>
-                        </box>
+                        <text flexShrink={0} fg={active() ? theme.secondary : theme.textMuted}>
+                          {active() ? "❯ " : "  "}
+                          {`${i() + 1}. `}
+                        </text>
+                        <text fg={active() ? theme.secondary : picked() ? theme.success : theme.text}>
+                          {multi() ? `[${picked() ? "✓" : " "}] ${opt.label}` : opt.label}
+                        </text>
                         <Show when={!multi()}>
                           <text fg={theme.success}>{picked() ? " ✓" : ""}</text>
                         </Show>
                       </box>
 
-                      <box paddingLeft={3}>
+                      <box paddingLeft={5}>
                         <text fg={theme.textMuted}>{opt.description}</text>
                       </box>
                     </box>
@@ -407,17 +400,13 @@ export function QuestionPrompt(props: { request: QuestionRequest; directory?: st
                   }}
                 >
                   <box flexDirection="row">
-                    <box backgroundColor={other() ? theme.backgroundElement : undefined} paddingRight={1}>
-                      <text fg={other() ? tint(theme.textMuted, theme.secondary, 0.6) : theme.textMuted}>
-                        {`${options().length + 1}.`}
-                      </text>
-                    </box>
-                    <box backgroundColor={other() ? theme.backgroundElement : undefined}>
-                      <text fg={other() ? theme.secondary : customPicked() ? theme.success : theme.text}>
-                        {multi() ? `[${customPicked() ? "✓" : " "}] Type your own answer` : "Type your own answer"}
-                      </text>
-                    </box>
-
+                    <text flexShrink={0} fg={other() ? theme.secondary : theme.textMuted}>
+                      {other() ? "❯ " : "  "}
+                      {`${options().length + 1}. `}
+                    </text>
+                    <text fg={other() ? theme.secondary : customPicked() ? theme.success : theme.text}>
+                      {multi() ? `[${customPicked() ? "✓" : " "}] Type your own answer` : "Type your own answer"}
+                    </text>
                     <Show when={!multi()}>
                       <text fg={theme.success}>{customPicked() ? " ✓" : ""}</text>
                     </Show>

@@ -45,7 +45,7 @@ export function Dialog(
       position="absolute"
       zIndex={3000}
       justifyContent="flex-end"
-      paddingBottom={4}
+      paddingBottom={0}
       left={0}
       top={0}
     >
