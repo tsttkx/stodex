@@ -24,6 +24,7 @@ import type {
   ConfigProvidersResponses,
   ConfigUpdateErrors,
   ConfigUpdateResponses,
+  CoordinatorControlPayload,
   EventSubscribeResponses,
   EventTuiCommandExecute,
   EventTuiPromptAppend,
@@ -38,6 +39,10 @@ import type {
   ExperimentalConsoleSwitchOrgResponses,
   ExperimentalControlPlaneMoveSessionErrors,
   ExperimentalControlPlaneMoveSessionResponses,
+  ExperimentalCoordinatorControlErrors,
+  ExperimentalCoordinatorControlResponses,
+  ExperimentalCoordinatorStateErrors,
+  ExperimentalCoordinatorStateResponses,
   ExperimentalProjectCopyGenerateNameErrors,
   ExperimentalProjectCopyGenerateNameResponses,
   ExperimentalResourceListErrors,
@@ -657,6 +662,87 @@ export class ControlPlane extends HeyApiClient {
   }
 }
 
+export class Coordinator extends HeyApiClient {
+  /**
+   * Coordinator execution state
+   *
+   * Read-only snapshot of the coordinator execution for this instance: execution status, per-task runtime states (including review tier escalation), and live jobs.
+   */
+  public state<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionID?: string
+      executionID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "executionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ExperimentalCoordinatorStateResponses,
+      ExperimentalCoordinatorStateErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/coordinator/state",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Coordinator control action
+   *
+   * User-initiated control actions on the coordinator state machine: approve/retry/cancel/clarify a task, pause/resume/cancel the execution. Approval and clarification go straight into the state machine — no agent relays the user's decision.
+   */
+  public control<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      coordinatorControlPayload?: CoordinatorControlPayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "coordinatorControlPayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ExperimentalCoordinatorControlResponses,
+      ExperimentalCoordinatorControlErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/coordinator/control",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Capabilities extends HeyApiClient {
   /**
    * Get experimental capabilities
@@ -1244,6 +1330,11 @@ export class Experimental extends HeyApiClient {
   private _controlPlane?: ControlPlane
   get controlPlane(): ControlPlane {
     return (this._controlPlane ??= new ControlPlane({ client: this.client }))
+  }
+
+  private _coordinator?: Coordinator
+  get coordinator(): Coordinator {
+    return (this._coordinator ??= new Coordinator({ client: this.client }))
   }
 
   private _capabilities?: Capabilities

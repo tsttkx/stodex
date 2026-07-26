@@ -1,0 +1,123 @@
+import { Schema } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
+import { Authorization } from "../middleware/authorization"
+import { InstanceContextMiddleware } from "../middleware/instance-context"
+import { WorkspaceRoutingMiddleware, WorkspaceRoutingQueryFields } from "../middleware/workspace-routing"
+
+// 协调器流水线状态的只读快照面：TUI/Web 的任务可视化数据源。
+// 快照按需拉取（收到 coordinator.updated 事件后刷新），不做流式推送——
+// 状态在 SQLite 里是权威且便宜可读的，推全量状态只会重复造一套同步机制。
+
+export const CoordinatorStateQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  /** 解析该会话绑定的执行实例（TUI 传当前会话 ID）。 */
+  sessionID: Schema.optional(Schema.String),
+  /** 直接指定执行实例（优先于 sessionID）。 */
+  executionID: Schema.optional(Schema.String),
+})
+
+export const CoordinatorTaskSnapshot = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  /** 公开状态（pending/running/pending_review/awaiting_approval/completed/blocked/cancelled） */
+  status: Schema.String,
+  /** 细粒度状态机状态（worker_running / reviewer_issued / …） */
+  stateKind: Schema.String,
+  retryCount: Schema.Number,
+  reviewEscalated: Schema.Boolean,
+  reviewMode: Schema.optional(Schema.String),
+  phase: Schema.optional(Schema.Number),
+  dependencies: Schema.Array(Schema.String),
+  blockedReason: Schema.optional(Schema.String),
+  /** awaiting_human_approval 的进入时间（毫秒） */
+  awaitingSince: Schema.optional(Schema.Number),
+  /** awaiting_human_approval 携带的审查结论（截断），供审批卡展示 */
+  reviewReport: Schema.optional(Schema.String),
+  dispatchRole: Schema.optional(Schema.String),
+  dispatchSince: Schema.optional(Schema.Number),
+}).annotate({ identifier: "CoordinatorTaskSnapshot" })
+
+export const CoordinatorJobSnapshot = Schema.Struct({
+  id: Schema.String,
+  taskID: Schema.String,
+  role: Schema.String,
+  status: Schema.String,
+  startedAt: Schema.optional(Schema.Number),
+}).annotate({ identifier: "CoordinatorJobSnapshot" })
+
+export const CoordinatorExecutionSnapshot = Schema.Struct({
+  id: Schema.String,
+  status: Schema.String,
+  label: Schema.optional(Schema.String),
+  createdAt: Schema.Number,
+  graphRevision: Schema.Number,
+}).annotate({ identifier: "CoordinatorExecutionSnapshot" })
+
+export const CoordinatorState = Schema.Struct({
+  // 无执行实例时省略字段（不是 null）：hey-api 对 anyOf-null 的折叠会把可空性从生成类型里吞掉
+  execution: Schema.optional(CoordinatorExecutionSnapshot),
+  tasks: Schema.Array(CoordinatorTaskSnapshot),
+  jobs: Schema.Array(CoordinatorJobSnapshot),
+}).annotate({ identifier: "CoordinatorState" })
+
+export const CoordinatorControlPayload = Schema.Struct({
+  /** 解析该会话绑定的执行实例；省略则取项目最新未结束执行。 */
+  sessionID: Schema.optional(Schema.String),
+  /** 直接指定执行实例（优先于 sessionID）。 */
+  executionID: Schema.optional(Schema.String),
+  action: Schema.Literals([
+    "approve_task",
+    "retry_task",
+    "cancel_task",
+    "clarify_task",
+    "pause",
+    "resume",
+    "cancel_execution",
+  ]),
+  taskID: Schema.optional(Schema.String),
+  /** clarify_task 的用户答复原文。 */
+  clarification: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+}).annotate({ identifier: "CoordinatorControlPayload" })
+
+export const CoordinatorControlOutcome = Schema.Struct({
+  ok: Schema.Boolean,
+  /** 任务动作 = 任务新状态；执行动作 = 执行新状态。 */
+  status: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+}).annotate({ identifier: "CoordinatorControlOutcome" })
+
+export const CoordinatorApi = HttpApi.make("coordinator").add(
+  HttpApiGroup.make("coordinator")
+    .add(
+      HttpApiEndpoint.get("state", "/experimental/coordinator/state", {
+        query: CoordinatorStateQuery,
+        success: CoordinatorState,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.coordinator.state",
+          summary: "Coordinator execution state",
+          description:
+            "Read-only snapshot of the coordinator execution for this instance: execution status, per-task runtime states (including review tier escalation), and live jobs.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("control", "/experimental/coordinator/control", {
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
+        payload: CoordinatorControlPayload,
+        success: CoordinatorControlOutcome,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.coordinator.control",
+          summary: "Coordinator control action",
+          description:
+            "User-initiated control actions on the coordinator state machine: approve/retry/cancel/clarify a task, pause/resume/cancel the execution. Approval and clarification go straight into the state machine — no agent relays the user's decision.",
+        }),
+      ),
+    )
+    .annotateMerge(OpenApi.annotations({ title: "coordinator", description: "Coordinator pipeline state routes." }))
+    .middleware(InstanceContextMiddleware)
+    .middleware(WorkspaceRoutingMiddleware)
+    .middleware(Authorization),
+)

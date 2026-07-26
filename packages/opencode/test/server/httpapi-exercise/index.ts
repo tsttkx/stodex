@@ -120,6 +120,25 @@ const scenarios: Scenario[] = [
     check(body.directory === ctx.directory, "directory should resolve from x-opencode-directory")
     check(body.worktree === ctx.directory, "worktree should resolve from x-opencode-directory")
   }),
+  // 协调器快照：无协调器库的干净实例必须返回空快照，且绝不能作为副作用创建 .stodex
+  http.protected.get("/experimental/coordinator/state", "experimental.coordinator.state").json(200, (body) => {
+    object(body)
+    check(body.execution === undefined, "clean instance should report no coordinator execution")
+    check(Array.isArray(body.tasks) && body.tasks.length === 0, "clean instance should report no coordinator tasks")
+    check(Array.isArray(body.jobs) && body.jobs.length === 0, "clean instance should report no coordinator jobs")
+  }),
+  // 协调器控制：干净实例上任何动作都应明确拒绝（而不是 500 或静默成功）
+  http.protected
+    .post("/experimental/coordinator/control", "experimental.coordinator.control")
+    .at((ctx) => ({
+      path: "/experimental/coordinator/control",
+      headers: ctx.headers(),
+      body: { action: "resume" },
+    }))
+    .json(200, (body) => {
+      object(body)
+      check(body.ok === false, "control on a clean instance should be rejected")
+    }),
   http.protected.get("/vcs", "vcs.get").json(),
   http.protected.get("/vcs/status", "vcs.status").json(200, array),
   http.protected

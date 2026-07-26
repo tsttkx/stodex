@@ -2,8 +2,10 @@ import { Cause, Context, Duration, Effect, Layer, Schedule } from "effect"
 import fs from "fs"
 import path from "path"
 import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
+import { CoordinatorEvent } from "@opencode-ai/schema/coordinator-event"
 import { InstanceStore } from "@/project/instance-store"
 import { BackgroundJob } from "@/background/job"
+import { EventV2Bridge } from "@/event-v2-bridge"
 import { CoordinatorSubagentDispatcher } from "./coordinator-dispatcher"
 import { ulid } from "ulid"
 import {
@@ -41,6 +43,7 @@ const layer = Layer.effect(
     const dispatcher = yield* CoordinatorSubagentDispatcher.Service
     const tick = yield* CoordinatorTickEngine.Service
     const notifier = yield* CoordinatorMainNotifier.Service
+    const events = yield* EventV2Bridge.Service
     const pending = new Set(knownCoordinatorProjects())
     const sweptAt = new Map<string, number>()
     const recovered = new Set<string>()
@@ -137,6 +140,18 @@ const layer = Layer.effect(
       )
     })
 
+    // 状态变更信号（UI 数据通路）：每处理完一个执行实例就发一个轻量事件，
+    // TUI 收到后按需拉 /experimental/coordinator/state。所有变更源（tick/控制动作/job 结束）
+    // 都经 wake 汇聚到 Reactor，单一发布点即可覆盖；发布失败绝不影响调度。
+    const publishUpdated = (execution: CoordinatorExecution) =>
+      events
+        .publish(CoordinatorEvent.Event.Updated, {
+          directory: execution.project_directory,
+          executionID: execution.id,
+          status: execution.status,
+        })
+        .pipe(Effect.ignore)
+
     const processProject = Effect.fn("CoordinatorReactor.processProject")(function* (project: string) {
       const wakes = claimCoordinatorWakes(project, ownerID)
       const now = Date.now()
@@ -161,6 +176,7 @@ const layer = Layer.effect(
             if (execution) {
               recovered.add(execution.id)
               yield* processExecution(execution)
+              yield* publishUpdated(execution)
             }
             completeCoordinatorWake(wake, ownerID)
           }).pipe(
@@ -180,7 +196,7 @@ const layer = Layer.effect(
         (execution) => {
           const firstRecovery = !recovered.has(execution.id)
           recovered.add(execution.id)
-          return processExecution(execution, firstRecovery)
+          return processExecution(execution, firstRecovery).pipe(Effect.andThen(publishUpdated(execution)))
         },
         { concurrency: 4, discard: true },
       )
@@ -222,6 +238,7 @@ export const node = makeGlobalNode({
     CoordinatorSubagentDispatcher.node,
     CoordinatorMainNotifier.node,
     BackgroundJob.node,
+    EventV2Bridge.node,
   ],
 })
 

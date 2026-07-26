@@ -67,6 +67,7 @@ export type Event =
   | EventQuestionV2Asked
   | EventQuestionV2Replied
   | EventQuestionV2Rejected
+  | EventCoordinatorUpdated
   | EventTodoUpdated
   | EventLspUpdated
   | EventPermissionAsked
@@ -1360,6 +1361,15 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "coordinator.updated"
+        properties: {
+          directory: string
+          executionID: string
+          status: string
+        }
+      }
+    | {
+        id: string
         type: "todo.updated"
         properties: {
           sessionID: string
@@ -2119,6 +2129,60 @@ export type Provider = {
   models: {
     [key: string]: Model
   }
+}
+
+export type CoordinatorExecutionSnapshot = {
+  id: string
+  status: string
+  label?: string
+  createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  graphRevision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type CoordinatorTaskSnapshot = {
+  id: string
+  title: string
+  status: string
+  stateKind: string
+  retryCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  reviewEscalated: boolean
+  reviewMode?: string
+  phase?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  dependencies: Array<string>
+  blockedReason?: string
+  awaitingSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  reviewReport?: string
+  dispatchRole?: string
+  dispatchSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type CoordinatorJobSnapshot = {
+  id: string
+  taskID: string
+  role: string
+  status: string
+  startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type CoordinatorState = {
+  execution?: CoordinatorExecutionSnapshot
+  tasks: Array<CoordinatorTaskSnapshot>
+  jobs: Array<CoordinatorJobSnapshot>
+}
+
+export type CoordinatorControlPayload = {
+  sessionID?: string
+  executionID?: string
+  action: "approve_task" | "retry_task" | "cancel_task" | "clarify_task" | "pause" | "resume" | "cancel_execution"
+  taskID?: string
+  clarification?: string
+  reason?: string
+}
+
+export type CoordinatorControlOutcome = {
+  ok: boolean
+  status?: string
+  reason?: string
 }
 
 export type ExperimentalCapabilities = {
@@ -2910,6 +2974,7 @@ export type V2Event =
   | QuestionV2Asked
   | QuestionV2Replied
   | QuestionV2Rejected
+  | CoordinatorUpdated
   | TodoUpdated
   | LspUpdated
   | PermissionAsked
@@ -5653,6 +5718,25 @@ export type QuestionV2Rejected = {
   }
 }
 
+export type CoordinatorUpdated = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "coordinator.updated"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    directory: string
+    executionID: string
+    status: string
+  }
+}
+
 export type TodoUpdated = {
   id: string
   metadata?: {
@@ -6834,6 +6918,16 @@ export type EventQuestionV2Rejected = {
   }
 }
 
+export type EventCoordinatorUpdated = {
+  id: string
+  type: "coordinator.updated"
+  properties: {
+    directory: string
+    executionID: string
+    status: string
+  }
+}
+
 export type EventTodoUpdated = {
   id: string
   type: "todo.updated"
@@ -7488,6 +7582,68 @@ export type ConfigProvidersResponses = {
 }
 
 export type ConfigProvidersResponse = ConfigProvidersResponses[keyof ConfigProvidersResponses]
+
+export type ExperimentalCoordinatorStateData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    sessionID?: string
+    executionID?: string
+  }
+  url: "/experimental/coordinator/state"
+}
+
+export type ExperimentalCoordinatorStateErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalCoordinatorStateError =
+  ExperimentalCoordinatorStateErrors[keyof ExperimentalCoordinatorStateErrors]
+
+export type ExperimentalCoordinatorStateResponses = {
+  /**
+   * CoordinatorState
+   */
+  200: CoordinatorState
+}
+
+export type ExperimentalCoordinatorStateResponse =
+  ExperimentalCoordinatorStateResponses[keyof ExperimentalCoordinatorStateResponses]
+
+export type ExperimentalCoordinatorControlData = {
+  body?: CoordinatorControlPayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/coordinator/control"
+}
+
+export type ExperimentalCoordinatorControlErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalCoordinatorControlError =
+  ExperimentalCoordinatorControlErrors[keyof ExperimentalCoordinatorControlErrors]
+
+export type ExperimentalCoordinatorControlResponses = {
+  /**
+   * CoordinatorControlOutcome
+   */
+  200: CoordinatorControlOutcome
+}
+
+export type ExperimentalCoordinatorControlResponse =
+  ExperimentalCoordinatorControlResponses[keyof ExperimentalCoordinatorControlResponses]
 
 export type ExperimentalCapabilitiesGetData = {
   body?: never
