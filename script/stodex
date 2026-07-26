@@ -1,0 +1,57 @@
+#!/bin/sh
+# stodex — run the stodex CLI from this source checkout against the current directory.
+#
+# Install: ln -sf "$(pwd)/script/stodex" ~/.local/bin/stodex   (from the repo root)
+#
+# Design notes:
+# - Deliberately does NOT use `bun run --cwd`: the process cwd stays wherever you invoked it,
+#   so the CLI picks up the project you are actually standing in.
+# - `--config` pins bun to packages/opencode/bunfig.toml. This does two things at once:
+#   restores its `preload = ["@opentui/solid/preload"]` (bun otherwise reads bunfig from cwd,
+#   and without that preload the TUI dies on `Cannot find module 'react/jsx-dev-runtime'`),
+#   and stops bun from reading the *target project's* bunfig.toml, whose preload would
+#   otherwise be executed inside the stodex process or crash startup if it doesn't resolve.
+#
+# Env overrides:
+#   STODEX_ROOT  path to the stodex checkout (default: derived from this script's real path)
+#   STODEX_BUN   path to the bun binary
+
+set -eu
+
+# Resolve our own real path — this script is normally reached through a symlink on PATH.
+SELF="$0"
+if command -v realpath >/dev/null 2>&1; then
+  SELF="$(realpath "$SELF")"
+else
+  SELF="$(perl -MCwd=abs_path -e 'print abs_path(shift)' "$SELF")"
+fi
+
+STODEX_ROOT="${STODEX_ROOT:-$(dirname "$(dirname "$SELF")")}"
+PKG="$STODEX_ROOT/packages/opencode"
+ENTRY="$PKG/src/index.ts"
+
+if [ ! -f "$ENTRY" ]; then
+  echo "stodex: no checkout at $STODEX_ROOT (missing $ENTRY)" >&2
+  echo "stodex: set STODEX_ROOT to your stodex checkout" >&2
+  exit 1
+fi
+
+# bun is often absent from a login shell's PATH, so look for it directly before giving up.
+BUN="${STODEX_BUN:-}"
+if [ -z "$BUN" ]; then
+  for candidate in "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun; do
+    if [ -x "$candidate" ]; then
+      BUN="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$BUN" ]; then
+  BUN="$(command -v bun 2>/dev/null || true)"
+fi
+if [ -z "$BUN" ] || [ ! -x "$BUN" ]; then
+  echo "stodex: bun not found (checked \$STODEX_BUN, ~/.bun/bin/bun, /opt/homebrew/bin, /usr/local/bin, PATH)" >&2
+  exit 1
+fi
+
+exec "$BUN" --conditions=browser --config="$PKG/bunfig.toml" "$ENTRY" "$@"
