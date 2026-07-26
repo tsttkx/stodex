@@ -29,6 +29,7 @@ import {
   heartbeatCoordinatorJob,
   registerCoordinatorJob,
   readCoordinatorAttempt,
+  recordCoordinatorEvent,
   releaseCoordinatorDispatch,
   resolveCoordinatorExecution,
   unbindCoordinatorSession,
@@ -416,8 +417,19 @@ export const TaskTool = Tool.define(
               sessionID: nextSession.id,
               executions: harvestToolExecutions(result.parts as never),
             })
-          } catch {
-            /* 证据落盘失败不影响任务结果 */
+          } catch (cause) {
+            // 证据落盘失败不影响任务结果，但**必须留痕**：B1 门禁只在有记录时才用运行时事实，
+            // 记录缺失会让它无声退化成散文正则匹配——信任根降级这件事本身要进持久事件流可查。
+            try {
+              recordCoordinatorEvent(execution, {
+                type: "evidence_persist_failed",
+                task_id: dispatch.task_id,
+                role: dispatch.role,
+                detail: String(cause).slice(0, 300),
+              })
+            } catch {
+              /* 连事件都记不上（数据库不可用）：放弃留痕，仍不影响任务结果 */
+            }
           }
         }
         // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，

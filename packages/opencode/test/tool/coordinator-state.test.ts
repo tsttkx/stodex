@@ -4,6 +4,8 @@ import {
   attachCoordinatorExecution,
   claimCoordinatorDispatch,
   claimCoordinatorWakes,
+  clarifyCoordinatorTask,
+  setTaskBlocked,
   commitTaskArtifact,
   completeCoordinatorWake,
   CoordinatorLeaseConflictError,
@@ -175,6 +177,21 @@ describe("coordinator task state", () => {
         ],
       }),
     ).toEqual(["任务 t-001: approval_mode「manual」非法（只能是 automatic / human；省略则按 automatic）"])
+
+    // review_mode 同理：非法值在发布关拦下
+    expect(
+      validateTaskGraph({
+        tasks: [
+          {
+            id: "t-001",
+            type: "lesson",
+            title: "A",
+            outputs: [],
+            review_mode: "none" as unknown as "light",
+          },
+        ],
+      }),
+    ).toEqual(["任务 t-001: review_mode「none」非法（只能是 gates_only / light / full；省略则按 light）"])
     // 合法值与省略都不报错
     expect(
       validateTaskGraph({
@@ -182,6 +199,8 @@ describe("coordinator task state", () => {
           { id: "t-001", type: "lesson", title: "A", outputs: [], approval_mode: "human" as const },
           { id: "t-002", type: "lesson", title: "B", outputs: [], approval_mode: "automatic" as const },
           { id: "t-003", type: "lesson", title: "C", outputs: [] },
+          { id: "t-004", type: "lesson", title: "D", outputs: [], review_mode: "gates_only" as const },
+          { id: "t-005", type: "lesson", title: "E", outputs: [], review_mode: "full" as const },
         ],
       }),
     ).toEqual([])
@@ -646,7 +665,40 @@ describe("coordinator task state", () => {
     expect(listCoordinatorJobs(execution)[0]?.status).toBe("orphaned")
   })
 
-  test("enforces one atomic project concurrency budget across executions", async () => {
+  // 角色上限是**项目级**的（slot 计数不按 execution 过滤）：5 个 worker 跨执行注册，第 5 个
+  // 撞的是 worker:4 的角色预算。项目/执行级上限（8）是失控护栏，正常角色配额之和（7）碰不到它。
+  // 回归锁（阶段4 交互闭环）：UI 一键澄清的状态机入口——blocked 解冻回 waiting 且清零重试预算
+  // （此前失败源于缺信息，不背旧账）；澄清追加而非覆盖；空澄清拒绝。
+  test("clarify_task appends the answer and thaws a blocked task with a fresh retry budget", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "clarify-1",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "A", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const task = runtime.tasks["t-001"]!
+    setTaskBlocked(task, "缺信息：编码方式未定")
+    task.retry_count = 3
+    writeTaskRuntime(execution, runtime)
+
+    expect(clarifyCoordinatorTask(execution, "t-001", "   ").ok).toBe(false)
+    const result = clarifyCoordinatorTask(execution, "t-001", "用 UTF-8 编码")
+    expect(result).toMatchObject({ ok: true, state: "waiting" })
+    const after = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+    expect(after.state.kind).toBe("waiting")
+    expect(after.retry_count).toBe(0)
+    expect(after.clarification).toBe("用 UTF-8 编码")
+
+    clarifyCoordinatorTask(execution, "t-001", "第二条补充")
+    expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.clarification).toBe(
+      "用 UTF-8 编码\n第二条补充",
+    )
+  })
+
+  test("enforces one atomic cross-execution concurrency budget (role caps are project-wide)", async () => {
     await using directory = await tmpdir()
     const jobs = Array.from({ length: 5 }, (_, index) => {
       const taskID = `t-00${index + 1}`
@@ -681,7 +733,7 @@ describe("coordinator task state", () => {
         task_id: jobs[4]!.taskID,
         role: "worker",
       }),
-    ).toThrow("project concurrency limit 4")
+    ).toThrow("worker concurrency limit 4")
     finishCoordinatorJob(jobs[0]!.execution, jobs[0]!.id, "completed", "done", ownership[0]!.owner_epoch)
     expect(() =>
       registerCoordinatorJob({

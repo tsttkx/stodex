@@ -48,6 +48,15 @@ export interface TaskGraphTask {
    * 省略 = automatic。verification_mode 为 human_judgment 时隐含要求人工批准（向后兼容原意图）。
    */
   approval_mode?: "automatic" | "human"
+  /**
+   * 审查深度——第三根正交轴（verification_mode 管「要什么证据」、approval_mode 管「谁放行」、这里管「审多深」）。
+   * - 省略 = "light"：一次审查，以阅读核对为主、不强制独立重跑——质量/速度的均衡默认。
+   * - "full"：审查者必须独立重跑取证（G3 探测门禁生效）；approval_mode:"human" 的任务由调度器强制按 full。
+   * - "gates_only"：不派审查，机械门禁通过即完成——只能显式声明（永不默认、永不推断），
+   *   且要求有运行时工具调用记录兜底，缺了自动按 light 派审。
+   * 任务发生任何质量类失败后由运行时**永久升格 full**（review_escalated，不看本声明）。
+   */
+  review_mode?: "gates_only" | "light" | "full"
   domain_ref?: string
   acceptance_criteria?: string[]
   /**
@@ -157,6 +166,12 @@ export interface TaskRuntime {
    * 产出了东西——只查"文件存在"分不清"真产出"和"文件本来就在、一个字没动"。
    */
   output_baseline?: Record<string, string>
+  /**
+   * 审查分级的不可逆升格标志：任务发生过任何质量类失败（门禁返工/审查 FAIL/生产 job 失败）
+   * 即置位，之后无论图里声明什么 review_mode 一律按 full 审查。出过问题的任务不再享受轻审——
+   * 安全边际靠状态机记账，不靠人记得改图。置位点集中在 recordTaskFailure（致命错误除外）。
+   */
+  review_escalated?: boolean
 }
 
 export type PhaseState =
@@ -173,9 +188,10 @@ export type PhaseState =
     }
   | { kind: "satisfied"; completed_at: number }
   /**
-   * 里程碑审查给出否定结论。此前只要 architect 的 job 跑完就无条件 satisfied——
-   * 结论只字不看，报告"发现 5 个严重问题"照样放行，里程碑审查等于装饰品。
-   * 进入本状态后阶段屏障不放行更高阶段，需人工决定：改蓝图补修复任务、或显式放行。
+   * 保留态（当前无生产路径写入）：里程碑审查已降为顾问，FAIL 只上报不置 failed；
+   * 阶段屏障也只看任务终态、不看阶段状态，本态**不再阻塞任何调度**。
+   * 留着它是给"用户显式要求停某阶段"的未来场景当状态机原语（见 task.test.ts 对其语义的锁定：
+   * 稳定态、不被例行清理抹掉、只能经 resetFailedPhase 复位）。
    */
   | { kind: "failed"; report: string; failed_at: number }
 
@@ -365,10 +381,18 @@ export interface CoordinatorSessionScope {
 const locks = KeyedMutex.makeUnsafe<string>()
 const coordinatorProcessID = `${process.pid}-${ulid().toLowerCase()}`
 const JOB_LEASE_MS = 30_000
-const PROJECT_CONCURRENCY = 4
-const EXECUTION_CONCURRENCY = 4
+/**
+ * 并发上限分两类，职责不同：
+ * - ROLE_CONCURRENCY 是**调度策略**：每个角色同时在跑多少（与 tick 的 MAX_PARALLEL、ModelCapacity AIMD 协同）。
+ * - PROJECT/EXECUTION/PROVIDER 是**失控护栏**，不是策略——必须 ≥ 各角色上限之和（4+2+1=7），
+ *   否则正常满载就会撞护栏：曾把 EXECUTION 设为 4，4 个 worker 跑满时 reviewer 永远注册不进来，
+ *   每个 Reactor 周期都空转一遍"建会话→领凭据→注册撞限→拆会话"（真实设计缺陷）。
+ *   供应商侧的真实限流由 ModelCapacity（AIMD + 等待语义）治理，这里只防失控。
+ */
+const PROJECT_CONCURRENCY = 8
+const EXECUTION_CONCURRENCY = 8
 const ROLE_CONCURRENCY: Record<DispatchRole, number> = { worker: 4, reviewer: 2, architect: 1 }
-const PROVIDER_CONCURRENCY = 4
+const PROVIDER_CONCURRENCY = 8
 
 export function coordinatorLeaseOwner(sessionID: string) {
   return `${sessionID}@${coordinatorProcessID}`
@@ -1015,6 +1039,55 @@ export function approveCoordinatorTask(
 }
 
 /**
+ * clarify_task：给任务追加用户澄清（与 coordinator_tick 的 HITL resume 同语义）：
+ * blocked → 解冻回 waiting 并清零重试预算（此前的失败源于缺信息，不该背旧账），
+ * 其余非终态只追加澄清（下次派发时注入提示词）。这是 UI 一键澄清的状态机入口——
+ * 用户答复直接进状态机，不经任何代理转述。
+ */
+export function clarifyCoordinatorTask(
+  execution: CoordinatorExecution,
+  taskID: string,
+  clarification: string,
+): CoordinatorTaskControlResult {
+  const graph = readTaskGraph(execution)
+  const trimmed = clarification.trim()
+  if (!trimmed) return taskControlFailure("澄清内容为空")
+  const result = withDatabase(execution.project_directory, (database) =>
+    transaction(database, (): CoordinatorTaskControlResult => {
+      const control = readControlRow(database, execution.id)
+      if (!control) return taskControlFailure("执行实例不存在")
+      if (control.status === "cancelling" || control.status === "cancelled" || control.status === "completed") {
+        return taskControlFailure(`执行状态 ${control.status} 下不能提交澄清`)
+      }
+      const runtime =
+        readRuntimeFile(database, execution) ??
+        readLegacyRuntime(execution) ??
+        (graph ? migrateRuntime(graph, execution) : null)
+      const task = runtime?.tasks[taskID]
+      if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      if (task.state.kind === "completed" || task.state.kind === "cancelled") {
+        return taskControlFailure(`任务 ${taskID} 已终态，澄清无处生效`)
+      }
+      task.clarification = task.clarification ? `${task.clarification}\n${trimmed}` : trimmed
+      let state: TaskState["kind"] = task.state.kind
+      if (task.state.kind === "blocked") {
+        setTaskWaiting(task)
+        task.retry_count = 0
+        state = "waiting"
+      }
+      writeRuntime(database, execution, runtime)
+      persistMutation(database, execution, {
+        events: [{ type: "control", action: "clarify_task", task_id: taskID, clarification: trimmed.slice(0, 500) }],
+      })
+      persistWake(database, execution.project_directory, execution.id, "control_clarify_task", Date.now())
+      return { ok: true, state, killed: 0 }
+    }),
+  )
+  signalCoordinatorProject(execution.project_directory)
+  return result
+}
+
+/**
  * Quiesce 模式下代替签发：把任务落回稳定的待派发状态（不新增派发、不丢已提交产物）。
  * artifact 已提交 → review_ready（欠一次审查）；否则 → waiting。completed/blocked 本身稳定，不动。
  */
@@ -1463,6 +1536,41 @@ export function registerCoordinatorJob(input: {
       return { owner_epoch: ownerEpoch }
     }),
   )
+}
+
+/**
+ * 派发前的并发槽位预检。**非原子**——真正的上限仍由 registerCoordinatorJob 在事务内把关；
+ * 这里只为把"确定没槽"的派发挡在建会话之前：撞限走到 register 才失败的话，每次都要完整走一遍
+ * "建会话→领凭据→注册抛错→释放凭据→拆会话"，然后被 Reactor 下个周期原样重试（空转 churn）。
+ * 预检失败 → 调用方标 waiting_capacity 等 job 结束的 wake 再试，和模型容量等待同一条恢复路径。
+ */
+export function coordinatorConcurrencySlotAvailable(input: {
+  execution: CoordinatorExecution
+  role: DispatchRole
+  provider_id?: string
+}): boolean {
+  return withDatabase(input.execution.project_directory, (database) => {
+    const now = Date.now()
+    const counts = database
+      .statement(
+        "SELECT COUNT(*) AS project_count, " +
+          "SUM(CASE WHEN execution_id = ? THEN 1 ELSE 0 END) AS execution_count, " +
+          "SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) AS role_count, " +
+          "SUM(CASE WHEN provider_id = ? THEN 1 ELSE 0 END) AS provider_count " +
+          "FROM coordinator_concurrency_slot WHERE expires_at > ?",
+      )
+      .get<{
+        project_count: number
+        execution_count: number | null
+        role_count: number | null
+        provider_count: number | null
+      }>(input.execution.id, input.role, input.provider_id ?? "", now)
+    if ((counts?.project_count ?? 0) >= PROJECT_CONCURRENCY) return false
+    if ((counts?.execution_count ?? 0) >= EXECUTION_CONCURRENCY) return false
+    if ((counts?.role_count ?? 0) >= ROLE_CONCURRENCY[input.role]) return false
+    if (input.provider_id && (counts?.provider_count ?? 0) >= PROVIDER_CONCURRENCY) return false
+    return true
+  })
 }
 
 export function startCoordinatorJob(execution: CoordinatorExecution, id: string, ownerEpoch?: number) {
@@ -2150,6 +2258,19 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
         (task) =>
           `任务 ${(task as { id?: unknown }).id}: approval_mode「${task.approval_mode}」非法（只能是 automatic / human；省略则按 automatic）`,
       ),
+    // 同理：非法 review_mode 也在发布关拦下
+    ...graph.tasks
+      .filter(
+        (task) =>
+          task.review_mode !== undefined &&
+          task.review_mode !== "gates_only" &&
+          task.review_mode !== "light" &&
+          task.review_mode !== "full",
+      )
+      .map(
+        (task) =>
+          `任务 ${(task as { id?: unknown }).id}: review_mode「${task.review_mode}」非法（只能是 gates_only / light / full；省略则按 light）`,
+      ),
     ...phaseIDs
       .filter((phaseID) => typeof phaseID !== "number" || !Number.isSafeInteger(phaseID) || phaseID < 0)
       .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
@@ -2192,6 +2313,8 @@ export function taskSpecHash(task: TaskGraphTask): string {
         verification_mode: task.verification_mode,
         // 放行策略属于任务规格：从自动改成需人工（或反之）必须触发复审
         approval_mode: task.approval_mode,
+        // 审查深度同属规格：升档（light→full）意味着现有产物需要更强的核验 → 触发复审
+        review_mode: task.review_mode,
         domain_ref: task.domain_ref,
         acceptance_criteria: task.acceptance_criteria,
         // outputs 属于任务规格：改了产出契约要触发复审
@@ -2369,6 +2492,16 @@ export function commitTaskArtifact(task: TaskRuntime, jobID: string) {
 
 export function setTaskCompleted(task: TaskRuntime) {
   assertTaskTransition(task, task.state.kind === "reviewer_running", "completed")
+  setTaskState(task, { kind: "completed", completed_at: Date.now() })
+}
+
+/**
+ * gates_only 审查档的完成转换：产物过全部机械门禁后直接完成，不派 reviewer。
+ * 唯一入口是 tick 的分级审查决策（前置：任务显式声明 gates_only、无质量失败史、
+ * 且运行时工具调用记录存在）。其余档位必须走 reviewer_running → completed / awaiting_human_approval。
+ */
+export function setTaskGatesOnlyCompleted(task: TaskRuntime) {
+  assertTaskTransition(task, task.state.kind === "review_ready", "completed")
   setTaskState(task, { kind: "completed", completed_at: Date.now() })
 }
 

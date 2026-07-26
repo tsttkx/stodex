@@ -13,9 +13,14 @@ import fs from "fs"
 import path from "path"
 import { ShellID } from "./shell/id"
 
-/** 各验证方式认哪些工具的调用算证据（"哪些工具算数"随 mode 变，采集机制本身不变）。 */
+/**
+ * 各验证方式认哪些工具的调用算证据（"哪些工具算数"随 mode 变，采集机制本身不变）。
+ * 名字必须与 Tool.define 注册的真实 ID 逐字一致——此前写成 "fetch"/"search"（真实 ID 是
+ * webfetch/websearch），factual_verification 的门禁就永远匹配不到成功调用：worker 只要有
+ * 任何工具记录就被判"没查过资料"，烧光预算落 blocked（保证性的死亡通道）。
+ */
 export const SHELL_TOOLS = [ShellID.ToolID] as const
-export const WEB_TOOLS = ["fetch", "search"] as const
+export const WEB_TOOLS = ["webfetch", "websearch"] as const
 
 export interface ToolExecution {
   tool: string

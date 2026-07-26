@@ -42,10 +42,11 @@ describe("coordinator evidence harvesting", () => {
     expect(hasSuccessfulExecution(shell, SHELL_TOOLS)).toBe(true)
     expect(hasSuccessfulExecution(shell, WEB_TOOLS)).toBe(false)
 
+    // 工具名必须是注册的真实 ID（webfetch/websearch）——回归锁：曾写成 "fetch" 导致事实核查门禁永远不过
     const web = harvestToolExecutions([
       {
         type: "tool",
-        tool: "fetch",
+        tool: "webfetch",
         state: {
           status: "completed",
           input: { url: "https://example.com/api" },

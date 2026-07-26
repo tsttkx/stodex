@@ -32,6 +32,11 @@
   普通编码任务省略即可。注意：这两个轴不互斥，一个任务完全可以既是 `executable_check` 又要求 `approval_mode: "human"`。
   **必须显式写**：把 `verification_mode` 标成 `human_judgment` 并不会带来人工批准（它只是"没有可靠自动验证"的证据分类）。
   需要用户拍板就写 `approval_mode: "human"`，别指望其他字段隐含。
+- `review_mode`（可选，默认 `light`）：**审查深度**——第三根正交轴（verification_mode 管「要什么证据」、approval_mode 管「谁放行」、这里管「审多深」）。按任务风险选档，这是控制流水线成本与速度的主要旋钮：
+  - 省略 = `light`：派一次审查，以阅读核对为主、不强制独立重跑——**大多数任务用它**。
+  - `full`：审查者必须独立重跑取证（import/运行/pytest/查源）。用于核心模块、复杂算法、被多任务依赖的共享接口、安全敏感变更。`approval_mode: "human"` 的任务系统强制按 full，不用重复标。
+  - `gates_only`：**不派审查**，机械门禁（产物存在 + 内容变化 + 运行时执行记录）通过即完成。只用于门禁足以判对错的低风险任务：纯配置、脚手架、机械转换、文档骨架。系统要求有运行时工具调用记录，缺了自动按 light 派审。**慎用于 human_judgment 类任务**——那时机械门禁只能确认「文件存在且变过」。
+  - 任务出过任何一次返工或审查 FAIL 会被系统**永久升格 full**（不可逆），你只管按初始风险标注，不用为"可能出问题"预防性标 full。
 - `domain_ref`：领域查表键（worker 据此加载生产要点）。
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
 - `acceptance_criteria`：可客观验证的验收标准。**不要把"下载预训练权重/大数据集"写进验收**——验证代码用随机初始化 + dummy 前向、合成小样本即可；真权重/真数据留到运行时人工训练时再下，否则会逼 worker 卡在下载上。
@@ -49,7 +54,7 @@
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
-- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`approval_mode`（只能是 `automatic` / `human`，省略即 automatic）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
+- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`approval_mode`（只能是 `automatic` / `human`，省略即 automatic）、`review_mode`（只能是 `gates_only` / `light` / `full`，省略即 light）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
 - **禁止写运行字段**：不得写 `status`、`active_dispatch`、`dispatch_seq`、`retry_count`、`review_invalid_count`、`blocked_reason`。运行状态由 coordinator 保存在事务数据库。
 - **禁止创建"审查任务"节点**：审查由调度引擎在 worker 完成后**自动派发**，图里只写生产任务；自建 review 节点会被错误地当 worker 派出。
 - `version` 固定为 `1`。

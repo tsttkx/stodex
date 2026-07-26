@@ -5,10 +5,12 @@ import { SessionPrompt } from "@/session/prompt"
 import { Session } from "@/session/session"
 import { MessageID, SessionID } from "@/session/schema"
 import {
+  coordinatorConcurrencySlotAvailable,
   coordinatorControlSessionIDs,
   setCoordinatorDispatchCapacityWaiting,
   type CoordinatorDispatchAction,
   type CoordinatorExecution,
+  type DispatchRole,
 } from "./coordinator-state"
 import type { TaskPromptOps } from "./task"
 import { ModelCapacity, type Reservation } from "./model-capacity"
@@ -56,6 +58,21 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
       : undefined
   if (!parentModel) throw new Error(`Coordinator execution ${execution.id} has no parent model for dispatch`)
   const model = (yield* deps.subagentModel(action.subagent_type)) ?? parentModel
+  // 槽位预检：没槽就先不动手（标 waiting，等 job 结束的 wake 重试），避免走到 registerCoordinatorJob
+  // 撞限抛错——那时会话已建、凭据已领，失败即拆，每个 Reactor 周期空转一遍。预检非原子，真把关仍在 register。
+  const dispatchRole: DispatchRole | undefined =
+    action.subagent_type === "worker" || action.subagent_type === "reviewer" || action.subagent_type === "architect"
+      ? action.subagent_type
+      : undefined
+  if (dispatchRole && !coordinatorConcurrencySlotAvailable({ execution, role: dispatchRole, provider_id: model.providerID })) {
+    setCoordinatorDispatchCapacityWaiting(execution, action.dispatch_key, true)
+    yield* Effect.logInfo("coordinator dispatch waiting for concurrency slot", {
+      execution: execution.id,
+      dispatch: action.dispatch_key,
+      role: dispatchRole,
+    })
+    return
+  }
   const settings = yield* deps.capacitySettings(model)
   const acquired = yield* deps.capacity.acquire({
     provider_id: model.providerID,

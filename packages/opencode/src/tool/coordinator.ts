@@ -49,6 +49,7 @@ import {
   setTaskBlocked,
   setTaskAwaitingApproval,
   setTaskCompleted,
+  setTaskGatesOnlyCompleted,
   setTaskWaiting,
   stripLegacyRuntime,
   taskBlockedReason,
@@ -472,7 +473,7 @@ export const CoordinatorStatusTool = Tool.define(
             const count = (status: PublicTaskStatus) =>
               tasks.filter((task) => taskPublicStatus(task.runtime) === status).length
             lines.push(
-              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待模型 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("awaiting_approval") > 0 ? ` · 待人工批准 ${count("awaiting_approval")}` : ""}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
+              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待容量 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("awaiting_approval") > 0 ? ` · 待人工批准 ${count("awaiting_approval")}` : ""}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
             )
             if (count("awaiting_approval") > 0) {
               lines.push(
@@ -484,7 +485,7 @@ export const CoordinatorStatusTool = Tool.define(
               const status = taskPublicStatus(task.runtime)
               const dispatch = taskDispatch(task.runtime)
               lines.push(
-                `- ${icon[status] ?? "❓"} ${task.id} — ${task.title}（${waitingCapacity.has(dispatch?.key ?? "") ? "waiting_capacity" : task.runtime.state.kind}${task.runtime.retry_count ? `，返工 ${task.runtime.retry_count} 次` : ""}${dispatch ? `，在途凭据 ${dispatch.key}` : ""}${taskBlockedReason(task.runtime) ? `，原因：${taskBlockedReason(task.runtime)?.slice(0, 160).replace(/\n/g, " ")}` : ""}）`,
+                `- ${icon[status] ?? "❓"} ${task.id} — ${task.title}（${waitingCapacity.has(dispatch?.key ?? "") ? "waiting_capacity" : task.runtime.state.kind}${task.runtime.retry_count ? `，返工 ${task.runtime.retry_count} 次` : ""}${task.runtime.review_escalated ? "，审查升格 full" : ""}${dispatch ? `，在途凭据 ${dispatch.key}` : ""}${taskBlockedReason(task.runtime) ? `，原因：${taskBlockedReason(task.runtime)?.slice(0, 160).replace(/\n/g, " ")}` : ""}）`,
               )
             }
             lines.push("")
@@ -691,6 +692,15 @@ function normalizeTaskGraph(graph: TaskGraph): string[] {
       fixes.push(`${t.id}: approval_mode「${t.approval_mode}」非法，已清除（按 automatic 兜底）`)
       t.approval_mode = undefined
     }
+    if (
+      t.review_mode !== undefined &&
+      t.review_mode !== "gates_only" &&
+      t.review_mode !== "light" &&
+      t.review_mode !== "full"
+    ) {
+      fixes.push(`${t.id}: review_mode「${t.review_mode}」非法，已清除（按 light 兜底）`)
+      t.review_mode = undefined
+    }
   })
   return fixes
 }
@@ -789,6 +799,44 @@ function taskArtifactDir(executionDir: string, task: ScheduledTask) {
   return artifactDir(executionDir, task.id)
 }
 
+/** 交接摘要文件路径：任务每次过闸落盘 worker 最终回复，下游派发时注入其节选。 */
+function handoffPath(executionDir: string, taskID: string): string {
+  return path.join(artifactDir(executionDir, taskID), "handoff.md")
+}
+
+function readTaskHandoff(executionDir: string, taskID: string): string | undefined {
+  try {
+    const text = fs.readFileSync(handoffPath(executionDir, taskID), "utf-8").trim()
+    return text || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 落盘交接摘要：worker 最终回复的格式被 worker.txt 约束为「摘要+产物清单+证据摘录」，
+ * 是天然的交接文档，此前却只进 SQLite、从未传给任何下游——下游 worker 只拿到裸文件路径，
+ * 只能整文件重读上游代码自己反推决策（慢、费 token、且容易理解偏，上游的取舍/约定全部丢失）。
+ * 每次过闸就地覆盖：任务 completed 时磁盘上留的必然是**过审那个 attempt** 的摘要。
+ */
+function writeTaskHandoff(executionDir: string, task: ScheduledTask, text: string) {
+  try {
+    const directory = taskArtifactDir(executionDir, task)
+    fs.mkdirSync(directory, { recursive: true })
+    const staged = path.join(directory, `.handoff.${ulid().toLowerCase()}.tmp`)
+    fs.writeFileSync(staged, (text || "").trim() || "（worker 未提供文字摘要）", "utf-8")
+    fs.renameSync(staged, handoffPath(executionDir, task.id))
+  } catch {
+    /* 交接摘要是增益材料：写失败退回旧行为（下游只见文件路径），不阻塞任务 */
+  }
+}
+
+/** 注入下游提示词的交接摘要节选：控制 token 成本，完整版留在 handoff 文件里按需读。 */
+function handoffExcerpt(text: string, limit = 800): string[] {
+  const body = text.length > limit ? `${text.slice(0, limit)}\n…（已截断，需要更多细节 read 完整版）` : text
+  return body.split("\n").map((line) => `    > ${line}`)
+}
+
 function buildWorkerPrompt(
   task: ScheduledTask,
   worktree: string,
@@ -820,19 +868,29 @@ function buildWorkerPrompt(
   }
   const depIds = getDependencyIds(task)
   if (depIds.length > 0) {
-    lines.push("### 上游产物（先用 read 读取，再生产）")
-    lines.push("上游交付物就在**项目真实路径**上，直接 read 这些文件：")
+    lines.push("### 上游任务与产物（先读交接摘要，再按需 read 文件）")
+    lines.push(
+      "每个上游任务附其 worker 的交接摘要（做了什么、关键决策、产物清单）；交付物在**项目真实路径**上。",
+    )
+    lines.push("先读摘要建立上下文（接口/格式/约定以摘要声明的为准），再按需 read 具体文件，不要无摘要式整文件反推。")
     for (const dependencyID of depIds) {
       const dependency = taskMap.get(dependencyID)
       // 去沙箱化后交付物在项目真实路径（dependency.outputs），不在执行实例 artifact 目录——
-      // 后者现在只放 evidence/scratch/manifest。列真实产物文件，让 worker 读得到上游。
+      // 后者只放 evidence/scratch/manifest/handoff。列真实产物文件，让 worker 读得到上游。
       const depOutputs = dependency?.outputs ?? []
+      lines.push(`- ${dependencyID}${dependency?.title ? `（${dependency.title}）` : ""}：`)
+      // 交接摘要：上游过闸时落盘的 worker 自述。老执行/被绕过状态机推进的任务可能没有 → 退回只列路径
+      const handoff = readTaskHandoff(executionDir, dependencyID)
+      if (handoff) {
+        lines.push(`    交接摘要（完整版：${handoffPath(executionDir, dependencyID)}）：`)
+        lines.push(...handoffExcerpt(handoff))
+      }
       if (depOutputs.length > 0) {
-        lines.push(`- ${dependencyID}：`)
+        lines.push("    交付物（直接 read）：")
         for (const out of depOutputs) lines.push(`    - ${path.join(worktree, out)}`)
       } else {
-        // 依赖不产出项目文件（纯分析/调研）：其证据在执行实例内，指过去供参考
-        lines.push(`- ${dependencyID}（无项目产物，参考其验证证据）：${path.join(artifactDir(executionDir, dependencyID), "evidence")}`)
+        // 依赖不产出项目文件（纯分析/调研）：交接摘要就是主要交付；验证证据在执行实例内供查证
+        lines.push(`    （无项目产物）验证证据：${path.join(artifactDir(executionDir, dependencyID), "evidence")}`)
       }
     }
     lines.push("")
@@ -890,6 +948,13 @@ function buildReviewPrompt(
   const lines: string[] = []
   lines.push(`## 审查：${task.title}`)
   lines.push(`验证方式：${gate.label}（${mode}）`)
+  // 分级审查：light 免独立重跑（速度收益的主要来源），full 强制取证且系统会核验运行记录（G3）。
+  // gates_only 只会以"升格为 light"的形态到达这里（工具记录缺失时），按 light 措辞。
+  lines.push(
+    effectiveReviewMode(task) === "full"
+      ? `审查档位：full——必须**独立重跑取证**（真的 import/运行/pytest 产物，或亲自核对来源）；只读代码/报告不足以判 PASS，系统会核验你的运行记录${task.runtime.review_escalated ? "。本任务曾返工/审查 FAIL，已被永久升格 full" : ""}。`
+      : "审查档位：light——以**阅读核对**为主：逐条对照验收标准与产物本身，不强制独立重跑；发现可疑处应升级为实际运行验证再下结论。",
+  )
   if (task.description) {
     lines.push("")
     lines.push("### 任务说明（当前规格）")
@@ -1006,11 +1071,29 @@ function requiresHumanApproval(task: ScheduledTask): boolean {
   return task.approval_mode === "human"
 }
 
+type ReviewTier = "gates_only" | "light" | "full"
+
+/**
+ * 分级审查的生效档位（调度器强制，非提示词自觉）：
+ * ① approval_mode:"human" → full——给人拍板的材料必须由全强度审查产出；
+ * ② 出过质量类失败（review_escalated）→ full——升格不可逆，出过问题不再享受轻审；
+ * ③ 其余按图声明；省略 = light——默认仍有一双独立的眼睛，只是不强制独立重跑。
+ * gates_only 的「工具记录缺失自动按 light 派审」在 ingestWorker 决策点处理（那里才读得到记录）。
+ */
+function effectiveReviewMode(task: ScheduledTask): ReviewTier {
+  if (requiresHumanApproval(task)) return "full"
+  if (task.runtime.review_escalated === true) return "full"
+  return task.review_mode ?? "light"
+}
+
 /** 记一笔跨轮失败履历（最近 5 条）。必须在构建返工提示词**之前**调用，本次失败才会进上文。 */
 function recordTaskFailure(task: ScheduledTask, kind: string, detail: string) {
   const history = (task.runtime.failure_history ??= [])
   history.push({ at: Date.now(), kind, detail: detail.slice(0, 500) })
   if (history.length > 5) history.splice(0, history.length - 5)
+  // 质量类失败 → 审查分级永久升格 full（不可逆）。致命错误是环境问题（没钱/凭据/模型下线），
+  // 不是质量信号，不升格——否则充值后 retry，一个只撞过账单墙的任务也被钉在最重档。
+  if (kind !== "致命错误") task.runtime.review_escalated = true
 }
 
 /**
@@ -1093,7 +1176,7 @@ function checkWorkerEvidence(
   }
   // Gate B1：**运行时事实**门禁。上面那些都是在读代理自己写的文字；这里读的是运行时
   // 记录的工具调用（命令原文、退出码、时间戳），代理伪造不了没发起过的调用。
-  // 只对"该靠执行来验证"的模式生效；事实核查类认 fetch/search，人工判定类无工具证据可采。
+  // 只对"该靠执行来验证"的模式生效；事实核查类认 webfetch/websearch，人工判定类无工具证据可采。
   const toolExecutions = readToolExecutions(executionDir, task.id, "worker")
   if (toolExecutions.length > 0) {
     if (mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace") {
@@ -1120,7 +1203,7 @@ function checkWorkerEvidence(
         reason: "事实核查类任务没有任何成功的资料查询记录",
         reworkPrompt: [
           `## 补事实核查证据：${task.title}`,
-          "本任务按【事实核查】验证，但会话里没有任何成功的 fetch/search 调用记录。",
+          "本任务按【事实核查】验证，但会话里没有任何成功的 webfetch/websearch 调用记录。",
           "请真的去查权威来源核对，而不是仅凭记忆陈述。系统读的是运行时调用记录，写「据权威来源」不算。",
         ].join("\n"),
       }
@@ -1148,8 +1231,12 @@ function checkWorkerEvidence(
 }
 
 /**
- * 解析审查结论。模板回显「PASS / FAIL」不算结论（负向前瞻排除）；
- * 两词并存或都缺 → null（无效报告，退回重审）。
+ * 解析审查结论。模板回显「PASS / FAIL」不算结论（负向前瞻排除）；两词并存或都缺 → null（无效报告，退回重审）。
+ *
+ * 裸词兜底**只允许判 FAIL**，绝不判 PASS：这是全流水线唯一一处散文解析能造成不可逆推进的地方
+ * （approval_mode 未显式声明时 PASS 直接把任务判 completed）。错杀的 FAIL 只多花一轮返工/重审，
+ * 错放的 PASS 会把没经过有效审查的产物直接交付——代价不对称，规则也必须不对称。
+ * PASS 只认规范结论行；报告里散落一句「所有断言 pass」不构成放行依据。
  */
 function parseReviewVerdict(text: string): "PASS" | "FAIL" | null {
   const m = text.match(
@@ -1159,7 +1246,6 @@ function parseReviewVerdict(text: string): "PASS" | "FAIL" | null {
   const hasPass = /\bPASS\b/i.test(text)
   const hasFail = /\bFAIL\b/i.test(text)
   if (hasFail && !hasPass) return "FAIL"
-  if (hasPass && !hasFail) return "PASS"
   return null
 }
 
@@ -1175,8 +1261,11 @@ function checkReviewReport(
   // G3：独立探测门禁。reviewer 的价值在于**自己动手验一遍**（写小测试跑、或重新查源），
   // 而不是读一遍代码写句 PASS。这里读它自己会话的工具调用记录来核实。
   // 只在判 PASS 时要求——FAIL 不需要探测证据（发现问题本就可能靠阅读）。
+  // 分级审查：G3 仅对 full 档强制（light 免独立重跑正是速度收益的来源，质量由
+  // "出过问题永久升格 full"补偿）。manifest 完整性校验与领域必含项对所有档位保留——
+  // reviewer 改了交付文件照样作废，light 不是免检通道。
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
-  if (verdict === "PASS") {
+  if (verdict === "PASS" && effectiveReviewMode(task) === "full") {
     const probes = readToolExecutions(execution.directory, task.id, "reviewer")
     const needsShellProbe =
       mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace"
@@ -1186,14 +1275,14 @@ function checkReviewReport(
       if (!hasSuccessfulExecution(probes, tools)) {
         return {
           ok: false,
-          reason: needsWebProbe ? "审查未做独立查证（无成功的 fetch/search 记录）" : "审查未做独立验证（无成功的命令执行记录）",
+          reason: needsWebProbe ? "审查未做独立查证（无成功的 webfetch/websearch 记录）" : "审查未做独立验证（无成功的命令执行记录）",
           reReviewPrompt: [
             `## 重审（缺独立验证）：${task.title}`,
             needsWebProbe
               ? "上一次审查判了 PASS，但会话里没有任何成功的资料查询记录——只凭阅读下结论不足以放行。"
               : "上一次审查判了 PASS，但会话里没有任何成功的命令执行记录——只读代码不足以放行。",
             needsWebProbe
-              ? "请**自己去核对权威来源**（fetch/search），再给结论。"
+              ? "请**自己去核对权威来源**（webfetch/websearch），再给结论。"
               : "请**自己写小测试或直接运行产物**来实证（import 它、跑它、pytest 它），再给结论。",
             "系统读取的是运行时记录的工具调用，不是审查报告里的描述。",
           ].join("\n"),
@@ -1510,6 +1599,9 @@ export function runCoordinatorTick(
       const actions: CoordinatorDispatchAction[] = listCoordinatorDispatchActions(execution)
       const durableActionKeys = new Set(actions.map((action) => action.dispatch_key))
       const escalations: Array<{ task_id: string; title: string; detail: string }> = []
+      // 本轮新进入 awaiting_human_approval 的任务：单独 durable 上报（不混进 blocked 措辞）。
+      // Reactor 驱动的 tick 输出没人看，不发通知的话 Main 只能等到全局停滞才知道有任务在等人批准。
+      const approvals: Array<{ task_id: string; title: string; since: number }> = []
       const events: CoordinatorEventInput[] = []
       const outbox: CoordinatorOutboxInput[] = []
 
@@ -1623,6 +1715,10 @@ export function runCoordinatorTick(
 
       const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean) => {
         transitions++
+        // 恢复连击数在消化到真实结果时清零，但 transient 分支必须用**清零前**的值判上限——
+        // 曾在清零之后才读它（恒为 0），「3 次换凭据重派」的上限从未生效：
+        // 持续限流/网络故障 = 无限重派完整 worker 会话，永不 block（整个状态机唯一的无界花费路径）。
+        const recoveryStreak = task.runtime.dispatch_recovery_count
         task.runtime.dispatch_recovery_count = 0
         const retryCount = task.runtime.retry_count
         const budget = task.constraints?.retry_budget ?? 3
@@ -1645,15 +1741,15 @@ export function runCoordinatorTick(
             // 系统自愈类（限流/过载/瞬时网络）：不是 worker 的质量问题，不扣重试预算。
             // 会话内退避已经重试过才走到这一步；换新凭据重派，AIMD 容量层同时在降并发。
             // 与 owner takeover 共用 dispatch_recovery_count 上限，防持续故障无限重派。
-            const recoveryCount = task.runtime.dispatch_recovery_count
-            if (recoveryCount >= 3) {
+            // 注意用清零前抓的 recoveryStreak（见函数顶部）——读清零后的值上限永不触发。
+            if (recoveryStreak >= 3) {
               blockTask(
                 task,
                 `持续限流/网络故障（会话内退避 + 3 次换凭据重派均未成功），需人工介入。最后错误：${text.slice(0, 500)}\n可等待一段时间后 coordinator_control({action:"retry_task"}) 重试，或 /models 换模型。`,
               )
               return
             }
-            task.runtime.dispatch_recovery_count = recoveryCount + 1
+            task.runtime.dispatch_recovery_count = recoveryStreak + 1
             dispatchAction(
               task,
               "worker",
@@ -1811,6 +1907,8 @@ export function runCoordinatorTick(
         }
         // 门禁全过：生产阶段的失败履历清零（审查若 FAIL 会另起新账，不背旧债）
         task.runtime.failure_history = undefined
+        // 交接摘要落盘：下游任务派发时注入，修「任务之间没有关联」——见 writeTaskHandoff 注释
+        writeTaskHandoff(executionDir, task, text)
         outbox.push(
           prepareArtifactCommit(
             task,
@@ -1819,10 +1917,39 @@ export function runCoordinatorTick(
             worktree,
           ),
         )
-        // 产物已经在项目里了——不再需要"持续投影"把沙箱内容搬出来。
-        // 一律派 reviewer：曾按 verification_mode 给 executable_check 免审，但那恰恰把审查
-        // 从最该审的编码任务上摘掉了，而免审依据只是"正则在 worker 自述里匹到了运行痕迹词"——
-        // 用最弱的证据豁免最重要的核验。降成本应走快模型（按角色配 model），不是取消 reviewer。
+        // 分级审查决策（review_mode 第三轴，effectiveReviewMode 强制）。
+        // 历史教训：曾按 verification_mode 给 executable_check **推断式**免审——依据只是
+        // "正则在 worker 自述里匹到了运行痕迹词"，用最弱的证据豁免最重要的核验，已废除。
+        // gates_only 与其有本质区别：① 免审由 architect 逐任务显式声明（永不默认、永不推断）；
+        // ② 信任根是运行时工具调用记录（代理伪造不了没发起过的调用），记录缺失自动按 light 派审；
+        // ③ 任务出过任何质量失败即永久升格 full（recordTaskFailure 置位，不可逆）。
+        const reviewTier = effectiveReviewMode(task)
+        if (reviewTier === "gates_only") {
+          const records = readToolExecutions(executionDir, task.id, "worker")
+          if (records.length > 0) {
+            setTaskGatesOnlyCompleted(task.runtime)
+            const artifactRevision = taskArtifactRevision(task.runtime)
+            if (artifactRevision) {
+              outbox.push({
+                kind: "cleanup_scratch",
+                task_id: task.id,
+                artifact_revision: artifactRevision,
+                path: path.join(taskArtifactDir(executionDir, task), "scratch"),
+              })
+            }
+            events.push({ type: "review_tier", task_id: task.id, tier: "gates_only", outcome: "completed" })
+            ingestNotes.push(`${task.id}: gates_only 档——机械门禁全过（含运行时执行记录），免审直接完成`)
+            return
+          }
+          events.push({
+            type: "review_tier",
+            task_id: task.id,
+            tier: "gates_only",
+            outcome: "upgraded_light",
+            reason: "no_tool_records",
+          })
+          ingestNotes.push(`${task.id}: 声明 gates_only 但无运行时工具记录（信任根缺失），本次按 light 派审`)
+        }
         dispatchAction(
           task,
           "reviewer",
@@ -1941,6 +2068,12 @@ export function runCoordinatorTick(
         // 审查提示词里写一句"需人工最终确认"，reviewer 照样能 PASS 直接把任务判完成。
         if (requiresHumanApproval(task)) {
           setTaskAwaitingApproval(task.runtime, reportText)
+          const state = task.runtime.state
+          approvals.push({
+            task_id: task.id,
+            title: task.title,
+            since: state.kind === "awaiting_human_approval" ? state.since : Date.now(),
+          })
           events.push({ type: "awaiting_human_approval", task_id: task.id })
           ingestNotes.push(`${task.id}: 审查通过，但本任务要求人工批准，已停在 awaiting_human_approval`)
           return
@@ -2280,10 +2413,11 @@ export function runCoordinatorTick(
                 "### 本阶段任务",
                 ...phaseTasks.map((t) => `- ${t.id}: ${t.title}`),
                 "",
-                "### 结论（必须，缺了会被判无效并重审）",
+                "### 结论（必须给出，缺失则该报告只作参考）",
                 "在报告最后**单独一行**写「审查结论：PASS」或「审查结论：FAIL」（二选一，不得写成「PASS / FAIL」）。",
-                "PASS = 本阶段跨任务一致、可进入下一阶段（**在此之前后续阶段被屏障挡住不会启动**）；",
-                "FAIL = 存在需修复的问题，会挡住后续阶段并上报用户；请在报告里列出问题与建议的修复任务。",
+                "你的审查是**顾问意见**：结论不阻塞后续阶段（跨任务正确性由下游任务的可执行门禁与集成验证任务兜底）。",
+                "PASS = 本阶段跨任务一致；FAIL = 发现需修复的问题——报告会显眼上报用户，由用户决定是否暂停处理；",
+                "FAIL 时请在报告里列出问题与建议的修复任务。",
               ].join("\n"),
               description: `里程碑审查: Phase ${phase.name}`,
             })
@@ -2336,6 +2470,31 @@ export function runCoordinatorTick(
         blocked: blockedCount,
         actions: actions.length,
       })
+      // 进入等待批准 → 立刻 durable 通知（独立于下面的完成/升级/停滞三分支）：
+      // 这是"等用户拍板"，不是故障；不通知的话 Main 要等到全局停滞才发现，且措辞会是误导性的"停滞/failed"。
+      // notification_id 带 since 指纹：同一批只发一次，规格变更复审后再次进入会产生新通知。
+      if (approvals.length > 0 && mode === "active") {
+        const fingerprint = createHash("sha256")
+          .update(approvals.map((item) => `${item.task_id}:${item.since}`).join("|"))
+          .digest("hex")
+          .slice(0, 16)
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:approval:${fingerprint}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "blocked",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="blocked">`,
+            `${approvals.length} 个任务审查已通过，停在 awaiting_human_approval 等待**用户**批准（批准前其下游依赖不会被调度；其余在途任务不受影响）：`,
+            ...approvals.map((item) => `- ${item.task_id} ${item.title}`),
+            "请先 coordinator_status 查看审查结论并原文呈现给用户；用户明确同意后调用 " +
+              'coordinator_control({action:"approve_task", task_id:"..."})。',
+            '代理不得代替用户批准。用户若否决：coordinator_control({action:"retry_task"}) 按意见返工，或 cancel_task 放弃。',
+            "</coordinator-event>",
+          ].join("\n"),
+        })
+      }
       if (allSucceeded && mode === "active") {
         outbox.push({
           kind: "notify_main",
@@ -2378,24 +2537,38 @@ export function runCoordinatorTick(
         })
       } else if (stalled && mode === "active") {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
-        const detail = blockedTasks
-          .map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`)
-          .join("\n")
+        // awaiting_human_approval 不是故障：无事可做但有任务在等用户批准时，必须说清"等的是人、等的是批准"。
+        // 此前这种局面走到 else 分支被上报成 status:"failed"+「执行已停滞」且正文为空——
+        // 弱 Main 拿到只会盲目 cancel/重试（真实设计缺陷）。
+        const awaitingTasks = tasks.filter((task) => task.runtime.state.kind === "awaiting_human_approval")
+        const detail = [
+          ...blockedTasks.map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`),
+          ...awaitingTasks.map((task) => `${task.id} ${task.title}: 审查已通过，等待用户人工批准（approve_task）`),
+        ].join("\n")
         const incident = tasks.map((task) => `${task.id}:${task.runtime.revision}:${task.runtime.state.kind}`).join("|")
         const fingerprint = createHash("sha256").update(`${incident}\n${detail}`).digest("hex").slice(0, 16)
+        const status = blockedTasks.length > 0 || awaitingTasks.length > 0 ? "blocked" : "failed"
         outbox.push({
           kind: "notify_main",
-          notification_id: `${execution.id}:${blockedTasks.length > 0 ? "blocked" : "failed"}:${fingerprint}`,
+          notification_id: `${execution.id}:${status}:${fingerprint}`,
           message_id: MessageID.ascending(),
           session_id: execution.root_session_id,
-          status: blockedTasks.length > 0 ? "blocked" : "failed",
+          status,
           text: [
-            `<coordinator-event execution="${execution.id}" status="${blockedTasks.length > 0 ? "blocked" : "failed"}">`,
+            `<coordinator-event execution="${execution.id}" status="${status}">`,
             blockedTasks.length > 0
-              ? `执行已暂停，存在 ${blockedTasks.length} 个需要用户介入的任务。`
-              : "执行已停滞，当前没有可派发任务或在途任务。",
+              ? `执行已暂停，存在 ${blockedTasks.length} 个需要用户介入的任务${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
+              : awaitingTasks.length > 0
+                ? `执行当前无事可做：${awaitingTasks.length} 个任务审查已通过、停在 awaiting_human_approval 等待用户批准，其余任务均已终态或依赖其结果。这不是故障。`
+                : "执行已停滞，当前没有可派发任务或在途任务。",
             detail,
-            "请调用 coordinator_status 核验当前状态。blocked 时由 Main 使用 question 向用户逐项澄清；拿到答复后调用 coordinator_tick(resume=...) 恢复。禁止绕过状态机直接派 worker/reviewer。",
+            blockedTasks.length > 0
+              ? "blocked 任务由 Main 使用 question 向用户逐项澄清；拿到答复后调用 coordinator_tick(resume=...) 恢复。"
+              : "",
+            awaitingTasks.length > 0
+              ? '等待批准的任务：把审查结论原文呈现给用户，用户明确同意后调用 coordinator_control({action:"approve_task", task_id:"..."})；代理不得代替用户批准。'
+              : "",
+            "请先调用 coordinator_status 核验当前状态。禁止绕过状态机直接派 worker/reviewer。",
             "</coordinator-event>",
           ]
             .filter(Boolean)
@@ -2521,7 +2694,10 @@ export function runCoordinatorTick(
           if (blockedTasks.length > 0) {
             lines.push(`### 待用户澄清（${blockedTasks.length} 个 blocked）`)
             lines.push(
-              "**不要把它们当作 task 派发**。Main 向用户澄清后重新派发 scheduler，届时首次 tick 传 `resume:[{task_id, clarification}]` 解冻。",
+              // 与 main.txt / scheduler.txt 对齐：scheduler 是只读顾问、禁止调 coordinator_tick，
+              // 解冻动作由 Main 自己做（此前这里让"重新派发 scheduler 传 resume"，三处文本互相矛盾）。
+              "**不要把它们当作 task 派发**。由 Main 用 question 向用户逐项澄清，拿到答复后由 Main 直接调用 " +
+                "coordinator_tick 传 `resume:[{task_id, clarification}]` 解冻（Reactor 会接续调度）。",
             )
             for (const task of blockedTasks) {
               lines.push(`\n#### ${task.id} — ${task.title}`)
@@ -2529,9 +2705,21 @@ export function runCoordinatorTick(
             }
             lines.push("")
           }
+          // 等待批准 ≠ 无法推进：单列并给出批准动作，不进"停滞诊断"吓唬 Main
+          const awaitingApproval = tasks.filter((task) => task.runtime.state.kind === "awaiting_human_approval")
+          if (awaitingApproval.length > 0) {
+            lines.push(`### 🖐 等待人工批准（${awaitingApproval.length} 个，审查已通过）`)
+            lines.push(
+              '把审查结论呈现给用户；用户明确同意后调用 coordinator_control({action:"approve_task", task_id:"..."})。代理不得代替用户批准。',
+            )
+            for (const task of awaitingApproval) lines.push(`- ${task.id} — ${task.title}`)
+            lines.push("")
+          }
           const stuck = tasks.filter((task) => {
             const status = taskPublicStatus(task.runtime)
-            return status !== "completed" && status !== "blocked" && status !== "cancelled"
+            return (
+              status !== "completed" && status !== "blocked" && status !== "cancelled" && status !== "awaiting_approval"
+            )
           })
           if (stuck.length > 0) {
             lines.push(`### 停滞诊断（${stuck.length} 个任务无法推进）`)
