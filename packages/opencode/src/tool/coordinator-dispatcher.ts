@@ -64,7 +64,10 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
     action.subagent_type === "worker" || action.subagent_type === "reviewer" || action.subagent_type === "architect"
       ? action.subagent_type
       : undefined
-  if (dispatchRole && !coordinatorConcurrencySlotAvailable({ execution, role: dispatchRole, provider_id: model.providerID })) {
+  if (
+    dispatchRole &&
+    !coordinatorConcurrencySlotAvailable({ execution, role: dispatchRole, provider_id: model.providerID })
+  ) {
     setCoordinatorDispatchCapacityWaiting(execution, action.dispatch_key, true)
     yield* Effect.logInfo("coordinator dispatch waiting for concurrency slot", {
       execution: execution.id,
@@ -129,7 +132,7 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
           promptOps: {
             cancel: (sessionID) => deps.prompts.cancel(sessionID),
             resolvePromptParts: (template) => deps.prompts.resolvePromptParts(template),
-            prompt: (input) => deps.prompts.prompt(input).pipe(Effect.orDie),
+            prompt: (input) => deps.prompts.prompt(input),
           } satisfies TaskPromptOps,
         },
       },
