@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 7
+export const COORDINATOR_SCHEMA_VERSION = 8
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -340,6 +340,45 @@ export const coordinatorMigrations = [
     sql: `
       ALTER TABLE coordinator_execution ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 1;
       ALTER TABLE coordinator_dispatch ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 1;
+    `,
+  },
+  {
+    version: 8,
+    id: "coordinator-manifest-sync-v8",
+    sql: `
+      ALTER TABLE coordinator_outbox RENAME TO coordinator_outbox_v7;
+      CREATE TABLE coordinator_outbox (
+        id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('cancel_job', 'publish_file', 'cleanup_scratch', 'notify_main', 'sync_manifest')),
+        payload TEXT NOT NULL,
+        idempotency_key TEXT,
+        created_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        claimed_by TEXT,
+        claim_expires_at INTEGER,
+        completed_at INTEGER,
+        dead_lettered_at INTEGER,
+        resolved_at INTEGER,
+        resolution TEXT,
+        last_error TEXT,
+        FOREIGN KEY(execution_id) REFERENCES coordinator_execution(id) ON DELETE CASCADE
+      );
+      INSERT INTO coordinator_outbox (
+        id, execution_id, kind, payload, idempotency_key, created_at, attempts, next_attempt_at,
+        claimed_by, claim_expires_at, completed_at, dead_lettered_at, resolved_at, resolution, last_error
+      ) SELECT
+        id, execution_id, kind, payload, idempotency_key, created_at, attempts, next_attempt_at,
+        claimed_by, claim_expires_at, completed_at, dead_lettered_at, resolved_at, resolution, last_error
+      FROM coordinator_outbox_v7;
+      DROP TABLE coordinator_outbox_v7;
+      CREATE INDEX coordinator_outbox_pending
+        ON coordinator_outbox(completed_at, dead_lettered_at, next_attempt_at, created_at);
+      CREATE INDEX coordinator_outbox_dead_letter
+        ON coordinator_outbox(execution_id, dead_lettered_at, resolved_at);
+      CREATE UNIQUE INDEX coordinator_outbox_idempotency
+        ON coordinator_outbox(execution_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
     `,
   },
 ] as const

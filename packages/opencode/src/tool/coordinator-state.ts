@@ -305,6 +305,7 @@ export interface CoordinatorEventInput {
 
 export type CoordinatorOutboxInput =
   | { kind: "cancel_job"; job_id: string }
+  | { kind: "sync_manifest" }
   | {
       kind: "publish_file"
       source: string
@@ -764,7 +765,7 @@ export function pauseCoordinatorExecution(execution: CoordinatorExecution): Coor
       }
       persistMutation(database, execution, {
         events: [{ type: "control", action: "pause", status, control_epoch: epoch }],
-        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+        outbox: [{ kind: "sync_manifest" }, ...jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id }))],
       })
       persistWake(database, execution.project_directory, execution.id, "control_pause", Date.now())
       return {
@@ -811,6 +812,7 @@ export function resumeCoordinatorExecution(execution: CoordinatorExecution): Coo
       const epoch = current.control_epoch + 1
       persistMutation(database, execution, {
         events: [{ type: "control", action: "resume", status: "active", control_epoch: epoch }],
+        outbox: [{ kind: "sync_manifest" }],
       })
       persistWake(database, execution.project_directory, execution.id, "control_resume", Date.now())
       return { ok: true, status: "active", control_epoch: epoch, revoked_dispatches: 0, inflight_jobs: 0 }
@@ -864,7 +866,7 @@ export function cancelCoordinatorExecution(execution: CoordinatorExecution, reas
         .all<{ id: string }>(execution.id)
       persistMutation(database, execution, {
         events: [{ type: "control", action: "cancel_execution", control_epoch: epoch, ...(reason ? { reason } : {}) }],
-        outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
+        outbox: [{ kind: "sync_manifest" }, ...jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id }))],
       })
       let status: CoordinatorExecutionStatus = "cancelling"
       if (jobs.length === 0) {
@@ -1121,6 +1123,7 @@ export function finalizeCoordinatorControl(execution: CoordinatorExecution): {
         persistMutation(database, execution, {
           events: [{ type: "control", action: "quiesced", status: "paused", control_epoch: current.control_epoch }],
           outbox: [
+            { kind: "sync_manifest" },
             {
               kind: "notify_main",
               notification_id: `${execution.id}:paused:${current.control_epoch}`,
@@ -1154,6 +1157,7 @@ export function finalizeCoordinatorControl(execution: CoordinatorExecution): {
         persistMutation(database, execution, {
           events: [{ type: "control", action: "quiesced", status: "cancelled", control_epoch: current.control_epoch }],
           outbox: [
+            { kind: "sync_manifest" },
             {
               kind: "notify_main",
               notification_id: `${execution.id}:cancelled`,
@@ -2965,7 +2969,16 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
       status: execution.status,
       legacy_import: execution.legacy ? { source: "unknown-pre-v3" } : null,
     })
+    return
   }
+  const snapshot = JSON.parse(fs.readFileSync(manifest, "utf-8")) as { status?: CoordinatorExecution["status"] }
+  if (snapshot.status !== execution.status) enqueueExecutionManifestSync(execution)
+}
+
+function enqueueExecutionManifestSync(execution: CoordinatorExecution) {
+  withDatabase(execution.project_directory, (database) =>
+    transaction(database, () => persistMutation(database, execution, { outbox: [{ kind: "sync_manifest" }] })),
+  )
 }
 
 function readLegacyTaskGraph(file: string): TaskGraph {
@@ -3475,11 +3488,24 @@ function persistMutation(
       .statement("INSERT INTO coordinator_event (id, execution_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)")
       .run(id, execution.id, event.type, JSON.stringify(event), Date.now())
   })
-  mutation?.outbox?.forEach((item) => {
+  const outbox = [
+    ...(mutation?.outbox ?? []),
+    ...(mutation?.execution_status && !mutation.outbox?.some((item) => item.kind === "sync_manifest")
+      ? [{ kind: "sync_manifest" as const }]
+      : []),
+  ]
+  outbox.forEach((item) => {
     const id = `out_${ulid().toLowerCase()}`
     const idempotencyKey =
       item.kind === "cancel_job"
         ? `cancel:${item.job_id}`
+        : item.kind === "sync_manifest"
+          ? (() => {
+              const current = database
+                .statement("SELECT status, control_epoch, graph_revision FROM coordinator_execution WHERE id = ?")
+                .get<{ status: string; control_epoch: number; graph_revision: number }>(execution.id)
+              return `manifest:${current?.status}:${current?.control_epoch}:${current?.graph_revision}`
+            })()
         : item.kind === "publish_file"
           ? `publish:${item.target}:${item.expected_sha256}`
           : item.kind === "cleanup_scratch"
@@ -3502,7 +3528,7 @@ function persistMutation(
         .run(Date.now(), item.job_id, execution.id)
     }
   })
-  if (mutation?.outbox?.length || mutation?.dispatch_actions?.length) {
+  if (outbox.length || mutation?.dispatch_actions?.length) {
     persistWake(database, execution.project_directory, execution.id, "runtime_mutation", Date.now())
     signalCoordinatorProject(execution.project_directory)
   }

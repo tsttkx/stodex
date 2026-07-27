@@ -7,12 +7,13 @@ import {
   claimCoordinatorOutbox,
   completeCoordinatorOutbox,
   failCoordinatorOutbox,
+  getCoordinatorExecution,
   type CoordinatorExecution,
   type CoordinatorOutboxInput,
 } from "./coordinator-state"
 import type { CoordinatorMainNotifier } from "./coordinator-main-notifier"
 
-const INLINE_KINDS = ["cancel_job", "publish_file", "cleanup_scratch"] as const
+const INLINE_KINDS = ["cancel_job", "publish_file", "cleanup_scratch", "sync_manifest"] as const
 
 export function drainCoordinatorOutbox(
   execution: CoordinatorExecution,
@@ -40,6 +41,7 @@ function executeOutbox(
   notifier?: CoordinatorMainNotifier.Interface,
 ) {
   if (payload.kind === "cancel_job") return background.cancel(payload.job_id).pipe(Effect.asVoid)
+  if (payload.kind === "sync_manifest") return Effect.sync(() => syncExecutionManifest(execution))
   if (payload.kind === "cleanup_scratch") {
     return Effect.sync(() => {
       const expected = path.join(execution.directory, "artifacts", payload.task_id, "scratch")
@@ -56,6 +58,29 @@ function executeOutbox(
   }
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
   return notifier.notify(payload)
+}
+
+function syncExecutionManifest(execution: CoordinatorExecution) {
+  const current = getCoordinatorExecution(execution.project_directory, execution.id)
+  if (!current) throw new Error(`Coordinator execution ${execution.id} no longer exists`)
+  const manifest = path.join(current.directory, "manifest.json")
+  const snapshot = JSON.parse(fs.readFileSync(manifest, "utf-8")) as Record<string, unknown>
+  const temporary = `${manifest}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(
+    temporary,
+    JSON.stringify(
+      {
+        ...snapshot,
+        status: current.status,
+        status_source: "coordinator.sqlite",
+        status_updated_at: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+    "utf-8",
+  )
+  fs.renameSync(temporary, manifest)
 }
 
 function publishFile(

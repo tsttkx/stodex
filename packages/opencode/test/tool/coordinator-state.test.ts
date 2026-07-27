@@ -14,6 +14,7 @@ import {
   heartbeatCoordinatorJob,
   finishCoordinatorJob,
   failCoordinatorOutbox,
+  getCoordinatorExecution,
   importLegacyCoordinatorExecution,
   issueTaskDispatch,
   listCoordinatorExecutions,
@@ -321,6 +322,32 @@ describe("coordinator task state", () => {
     expect(fs.readFileSync(path.join(legacyArtifacts, "deliverable.md"), "utf-8")).toBe("legacy artifact")
   })
 
+  test("repairs a stale execution manifest from the SQLite source of truth", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "stale-manifest",
+      mode: "ensure",
+      start_paused: true,
+    })
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    database.query("UPDATE coordinator_execution SET status = 'completed' WHERE id = ?").run(execution.id)
+    database.close()
+
+    expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("completed")
+    expect(listCoordinatorOutbox(execution)).toEqual([
+      expect.objectContaining({ payload: { kind: "sync_manifest" } }),
+    ])
+
+    await Effect.runPromise(
+      drainCoordinatorOutbox(execution, { cancel: () => Effect.succeed(undefined) }, "manifest-repair"),
+    )
+    const manifest = JSON.parse(fs.readFileSync(path.join(execution.directory, "manifest.json"), "utf-8"))
+    expect(manifest.status).toBe("completed")
+    expect(manifest.status_source).toBe("coordinator.sqlite")
+    expect(manifest.status_updated_at).toBeString()
+  })
+
   test("imports legacy shared data only through an explicit one-time operation", async () => {
     await using directory = await tmpdir()
     const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
@@ -601,6 +628,7 @@ describe("coordinator task state", () => {
       { version: 5, id: "coordinator-operations-v5" },
       { version: 6, id: "coordinator-capacity-v6" },
       { version: 7, id: "coordinator-control-v7" },
+      { version: 8, id: "coordinator-manifest-sync-v8" },
     ])
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
@@ -614,7 +642,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 7")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 8")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
