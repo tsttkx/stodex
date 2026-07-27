@@ -2150,6 +2150,7 @@ export type CoordinatorTaskSnapshot = {
   phase?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   dependencies: Array<string>
   blockedReason?: string
+  blockedCode?: "invalid_spec"
   awaitingSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   reviewReport?: string
   dispatchRole?: string

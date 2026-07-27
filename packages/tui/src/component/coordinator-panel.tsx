@@ -6,6 +6,7 @@ import { useDialog } from "../ui/dialog"
 import { DialogConfirm } from "../ui/dialog-confirm"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { useToast } from "../ui/toast"
+import { blockedAnnotation, clarificationFeedback } from "./coordinator-panel-state"
 
 /**
  * 常驻流水线面板：钉在输入区上方、工作指示（✻）之下，随内容动态让位。
@@ -49,19 +50,18 @@ export function CoordinatorPanel() {
     else toast.show({ message: outcome?.reason ?? "操作失败", variant: "error" })
   }
 
-  /**
-   * blocked → 澄清：答复直接落状态机（解冻回 waiting + 清零重试预算），Reactor 自动重派。
-   * 后端 clarifyCoordinatorTask 一直都在，缺的只是这个入口——它随 dialog-coordinator.tsx
-   * 一起在「UI优化」那次改动里被删掉了，于是任务一旦 blocked 就再也无法解冻。
-   */
+  /** 普通 blocked 会解冻；invalid_spec 只记录补充说明，必须由 Architect 修订任务图。 */
   const clarify = async (task: CoordinatorTaskSnapshot) => {
-    const answer = await DialogPrompt.show(dialog, `澄清 ${task.id} — ${task.title}`, {
-      placeholder: "你的答复原文（将注入下一轮生产提示词）",
+    const specRepair = task.blockedCode === "invalid_spec"
+    const answer = await DialogPrompt.show(dialog, `${specRepair ? "补充说明" : "澄清"} ${task.id} — ${task.title}`, {
+      placeholder: specRepair ? "补充说明（供 Architect 修订任务图参考）" : "你的答复原文（将注入下一轮生产提示词）",
     })
     if (answer === null || !answer.trim()) return
-    report(
-      await coordinator.control({ action: "clarify_task", taskID: task.id, clarification: answer }),
-      `${task.id} 已解冻`,
+    toast.show(
+      clarificationFeedback(
+        task,
+        await coordinator.control({ action: "clarify_task", taskID: task.id, clarification: answer }),
+      ),
     )
   }
 
@@ -84,8 +84,11 @@ export function CoordinatorPanel() {
   /** 只有等人的两种状态可点；其余行保持惰性，避免误触。 */
   const actionable = (status: string) => status === "blocked" || status === "awaiting_approval"
   const act = (task: CoordinatorTaskSnapshot) => {
-    if (task.status === "blocked") return void clarify(task)
-    if (task.status === "awaiting_approval") return void approve(task)
+    if (task.status === "blocked") {
+      void clarify(task)
+      return
+    }
+    if (task.status === "awaiting_approval") void approve(task)
   }
 
   const snapshot = createMemo(() => coordinator.snapshot())
@@ -141,9 +144,10 @@ export function CoordinatorPanel() {
     const retry = typeof task.retryCount === "number" ? task.retryCount : 0
     if (retry > 0) parts.push({ text: `返工${retry}`, warn: true })
     if (task.reviewEscalated) parts.push({ text: "审查↑full", warn: true })
-    // 标注必须自带出路：只写「待澄清」而不给动作，用户面对 blocked 无从下手
+    // 标注必须自带真实出路；invalid_spec 不能伪装成可用澄清解冻的普通 blocked。
     if (task.status === "awaiting_approval") parts.push({ text: "等待你批准 · 点击批准", warn: true })
-    if (task.status === "blocked") parts.push({ text: "待澄清 · 点击澄清", warn: true })
+    const blocked = blockedAnnotation(task)
+    if (blocked) parts.push({ text: blocked, warn: true })
     return parts
   }
 

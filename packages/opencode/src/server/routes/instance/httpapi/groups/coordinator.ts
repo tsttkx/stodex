@@ -29,6 +29,8 @@ export const CoordinatorTaskSnapshot = Schema.Struct({
   phase: Schema.optional(Schema.Number),
   dependencies: Schema.Array(Schema.String),
   blockedReason: Schema.optional(Schema.String),
+  /** blocked 的机器可判定原因；普通待澄清任务省略。 */
+  blockedCode: Schema.optional(Schema.Literal("invalid_spec")),
   /** awaiting_human_approval 的进入时间（毫秒） */
   awaitingSince: Schema.optional(Schema.Number),
   /** awaiting_human_approval 携带的审查结论（截断），供审批卡展示 */

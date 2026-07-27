@@ -96,6 +96,9 @@ function readCoordinatorSnapshot(directory: string, sessionID?: string, executio
           ...(task.phase !== undefined ? { phase: task.phase } : {}),
           dependencies: (task.dependencies ?? []).map((item) => (typeof item === "string" ? item : item.task_id)),
           ...(blocked ? { blockedReason: blocked.slice(0, 500) } : {}),
+          ...(taskRuntime.state.kind === "blocked" && taskRuntime.state.code
+            ? { blockedCode: taskRuntime.state.code }
+            : {}),
           ...(taskRuntime.state.kind === "awaiting_human_approval"
             ? { awaitingSince: taskRuntime.state.since, reviewReport: taskRuntime.state.review_report.slice(0, 2000) }
             : {}),
