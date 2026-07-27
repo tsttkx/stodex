@@ -66,6 +66,17 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     })
 
     return {
+      /**
+       * 是否停在「当前输入」这一格：index 0 表示没在翻历史（负数才是历史，-1 最新一条）。
+       *
+       * 纵轴模型是「历史在上 → 输入栏 → 子代理列表在下」：↓ 逐条往下翻历史，翻回到 index 0
+       * 就是回到了输入栏，此时再按 ↓ 才继续往下进入子代理选择。
+       *
+       * move() 到边界时返回的是同一条记录而非 undefined，调用方判不出来，所以把这一格显式暴露。
+       */
+      atCurrent() {
+        return store.index === 0
+      },
       move(direction: 1 | -1, input: string) {
         if (!store.history.length) return undefined
         const current = store.history.at(store.index)

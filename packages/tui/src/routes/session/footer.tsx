@@ -11,9 +11,6 @@ export function Footer() {
   const { theme } = useTheme()
   const sync = useSync()
   const route = useRoute()
-  const mcp = createMemo(() => Object.values(sync.data.mcp).filter((x) => x.status === "connected").length)
-  const mcpError = createMemo(() => Object.values(sync.data.mcp).some((x) => x.status === "failed"))
-  const lsp = createMemo(() => Object.keys(sync.data.lsp))
   const permissions = createMemo(() => {
     if (route.data.type !== "session") return []
     return sync.data.permission[route.data.sessionID] ?? []
@@ -45,7 +42,7 @@ export function Footer() {
     if (status === "active") return { glyph: "◆", color: theme.success }
     if (status === "completed") return { glyph: "✓", color: theme.textMuted }
     if (status === "cancelling" || status === "cancelled") return { glyph: "⊘", color: theme.textMuted }
-    return { glyph: "⏸", color: theme.warning }
+    return { glyph: "‖", color: theme.warning }
   }
 
   const [store, setStore] = createStore({
@@ -93,10 +90,10 @@ export function Footer() {
                 <text fg={theme.text}>
                   <span style={{ fg: pipelineGlyph(item().status).color }}>{pipelineGlyph(item().status).glyph}</span>{" "}
                   {item().completed}/{item().total}
-                  {item().running > 0 ? <span style={{ fg: theme.success }}> ▶{item().running}</span> : ""}
+                  {item().running > 0 ? <span style={{ fg: theme.success }}> ▸{item().running}</span> : ""}
                   {item().review > 0 ? <span style={{ fg: theme.textMuted }}> ◇{item().review}</span> : ""}
                   {item().blocked > 0 ? <span style={{ fg: theme.error }}> ⊘{item().blocked}</span> : ""}
-                  {item().awaiting > 0 ? <span style={{ fg: theme.warning }}> ✋{item().awaiting}</span> : ""}
+                  {item().awaiting > 0 ? <span style={{ fg: theme.warning }}> ⚑{item().awaiting}</span> : ""}
                 </text>
               )}
             </Show>
@@ -106,23 +103,9 @@ export function Footer() {
                 {permissions().length > 1 ? "s" : ""}
               </text>
             </Show>
-            <text fg={theme.text}>
-              <span style={{ fg: lsp().length > 0 ? theme.success : theme.textMuted }}>•</span> {lsp().length} LSP
-            </text>
-            <Show when={mcp()}>
-              <text fg={theme.text}>
-                <Switch>
-                  <Match when={mcpError()}>
-                    <span style={{ fg: theme.error }}>⊙ </span>
-                  </Match>
-                  <Match when={true}>
-                    <span style={{ fg: theme.success }}>⊙ </span>
-                  </Match>
-                </Switch>
-                {mcp()} MCP
-              </text>
-            </Show>
-            <text fg={theme.textMuted}>/status</text>
+            {/* LSP/MCP 计数与 /status 提示已删除：常驻标识不承载需要反应的信息，
+                只在 footer 制造噪音。留下的两段（流水线进度、权限告警）都是条件出现，
+                出现即代表有事发生。连接状态经 /status 命令按需查看。 */}
           </Match>
         </Switch>
       </box>

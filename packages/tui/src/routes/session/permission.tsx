@@ -369,7 +369,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             }
 
             return {
-              icon: "⚙",
+              icon: "●",
               title: `Call tool ${permission}`,
               body: (
                 <box paddingLeft={1}>

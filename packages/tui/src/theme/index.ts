@@ -870,16 +870,19 @@ function getSyntaxRules(theme: Theme) {
       },
     },
     {
+      // 围栏代码块：原先没有 background，整块与终端底色齐平，边界全靠缩进——看不出是代码。
+      // 行内 code 原先挂的是 theme.background，而它是 transparent，等于没设。
       scope: ["markup.raw", "markup.raw.block"],
       style: {
         foreground: theme.markdownCode,
+        background: theme.backgroundPanel,
       },
     },
     {
       scope: ["markup.raw.inline"],
       style: {
         foreground: theme.markdownCode,
-        background: theme.background,
+        background: theme.backgroundElement,
       },
     },
     {

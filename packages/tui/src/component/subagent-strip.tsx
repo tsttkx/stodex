@@ -4,6 +4,7 @@ import { useSync } from "../context/sync"
 import { useTheme } from "../context/theme"
 import { useRoute } from "../context/route"
 import { usePromptRef } from "../context/prompt"
+import { usePromptHistory } from "../prompt/history"
 import { useCoordinator } from "../context/coordinator"
 import { Spinner } from "./spinner"
 import { useDialog } from "../ui/dialog"
@@ -17,8 +18,8 @@ import { OPENCODE_BASE_MODE, useBindings } from "../keymap"
  * 光标互斥（真实反馈：两个光标不能同时亮、上下选择要真的能用）：
  * 焦点**始终留在输入框**——blur 会让打字掉进虚空，还会跟 prompt 的自动 refocus
  * 打架（选择态闪现即退）。取而代之：
- * - 未接管：不显示 ❯；输入为空时按 ↓ 进入选择态，同时用 setCursorHidden 隐藏输入光标
- * - 选择态：↑↓ 循环、回车进入、esc 退出；一旦开始打字（输入非空）自动退出并恢复光标
+ * - 未接管：不显示 ❯；输入为空且没在翻历史时按 ↓ 进入选择态，同时 setCursorHidden 隐藏输入光标
+ * - 选择态：↑↓ 移动（不循环）、回车进入、↑ 到顶退回输入框；一旦开始打字自动退出并恢复光标
  * - 绑定 priority=1：稳压 textarea 默认层与 prompt 历史层，不再依赖挂载顺序
  */
 function formatTokens(total: number): string {
@@ -40,6 +41,7 @@ export function SubagentStrip(props: { sessionID: string }) {
   const { theme } = useTheme()
   const route = useRoute()
   const promptRef = usePromptRef()
+  const history = usePromptHistory()
   const coordinator = useCoordinator()
   const [selected, setSelected] = createSignal(0)
   const [engaged, setEngaged] = createSignal(false)
@@ -123,11 +125,19 @@ export function SubagentStrip(props: { sessionID: string }) {
     if (engaged()) promptRef.current?.setCursorHidden?.(false)
   })
 
-  // 未接管：输入为空时 ↓ 进入选择态（↑ 留给输入历史回溯）。priority=1 压过 textarea 默认层。
+  // 纵轴：历史消息（上）→ 输入栏 → 子代理列表（下）。
+  // ↓ 逐条往下翻历史，翻回输入栏（index 0）后再按 ↓ 才进入子代理选择——所以这一层挂
+  // history.atCurrent()：还在翻历史时整层不启用，↓ 归历史层；回到输入栏才接管。
+  // priority=1 压过 textarea 默认层。
   useBindings(() => ({
     mode: OPENCODE_BASE_MODE,
     priority: 1,
-    enabled: !engaged() && !interactivePending() && children().length > 0 && !(promptRef.current?.current.input ?? ""),
+    enabled:
+      !engaged() &&
+      !interactivePending() &&
+      children().length > 0 &&
+      !(promptRef.current?.current.input ?? "") &&
+      history.atCurrent(),
     commands: [],
     bindings: [
       {
@@ -139,8 +149,8 @@ export function SubagentStrip(props: { sessionID: string }) {
     ],
   }))
 
-  // 选择态：↑↓ 循环、回车进入、esc 退出。priority=2：高于 prompt 同键绑定（interrupt 计数）
-  // 也高于子会话页脚的 esc=返回主界面（priority=1）——选择态里 esc 先退选择，再按才返回。
+  // 选择态：↑↓ 移动、回车进入。priority=2 高于 prompt 的同键绑定。
+  // esc 已不再被本层占用——它直接落回 session.interrupt / 子会话返回，行为不再分层。
   // 命中即停（分发语义：非 false 返回值终止链）。
   useBindings(() => ({
     mode: OPENCODE_BASE_MODE,
@@ -148,17 +158,26 @@ export function SubagentStrip(props: { sessionID: string }) {
     enabled: engaged() && !interactivePending() && children().length > 0,
     commands: [],
     bindings: [
+      // 不循环：strip 紧贴输入框下方，第一行的上方就是输入框——↑ 到第一个再按 ↑ 退回输入栏，
+      // 从那里 ↑ 继续进历史，纵轴是连贯的一条。这也是唯一退出路径（esc 已移除）。
+      // ↓ 到最后一个止住，不绕回第一行。
       {
         key: "up",
-        desc: "选择上一个子代理",
+        desc: "上一个子代理（到顶返回输入框）",
         group: "Subagent",
-        cmd: () => setSelected((prev) => (prev - 1 + children().length) % children().length),
+        cmd: () => {
+          if (selected() === 0) {
+            disengage()
+            return
+          }
+          setSelected((prev) => prev - 1)
+        },
       },
       {
         key: "down",
         desc: "选择下一个子代理",
         group: "Subagent",
-        cmd: () => setSelected((prev) => (prev + 1) % children().length),
+        cmd: () => setSelected((prev) => Math.min(prev + 1, children().length - 1)),
       },
       {
         key: "return",
@@ -171,48 +190,53 @@ export function SubagentStrip(props: { sessionID: string }) {
           route.navigate({ type: "session", sessionID: child.id })
         },
       },
-      {
-        key: "escape",
-        desc: "返回输入框",
-        group: "Subagent",
-        cmd: () => disengage(),
-      },
     ],
   }))
 
+  /**
+   * 上下文占用（与主状态行 component/prompt/index.tsx 同源语义）：取最后一条有输出的
+   * assistant 消息的整段 prompt 体积 = input + cache.read + cache.write（+ 本轮 output）。
+   *
+   * 不能逐条累加：单条消息的 tokens 就是**当轮完整 prompt 的快照**，而上下文单调增长，
+   * 累加等于把同一段历史重复计 N 遍（近平方级虚高，开缓存后 cache.read 更是大头）。
+   * 累计消耗也拿不到——processor.ts 里 message.tokens 是覆盖赋值只留最后一个 step，
+   * 逐步用量从没同步到客户端（真要累计维度得用 message.cost）。
+   */
   const tokensFor = (id: string) => {
-    let total = 0
-    for (const item of sync.data.message[id] ?? []) {
-      if (item.role !== "assistant") continue
-      const tokens = (item as AssistantMessage).tokens
-      if (!tokens) continue
-      total += tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
-    }
-    return total
+    const last = (sync.data.message[id] ?? []).findLast(
+      (item): item is AssistantMessage => item.role === "assistant" && item.tokens?.output > 0,
+    )
+    if (!last) return 0
+    const tokens = last.tokens
+    return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
   }
 
   return (
     <Show when={children().length > 0}>
       <box flexShrink={0} paddingTop={1}>
         <For each={children()}>
-          {(child, index) => (
-            <box flexDirection="row" gap={1}>
-              <text flexShrink={0} fg={engaged() && index() === selected() ? theme.secondary : theme.textMuted}>
-                {engaged() && index() === selected() ? "❯" : " "}
-              </text>
-              <Spinner color={theme.success} />
-              <text wrapMode="none" fg={engaged() && index() === selected() ? theme.secondary : theme.text}>
-                {child.role}
-                <span style={{ fg: theme.textMuted }}>
-                  {tokensFor(child.id) > 0 ? ` · ${formatTokens(tokensFor(child.id))} tokens` : ""} ·{" "}
-                  {formatElapsed(now() - child.created)}
-                </span>
-              </text>
-            </box>
-          )}
+          {(child, index) => {
+            // thunk 而非取值：留在响应式读取路径上，store 更新才会重渲染
+            const tokens = () => tokensFor(child.id)
+            return (
+              <box flexDirection="row" gap={1}>
+                <text flexShrink={0} fg={engaged() && index() === selected() ? theme.secondary : theme.textMuted}>
+                  {engaged() && index() === selected() ? "❯" : " "}
+                </text>
+                <Spinner color={theme.success} />
+                <text wrapMode="none" fg={engaged() && index() === selected() ? theme.secondary : theme.text}>
+                  {child.role}
+                  <span style={{ fg: theme.textMuted }}>
+                    {tokens() > 0 ? ` · ${formatTokens(tokens())} tok` : ""} ·{" "}
+                    {formatElapsed(now() - child.created)}
+                  </span>
+                </text>
+              </box>
+            )
+          }}
         </For>
         <text fg={theme.textMuted} wrapMode="none">
-          {engaged() ? "↑↓ 选择 · 回车进入 · esc 返回输入" : "↓ 选择子代理 · 完成自动消失"}
+          {engaged() ? "↑↓ 选择 · 回车进入 · ↑ 到顶返回输入栏" : "↓ 选择子代理 · 完成自动消失"}
         </text>
       </box>
     </Show>

@@ -100,11 +100,6 @@ export type PromptRef = {
   setCursorHidden?(hidden: boolean): void
 }
 
-const money = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-})
-
 // 上下文占用圆环（真实反馈：SVG 式「轨道环 + 弧线扫过」的中空环）——
 // 单字符画不了双色叠环，用纯弧线字符表示扫过位置：
 // ◌ 轨道（近空）→ ◝ 顶部起第一象限弧 → ◞ 扫到半程 → ◟ 三刻 → ◯ 满环
@@ -282,7 +277,6 @@ export function Prompt(props: PromptProps) {
 
   const usage = createMemo(() => {
     if (!props.sessionID) return
-    const session = sync.session.get(props.sessionID)
     const msg = sync.data.message[props.sessionID] ?? []
     const last = msg.findLast((item): item is AssistantMessage => item.role === "assistant" && item.tokens.output > 0)
     if (!last) return
@@ -292,12 +286,10 @@ export function Prompt(props: PromptProps) {
     if (tokens <= 0) return
 
     const model = sync.data.provider.find((item) => item.id === last.providerID)?.models[last.modelID]
-    const cost = session?.cost ?? 0
     return {
       tokens: Locale.number(tokens),
       // 上下文占用比例：状态行用圆环字符呈现（CC 式简洁），不再打印百分比数字
       ratio: model?.limit.context ? tokens / model.limit.context : undefined,
-      cost: cost > 0 ? money.format(cost) : undefined,
     }
   })
 
@@ -1504,7 +1496,8 @@ export function Prompt(props: PromptProps) {
                 <box flexShrink={0} flexDirection="row" gap={1}>
                   <box marginLeft={1}>
                     <Show when={kv.get("animations_enabled", true)} fallback={<text fg={theme.textMuted}>[⋯]</text>}>
-                      <spinner color={spinnerDef().color} frames={spinnerDef().frames} interval={40} />
+                      {/* 与主脉冲星同节奏：原 40ms（25 帧/秒）在终端里刷得过急，读作闪烁 */}
+                      <spinner color={spinnerDef().color} frames={spinnerDef().frames} interval={120} />
                     </Show>
                   </box>
                   <box flexDirection="row" gap={1} flexShrink={0}>
@@ -1645,7 +1638,6 @@ export function Prompt(props: PromptProps) {
                             </span>
                           </Show>
                           {item().tokens}
-                          {item().cost ? ` · ${item().cost}` : ""}
                         </text>
                       )}
                     </Match>

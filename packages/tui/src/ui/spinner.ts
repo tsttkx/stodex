@@ -310,18 +310,26 @@ export function createFrames(options: KnightRiderOptions = {}): string[] {
     return Array.from({ length: width }, (_, charIndex) => {
       const index = calculateColorIndex(frameIndex, charIndex, width, trailOptions)
 
+      // 同一条扫描带里的所有字符必须属于**同一个东亚宽度类别**，否则活跃格与非活跃格
+      // 宽度不同，扫描点每移动一格整条带子就伸缩一次，读起来就是抖动/闪烁。
+      // 原实现两种风格都混了类别：blocks 用 ■(U+25A0，歧义) + ⬝(U+2B1D，中性)，
+      // diamonds 用 ◆(U+25C6，歧义) + ⬥⬩⬪(U+2B2x，中性) + ·(U+00B7，歧义)。
+      // 在 CJK 配置的终端里歧义字符按双宽渲染，落差正好是一格。
       if (style === "diamonds") {
-        const shapes = ["⬥", "◆", "⬩", "⬪"]
+        // 全部取 U+25Cx 几何块（同为歧义宽度）
+        const shapes = ["◆", "◆", "◇", "◇"]
         if (index >= 0 && index < trailOptions.colors.length) {
           return shapes[Math.min(index, shapes.length - 1)]
         }
-        return "·"
+        return "◌"
       }
 
       // Default to blocks
       // It's active if we have a valid color index that is within our colors array
+      // 全部取 U+25Ax 方块（同为歧义宽度）：活跃实心，非活跃空心。
+      // 不用 U+25AA / U+25AB——它们属于 emoji，会被交给 emoji 字体画成彩色带底块。
       const isActive = index >= 0 && index < trailOptions.colors.length
-      return isActive ? "■" : "⬝"
+      return isActive ? "■" : "□"
     }).join("")
   })
 

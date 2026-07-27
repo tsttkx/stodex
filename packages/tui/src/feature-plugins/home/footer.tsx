@@ -24,33 +24,6 @@ function Directory(props: { api: TuiPluginApi }) {
   return <Show when={dir()}>{(value) => <text fg={theme().textMuted}>{value()}</text>}</Show>
 }
 
-function Mcp(props: { api: TuiPluginApi }) {
-  const theme = () => props.api.theme.current
-  const list = createMemo(() => props.api.state.mcp())
-  const has = createMemo(() => list().length > 0)
-  const err = createMemo(() => list().some((item) => item.status === "failed"))
-  const count = createMemo(() => list().filter((item) => item.status === "connected").length)
-
-  return (
-    <Show when={has()}>
-      <box gap={1} flexDirection="row" flexShrink={0}>
-        <text fg={theme().text}>
-          <Switch>
-            <Match when={err()}>
-              <span style={{ fg: theme().error }}>⊙ </span>
-            </Match>
-            <Match when={true}>
-              <span style={{ fg: count() > 0 ? theme().success : theme().textMuted }}>⊙ </span>
-            </Match>
-          </Switch>
-          {count()} MCP
-        </text>
-        <text fg={theme().textMuted}>/status</text>
-      </box>
-    </Show>
-  )
-}
-
 function Version(props: { api: TuiPluginApi }) {
   const theme = () => props.api.theme.current
 
@@ -73,8 +46,8 @@ function View(props: { api: TuiPluginApi }) {
       flexShrink={0}
       gap={2}
     >
-      {/* Claude Code 式首屏收敛：目录移入欢迎框（cwd: 行）、右下角版本号（local）移除 */}
-      <Mcp api={props.api} />
+      {/* Claude Code 式首屏收敛：目录移入欢迎框（cwd: 行）、右下角版本号（local）移除、
+          MCP 计数与 /status 提示删除（与会话界面 footer 同步） */}
       <box flexGrow={1} />
     </box>
   )

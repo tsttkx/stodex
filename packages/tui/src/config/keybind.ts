@@ -38,7 +38,13 @@ type Definition = {
   description: string
 }
 
-export const LeaderDefault = "ctrl+x"
+// leader 已停用（原为 ctrl+x）：随手一按就把界面切进待命态（输入框整体变灰等第二个键），
+// 是纯粹的干扰。"none" 是本文件里「不绑定」的标准写法——keymap.tsx 取不到 leader key 时
+// 整个 leader 层不注册，不留空洞。
+//
+// 代价：所有 <leader>X 组合键不再可用（新会话、会话列表、模型、主题、快速切换…）。
+// 命令本身一个没少，全部可经 ctrl+p 命令面板调用。
+export const LeaderDefault = "none"
 
 const keybind = (value: Definition["default"], description: string): Definition => ({ default: value, description })
 
@@ -78,7 +84,6 @@ export const Definitions = {
   theme_list: keybind("<leader>t", "List available themes"),
   theme_switch_mode: keybind("none", "Switch between light and dark theme mode"),
   theme_mode_lock: keybind("none", "Lock or unlock theme mode"),
-  sidebar_toggle: keybind("<leader>b", "Toggle sidebar"),
   scrollbar_toggle: keybind("none", "Toggle session scrollbar"),
   status_view: keybind("<leader>s", "View status"),
   debug_view: keybind("none", "View debug info"),
@@ -289,7 +294,6 @@ export const CommandMap = {
   theme_list: "theme.switch",
   theme_switch_mode: "theme.switch_mode",
   theme_mode_lock: "theme.mode.lock",
-  sidebar_toggle: "session.sidebar.toggle",
   scrollbar_toggle: "session.toggle.scrollbar",
   status_view: "opencode.status",
   debug_view: "opencode.debug",

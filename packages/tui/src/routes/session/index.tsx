@@ -55,7 +55,6 @@ import { DialogConfirm } from "../../ui/dialog-confirm"
 import { DialogTimeline } from "./dialog-timeline"
 import { DialogForkFromTimeline } from "./dialog-fork-from-timeline"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
-import { Sidebar } from "./sidebar"
 import { filetype } from "../../util/filetype"
 import parsers from "../../parsers-config"
 import { errorMessage } from "../../util/error"
@@ -124,7 +123,6 @@ const sessionBindingCommands = [
   "session.unshare",
   "session.undo",
   "session.redo",
-  "session.sidebar.toggle",
   "session.toggle.conceal",
   "session.toggle.timestamps",
   "session.toggle.thinking",
@@ -279,10 +277,8 @@ export function Session() {
   })
 
   const dimensions = useTerminalDimensions()
-  // Claude Code 式默认：不自动弹侧边栏（宽屏也不弹）——转录流 + 输入框 + 一条状态行。
-  // todo/文件/LSP 在转录流和 footer 里都有呈现；要侧边栏用 toggle 命令，选择经 kv 持久化。
-  const [sidebar, setSidebar] = kv.signal<"auto" | "hide">("sidebar", "hide")
-  const [sidebarOpen, setSidebarOpen] = createSignal(false)
+  // Claude Code 式单栏布局：转录流 + 输入框 + 一条状态行，侧边栏已整体删除（非隐藏）。
+  // todo/文件/LSP 在转录流和 footer 里都有呈现。
   const [conceal, setConceal] = createSignal(true)
   const thinking = useThinkingMode()
   const thinkingMode = thinking.mode
@@ -295,15 +291,8 @@ export function Session() {
   const [_animationsEnabled, _setAnimationsEnabled] = kv.signal("animations_enabled", true)
   const [showGenericToolOutput, setShowGenericToolOutput] = kv.signal("generic_tool_output_visibility", false)
 
-  const wide = createMemo(() => dimensions().width > 120)
-  const sidebarVisible = createMemo(() => {
-    if (session()?.parentID) return false
-    if (sidebarOpen()) return true
-    if (sidebar() === "auto" && wide()) return true
-    return false
-  })
   const showTimestamps = createMemo(() => timestamps() === "show")
-  const contentWidth = createMemo(() => dimensions().width - (sidebarVisible() ? 42 : 0) - 4)
+  const contentWidth = createMemo(() => dimensions().width - 4)
   const providers = createMemo(() => Model.index(sync.data.provider))
 
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
@@ -695,19 +684,6 @@ export function Session() {
           sessionID: route.sessionID,
           messageID: message.id,
         })
-      },
-    },
-    {
-      title: sidebarVisible() ? "Hide sidebar" : "Show sidebar",
-      value: "session.sidebar.toggle",
-      category: "Session",
-      run: () => {
-        batch(() => {
-          const isVisible = sidebarVisible()
-          setSidebar(() => (isVisible ? "hide" : "auto"))
-          setSidebarOpen(!isVisible)
-        })
-        dialog.clear()
       },
     },
     {
@@ -1313,7 +1289,9 @@ export function Session() {
                 {/* Claude Code 式工作指示：✻ 脉冲行接在回答区域末尾（替代底部左右跳动的进度条） */}
                 <Show when={(sync.data.session_status?.[route.sessionID] ?? { type: "idle" }).type !== "idle"}>
                   <box paddingTop={1} flexShrink={0}>
-                    <Spinner color={theme.textMuted}>工作中… (esc 中断)</Spinner>
+                    {/* 橘黄：走主题的 warning 槽位（默认映射到 ANSI yellow），不硬编码色值——
+                        换主题时跟着走，不会在浅色主题上变成看不清的一坨 */}
+                    <Spinner color={theme.warning}>工作中… (esc 中断)</Spinner>
                   </box>
                 </Show>
                 {/* 常驻流水线面板：输入区上方、工作指示之下；只在主界面显示——
@@ -1358,26 +1336,6 @@ export function Session() {
             </Show>
             <Toast />
           </box>
-          <Show when={sidebarVisible()}>
-            <Switch>
-              <Match when={wide()}>
-                <Sidebar sessionID={route.sessionID} />
-              </Match>
-              <Match when={!wide()}>
-                <box
-                  position="absolute"
-                  top={0}
-                  left={0}
-                  right={0}
-                  bottom={0}
-                  alignItems="flex-end"
-                  backgroundColor={RGBA.fromInts(0, 0, 0, 70)}
-                >
-                  <Sidebar sessionID={route.sessionID} />
-                </box>
-              </Match>
-            </Switch>
-          </Show>
         </box>
       </context.Provider>
     </LocationProvider>
@@ -1407,16 +1365,19 @@ function UserMessage(props: {
     return texts.join("\n\n")
   })
   const files = createMemo(() => props.parts.flatMap((x) => (x.type === "file" ? [x] : [])))
-  // CC 式长消息缩略：超长用户消息（典型是 worker 会话里的整墙派发提示词）只展示开头
-  const display = createMemo(() => {
-    const full = text()
-    const lines = full.split("\n")
-    if (lines.length <= USER_MESSAGE_MAX_LINES + 2) return { text: full, hidden: 0 }
+  const [expanded, setExpanded] = createSignal(false)
+  // CC 式长消息缩略：超长用户消息（典型是 worker 会话里的整墙派发提示词）只展示开头。
+  // overflow 判定与 expanded 解耦——若展开后把 hidden 置 0，收起入口会跟着消失，
+  // 展开就成了单向操作（diff 块那处正是这么写的，点开收不回去）。
+  const overflow = createMemo(() => {
+    const lines = text().split("\n")
+    if (lines.length <= USER_MESSAGE_MAX_LINES + 2) return undefined
     return {
       text: lines.slice(0, USER_MESSAGE_MAX_LINES).join("\n"),
       hidden: lines.length - USER_MESSAGE_MAX_LINES,
     }
   })
+  const display = createMemo(() => (expanded() ? text() : (overflow()?.text ?? text())))
   const { theme } = useTheme()
   const [hover, setHover] = createSignal(false)
   const queued = createMemo(() => props.pending && props.message.id > props.pending)
@@ -1429,27 +1390,32 @@ function UserMessage(props: {
   return (
     <>
       <Show when={text()}>
-        {/* Claude Code 式用户消息：`> ` 前缀 + 弱化前景，无边条、无底色面板 */}
+        {/* Claude Code 式用户消息：`❯ `(U+276F) 前缀 + 弱化前景，无边条 */}
         <box
           id={props.message.id}
           ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
           marginTop={props.index === 0 ? 0 : 1}
         >
           {/* 点击不再弹消息详情窗（CC 式：转录流只读，纯文本可直接选中复制）。
-              与 Claude Code 一致：用户消息带一条浅灰底色标识，与助手内容在视觉上分层 */}
-          <box flexShrink={0} backgroundColor={theme.backgroundPanel} paddingLeft={1} paddingRight={1}>
+              底色用 backgroundElement 而非 backgroundPanel：后者是灰阶第 2 档，纯黑终端下
+              算出来 rgb(17,17,17)，肉眼几乎分不出——用户输入要一眼可辨，这是分层的锚点 */}
+          <box flexShrink={0} backgroundColor={theme.backgroundElement} paddingLeft={1} paddingRight={1}>
             <box flexDirection="row">
               <text flexShrink={0} fg={theme.textMuted}>
-                {"> "}
+                {"❯ "}
               </text>
               <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
-                {display().text}
+                {display()}
               </text>
             </box>
-            <Show when={display().hidden > 0}>
-              <box paddingLeft={2}>
-                <text fg={theme.textMuted}>… +{display().hidden} 行</text>
-              </box>
+            {/* 点击目标只放在这一行，不放整个消息框：转录流要保持可框选复制，
+                整块挂 onMouseUp 会跟拖拽选中打架 */}
+            <Show when={overflow()}>
+              {(item) => (
+                <box paddingLeft={2} onMouseUp={() => setExpanded((prev) => !prev)}>
+                  <text fg={theme.textMuted}>{expanded() ? "收起" : `… +${item().hidden} 行 · 点击展开`}</text>
+                </box>
+              )}
             </Show>
             <Show when={files().length}>
               <box flexDirection="row" paddingBottom={metadataVisible() ? 1 : 0} paddingTop={1} gap={1} flexWrap="wrap">
@@ -1564,7 +1530,7 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
       <Show when={props.message.error && props.message.error.name !== "MessageAbortedError"}>
         <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} flexDirection="row" marginTop={1}>
           <text flexShrink={0} fg={theme.error}>
-            {"⏺ "}
+            {"● "}
           </text>
           <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
             {errorMessage(props.message.error)}
@@ -1706,7 +1672,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
   const { theme, syntax } = useTheme()
   return (
     <Show when={props.part.text.trim()}>
-      {/* Claude Code 式助手文本：`⏺ ` 圆点 + 悬挂缩进，正文即内容，无额外框饰 */}
+      {/* Claude Code 式助手文本：`● ` 圆点 + 悬挂缩进，正文即内容，无额外框饰 */}
       <box
         ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
         flexDirection="row"
@@ -1715,7 +1681,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
         flexShrink={0}
       >
         <text flexShrink={0} fg={theme.text}>
-          {"⏺ "}
+          {"● "}
         </text>
         <box flexGrow={1}>
           <markdown
@@ -1842,7 +1808,7 @@ function GenericTool(props: ToolProps) {
     <Show
       when={props.output && ctx.showGenericToolOutput()}
       fallback={
-        <InlineTool icon="⚙" pending="Writing command..." complete={true} part={props.part}>
+        <InlineTool icon="●" pending="Writing command..." complete={true} part={props.part}>
           {props.tool} {input(props.input)}
         </InlineTool>
       }
@@ -1960,7 +1926,7 @@ export function InlineToolRow(props: {
   onMouseOut?: () => void
   onMouseUp?: () => void
 }) {
-  // Claude Code 式：所有工具统一 ⏺ 圆点（成功绿/失败红），不再按工具各配图标（$ ✱ % ◈…）。
+  // Claude Code 式：所有工具统一 ● 圆点（成功绿/失败红），不再按工具各配图标（$ ✱ % ◈…）。
   // 颜色一律走 props（iconColor/errorColor 由 InlineTool 从主题传入）——本组件被测试裸渲染，不进主题上下文。
   return (
     <box
@@ -1986,7 +1952,7 @@ export function InlineToolRow(props: {
           <Show
             fallback={
               <text fg={props.color} attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}>
-                {"⏺ "}
+                {"● "}
                 {props.pending}
               </text>
             }
@@ -1998,7 +1964,7 @@ export function InlineToolRow(props: {
                 fg={props.failed ? props.errorColor : (props.iconColor ?? props.color)}
                 attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
               >
-                ⏺
+                ●
               </text>
               <text
                 flexGrow={1}
@@ -2031,7 +1997,7 @@ function BlockTool(props: {
   const renderer = useRenderer()
   const [hover, setHover] = createSignal(false)
   const error = createMemo(() => (props.part?.state.status === "error" ? props.part.state.error : undefined))
-  // Claude Code 式块工具：⏺ 标题行 + 内容缩进，无左边条、无面板底色（hover 仅提亮标题）
+  // Claude Code 式块工具：● 标题行 + 内容缩进，无左边条、无面板底色（hover 仅提亮标题）
   return (
     <box
       ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
@@ -2050,7 +2016,7 @@ function BlockTool(props: {
             when={props.spinner}
             fallback={
               <text fg={hover() ? theme.text : theme.textMuted}>
-                <span style={{ fg: theme.success }}>{"⏺ "}</span>
+                <span style={{ fg: theme.success }}>{"● "}</span>
                 {title().replace(/^# /, "")}
               </text>
             }
@@ -2634,7 +2600,7 @@ function TodoWrite(props: ToolProps) {
       </Match>
       <Match when={true}>
         <InlineTool
-          icon="⚙"
+          icon="●"
           pending="Updating todos..."
           failure="Todo update failed"
           complete={false}

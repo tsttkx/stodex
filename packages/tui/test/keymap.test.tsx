@@ -73,29 +73,29 @@ test("mode-less bindings stay active when opencode mode changes", async () => {
     const offKeymap = registerOpencodeKeymap(keymap, renderer, config)
     const offGlobal = keymap.registerLayer({
       commands: [
-        { name: "session.list", run() {} },
-        { name: "session.new", run() {} },
+        { name: "session.rename", run() {} },
+        { name: "session.background", run() {} },
         { name: "session.page.up", run() {} },
         { name: "session.first", run() {} },
       ],
       bindings: config.keybinds.gather("test.global", [
-        "session.list",
-        "session.new",
+        "session.rename",
+        "session.background",
         "session.page.up",
         "session.first",
       ]),
     })
     const offBase = keymap.registerLayer({
       mode: OPENCODE_BASE_MODE,
-      commands: [{ name: "model.list", run() {} }],
-      bindings: config.keybinds.gather("test.base", ["model.list"]),
+      commands: [{ name: "model.cycle_recent", run() {} }],
+      bindings: config.keybinds.gather("test.base", ["model.cycle_recent"]),
     })
     const activeCounts = () =>
       Object.fromEntries(
         Array.from(
           keymap.getCommandBindings({
             visibility: "active",
-            commands: ["session.list", "session.new", "session.page.up", "session.first", "model.list"],
+            commands: ["session.rename", "session.background", "session.page.up", "session.first", "model.cycle_recent"],
           }),
           ([command, bindings]) => [command, bindings.length],
         ),
@@ -125,14 +125,14 @@ test("mode-less bindings stay active when opencode mode changes", async () => {
   const app = await testRender(() => <Harness />)
   try {
     expect(counts).toEqual({
-      base: { "session.list": 1, "session.new": 1, "session.page.up": 2, "session.first": 2, "model.list": 1 },
-      question: { "session.list": 1, "session.new": 1, "session.page.up": 2, "session.first": 2, "model.list": 0 },
+      base: { "session.rename": 1, "session.background": 1, "session.page.up": 2, "session.first": 2, "model.cycle_recent": 1 },
+      question: { "session.rename": 1, "session.background": 1, "session.page.up": 2, "session.first": 2, "model.cycle_recent": 0 },
       autocomplete: {
-        "session.list": 1,
-        "session.new": 1,
+        "session.rename": 1,
+        "session.background": 1,
         "session.page.up": 2,
         "session.first": 2,
-        "model.list": 0,
+        "model.cycle_recent": 0,
       },
     })
   } finally {

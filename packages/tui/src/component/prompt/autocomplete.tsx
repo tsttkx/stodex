@@ -727,6 +727,9 @@ export function Autocomplete(props: {
       left={position().x}
       width={position().width}
       zIndex={100}
+      // 整个弹层必须不透明：它浮在流水线面板正上方，只要有一格没填背景，
+      // 底下面板的任务标题就会从空隙里透上来，和命令项串成一行（真实事故）
+      backgroundColor={theme.backgroundMenu}
       {...SplitBorder}
       borderColor={theme.border}
     >
@@ -749,7 +752,9 @@ export function Autocomplete(props: {
             <box
               paddingLeft={1}
               paddingRight={1}
-              backgroundColor={index === store.selected ? theme.primary : undefined}
+              // 非选中行也要显式填背景：undefined 是透明，行内两段文字之间的空隙
+              // 会漏出底层内容（命令名与描述中间夹着流水线任务标题）
+              backgroundColor={index === store.selected ? theme.primary : theme.backgroundMenu}
               flexDirection="row"
               onMouseMove={() => {
                 setStore("input", "mouse")
