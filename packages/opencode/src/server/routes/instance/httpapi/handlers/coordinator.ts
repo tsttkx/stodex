@@ -95,7 +95,7 @@ function readCoordinatorSnapshot(directory: string, sessionID?: string, executio
           ...(task.review_mode ? { reviewMode: task.review_mode } : {}),
           ...(task.phase !== undefined ? { phase: task.phase } : {}),
           dependencies: (task.dependencies ?? []).map((item) => (typeof item === "string" ? item : item.task_id)),
-          ...(blocked ? { blockedReason: blocked.slice(0, 500) } : {}),
+          ...(blocked ? { blockedReason: blocked.slice(0, 2000) } : {}),
           ...(taskRuntime.state.kind === "blocked" && taskRuntime.state.code
             ? { blockedCode: taskRuntime.state.code }
             : {}),
@@ -166,7 +166,7 @@ function runControl(
       return taskAction(approveCoordinatorTask(execution, input.taskID, input.reason))
     case "retry_task":
       if (!input.taskID) return { ok: false, reason: "retry_task 需要 taskID" }
-      return taskAction(retryCoordinatorTask(execution, input.taskID))
+      return taskAction(retryCoordinatorTask(execution, input.taskID, input.clarification))
     case "cancel_task":
       if (!input.taskID) return { ok: false, reason: "cancel_task 需要 taskID" }
       return taskAction(cancelCoordinatorTask(execution, input.taskID, input.reason))

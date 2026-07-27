@@ -3,10 +3,11 @@ import type { CoordinatorTaskSnapshot } from "@opencode-ai/sdk/v2"
 import { useTheme } from "../context/theme"
 import { useCoordinator } from "../context/coordinator"
 import { useDialog } from "../ui/dialog"
+import { DialogAlert } from "../ui/dialog-alert"
 import { DialogConfirm } from "../ui/dialog-confirm"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { useToast } from "../ui/toast"
-import { blockedAnnotation, clarificationFeedback } from "./coordinator-panel-state"
+import { blockedAction, blockedAnnotation, clarificationFeedback, retryFeedback } from "./coordinator-panel-state"
 
 /**
  * 常驻流水线面板：钉在输入区上方、工作指示（✻）之下，随内容动态让位。
@@ -50,13 +51,54 @@ export function CoordinatorPanel() {
     else toast.show({ message: outcome?.reason ?? "操作失败", variant: "error" })
   }
 
-  /** 普通 blocked 会解冻；invalid_spec 只记录补充说明，必须由 Architect 修订任务图。 */
-  const clarify = async (task: CoordinatorTaskSnapshot) => {
-    const specRepair = task.blockedCode === "invalid_spec"
-    const answer = await DialogPrompt.show(dialog, `${specRepair ? "补充说明" : "澄清"} ${task.id} — ${task.title}`, {
-      placeholder: specRepair ? "补充说明（供 Architect 修订任务图参考）" : "你的答复原文（将注入下一轮生产提示词）",
-    })
-    if (answer === null || !answer.trim()) return
+  const blockedDescription = (task: CoordinatorTaskSnapshot) => () => (
+    <box gap={1}>
+      <text fg={theme.warning}>当前阻塞原因</text>
+      <text fg={theme.text} wrapMode="word">
+        {task.blockedReason ?? "协调器没有记录具体原因。请先查看 coordinator_status，避免盲目重试。"}
+      </text>
+    </box>
+  )
+
+  const handleBlocked = async (task: CoordinatorTaskSnapshot) => {
+    const action = blockedAction(task)
+    if (action === "inspect") {
+      await DialogAlert.show(
+        dialog,
+        `${task.id} — ${task.title}`,
+        task.blockedReason ?? "协调器没有记录具体原因。请查看 coordinator_status。",
+      )
+      return
+    }
+    const retry = action === "retry"
+    const specRepair = action === "repair_spec"
+    const answer = await DialogPrompt.show(
+      dialog,
+      `${retry ? "重试" : specRepair ? "补充规格说明" : "补充信息"} ${task.id} — ${task.title}`,
+      {
+        description: blockedDescription(task),
+        placeholder: retry
+          ? "可选：给下一轮 worker/reviewer 的补充说明（留空直接重试）"
+          : specRepair
+            ? "可选：供 Architect 修订任务图参考的说明"
+            : "请补充协调器所问的信息（将注入下一轮生产提示词）",
+      },
+    )
+    if (answer === null) return
+    if (!retry && !answer.trim()) return
+    if (retry) {
+      toast.show(
+        retryFeedback(
+          task,
+          await coordinator.control({
+            action: "retry_task",
+            taskID: task.id,
+            clarification: answer.trim() || undefined,
+          }),
+        ),
+      )
+      return
+    }
     toast.show(
       clarificationFeedback(
         task,
@@ -85,7 +127,7 @@ export function CoordinatorPanel() {
   const actionable = (status: string) => status === "blocked" || status === "awaiting_approval"
   const act = (task: CoordinatorTaskSnapshot) => {
     if (task.status === "blocked") {
-      void clarify(task)
+      void handleBlocked(task)
       return
     }
     if (task.status === "awaiting_approval") void approve(task)
@@ -172,7 +214,11 @@ export function CoordinatorPanel() {
               {EXECUTION_LABEL[execution().status] ? ` ${EXECUTION_LABEL[execution().status]}` : ""}
             </span>
             {count("running") > 0 ? <span style={{ fg: theme.success }}> ▸{count("running")}</span> : ""}
-            {count("pending_review") > 0 ? <span style={{ fg: theme.textMuted }}> ◇{count("pending_review")}</span> : ""}
+            {count("pending_review") > 0 ? (
+              <span style={{ fg: theme.textMuted }}> ◇{count("pending_review")}</span>
+            ) : (
+              ""
+            )}
             {count("blocked") > 0 ? <span style={{ fg: theme.error }}> ⊘{count("blocked")}</span> : ""}
             {count("awaiting_approval") > 0 ? (
               <span style={{ fg: theme.warning }}> ⚑{count("awaiting_approval")}</span>
@@ -191,11 +237,7 @@ export function CoordinatorPanel() {
             </Show>
             <For each={view().rows}>
               {(task) => (
-                <box
-                  flexDirection="row"
-                  gap={1}
-                  onMouseUp={actionable(task.status) ? () => act(task) : undefined}
-                >
+                <box flexDirection="row" gap={1} onMouseUp={actionable(task.status) ? () => act(task) : undefined}>
                   <text flexShrink={0} fg={statusColor(task.status)}>
                     {STATUS_GLYPH[task.status] ?? "?"}
                   </text>
@@ -204,9 +246,7 @@ export function CoordinatorPanel() {
                   <text
                     flexGrow={1}
                     wrapMode="none"
-                    fg={
-                      task.status === "completed" || task.status === "cancelled" ? theme.textMuted : theme.text
-                    }
+                    fg={task.status === "completed" || task.status === "cancelled" ? theme.textMuted : theme.text}
                   >
                     {task.title}
                     <For each={annotations(task)}>

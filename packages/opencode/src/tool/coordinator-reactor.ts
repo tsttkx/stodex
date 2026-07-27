@@ -36,6 +36,18 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/CoordinatorReactor") {}
 
+export type DispatchFailure = { fingerprint: string; count: number; recorded_at: number }
+
+export function trackDispatchFailure(previous: DispatchFailure | undefined, fingerprint: string, now: number) {
+  const count = previous?.fingerprint === fingerprint ? previous.count + 1 : 1
+  const recordedAt = previous?.fingerprint === fingerprint ? previous.recorded_at : 0
+  const shouldRecord = count === 1 || count === 3 || now - recordedAt >= 30_000
+  return {
+    state: { fingerprint, count, recorded_at: shouldRecord ? now : recordedAt },
+    should_record: shouldRecord,
+  }
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -49,6 +61,7 @@ const layer = Layer.effect(
     const recovered = new Set<string>()
     const reportedDeadLetters = new Set<string>()
     const tickFailures = new Map<string, number>()
+    const dispatchFailures = new Map<string, DispatchFailure>()
     const ownerID = `reactor-${process.pid}-${ulid().toLowerCase()}`
     const off = subscribeCoordinatorProjects((project) => pending.add(project))
     yield* Effect.addFinalizer(() => Effect.sync(off))
@@ -128,13 +141,49 @@ const layer = Layer.effect(
         listCoordinatorDispatchActions(execution),
         (action) =>
           dispatcher.dispatch(execution, action).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("coordinator dispatch deferred", {
-                cause,
-                execution: execution.id,
-                dispatch: action.dispatch_key,
-              }),
-            ),
+            Effect.tap(() => Effect.sync(() => dispatchFailures.delete(action.dispatch_key))),
+            Effect.catchCause((cause) => {
+              const detail = String(Cause.squash(cause)).slice(0, 600)
+              const fingerprint = createHash("sha256").update(detail).digest("hex").slice(0, 16)
+              const now = Date.now()
+              const tracked = trackDispatchFailure(dispatchFailures.get(action.dispatch_key), fingerprint, now)
+              const count = tracked.state.count
+              dispatchFailures.set(action.dispatch_key, tracked.state)
+              return Effect.sync(() => {
+                if (tracked.should_record) {
+                  recordCoordinatorEvent(execution, {
+                    type: "dispatch_error",
+                    dispatch_key: action.dispatch_key,
+                    task_id: action.task_id,
+                    action: action.action,
+                    error: detail,
+                    count,
+                  })
+                }
+                if (count === 3) {
+                  enqueueCoordinatorMainNotification(execution, {
+                    notification_id: `${execution.id}:dispatch_error:${action.dispatch_key}:${fingerprint}`,
+                    status: "failed",
+                    text: [
+                      `<coordinator-event execution="${execution.id}" status="failed">`,
+                      `派发 ${action.dispatch_key} 连续 ${count} 次失败，任务 ${action.task_id} 尚未被 worker/reviewer 领取。`,
+                      `最近错误：${detail.slice(0, 400)}`,
+                      "请调用 coordinator_status 查看「最近一次派发错误」并如实报告；不要把 issued 误诊成任务失败，也不要盲目 cancel 或手动改任务图。",
+                      "</coordinator-event>",
+                    ].join("\n"),
+                  })
+                }
+              }).pipe(
+                Effect.andThen(
+                  Effect.logWarning("coordinator dispatch deferred", {
+                    cause,
+                    execution: execution.id,
+                    dispatch: action.dispatch_key,
+                    count,
+                  }),
+                ),
+              )
+            }),
           ),
         { concurrency: 4, discard: true },
       )

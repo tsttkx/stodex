@@ -409,6 +409,7 @@ export const TaskTool = Tool.define(
         // 只是说明材料。失败不得影响任务本身（证据是附属产物）。
         if (execution && dispatch?.ok) {
           try {
+            const transcript = yield* sessions.messages({ sessionID: nextSession.id })
             persistToolExecutions({
               executionDir: execution.directory,
               taskID: dispatch.task_id,
@@ -416,11 +417,13 @@ export const TaskTool = Tool.define(
               executionID: execution.id,
               dispatchKey: dispatchKey!,
               sessionID: nextSession.id,
-              executions: harvestToolExecutions(result.parts as never),
+              // prompt() 只保证返回最终消息；验证命令常发生在前面的工具轮次。
+              // 采集完整子会话，否则 worker 真跑过命令也会被持久化成 executions: []。
+              executions: harvestToolExecutions(transcript.flatMap((message) => message.parts) as never),
             })
           } catch (cause) {
-            // 证据落盘失败不影响任务结果，但**必须留痕**：B1 门禁只在有记录时才用运行时事实，
-            // 记录缺失会让它无声退化成散文正则匹配——信任根降级这件事本身要进持久事件流可查。
+            // 证据落盘失败不影响 worker 会话结果，但**必须留痕**：B1 门禁只接受运行时事实，
+            // 记录缺失会让任务按缺少真实验证处理，持久事件用于区分采集故障与 worker 未执行命令。
             try {
               recordCoordinatorEvent(execution, {
                 type: "evidence_persist_failed",
@@ -454,7 +457,13 @@ export const TaskTool = Tool.define(
               ),
               Effect.tapError((error) =>
                 Effect.sync(() =>
-                  finishCoordinatorJob(execution, nextSession.id, "error", coordinatorErrorText(error), ownership?.owner_epoch),
+                  finishCoordinatorJob(
+                    execution,
+                    nextSession.id,
+                    "error",
+                    coordinatorErrorText(error),
+                    ownership?.owner_epoch,
+                  ),
                 ),
               ),
               Effect.onInterrupt(() =>
@@ -577,7 +586,13 @@ export const TaskTool = Tool.define(
                   : Effect.void,
                 dispatchKey && execution
                   ? Effect.sync(() =>
-                      finishCoordinatorJob(execution, nextSession.id, "error", coordinatorErrorText(error), ownership?.owner_epoch),
+                      finishCoordinatorJob(
+                        execution,
+                        nextSession.id,
+                        "error",
+                        coordinatorErrorText(error),
+                        ownership?.owner_epoch,
+                      ),
                     )
                   : Effect.void,
               ],

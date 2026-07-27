@@ -37,6 +37,8 @@ export interface TaskGraphTask {
   type: string
   title: string
   description?: string
+  /** 具体执行指令。历史图已广泛使用该字段；必须进入派发文本与规格指纹，不能静默忽略。 */
+  prompt?: string
   phase?: number
   dependencies?: Array<string | { task_id: string; type?: string }>
   verification_mode?: VerificationMode
@@ -105,6 +107,17 @@ export interface TaskGraph {
   architect_dispatch_total?: number
 }
 
+export type TaskBlockCode =
+  | "needs_input"
+  | "infrastructure"
+  | "production_failed"
+  | "missing_output"
+  | "unchanged_output"
+  | "missing_evidence"
+  | "review_failed"
+  | "dependency_cancelled"
+  | "invalid_spec"
+
 export type TaskState =
   | { kind: "waiting" }
   | { kind: "worker_issued"; key: string; issued_at: number }
@@ -136,7 +149,7 @@ export type TaskState =
    */
   | { kind: "awaiting_human_approval"; review_report: string; since: number }
   | { kind: "completed"; completed_at: number }
-  | { kind: "blocked"; reason: string; code?: "invalid_spec"; spec_hash?: string }
+  | { kind: "blocked"; reason: string; code?: TaskBlockCode; spec_hash?: string }
   | { kind: "cancelled"; reason: string; cancelled_at: number }
 
 export interface TaskRuntime {
@@ -461,7 +474,12 @@ export function createCoordinatorExecution(input: {
       const current = executionForSession(database, projectDir, input.session_id)
       if (current && input.mode === "ensure") return current
       // paused/pausing/cancelling 都算未结束：目标仍挂在该执行上，开新执行必须显式并行
-      if (current && input.mode === "new" && COORDINATOR_UNFINISHED_STATUSES.includes(current.status) && !input.allow_parallel) {
+      if (
+        current &&
+        input.mode === "new" &&
+        COORDINATOR_UNFINISHED_STATUSES.includes(current.status) &&
+        !input.allow_parallel
+      ) {
         throw new Error(
           `Session ${input.session_id} already has unfinished execution ${current.id} (${current.status}); pass allow_parallel=true only for an intentional parallel goal`,
         )
@@ -515,7 +533,7 @@ export function importLegacyCoordinatorExecution(input: {
   const graph = readLegacyTaskGraph(sourceGraph)
   // 遗留图产生于 outputs 契约之前：迁移时补空声明，不用新规则卡死老数据（这些任务多半已完成）
   for (const task of graph.tasks ?? []) if (task.outputs === undefined) task.outputs = []
-  const errors = validateTaskGraph(graph)
+  const errors = validateTaskGraph(graph, projectDir)
   if (errors.length > 0) throw new Error(`Legacy task graph is invalid: ${errors.join("; ")}`)
 
   const sourcePath = process.platform === "win32" ? source.toLowerCase() : source
@@ -700,11 +718,15 @@ function controlFailure(
 function countCoordinatorInflight(database: CoordinatorDatabase, executionID: string) {
   const jobs =
     database
-      .statement("SELECT COUNT(*) AS n FROM coordinator_job WHERE execution_id = ? AND status IN ('claimed', 'running')")
+      .statement(
+        "SELECT COUNT(*) AS n FROM coordinator_job WHERE execution_id = ? AND status IN ('claimed', 'running')",
+      )
       .get<{ n: number }>(executionID)?.n ?? 0
   const dispatches =
     database
-      .statement("SELECT COUNT(*) AS n FROM coordinator_dispatch WHERE execution_id = ? AND state IN ('claimed', 'started')")
+      .statement(
+        "SELECT COUNT(*) AS n FROM coordinator_dispatch WHERE execution_id = ? AND state IN ('claimed', 'started')",
+      )
       .get<{ n: number }>(executionID)?.n ?? 0
   return { jobs, dispatches, total: jobs + dispatches }
 }
@@ -981,7 +1003,11 @@ export function cancelCoordinatorTask(
 }
 
 /** retry_task：终止当前派发并把任务重置回 waiting（计入返工），Reactor 在 active 状态下自动重派。 */
-export function retryCoordinatorTask(execution: CoordinatorExecution, taskID: string): CoordinatorTaskControlResult {
+export function retryCoordinatorTask(
+  execution: CoordinatorExecution,
+  taskID: string,
+  clarification?: string,
+): CoordinatorTaskControlResult {
   const graph = readTaskGraph(execution)
   const result = withDatabase(execution.project_directory, (database) =>
     transaction(database, (): CoordinatorTaskControlResult => {
@@ -1012,11 +1038,32 @@ export function retryCoordinatorTask(execution: CoordinatorExecution, taskID: st
           `任务 ${taskID} 处于 pending_review 且没有运行中的 job；产物已提交，等 Reactor 对账重派审查即可，不应重试`,
         )
       }
-      task.retry_count++
+      const manuallyRecovering = task.state.kind === "blocked"
+      if (clarification?.trim()) {
+        task.clarification = task.clarification
+          ? `${task.clarification}\n${clarification.trim()}`
+          : clarification.trim()
+      }
+      // blocked 表示自动预算已经耗尽。用户显式选择重试时要开启一份新的自动预算，
+      // 否则下一次失败会立刻再次 blocked，界面上的“重试”实际上只有一次机会。
+      task.retry_count = manuallyRecovering ? 0 : task.retry_count + 1
+      if (manuallyRecovering) {
+        task.review_failure_count = 0
+        task.review_invalid_count = 0
+        task.dispatch_recovery_count = 0
+      }
       setTaskWaiting(task)
       writeRuntime(database, execution, runtime)
       persistMutation(database, execution, {
-        events: [{ type: "control", action: "retry_task", task_id: taskID, killed: jobs.length }],
+        events: [
+          {
+            type: "control",
+            action: "retry_task",
+            task_id: taskID,
+            killed: jobs.length,
+            reset_budget: manuallyRecovering,
+          },
+        ],
         outbox: jobs.map((job) => ({ kind: "cancel_job" as const, job_id: job.id })),
       })
       persistWake(database, execution.project_directory, execution.id, "control_retry_task", Date.now())
@@ -1074,7 +1121,8 @@ export function approveCoordinatorTask(
 
 /**
  * clarify_task：给任务追加用户澄清（与 coordinator_tick 的 HITL resume 同语义）：
- * blocked → 解冻回 waiting 并清零重试预算（此前的失败源于缺信息，不该背旧账），
+ * needs_input / legacy blocked → 解冻回 waiting 并清零重试预算；其余 blocked 只追加说明，
+ * 必须由 retry_task、修订规格或修复基础设施来恢复。不能把“缺产物/缺证据”伪装成用户没说清楚。
  * 其余非终态只追加澄清（下次派发时注入提示词）。这是 UI 一键澄清的状态机入口——
  * 用户答复直接进状态机，不经任何代理转述。
  */
@@ -1105,9 +1153,12 @@ export function clarifyCoordinatorTask(
       task.clarification = task.clarification ? `${task.clarification}\n${trimmed}` : trimmed
       let state: TaskState["kind"] = task.state.kind
       if (task.state.kind === "blocked") {
-        if (task.state.code !== "invalid_spec") {
+        if (task.state.code === undefined || task.state.code === "needs_input") {
           setTaskWaiting(task)
           task.retry_count = 0
+          task.review_failure_count = 0
+          task.review_invalid_count = 0
+          task.dispatch_recovery_count = 0
           state = "waiting"
         }
       }
@@ -2091,7 +2142,7 @@ export function publishTaskGraph(
   expectedRevision: number,
   source: "system" | "user" = "system",
 ): CoordinatorTaskGraphSnapshot {
-  const errors = validateTaskGraph(graph)
+  const errors = validateTaskGraph(graph, execution.project_directory)
   if (errors.length > 0) throw new Error(`Task graph is invalid: ${errors.join("; ")}`)
   const data = canonicalJson(graph)
   const graphHash = createHash("sha256").update(data).digest("hex")
@@ -2127,7 +2178,7 @@ export function publishTaskGraph(
           const previous = new Map((JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, task]))
           const guarded: string[] = []
           const demoted: string[] = []
-          const repairedSpecs: Array<{ task_id: string; revalidate: boolean }> = []
+          const repairedSpecs: Array<{ task_id: string; revalidate: boolean; blocked_code?: TaskBlockCode }> = []
           for (const task of graph.tasks) {
             const before = previous.get(task.id)
             if (before === undefined || canonicalJson(before) === canonicalJson(task)) continue
@@ -2142,18 +2193,36 @@ export function publishTaskGraph(
               guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；变更请新增替代任务实现（completed 不可取消）`)
             }
             const taskRuntime = runtime.tasks[task.id]
-            if (taskRuntime?.state.kind === "blocked" && taskRuntime.state.code === "invalid_spec") {
+            if (taskRuntime?.state.kind === "blocked") {
+              const blockedCode = taskRuntime.state.code
               const dependenciesChanged =
                 canonicalJson(before.dependencies ?? []) !== canonicalJson(task.dependencies ?? [])
-              if (dependenciesChanged || taskRuntime.artifact_committed_at === undefined) {
+              const productionContractChanged =
+                dependenciesChanged ||
+                before.description !== task.description ||
+                before.prompt !== task.prompt ||
+                before.domain_ref !== task.domain_ref ||
+                canonicalJson(before.outputs ?? []) !== canonicalJson(task.outputs ?? []) ||
+                canonicalJson(before.constraints ?? {}) !== canonicalJson(task.constraints ?? {})
+              const revalidate = !productionContractChanged && taskRuntime.artifact_committed_at !== undefined
+              if (!revalidate) {
                 setTaskWaiting(taskRuntime)
-                repairedSpecs.push({ task_id: task.id, revalidate: false })
               } else {
                 setTaskState(taskRuntime, { kind: "review_ready" })
-                repairedSpecs.push({ task_id: task.id, revalidate: true })
               }
+              repairedSpecs.push({
+                task_id: task.id,
+                revalidate,
+                ...(blockedCode ? { blocked_code: blockedCode } : {}),
+              })
+              // 说明、失败履历和产物基线都绑定旧规格。沿用它们会让新 outputs 继续被旧路径/旧失败提示覆盖。
+              taskRuntime.clarification = undefined
+              taskRuntime.failure_history = undefined
+              taskRuntime.output_baseline = undefined
               taskRuntime.review_invalid_count = 0
               taskRuntime.review_failure_count = 0
+              taskRuntime.retry_count = 0
+              taskRuntime.dispatch_recovery_count = 0
             }
             // review_ready 改验收标准/范围 → 保留产物按新规格复审；但改依赖 = 旧产物没读过新上游，必须退回重产
             if (
@@ -2172,7 +2241,7 @@ export function publishTaskGraph(
           }
           if (repairedSpecs.length > 0) {
             persistMutation(database, execution, {
-              events: [{ type: "invalid_spec_repaired", tasks: repairedSpecs, revision: actual + 1 }],
+              events: [{ type: "blocked_spec_repaired", tasks: repairedSpecs, revision: actual + 1 }],
             })
           }
         }
@@ -2255,7 +2324,7 @@ export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGrap
   return runtime
 }
 
-export function validateTaskGraph(graph: TaskGraph): string[] {
+export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): string[] {
   const taskIDs = graph.tasks.map((task) => (task as { id?: unknown }).id)
   const phaseIDs = (graph.phases ?? []).map((phase) => (phase as { id?: unknown }).id)
   const duplicateTasks = [...new Set(taskIDs.filter((taskID, index) => taskIDs.indexOf(taskID) !== index))]
@@ -2293,9 +2362,13 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       return reason ? [`任务 ${id}: 非法 outputs 路径「${out}」——${reason}`] : []
     })
   })
+  const promptPathIssues = projectDirectory
+    ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory))
+    : []
   return [
     ...danglingDependencies,
     ...outputIssues,
+    ...promptPathIssues,
     ...taskIDs
       .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
@@ -2312,7 +2385,8 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
     // 同理：非法 approval_mode 若入库后被 tick 归一化会改变图内容 → 与发布哈希失配
     ...graph.tasks
       .filter(
-        (task) => task.approval_mode !== undefined && task.approval_mode !== "automatic" && task.approval_mode !== "human",
+        (task) =>
+          task.approval_mode !== undefined && task.approval_mode !== "automatic" && task.approval_mode !== "human",
       )
       .map(
         (task) =>
@@ -2336,6 +2410,51 @@ export function validateTaskGraph(graph: TaskGraph): string[] {
       .map((phaseID) => `非法阶段 ID: ${phaseID}（必须是非负安全整数）`),
     ...duplicatePhases.map((phaseID) => `重复阶段 ID: ${phaseID}`),
   ]
+}
+
+function validatePromptPaths(task: TaskGraphTask, projectDirectory: string): string[] {
+  if (!task.prompt) return []
+  const issues: string[] = []
+  const project = canonicalAbsolutePath(projectDirectory)
+  const roots = task.prompt.matchAll(
+    /(?:直接操作|项目根目录|项目根|工作目录)\s*(?:是|为|[:：])?\s*[`"'（(]*((?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+)/g,
+  )
+  for (const match of roots) {
+    const claimed = match[1]
+    if (claimed && canonicalAbsolutePath(claimed) !== project) {
+      issues.push(
+        `任务 ${task.id}: prompt 声明的项目根「${claimed}」与 execution 项目根「${projectDirectory}」不一致；outputs 始终相对 execution 项目根`,
+      )
+    }
+  }
+
+  const absolutePaths = task.prompt.match(/(?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+/g) ?? []
+  for (const output of task.outputs ?? []) {
+    const suffix = output.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase()
+    if (!suffix) continue
+    const expected = canonicalAbsolutePath(resolveProjectPath(projectDirectory, output))
+    for (const absolute of absolutePaths) {
+      const candidate = canonicalAbsolutePath(absolute)
+      if (candidate !== expected && candidate.endsWith(`/${suffix}`)) {
+        issues.push(
+          `任务 ${task.id}: prompt 中产物路径「${absolute}」与 outputs「${output}」解析结果「${resolveProjectPath(projectDirectory, output)}」不一致`,
+        )
+      }
+    }
+  }
+  return [...new Set(issues)]
+}
+
+function canonicalAbsolutePath(value: string) {
+  if (/^[A-Za-z]:[\\/]/.test(value)) return path.win32.resolve(value).replaceAll("\\", "/").toLowerCase()
+  if (value.startsWith("/")) return path.posix.resolve(value)
+  return path.resolve(value).replaceAll("\\", "/")
+}
+
+function resolveProjectPath(projectDirectory: string, relative: string) {
+  if (/^[A-Za-z]:[\\/]/.test(projectDirectory)) return path.win32.resolve(projectDirectory, relative)
+  if (projectDirectory.startsWith("/")) return path.posix.resolve(projectDirectory, relative)
+  return path.resolve(projectDirectory, relative)
 }
 
 /** 产出路径必须是项目内的相对路径；返回不合法的原因，合法返回 undefined。 */
@@ -2368,6 +2487,7 @@ export function taskSpecHash(task: TaskGraphTask): string {
         type: task.type,
         title: task.title,
         description: task.description,
+        prompt: task.prompt,
         phase: task.phase,
         dependencies: task.dependencies,
         verification_mode: task.verification_mode,
@@ -2388,7 +2508,9 @@ export function taskSpecHash(task: TaskGraphTask): string {
 export function runtimeGraphConflicts(graph: TaskGraph, runtime: TaskRuntimeFile): string[] {
   const taskIDs = new Set(graph.tasks.map((task) => task.id))
   return Object.entries(runtime.tasks)
-    .filter(([taskID, task]) => !taskIDs.has(taskID) && task.state.kind !== "waiting" && task.state.kind !== "cancelled")
+    .filter(
+      ([taskID, task]) => !taskIDs.has(taskID) && task.state.kind !== "waiting" && task.state.kind !== "cancelled",
+    )
     .map(([taskID, task]) => `运行中的任务 ${taskID} 已从静态任务图删除（state=${task.state.kind}）`)
 }
 
@@ -2585,9 +2707,9 @@ export function setTaskHumanApproved(task: TaskRuntime) {
   setTaskState(task, { kind: "completed", completed_at: Date.now() })
 }
 
-export function setTaskBlocked(task: TaskRuntime, reason: string) {
+export function setTaskBlocked(task: TaskRuntime, reason: string, code?: Exclude<TaskBlockCode, "invalid_spec">) {
   assertTaskTransition(task, task.state.kind !== "completed" && task.state.kind !== "cancelled", "blocked")
-  setTaskState(task, { kind: "blocked", reason })
+  setTaskState(task, { kind: "blocked", reason, ...(code ? { code } : {}) })
 }
 
 export function issueTaskDispatch(executionID: string, taskID: string, task: TaskRuntime, role: "worker" | "reviewer") {
@@ -2786,7 +2908,10 @@ function readLegacyRuntime(execution: CoordinatorExecution): TaskRuntimeFile | n
   if (!execution.legacy) return null
   try {
     const runtime = JSON.parse(
-      fs.readFileSync(path.join(execution.project_directory, ".stodex", "local", "state", "task-runtime.json"), "utf-8"),
+      fs.readFileSync(
+        path.join(execution.project_directory, ".stodex", "local", "state", "task-runtime.json"),
+        "utf-8",
+      ),
     ) as TaskRuntimeFile
     if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
     runtime.graph_revision ??= 0
@@ -2999,7 +3124,6 @@ function dispatchSequence(key?: string) {
   const sequence = Number(key?.split("#").at(-1))
   return Number.isInteger(sequence) && sequence > 0 ? sequence : 0
 }
-
 
 export function taskGraphPath(execution: CoordinatorExecution) {
   return path.join(execution.directory, "plan", "task-graph.json")
@@ -3725,11 +3849,11 @@ function persistMutation(
                 .get<{ status: string; control_epoch: number; graph_revision: number }>(execution.id)
               return `manifest:${current?.status}:${current?.control_epoch}:${current?.graph_revision}`
             })()
-        : item.kind === "publish_file"
-          ? `publish:${item.target}:${item.expected_sha256}`
-          : item.kind === "cleanup_scratch"
-            ? `cleanup:${item.task_id}:${item.artifact_revision}`
-            : `notify:${item.notification_id}`
+          : item.kind === "publish_file"
+            ? `publish:${item.target}:${item.expected_sha256}`
+            : item.kind === "cleanup_scratch"
+              ? `cleanup:${item.task_id}:${item.artifact_revision}`
+              : `notify:${item.notification_id}`
     const now = Date.now()
     database
       .statement(

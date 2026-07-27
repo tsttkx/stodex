@@ -395,9 +395,7 @@ describe("coordinator task state", () => {
     database.close()
 
     expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("completed")
-    expect(listCoordinatorOutbox(execution)).toEqual([
-      expect.objectContaining({ payload: { kind: "sync_manifest" } }),
-    ])
+    expect(listCoordinatorOutbox(execution)).toEqual([expect.objectContaining({ payload: { kind: "sync_manifest" } })])
 
     await Effect.runPromise(
       drainCoordinatorOutbox(execution, { cancel: () => Effect.succeed(undefined) }, "manifest-repair"),
@@ -713,14 +711,18 @@ describe("coordinator task state", () => {
       session_id: "graph-cas",
       mode: "ensure",
     })
-    const first = publishTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "First", outputs: [] }] }, 0)
+    const first = publishTaskGraph(
+      execution,
+      { tasks: [{ id: "t-001", type: "lesson", title: "First", outputs: [] }] },
+      0,
+    )
     const runtime = readTaskRuntime(execution, first.graph)
     issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
     writeTaskRuntime(execution, runtime)
 
-    expect(() => publishTaskGraph(execution, { tasks: [{ id: "t-002", type: "lesson", title: "Other", outputs: [] }] }, 1)).toThrow(
-      "conflicts with runtime",
-    )
+    expect(() =>
+      publishTaskGraph(execution, { tasks: [{ id: "t-002", type: "lesson", title: "Other", outputs: [] }] }, 1),
+    ).toThrow("conflicts with runtime")
     expect(() => publishTaskGraph(execution, first.graph, 0)).toThrow("revision conflict")
     expect(readTaskGraphSnapshot(execution)).toMatchObject({ revision: 1, graph_hash: first.graph_hash })
   })
@@ -769,7 +771,7 @@ describe("coordinator task state", () => {
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
     const task = runtime.tasks["t-001"]!
-    setTaskBlocked(task, "缺信息：编码方式未定")
+    setTaskBlocked(task, "缺信息：编码方式未定", "needs_input")
     task.retry_count = 3
     writeTaskRuntime(execution, runtime)
 
@@ -785,6 +787,118 @@ describe("coordinator task state", () => {
     expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.clarification).toBe(
       "用 UTF-8 编码\n第二条补充",
     )
+  })
+
+  test("clarify_task records context but only retry_task recovers a coded production block", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "coded-block-recovery",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "code", title: "Output", outputs: ["out.txt"] }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const task = runtime.tasks["t-001"]!
+    setTaskBlocked(task, "声明产物 out.txt 不存在", "missing_output")
+    task.retry_count = 3
+    task.review_failure_count = 2
+    task.review_invalid_count = 2
+    task.dispatch_recovery_count = 3
+    writeTaskRuntime(execution, runtime)
+
+    expect(clarifyCoordinatorTask(execution, "t-001", "文件应写在项目根")).toMatchObject({
+      ok: true,
+      state: "blocked",
+    })
+    expect(readTaskRuntime(execution, graph).tasks["t-001"]?.clarification).toBe("文件应写在项目根")
+
+    expect(retryCoordinatorTask(execution, "t-001", "重新创建 out.txt")).toMatchObject({
+      ok: true,
+      state: "waiting",
+    })
+    const recovered = readTaskRuntime(execution, graph).tasks["t-001"]!
+    expect(recovered.state.kind).toBe("waiting")
+    expect(recovered.retry_count).toBe(0)
+    expect(recovered.review_failure_count).toBe(0)
+    expect(recovered.review_invalid_count).toBe(0)
+    expect(recovered.dispatch_recovery_count).toBe(0)
+    expect(recovered.clarification).toBe("文件应写在项目根\n重新创建 out.txt")
+  })
+
+  test("a blocked task recovers only when its own production or review contract changes", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "blocked-spec-recovery",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = {
+      tasks: [
+        {
+          id: "t-001",
+          type: "code",
+          title: "Styles",
+          outputs: ["src/styles.css"],
+          prompt: "创建 src/styles.css",
+          acceptance_criteria: ["contains theme variables"],
+        },
+      ],
+    }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const task = runtime.tasks["t-001"]!
+    setTaskBlocked(task, "旧路径不存在", "missing_output")
+    task.clarification = "继续使用旧路径"
+    task.failure_history = [{ at: Date.now(), kind: "产出未落盘", detail: "src/styles.css" }]
+    task.output_baseline = { "src/styles.css": "old" }
+    task.retry_count = 3
+    writeTaskRuntime(execution, runtime)
+
+    const productionRepair = publishTaskGraph(
+      execution,
+      {
+        tasks: [
+          {
+            ...graph.tasks[0]!,
+            outputs: ["src/styles/main.css"],
+            prompt: "创建 src/styles/main.css",
+          },
+        ],
+      },
+      execution.graph_revision,
+      "user",
+    )
+    const repairedRuntime = readTaskRuntime(execution, productionRepair.graph)
+    const waiting = repairedRuntime.tasks["t-001"]!
+    expect(waiting.state.kind).toBe("waiting")
+    expect(waiting.clarification).toBeUndefined()
+    expect(waiting.failure_history).toBeUndefined()
+    expect(waiting.output_baseline).toBeUndefined()
+    expect(waiting.retry_count).toBe(0)
+
+    issueTaskDispatch(execution.id, "t-001", waiting, "worker")
+    observeTaskDispatch(waiting, "artifact-job", Date.now())
+    commitTaskArtifact(waiting, "artifact-job")
+    setTaskBlocked(waiting, "审查多次失败", "review_failed")
+    waiting.clarification = "旧审查说明"
+    writeTaskRuntime(execution, repairedRuntime)
+    const reviewRepair = publishTaskGraph(
+      execution,
+      {
+        tasks: [
+          {
+            ...productionRepair.graph.tasks[0]!,
+            acceptance_criteria: ["contains theme variables", "passes contrast check"],
+          },
+        ],
+      },
+      execution.graph_revision,
+      "user",
+    )
+    const reviewReady = readTaskRuntime(execution, reviewRepair.graph).tasks["t-001"]!
+    expect(reviewReady.state.kind).toBe("review_ready")
+    expect(reviewReady.clarification).toBeUndefined()
   })
 
   test("invalid_spec stays blocked until its own specification changes", async () => {
@@ -1050,7 +1164,8 @@ describe("coordinator task state", () => {
 })
 
 test("outputs is a required publish contract: missing rejected, empty allowed, unsafe paths rejected", () => {
-  const task = (outputs?: unknown) => ({ id: "t-001", type: "lesson", title: "T", ...(outputs !== undefined ? { outputs } : {}) }) as never
+  const task = (outputs?: unknown) =>
+    ({ id: "t-001", type: "lesson", title: "T", ...(outputs !== undefined ? { outputs } : {}) }) as never
   // 缺声明 → 拒绝发布（不能靠 architect 自觉，它有多次漏写前科）
   expect(validateTaskGraph({ tasks: [task()] })).toEqual([
     "任务 t-001: 缺少 outputs（必填；不产出项目文件请显式写 []）",
@@ -1069,4 +1184,29 @@ test("outputs is a required publish contract: missing rejected, empty allowed, u
   expect(validateTaskGraph({ tasks: [task([".stodex/executions/x"])] })).toEqual([
     "任务 t-001: 非法 outputs 路径「.stodex/executions/x」——不能指向 .stodex（那是执行实例的内部目录）",
   ])
+})
+
+test("prompt paths agree with the execution project root and participate in the task specification hash", () => {
+  const base = { id: "t-001", type: "code", title: "Styles", outputs: ["src/assets/styles.css"] }
+  expect(validateTaskGraph({ tasks: [{ ...base, prompt: "直接操作 D:\\ts1\\movie-rec。" }] }, "D:\\ts1")).toEqual([
+    expect.stringContaining("与 execution 项目根"),
+  ])
+  expect(
+    validateTaskGraph({ tasks: [{ ...base, prompt: "创建 D:\\ts1\\movie-rec\\src\\assets\\styles.css" }] }, "D:\\ts1"),
+  ).toEqual([expect.stringContaining("与 outputs")])
+  expect(validateTaskGraph({ tasks: [{ ...base, prompt: "项目根目录为 /srv/movie-rec" }] }, "/srv/app")).toEqual([
+    expect.stringContaining("与 execution 项目根"),
+  ])
+  expect(
+    validateTaskGraph({ tasks: [{ ...base, prompt: "创建 /srv/movie-rec/src/assets/styles.css" }] }, "/srv/app"),
+  ).toEqual([expect.stringContaining("与 outputs")])
+  expect(
+    validateTaskGraph(
+      { tasks: [{ ...base, prompt: "直接操作 D:\\ts1，创建 D:\\ts1\\src\\assets\\styles.css" }] },
+      "D:\\ts1",
+    ),
+  ).toEqual([])
+  expect(taskSpecHash({ ...base, prompt: "创建 styles.css" })).not.toBe(
+    taskSpecHash({ ...base, prompt: "创建 styles/main.css" }),
+  )
 })

@@ -69,6 +69,7 @@ import {
   type PublicTaskStatus,
   type TaskGraph,
   type TaskGraphTask,
+  type TaskBlockCode,
   type TaskRuntime,
   type CoordinatorExecution,
   type CoordinatorEventInput,
@@ -488,7 +489,7 @@ export const CoordinatorStatusTool = Tool.define(
               const status = taskPublicStatus(task.runtime)
               const dispatch = taskDispatch(task.runtime)
               lines.push(
-                `- ${icon[status] ?? "❓"} ${task.id} — ${task.title}（${waitingCapacity.has(dispatch?.key ?? "") ? "waiting_capacity" : task.runtime.state.kind}${task.runtime.retry_count ? `，返工 ${task.runtime.retry_count} 次` : ""}${task.runtime.review_escalated ? "，审查升格 full" : ""}${dispatch ? `，在途凭据 ${dispatch.key}` : ""}${taskBlockedReason(task.runtime) ? `，原因：${taskBlockedReason(task.runtime)?.slice(0, 160).replace(/\n/g, " ")}` : ""}）`,
+                `- ${icon[status] ?? "❓"} ${task.id} — ${task.title}（${waitingCapacity.has(dispatch?.key ?? "") ? "waiting_capacity" : task.runtime.state.kind}${task.runtime.state.kind === "blocked" && task.runtime.state.code ? `，类型：${task.runtime.state.code}` : ""}${task.runtime.retry_count ? `，返工 ${task.runtime.retry_count} 次` : ""}${task.runtime.review_escalated ? "，审查升格 full" : ""}${dispatch ? `，在途凭据 ${dispatch.key}` : ""}${taskBlockedReason(task.runtime) ? `，原因：${taskBlockedReason(task.runtime)?.slice(0, 160).replace(/\n/g, " ")}` : ""}）`,
               )
             }
             lines.push("")
@@ -515,22 +516,25 @@ export const CoordinatorStatusTool = Tool.define(
             lines.push("## 后台任务：无")
           }
 
-          // 调度引擎报错可见化：静默停摆是最坏的故障形态，最近的 tick 异常必须直接呈现给 Main
-          const tickError = readCoordinatorEvents(execution)
-            .filter((event) => event.type === "tick_error")
-            .at(-1)
+          // 调度错误必须持久可见：issued 只表示凭据已签发，不代表 dispatcher 已成功创建后台任务。
+          const coordinatorEvents = readCoordinatorEvents(execution)
+          const tickError = coordinatorEvents.filter((event) => event.type === "tick_error").at(-1)
           if (tickError && Date.now() - tickError.created_at < 15 * 60_000) {
-            const detail = (() => {
-              try {
-                return String((JSON.parse(String(tickError.payload)) as { error?: string }).error ?? tickError.payload)
-              } catch {
-                return String(tickError.payload)
-              }
-            })()
+            const detail = String(tickError.payload.error ?? "未知 tick 错误")
             lines.push("")
             lines.push(`## 🛑 调度引擎最近一次 tick 报错（${new Date(tickError.created_at).toISOString()}）`)
             lines.push(detail.slice(0, 400))
             lines.push("任务长期停滞多半源于此。请把该错误如实报给用户，不要盲目 cancel 或重派。")
+          }
+          const dispatchError = coordinatorEvents.filter((event) => event.type === "dispatch_error").at(-1)
+          if (dispatchError && Date.now() - dispatchError.created_at < 15 * 60_000) {
+            lines.push("")
+            lines.push(`## 🛑 最近一次派发错误（${new Date(dispatchError.created_at).toISOString()}）`)
+            lines.push(
+              `凭据 ${String(dispatchError.payload.dispatch_key ?? "未知")} · 任务 ${String(dispatchError.payload.task_id ?? "未知")} · 连续计数 ${String(dispatchError.payload.count ?? 1)}`,
+            )
+            lines.push(String(dispatchError.payload.error ?? "未知派发错误").slice(0, 400))
+            lines.push("该任务可能仍显示 issued，但尚未被后台任务领取。不要盲目 cancel、手动派发或改任务图。")
           }
 
           // 收工判据（代码推导，非模型判断）：宣布"完成"的唯一依据；paused/cancelled 单列，不与完成混淆
@@ -859,22 +863,29 @@ function buildWorkerPrompt(
     )
   }
   lines.push("")
+  lines.push("### 项目路径契约（权威）")
+  lines.push(`- 唯一项目根目录：${worktree}`)
+  lines.push("- outputs、命令 cwd 和相对路径全部以该目录为基准；不得改用旧执行或其他子目录中的同名文件。")
+  lines.push("")
   if (task.description) {
     lines.push("### 说明")
     lines.push(task.description)
     lines.push("")
   }
+  if (task.prompt) {
+    lines.push("### 具体操作")
+    lines.push(task.prompt)
+    lines.push("")
+  }
   if (task.runtime.clarification) {
-    lines.push("### 用户澄清（必须据此生产；此前因缺此信息而 blocked）")
+    lines.push("### 人工补充说明（结合当前规格执行）")
     lines.push(task.runtime.clarification)
     lines.push("")
   }
   const depIds = getDependencyIds(task)
   if (depIds.length > 0) {
     lines.push("### 上游任务与产物（先读交接摘要，再按需 read 文件）")
-    lines.push(
-      "每个上游任务附其 worker 的交接摘要（做了什么、关键决策、产物清单）；交付物在**项目真实路径**上。",
-    )
+    lines.push("每个上游任务附其 worker 的交接摘要（做了什么、关键决策、产物清单）；交付物在**项目真实路径**上。")
     lines.push("先读摘要建立上下文（接口/格式/约定以摘要声明的为准），再按需 read 具体文件，不要无摘要式整文件反推。")
     for (const dependencyID of depIds) {
       const dependency = taskMap.get(dependencyID)
@@ -1080,7 +1091,7 @@ function fatalErrorAdvice(text: string): string {
   const auth = /key|auth/.test(t)
   const what = money ? "API 余额/配额不足" : auth ? "API 凭据无效或过期" : "模型不可用（不存在或已下线）"
   const actions = money
-    ? "(a) 充值后 coordinator_control({action:\"resume\"}) 恢复，再 coordinator_control({action:\"retry_task\"}) 重派本任务；(b) 用 /models 换其他模型后同上；(c) coordinator_control({action:\"cancel_execution\"}) 放弃。"
+    ? '(a) 充值后 coordinator_control({action:"resume"}) 恢复，再 coordinator_control({action:"retry_task"}) 重派本任务；(b) 用 /models 换其他模型后同上；(c) coordinator_control({action:"cancel_execution"}) 放弃。'
     : auth
       ? "(a) /connect 重新认证后 resume + retry_task；(b) /models 换模型后同上；(c) cancel_execution 放弃。"
       : "(a) /models 换可用模型后 resume + retry_task；(b) cancel_execution 放弃。"
@@ -1175,8 +1186,8 @@ function checkWorkerEvidence(
 ): EvidenceGateResult {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
-  // Gate B0: 证据落盘门禁。交付物本身由 Gate A（verifyDeclaredOutputs）在项目里核验，
-  // 这里只管"验证证据有没有写下来"——证据留在执行实例内，不污染用户项目。
+  // Gate B0: 真实执行记录门禁。交付物本身由 Gate A（verifyDeclaredOutputs）在项目里核验；
+  // evidence.md 只作可选说明，不能代替从子会话工具调用采集的命令与退出码。
   const dir = taskArtifactDir(executionDir, task)
   let evidenceFiles: string[] = []
   try {
@@ -1184,14 +1195,51 @@ function checkWorkerEvidence(
   } catch {
     /* 目录不存在 */
   }
-  if (evidenceFiles.length === 0) {
+  const toolExecutions = readToolExecutions(executionDir, task.id, "worker")
+  let trustedModeEvidence = false
+  if (mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace") {
+    const coverage = verificationCoversOutputs(toolExecutions, {
+      worktree,
+      outputs: task.outputs ?? [],
+      verifiers: task.constraints?.verifiers,
+    })
+    if (!coverage.ok) {
+      return {
+        ok: false,
+        reason: `缺少覆盖产物的真实执行记录（${coverage.reason ?? "原因未记录"}）`,
+        reworkPrompt: [
+          `## 补执行验证：${task.title}`,
+          coverage.reason ?? "没有覆盖本任务产物的成功执行记录。",
+          "请真的运行一遍来验证产物（测试、执行脚本、编译等）；系统从完整子会话采集命令和退出码。",
+          "evidence.md 是可选说明，不能替代真实命令。",
+        ].join("\n"),
+      }
+    }
+    trustedModeEvidence = true
+  }
+  if (mode === "factual_verification") {
+    if (!hasSuccessfulExecution(toolExecutions, WEB_TOOLS)) {
+      return {
+        ok: false,
+        reason: "事实核查类任务没有任何成功的资料查询记录",
+        reworkPrompt: [
+          `## 补事实核查证据：${task.title}`,
+          "本任务按【事实核查】验证，但完整子会话里没有成功的 webfetch/websearch 调用。",
+          "请查询权威来源；evidence.md 是可选说明，不能替代真实查询记录。",
+        ].join("\n"),
+      }
+    }
+    trustedModeEvidence = true
+  }
+  // 没有可采集运行事实的主观任务仍需落盘说明；其余模式以结构化工具记录为信任根。
+  if (!trustedModeEvidence && evidenceFiles.length === 0) {
     return {
       ok: false,
-      reason: "缺验证证据",
+      reason: "缺验证说明",
       reworkPrompt: [
-        `## 补验证证据：${task.title}`,
-        `证据目录不存在或为空：${path.join(dir, "evidence")}`,
-        "交付物写项目内声明路径；**验证证据**（运行输出/独立复核/来源核对）必须写入上面的 evidence 目录。",
+        `## 补验证说明：${task.title}`,
+        `说明目录不存在或为空：${path.join(dir, "evidence")}`,
+        "请把人工核对过程写入 evidence/evidence.md。",
       ].join("\n"),
     }
   }
@@ -1209,46 +1257,12 @@ function checkWorkerEvidence(
   } catch {
     /* 无 evidence.md，仅按消息文本判 */
   }
-  // Gate B1：**运行时事实**门禁。上面那些都是在读代理自己写的文字；这里读的是运行时
-  // 记录的工具调用（命令原文、退出码、时间戳），代理伪造不了没发起过的调用。
-  // 只对"该靠执行来验证"的模式生效；事实核查类认 webfetch/websearch，人工判定类无工具证据可采。
-  const toolExecutions = readToolExecutions(executionDir, task.id, "worker")
-  if (toolExecutions.length > 0) {
-    if (mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace") {
-      const coverage = verificationCoversOutputs(toolExecutions, {
-        worktree,
-        outputs: task.outputs ?? [],
-        verifiers: task.constraints?.verifiers,
-      })
-      if (!coverage.ok) {
-        return {
-          ok: false,
-          reason: `执行证据未覆盖产物（${coverage.reason ?? "原因未记录"}）`,
-          reworkPrompt: [
-            `## 补执行验证：${task.title}`,
-            coverage.reason ?? "没有覆盖本任务产物的成功执行记录。",
-            "请**真的运行一遍**来验证本任务的产物（跑测试、执行脚本、编译等），命令要覆盖到声明的产出文件。",
-            "系统读取的是运行时记录的工具调用与退出码，不是你写在 evidence.md 里的描述——只写文字不算。",
-          ].join("\n"),
-        }
-      }
-    } else if (mode === "factual_verification" && !hasSuccessfulExecution(toolExecutions, WEB_TOOLS)) {
-      return {
-        ok: false,
-        reason: "事实核查类任务没有任何成功的资料查询记录",
-        reworkPrompt: [
-          `## 补事实核查证据：${task.title}`,
-          "本任务按【事实核查】验证，但会话里没有任何成功的 webfetch/websearch 调用记录。",
-          "请真的去查权威来源核对，而不是仅凭记忆陈述。系统读的是运行时调用记录，写「据权威来源」不算。",
-        ].join("\n"),
-      }
-    }
-  }
   // 未声明证据信号的模式（human_judgment）：模式层没有可自动判定的信号，视为该层无要求——
   // 但**不再豁免整个证据门禁**。此前这里对 requiresHuman 直接 return ok，而 human_judgment
   // 又是 `verification_mode ?? "human_judgment"` 的默认兜底，等于「architect 没分类的任务」
   // 拿到全系统最宽松的处理：不查领域必需证据、也没有真正的人工批准（后者见 approval 状态改造）。
-  const hasModeEvidence = gate.evidenceSignals.length === 0 || gate.evidenceSignals.some((re) => re.test(evidenceText))
+  const hasModeEvidence =
+    trustedModeEvidence || gate.evidenceSignals.length === 0 || gate.evidenceSignals.some((re) => re.test(evidenceText))
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const missingDomain = (domain?.evidence_spec?.required ?? []).filter((e) => !evidenceText.includes(e))
   if (!hasModeEvidence || missingDomain.length > 0) {
@@ -1310,7 +1324,9 @@ function checkReviewReport(
       if (!hasSuccessfulExecution(probes, tools)) {
         return {
           ok: false,
-          reason: needsWebProbe ? "审查未做独立查证（无成功的 webfetch/websearch 记录）" : "审查未做独立验证（无成功的命令执行记录）",
+          reason: needsWebProbe
+            ? "审查未做独立查证（无成功的 webfetch/websearch 记录）"
+            : "审查未做独立验证（无成功的命令执行记录）",
           reReviewPrompt: [
             `## 重审（缺独立验证）：${task.title}`,
             needsWebProbe
@@ -1486,7 +1502,6 @@ function prepareReviewReport(
   }
 }
 
-
 /** 递归列出目录下的文件。去沙箱化后仅用于判断 evidence/ 是否有落盘（交付物已移到项目真实路径）。 */
 function artifactFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return []
@@ -1617,7 +1632,7 @@ export function runCoordinatorTick(
         }
       }
       const schemaFixes = normalizeTaskGraph(graph)
-      const graphErrors = validateTaskGraph(graph)
+      const graphErrors = validateTaskGraph(graph, worktree)
       if (graphErrors.length > 0) {
         return {
           title: "coordinator_tick: invalid task graph",
@@ -1633,7 +1648,7 @@ export function runCoordinatorTick(
       const taskMap = new Map(tasks.map((task) => [task.id, task]))
       const actions: CoordinatorDispatchAction[] = listCoordinatorDispatchActions(execution)
       const durableActionKeys = new Set(actions.map((action) => action.dispatch_key))
-      const escalations: Array<{ task_id: string; title: string; detail: string }> = []
+      const escalations: Array<{ task_id: string; title: string; detail: string; code?: TaskBlockCode }> = []
       const invalidSpecRepairs: Array<{ task_id: string; title: string; reason: string; spec_hash: string }> = []
       // 本轮新进入 awaiting_human_approval 的任务：单独 durable 上报（不混进 blocked 措辞）。
       // Reactor 驱动的 tick 输出没人看，不发通知的话 Main 只能等到全局停滞才知道有任务在等人批准。
@@ -1651,9 +1666,15 @@ export function runCoordinatorTick(
           task.runtime.clarification = task.runtime.clarification
             ? `${task.runtime.clarification}\n${r.clarification}`
             : r.clarification
-          if (task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec") {
+          if (
+            task.runtime.state.kind === "blocked" &&
+            (task.runtime.state.code === undefined || task.runtime.state.code === "needs_input")
+          ) {
             setTaskWaiting(task.runtime)
             task.runtime.retry_count = 0
+            task.runtime.review_failure_count = 0
+            task.runtime.review_invalid_count = 0
+            task.runtime.dispatch_recovery_count = 0
             resumed++
           }
         }
@@ -1728,7 +1749,7 @@ export function runCoordinatorTick(
         })
       }
 
-      const blockTask = (task: ScheduledTask, detail: string) => {
+      const blockTask = (task: ScheduledTask, code: Exclude<TaskBlockCode, "invalid_spec">, detail: string) => {
         // 上报必须给人完整故事和出路：历次死因 + 可执行的人工选项，
         // 而不是只有最后一次错误摘要（否则用户面对 blocked 无从下手，弱 Main 只会盲目重试）。
         const history = task.runtime.failure_history ?? []
@@ -1737,16 +1758,21 @@ export function runCoordinatorTick(
           parts.push("", "历次失败：")
           history.forEach((f) => parts.push(`- [${f.kind}] ${f.detail.slice(0, 160)}`))
         }
-        parts.push(
-          "",
-          "人工处理选项（由 Main 原文呈现给用户选择）：",
-          "(a) 人工完成缺失步骤（如手动下载文件放到任务声明路径），再用 coordinator_tick 的 resume 附澄清恢复（例：「权重已放至 weights/model.pt，跳过下载直接继续」）；",
-          "(b) coordinator_control({action:\"retry_task\"}) 换思路重派；",
-          "(c) coordinator_control({action:\"cancel_task\"}) 放弃该任务（下游依赖会阻塞，需改蓝图）。",
-        )
+        const recovery =
+          code === "needs_input"
+            ? [
+                '请回答上面的具体问题；Main 收到答复后调用 coordinator_control({action:"clarify_task", task_id, clarification}) 解冻。',
+              ]
+            : code === "dependency_cancelled"
+              ? ["需由 Architect 修改本任务依赖或发布替代任务；修改后的任务规格发布时会自动恢复。"]
+              : [
+                  '可调用 coordinator_control({action:"retry_task", task_id, clarification?}) 开启新的重试预算；补充说明会注入下一轮。',
+                  "若根因是任务路径、验收标准或依赖错误，应由 Architect 修订本任务规格；发布后会自动恢复。",
+                ]
+        parts.push("", "正确恢复方式：", ...recovery, "也可 cancel_task 明确放弃；不要把本故障伪装成用户澄清。")
         const full = parts.join("\n")
-        setTaskBlocked(task.runtime, full.slice(0, 2500))
-        escalations.push({ task_id: task.id, title: task.title, detail: full })
+        setTaskBlocked(task.runtime, full.slice(0, 2500), code)
+        escalations.push({ task_id: task.id, title: task.title, detail: full, code })
       }
 
       const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean) => {
@@ -1759,7 +1785,7 @@ export function runCoordinatorTick(
         const retryCount = task.runtime.retry_count
         const budget = task.constraints?.retry_budget ?? 3
         if (!jobFailed && parseBlockedSignal(text)) {
-          blockTask(task, text.slice(0, 1500) || "Worker 报告 blocked 但未附说明。")
+          blockTask(task, "needs_input", text.slice(0, 1500) || "Worker 报告 blocked 但未附说明。")
           return
         }
         if (jobFailed) {
@@ -1768,7 +1794,7 @@ export function runCoordinatorTick(
             // 只有人能解决（没钱/凭据失效/模型下线）：不返工、不扣预算，
             // 阻塞本任务并暂停整个执行——这是执行级故障，接下来每个任务都会撞同一堵墙。
             recordTaskFailure(task, "致命错误", text || "（无错误输出）")
-            blockTask(task, fatalErrorAdvice(text))
+            blockTask(task, "infrastructure", fatalErrorAdvice(text))
             events.push({ type: "fatal_error", task_id: task.id, detail: text.slice(0, 300) })
             fatalStop = true
             return
@@ -1781,6 +1807,7 @@ export function runCoordinatorTick(
             if (recoveryStreak >= 3) {
               blockTask(
                 task,
+                "infrastructure",
                 `持续限流/网络故障（会话内退避 + 3 次换凭据重派均未成功），需人工介入。最后错误：${text.slice(0, 500)}\n可等待一段时间后 coordinator_control({action:"retry_task"}) 重试，或 /models 换模型。`,
               )
               return
@@ -1823,7 +1850,11 @@ export function runCoordinatorTick(
               `返工: ${task.title}`,
             )
           } else {
-            blockTask(task, `生产多次失败、重试预算耗尽，需人工介入。最后输出摘要：${text.slice(0, 800)}`)
+            blockTask(
+              task,
+              "production_failed",
+              `生产多次失败、重试预算耗尽，需人工介入。最后输出摘要：${text.slice(0, 800)}`,
+            )
           }
           return
         }
@@ -1845,7 +1876,11 @@ export function runCoordinatorTick(
               `退回重做（降级措辞: ${fallbackHits.slice(0, 3).join(", ")}）`,
             )
           } else {
-            blockTask(task, `多次返工后仍含降级措辞（${fallbackHits.join(", ")}），重试预算耗尽，需人工决定。`)
+            blockTask(
+              task,
+              "production_failed",
+              `多次返工后仍含降级措辞（${fallbackHits.join(", ")}），重试预算耗尽，需人工决定。`,
+            )
           }
           return
         }
@@ -1857,6 +1892,7 @@ export function runCoordinatorTick(
           if (retryCount >= budget) {
             blockTask(
               task,
+              "missing_output",
               `声明的产出始终未落盘（缺少：${declared.missing.join("、")}），重试预算耗尽，需人工介入。`,
             )
             return
@@ -1889,6 +1925,7 @@ export function runCoordinatorTick(
             if (retryCount >= budget) {
               blockTask(
                 task,
+                "unchanged_output",
                 `声明的产物始终与派发前一致（${drift.unchanged.join("、")}），未见本轮产出，重试预算耗尽，需人工介入。` +
                   `若本任务本就无需改动这些文件（如只做校验/只读分析），请让 architect 加 constraints.adopt_existing_outputs: true。`,
               )
@@ -1922,7 +1959,8 @@ export function runCoordinatorTick(
           if (retryCount >= budget) {
             blockTask(
               task,
-              `证据门禁多次未通过（${evidence.reason ?? "原因未记录"}），重试预算耗尽，需人工介入。产物可能已合格、只是证据表述不达标——请人工核查 ${taskArtifactDir(executionDir, task)} 后决定放行方式。`,
+              "missing_evidence",
+              `证据门禁多次未通过（${evidence.reason ?? "原因未记录"}），重试预算耗尽，需人工介入。产物可能已存在，但缺少覆盖产物的真实验证记录——请人工核查 ${taskArtifactDir(executionDir, task)} 后决定放行方式。`,
             )
             return
           }
@@ -2000,7 +2038,7 @@ export function runCoordinatorTick(
         task.runtime.dispatch_recovery_count = 0
         if (classifyJobError(errorText) === "fatal") {
           // 执行级致命错误（没钱/凭据/模型）：审查再重试 2 次也一样死，直接阻塞并暂停执行
-          blockTask(task, fatalErrorAdvice(errorText))
+          blockTask(task, "infrastructure", fatalErrorAdvice(errorText))
           events.push({ type: "fatal_error", task_id: task.id, detail: errorText.slice(0, 300) })
           fatalStop = true
           return
@@ -2016,7 +2054,7 @@ export function runCoordinatorTick(
             `重审: ${task.title}`,
           )
         } else {
-          blockTask(task, "审查多次失败，需人工介入。")
+          blockTask(task, "review_failed", "审查多次失败，需人工介入。")
         }
       }
 
@@ -2025,7 +2063,7 @@ export function runCoordinatorTick(
         task.runtime.dispatch_recovery_count = 0
         task.runtime.review_failure_count = 0
         if (parseBlockedSignal(text)) {
-          blockTask(task, text.slice(0, 1500) || "Reviewer 报告 blocked 但未附说明。")
+          blockTask(task, "needs_input", text.slice(0, 1500) || "Reviewer 报告 blocked 但未附说明。")
           return
         }
         // The matching durable job output is dispatch-bound; coordinator persists the report separately.
@@ -2072,6 +2110,7 @@ export function runCoordinatorTick(
           } else {
             blockTask(
               task,
+              "review_failed",
               `连续多次审查报告无效，需人工介入。最后一次：${verdict === null ? protocolReason : (review.reason ?? "审查报告未通过合格性门禁")}`,
             )
           }
@@ -2124,7 +2163,11 @@ export function runCoordinatorTick(
               `返工（审查 FAIL）: ${task.title}`,
             )
           } else {
-            blockTask(task, `审查多次 FAIL 且重试预算耗尽。最后审查报告摘录：${reportText.slice(0, 800)}`)
+            blockTask(
+              task,
+              "review_failed",
+              `审查多次 FAIL 且重试预算耗尽。最后审查报告摘录：${reportText.slice(0, 800)}`,
+            )
           }
           return
         }
@@ -2184,7 +2227,11 @@ export function runCoordinatorTick(
             outbox.push({ kind: "cancel_job", job_id: finished.id })
             const recoveryCount = task.runtime.dispatch_recovery_count
             if (recoveryCount >= 3) {
-              blockTask(task, `${role === "worker" ? "生产" : "审查"}连续 3 次失去 job owner，需人工介入。`)
+              blockTask(
+                task,
+                "infrastructure",
+                `${role === "worker" ? "生产" : "审查"}连续 3 次失去 job owner，需人工介入。`,
+              )
               continue
             }
             task.runtime.dispatch_recovery_count = recoveryCount + 1
@@ -2222,7 +2269,11 @@ export function runCoordinatorTick(
             // 与 owner takeover 共用 dispatch_recovery_count 上限，防外部反复取消造成无限重派。
             const recoveryCount = task.runtime.dispatch_recovery_count
             if (recoveryCount >= 3) {
-              blockTask(task, `${role === "worker" ? "生产" : "审查"} job 连续 3 次被外部取消，需人工介入。`)
+              blockTask(
+                task,
+                "infrastructure",
+                `${role === "worker" ? "生产" : "审查"} job 连续 3 次被外部取消，需人工介入。`,
+              )
               continue
             }
             task.runtime.dispatch_recovery_count = recoveryCount + 1
@@ -2287,7 +2338,11 @@ export function runCoordinatorTick(
         // A delayed scheduler action will be rejected by task's atomic claim check.
         const recoveryCount = task.runtime.dispatch_recovery_count
         if (recoveryCount >= 3) {
-          blockTask(task, `${role === "worker" ? "生产" : "审查"}派发连续 3 次未注册后台任务，需人工介入。`)
+          blockTask(
+            task,
+            "infrastructure",
+            `${role === "worker" ? "生产" : "审查"}派发连续 3 次未注册后台任务，需人工介入。`,
+          )
           continue
         }
         task.runtime.dispatch_recovery_count = recoveryCount + 1
@@ -2346,7 +2401,7 @@ export function runCoordinatorTick(
                     `阶段 ${phase.id} 的里程碑审查判定 FAIL。**后续阶段不会被自动挡住**——这是顾问意见，由你决定怎么处理。`,
                     `审查报告摘录：${report.slice(0, 800)}`,
                     "如需处理：(a) 让 architect 增量发布修复任务；(b) coordinator_control 重试相关任务；" +
-                      "(c) 若要暂停后续，先 coordinator_control({action:\"pause\"}) 再改蓝图。",
+                      '(c) 若要暂停后续，先 coordinator_control({action:"pause"}) 再改蓝图。',
                   ].join("\n"),
                 })
                 ingestNotes.push(`phase-${phase.id}: 里程碑审查 FAIL（顾问，不阻塞），已上报用户`)
@@ -2411,6 +2466,7 @@ export function runCoordinatorTick(
         if (cancelledDeps.length > 0) {
           blockTask(
             task,
+            "dependency_cancelled",
             `依赖任务已被取消（${cancelledDeps.join(", ")}），无法继续。需 architect 修改蓝图：移除该依赖或发布替代任务。`,
           )
           continue
@@ -2624,13 +2680,34 @@ export function runCoordinatorTick(
           status: "blocked",
           text: [
             `<coordinator-event execution="${execution.id}" status="blocked">`,
-            `本轮有 ${escalations.length} 个任务升级为 blocked（其余任务仍在推进，调度未停）。`,
+            `本轮有 ${escalations.length} 条需人工关注的事项（其余任务仍在推进，调度未停）。`,
             ...escalations.map(
-              (item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
+              (item) =>
+                `- ${item.task_id} ${item.title}${item.code ? ` [${item.code}]` : " [里程碑顾问意见]"}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
             ),
-            "请先 coordinator_status 核验，然后把每条「待澄清」用 question 问用户；拿到答复后 coordinator_tick(resume=...) 解冻。无需干预其余在途任务。",
+            escalations.some((item) => item.code === "needs_input")
+              ? "needs_input：把具体问题和阻塞原因原文问用户，答复后调用 clarify_task。"
+              : "",
+            escalations.some((item) =>
+              [
+                "infrastructure",
+                "production_failed",
+                "missing_output",
+                "unchanged_output",
+                "missing_evidence",
+                "review_failed",
+              ].includes(item.code ?? ""),
+            )
+              ? "可重试故障：先呈现根因，由用户决定 retry_task（可附补充说明）或让 Architect 修订错误规格。"
+              : "",
+            escalations.some((item) => item.code === "dependency_cancelled")
+              ? "dependency_cancelled：不能靠澄清恢复；需 Architect 修订依赖或发布替代任务。"
+              : "",
+            "请先 coordinator_status 核验；不要把所有事项统称为待澄清，也不要干预其余在途任务。",
             "</coordinator-event>",
-          ].join("\n"),
+          ]
+            .filter(Boolean)
+            .join("\n"),
         })
       } else if (stalled && mode === "active") {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
@@ -2638,7 +2715,24 @@ export function runCoordinatorTick(
           (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code === "invalid_spec",
         )
         const clarificationTasks = blockedTasks.filter(
-          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec",
+          (task) =>
+            task.runtime.state.kind === "blocked" &&
+            (task.runtime.state.code === undefined || task.runtime.state.code === "needs_input"),
+        )
+        const retryableTasks = blockedTasks.filter(
+          (task) =>
+            task.runtime.state.kind === "blocked" &&
+            [
+              "infrastructure",
+              "production_failed",
+              "missing_output",
+              "unchanged_output",
+              "missing_evidence",
+              "review_failed",
+            ].includes(task.runtime.state.code ?? ""),
+        )
+        const dependencyTasks = blockedTasks.filter(
+          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code === "dependency_cancelled",
         )
         // awaiting_human_approval 不是故障：无事可做但有任务在等用户批准时，必须说清"等的是人、等的是批准"。
         // 此前这种局面走到 else 分支被上报成 status:"failed"+「执行已停滞」且正文为空——
@@ -2660,13 +2754,19 @@ export function runCoordinatorTick(
           text: [
             `<coordinator-event execution="${execution.id}" status="${status}">`,
             blockedTasks.length > 0
-              ? `执行已暂停，存在 ${blockedTasks.length} 个 blocked 任务（${invalidSpecTasks.length} 个需修订规格，${clarificationTasks.length} 个待澄清）${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
+              ? `执行当前无法继续推进，存在 ${blockedTasks.length} 个 blocked 任务（${clarificationTasks.length} 个待补充信息、${retryableTasks.length} 个可重试故障、${invalidSpecTasks.length} 个规格越界、${dependencyTasks.length} 个依赖已取消）${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
               : awaitingTasks.length > 0
                 ? `执行当前无事可做：${awaitingTasks.length} 个任务审查已通过、停在 awaiting_human_approval 等待用户批准，其余任务均已终态或依赖其结果。这不是故障。`
                 : "执行已停滞，当前没有可派发任务或在途任务。",
             detail,
             clarificationTasks.length > 0
-              ? "blocked 任务由 Main 使用 question 向用户逐项澄清；拿到答复后调用 coordinator_tick(resume=...) 恢复。"
+              ? "needs_input / 遗留无代码任务：把具体问题和阻塞原因原文问用户；答复后调用 clarify_task 恢复。"
+              : "",
+            retryableTasks.length > 0
+              ? "可重试故障：呈现 blockedReason，由用户决定 retry_task（可附补充说明）或由 Architect 修订错误规格；clarify_task 不会假装解冻。"
+              : "",
+            dependencyTasks.length > 0
+              ? "dependency_cancelled：需 Architect 修订依赖或发布替代任务，不能靠澄清或盲目重试恢复。"
               : "",
             invalidSpecTasks.length > 0
               ? "invalid_spec 任务不能用 clarify/resume/retry_task 解冻；请让 Architect 修订任务的验收范围或依赖并重新发布任务图。规格实际变化后会自动复审或重产。"
@@ -2715,7 +2815,7 @@ export function runCoordinatorTick(
       }
       if (mode === "quiesce") {
         lines.push(`## ⏸ Quiesce 模式（执行状态: ${execution.status}）`)
-        lines.push("本轮只对账在途结果、不签发任何新派发；恢复调度需 coordinator_control({action:\"resume\"})。")
+        lines.push('本轮只对账在途结果、不签发任何新派发；恢复调度需 coordinator_control({action:"resume"})。')
         lines.push("")
       }
       lines.push(`## 调度状态`)
