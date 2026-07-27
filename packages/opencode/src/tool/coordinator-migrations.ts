@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 9
+export const COORDINATOR_SCHEMA_VERSION = 10
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -404,6 +404,80 @@ export const coordinatorMigrations = [
       );
       CREATE INDEX coordinator_review_decision_execution
         ON coordinator_review_decision(execution_id, task_id, submitted_at);
+    `,
+  },
+  {
+    version: 10,
+    id: "coordinator-context-v10",
+    sql: `
+      ALTER TABLE coordinator_execution ADD COLUMN context_protocol TEXT NOT NULL DEFAULT 'legacy'
+        CHECK(context_protocol IN ('legacy', 'capsule_v1'));
+
+      ALTER TABLE coordinator_review_decision RENAME TO coordinator_review_decision_v9;
+      CREATE TABLE coordinator_review_decision (
+        reviewer_job_id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        dispatch_key TEXT NOT NULL UNIQUE,
+        artifact_revision TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK(verdict IN ('pass', 'fail', 'invalid_spec', 'insufficient_context')),
+        reasons TEXT NOT NULL,
+        produced_graph_revision INTEGER,
+        produced_spec_hash TEXT,
+        submitted_at INTEGER NOT NULL,
+        FOREIGN KEY(execution_id) REFERENCES coordinator_execution(id) ON DELETE CASCADE,
+        FOREIGN KEY(reviewer_job_id) REFERENCES coordinator_job(id) ON DELETE CASCADE,
+        FOREIGN KEY(dispatch_key) REFERENCES coordinator_dispatch(key) ON DELETE CASCADE
+      );
+      INSERT INTO coordinator_review_decision (
+        reviewer_job_id, execution_id, task_id, dispatch_key, artifact_revision, verdict, reasons,
+        produced_graph_revision, produced_spec_hash, submitted_at
+      ) SELECT
+        reviewer_job_id, execution_id, task_id, dispatch_key, artifact_revision, verdict, reasons,
+        produced_graph_revision, produced_spec_hash, submitted_at
+      FROM coordinator_review_decision_v9;
+      DROP TABLE coordinator_review_decision_v9;
+      CREATE INDEX coordinator_review_decision_execution
+        ON coordinator_review_decision(execution_id, task_id, submitted_at);
+
+      CREATE TABLE coordinator_job_usage (
+        job_id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        model_turns INTEGER NOT NULL,
+        tokens_input INTEGER NOT NULL,
+        tokens_output INTEGER NOT NULL,
+        tokens_reasoning INTEGER NOT NULL,
+        tokens_cache_read INTEGER NOT NULL,
+        tokens_cache_write INTEGER NOT NULL,
+        cost REAL NOT NULL,
+        tool_calls INTEGER NOT NULL,
+        read_calls INTEGER NOT NULL,
+        read_bytes INTEGER NOT NULL,
+        tool_usage TEXT NOT NULL,
+        context_profile TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES coordinator_job(id) ON DELETE CASCADE,
+        FOREIGN KEY(execution_id) REFERENCES coordinator_execution(id) ON DELETE CASCADE
+      );
+      CREATE INDEX coordinator_job_usage_execution
+        ON coordinator_job_usage(execution_id, recorded_at);
+
+      CREATE TABLE coordinator_inspection_cache (
+        cache_key TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        spec_hash TEXT NOT NULL,
+        artifact_hash TEXT NOT NULL,
+        verification_hash TEXT NOT NULL,
+        policy_version TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK(verdict IN ('pass')),
+        reasons TEXT NOT NULL,
+        report TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY(execution_id) REFERENCES coordinator_execution(id) ON DELETE CASCADE
+      );
+      CREATE INDEX coordinator_inspection_cache_lookup
+        ON coordinator_inspection_cache(execution_id, task_id, spec_hash, artifact_hash);
     `,
   },
 ] as const

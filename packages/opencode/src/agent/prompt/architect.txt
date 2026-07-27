@@ -35,7 +35,7 @@
 - `review_mode`（可选，默认 `light`）：**审查深度**——第三根正交轴（verification_mode 管「要什么证据」、approval_mode 管「谁放行」、这里管「审多深」）。按任务风险选档，这是控制流水线成本与速度的主要旋钮：
   - 省略 = `light`：派一次审查，以阅读核对为主、不强制独立重跑——**大多数任务用它**。
   - `full`：审查者必须独立重跑取证（import/运行/pytest/查源）。用于核心模块、复杂算法、被多任务依赖的共享接口、安全敏感变更。`approval_mode: "human"` 的任务系统强制按 full，不用重复标。
-  - `gates_only`：**不派审查**，机械门禁（产物存在 + 内容变化 + 运行时执行记录）通过即完成。只用于门禁足以判对错的低风险任务：纯配置、脚手架、机械转换、文档骨架。系统要求有运行时工具调用记录，缺了自动按 light 派审。**慎用于 human_judgment 类任务**——那时机械门禁只能确认「文件存在且变过」。
+  - `gates_only`：**不派审查**，机械门禁（产物存在 + 内容变化 + 运行时执行记录）通过即完成。只用于门禁足以判对错的低风险任务，并且必须在 `constraints.verifiers` 声明能覆盖全部 outputs 的命令；缺声明、命令未成功运行或验证未覆盖产物都会自动升级 light。正例：JSON 数据集配 JSON Schema/唯一键校验脚本；Vite 脚手架配完整构建命令；机械格式转换配输入输出一致性校验。反例：只看文件存在的 CSS/界面任务、文案、开放式设计、无法由命令覆盖全部标准的配置变更——这些至少用 light。CSS 只有在 browser/a11y/截图断言等可执行验证覆盖视觉验收时才可 gates_only。
   - 任务出过任何一次返工或审查 FAIL 会被系统**永久升格 full**（不可逆），你只管按初始风险标注，不用为"可能出问题"预防性标 full。
 - `domain_ref`：领域查表键（worker 据此加载生产要点）。
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
@@ -55,6 +55,7 @@
 - **跨任务引用必须写边（硬规则）**：任务 B 要用任务 A 的产物/函数/数据，`dependencies` 里必须有 A——漏边=并行派发=B 拿不到 A 的产物（真实事故）。发布关会拒绝引用不存在任务的依赖。
 - **outputs 与 dependencies 是两回事**：dependencies 管"谁用谁的产出"（逻辑先后）；outputs 冲突管"谁和谁碰同一个文件"（物理独占）。两个互不依赖的任务也可能撞同一文件，那由 outputs 冲突串行化兜底，不是靠依赖边。
 - **phase 是硬时序屏障**：低阶段任务全部终态前，高阶段任务不会派发（漏边时的兜底）；同阶段内并行。里程碑审查异步进行，不阻塞下一阶段。
+- **成本预算是软约束**：优先按同一责任域、同一验证命令合并细碎任务，避免“一个文件一个 agent”。若任务数超过 12、预计初始 worker+reviewer 派发超过 24、或任一 phase 超过 8 个任务，仍可发布，但必须在图顶层填写 `cost_justification`，说明为什么这些任务不能安全合并。不得为了压数字合并互不相关或 outputs 冲突的工作。
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
@@ -67,6 +68,7 @@
 ```json
 {
   "version": 1,
+  "cost_justification": "仅在超过软成本阈值时填写",
   "tasks": [{
     "id": "t-001", "type": "item", "title": "CSV 导入模块", "description": "...",
     "phase": 1, "dependencies": [],

@@ -13,6 +13,7 @@ import { Config } from "@/config/config"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { ContextProfile } from "@/session/context-profile"
 import { SessionStatus } from "@/session/status"
 import type { ModelCapacity } from "./model-capacity"
 import { Database } from "@opencode-ai/core/database/database"
@@ -30,11 +31,13 @@ import {
   registerCoordinatorJob,
   readCoordinatorAttempt,
   recordCoordinatorEvent,
+  recordCoordinatorJobUsage,
   releaseCoordinatorDispatch,
   resolveCoordinatorExecution,
   unbindCoordinatorSession,
   startCoordinatorJob,
   setCoordinatorSessionScope,
+  submitCoordinatorReviewDecision,
   type DispatchRole,
 } from "./coordinator-state"
 
@@ -108,6 +111,31 @@ function coordinatorErrorText(error: unknown): string {
   } catch {
     return s
   }
+}
+
+function coordinatorCapsuleToolRules(
+  execution: ReturnType<typeof getCoordinatorExecution> | null,
+  role: DispatchRole | undefined,
+  prompt: string,
+) {
+  if (execution?.context_protocol !== "capsule_v1" || !role || role === "architect") return []
+  const profile =
+    /<!--coordinator-tool-profile:([^>]+)-->/.exec(prompt)?.[1] ??
+    (role === "reviewer" ? "review_light" : "worker_code")
+  const factual = profile.includes("factual")
+  const verification = profile.startsWith("verification")
+  const fullReview = profile.startsWith("review_full")
+  const worker = role === "worker"
+  const allow = (permission: string) => ({ permission, pattern: "*", action: "allow" as const })
+  return [
+    { permission: "*", pattern: "*", action: "deny" as const },
+    allow("coordinator_capsule"),
+    ...(worker || fullReview ? [allow("coordinator_context_fetch")] : []),
+    ...(worker && !verification ? [allow("apply_patch")] : []),
+    ...(worker || fullReview ? [allow("bash")] : []),
+    ...(fullReview ? [allow("coordinator_review_verdict")] : []),
+    ...(factual ? [allow("webfetch"), allow("websearch")] : []),
+  ]
 }
 
 function renderOutput(input: {
@@ -206,6 +234,7 @@ export const TaskTool = Tool.define(
               mode: "ensure",
               start_paused: true,
               review_protocol: "structured",
+              context_protocol: "capsule_v1",
             })
           : null)
       if (dispatchKey && !inheritedExecution) {
@@ -236,6 +265,7 @@ export const TaskTool = Tool.define(
           action: "deny" as const,
         })) ?? []),
       ]
+      const coordinatorToolRules = coordinatorCapsuleToolRules(inheritedExecution, dispatchRole, params.prompt)
       const nextSession =
         session ??
         (yield* sessions.create({
@@ -251,6 +281,7 @@ export const TaskTool = Tool.define(
                     rule.permission === deny.permission && rule.pattern === deny.pattern && rule.action === deny.action,
                 ),
             ),
+            ...coordinatorToolRules,
           ],
         }))
 
@@ -393,6 +424,12 @@ export const TaskTool = Tool.define(
             ].join("\n")
           : params.prompt
         const parts = yield* ops.resolvePromptParts(prompt)
+        const lightReview =
+          execution?.context_protocol === "capsule_v1" &&
+          dispatch?.ok === true &&
+          dispatch.role === "reviewer" &&
+          params.prompt.includes("<!--coordinator-review-mode:light-->")
+        if (dispatchKey && execution) ContextProfile.enable(nextSession.id)
         const result = yield* ops.prompt({
           messageID: MessageID.ascending(),
           sessionID: nextSession.id,
@@ -403,7 +440,54 @@ export const TaskTool = Tool.define(
           variant: next.model ? undefined : variant,
           agent: next.name,
           parts,
+          ...(lightReview
+            ? {
+                format: {
+                  type: "json_schema" as const,
+                  schema: {
+                    type: "object",
+                    properties: {
+                      verdict: {
+                        type: "string",
+                        enum: ["pass", "fail", "invalid_spec", "insufficient_context"],
+                      },
+                      reasons: { type: "array", items: { type: "string" } },
+                      report: { type: "string" },
+                    },
+                    required: ["verdict", "reasons", "report"],
+                    additionalProperties: false,
+                  },
+                  retryCount: 0,
+                },
+              }
+            : {}),
         })
+        const structured =
+          lightReview && result.info.role === "assistant" && result.info.structured
+            ? (result.info.structured as Record<string, unknown>)
+            : undefined
+        const verdict = structured?.verdict
+        const reasons = structured?.reasons
+        const report = structured?.report
+        if (lightReview) {
+          if (
+            (verdict !== "pass" &&
+              verdict !== "fail" &&
+              verdict !== "invalid_spec" &&
+              verdict !== "insufficient_context") ||
+            !Array.isArray(reasons) ||
+            !reasons.every((reason) => typeof reason === "string") ||
+            typeof report !== "string"
+          ) {
+            throw new Error("Light reviewer returned invalid structured output")
+          }
+          submitCoordinatorReviewDecision({
+            project_directory: instance.directory,
+            session_id: nextSession.id,
+            verdict,
+            reasons,
+          })
+        }
         // 采集执行证据：从**运行时记录的工具调用**里提取命令原文、退出码、时间戳。
         // 这是门禁的信任根——代理无法伪造一条它没发起过的调用；而它自己写的 evidence.md
         // 只是说明材料。失败不得影响任务本身（证据是附属产物）。
@@ -438,18 +522,79 @@ export const TaskTool = Tool.define(
         }
         // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
         // 会导致后台 job 完成通知"只有标题没有内容"。
-        return (
-          result.parts
-            .filter((item) => item.type === "text")
-            .map((item) => item.text)
-            .filter((text) => text?.trim())
-            .at(-1) ?? ""
-        )
+        return lightReview && typeof report === "string"
+          ? report
+          : (result.parts
+              .filter((item) => item.type === "text")
+              .map((item) => item.text)
+              .filter((text) => text?.trim())
+              .at(-1) ?? "")
       })
 
       const trackedRun =
         dispatchKey && execution
           ? runTask().pipe(
+              Effect.ensuring(
+                Effect.gen(function* () {
+                  const transcript = yield* sessions.messages({ sessionID: nextSession.id })
+                  const assistants = transcript.filter(
+                    (message): message is typeof message & { info: SessionV1.Assistant } =>
+                      message.info.role === "assistant",
+                  )
+                  const tools = transcript.flatMap((message) => message.parts).filter((part) => part.type === "tool")
+                  const usage = assistants.reduce(
+                    (total, message) => ({
+                      tokens_input: total.tokens_input + message.info.tokens.input,
+                      tokens_output: total.tokens_output + message.info.tokens.output,
+                      tokens_reasoning: total.tokens_reasoning + message.info.tokens.reasoning,
+                      tokens_cache_read: total.tokens_cache_read + message.info.tokens.cache.read,
+                      tokens_cache_write: total.tokens_cache_write + message.info.tokens.cache.write,
+                      cost: total.cost + message.info.cost,
+                    }),
+                    {
+                      tokens_input: 0,
+                      tokens_output: 0,
+                      tokens_reasoning: 0,
+                      tokens_cache_read: 0,
+                      tokens_cache_write: 0,
+                      cost: 0,
+                    },
+                  )
+                  const toolUsage = tools.reduce<Record<string, number>>((total, part) => {
+                    total[part.tool] = (total[part.tool] ?? 0) + 1
+                    return total
+                  }, {})
+                  const reads = tools.filter((part) => part.tool === "read" && part.state.status === "completed")
+                  recordCoordinatorJobUsage(execution, {
+                    job_id: nextSession.id,
+                    model_turns: assistants.length,
+                    ...usage,
+                    tool_calls: tools.length,
+                    read_calls: reads.length,
+                    read_bytes: reads.reduce(
+                      (total, part) =>
+                        total +
+                        (part.state.status === "completed" && typeof part.state.output === "string"
+                          ? Buffer.byteLength(part.state.output)
+                          : 0),
+                      0,
+                    ),
+                    tool_usage: toolUsage,
+                    context_profile: ContextProfile.take(nextSession.id),
+                  })
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() => {
+                      ContextProfile.take(nextSession.id)
+                      recordCoordinatorEvent(execution, {
+                        type: "job_usage_persist_failed",
+                        job_id: nextSession.id,
+                        detail: String(cause).slice(0, 300),
+                      })
+                    }),
+                  ),
+                ),
+              ),
               Effect.tap((output) =>
                 Effect.sync(() =>
                   finishCoordinatorJob(execution, nextSession.id, "completed", output, ownership?.owner_epoch),

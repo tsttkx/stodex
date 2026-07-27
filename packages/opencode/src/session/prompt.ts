@@ -56,6 +56,8 @@ import { SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionReminders } from "./reminders"
 import { SessionTools } from "./tools"
 import { LLMEvent } from "@opencode-ai/llm"
+import { Token } from "@/util/token"
+import { ContextProfile } from "./context-profile"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -1269,6 +1271,38 @@ const layer = Layer.effect(
             ]
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+            if (ContextProfile.active(sessionID)) {
+              const estimate = (value: unknown) => {
+                try {
+                  return Token.estimate(
+                    typeof value === "string"
+                      ? value
+                      : JSON.stringify(value, (_, item) => (typeof item === "function" ? undefined : item)),
+                  )
+                } catch {
+                  return 0
+                }
+              }
+              const toolTokens = Object.fromEntries(
+                Object.entries(tools).map(([name, item]) => [
+                  name,
+                  estimate({ description: item.description, inputSchema: item.inputSchema }),
+                ]),
+              )
+              ContextProfile.record(sessionID, {
+                step,
+                components: {
+                  agent_prompt: estimate(agent.prompt ?? ""),
+                  environment: estimate(env),
+                  instructions: estimate(instructions),
+                  mcp_instructions: estimate(mcpInstructions ?? ""),
+                  skills: estimate(skills ?? ""),
+                  messages: estimate(modelMsgs),
+                  tool_schema: Object.values(toolTokens).reduce((sum, value) => sum + value, 0),
+                },
+                tools: toolTokens,
+              })
+            }
             const result = yield* handle.process({
               user: lastUser,
               agent,

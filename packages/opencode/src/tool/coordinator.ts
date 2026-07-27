@@ -22,6 +22,7 @@ import {
   clearPhaseDispatch,
   coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
+  estimateTaskGraphCost,
   finishCoordinatorJob,
   getCoordinatorExecution,
   heartbeatCoordinatorJob,
@@ -31,6 +32,7 @@ import {
   listCoordinatorExecutions,
   listCoordinatorDispatchActions,
   listCoordinatorJobs,
+  listCoordinatorJobUsage,
   observePhaseDispatch,
   observeTaskDispatch,
   parkTaskForQuiesce,
@@ -41,6 +43,7 @@ import {
   readTaskGraphSnapshot,
   readCoordinatorAttempt,
   readCoordinatorEvents,
+  readCoordinatorInspectionCache,
   readCoordinatorReviewDecision,
   readTaskRuntime,
   releaseCoordinatorLease,
@@ -48,6 +51,7 @@ import {
   runtimeGraphConflicts,
   setPhaseSatisfied,
   setTaskBlocked,
+  setTaskCachedReviewPassed,
   setTaskAwaitingApproval,
   setTaskCompleted,
   setTaskGatesOnlyCompleted,
@@ -64,6 +68,7 @@ import {
   validateTaskGraph,
   writeTaskRuntime,
   writeTaskGraph,
+  writeCoordinatorInspectionCache,
   withCoordinatorLock,
   withCoordinatorProcessLock,
   type PublicTaskStatus,
@@ -84,6 +89,7 @@ import fs from "fs"
 import path from "path"
 import { ulid } from "ulid"
 import { MessageID } from "@/session/schema"
+import { buildTaskContextCapsule } from "./coordinator-context"
 
 // Static artifacts live under one execution directory. SQLite is the runtime authority and cross-process fence.
 
@@ -197,6 +203,7 @@ export const CoordinatorExecutionTool = Tool.define(
           allow_parallel: params.allow_parallel,
           start_paused: true,
           review_protocol: "structured",
+          context_protocol: "capsule_v1",
         })
         const created = !current || current.id !== execution.id
         return {
@@ -276,6 +283,7 @@ export const CoordinatorGraphTool = Tool.define(
         }
         const graph = JSON.parse(fs.readFileSync(source, "utf-8")) as TaskGraph
         const published = publishTaskGraph(execution, graph, params.expected_revision, "user")
+        const cost = estimateTaskGraphCost(graph)
         return {
           title: `coordinator_graph: revision ${published.revision}`,
           metadata: { revision: published.revision, graphHash: published.graph_hash },
@@ -284,6 +292,13 @@ export const CoordinatorGraphTool = Tool.define(
             `revision: ${published.revision}`,
             `graph_hash: ${published.graph_hash}`,
             `canonical_path: ${taskGraphPath(execution)}`,
+            `estimated_cost: workers=${cost.expected_workers}, reviewers=${cost.expected_reviewers}, dispatches=${cost.projected_dispatches}, max_phase_tasks=${cost.max_phase_tasks}`,
+            ...(cost.warnings.length > 0
+              ? [
+                  `cost_warning: ${cost.warnings.join("；")}`,
+                  `cost_justification: ${graph.cost_justification?.trim() || "未填写（发布已保留，建议 Architect 补充理由或合并同责任域任务）"}`,
+                ]
+              : []),
             execution.status === "paused"
               ? '执行处于 paused：发布不会触发执行。用户确认后由 Main 调 coordinator_control({action:"resume"}) 启动调度。'
               : "执行处于 active：Reactor 已收到 durable wake，将立即调度；无需派 Scheduler。",
@@ -514,6 +529,34 @@ export const CoordinatorStatusTool = Tool.define(
             }
           } else {
             lines.push("## 后台任务：无")
+          }
+
+          const usage = listCoordinatorJobUsage(execution)
+          if (usage.length > 0) {
+            const firstProfiles = usage
+              .map((item) => item.context_profile[0])
+              .filter(
+                (profile): profile is { components: Record<string, number> } =>
+                  typeof profile === "object" &&
+                  profile !== null &&
+                  "components" in profile &&
+                  typeof profile.components === "object" &&
+                  profile.components !== null,
+              )
+            const sum = (key: string) =>
+              firstProfiles.reduce((total, profile) => total + (profile.components[key] ?? 0), 0)
+            const average = (key: string) => Math.round(sum(key) / Math.max(1, firstProfiles.length))
+            lines.push(
+              "",
+              `## Token / 工具成本（${usage.length} 个已落账 job）`,
+              `- 模型轮次 ${usage.reduce((total, item) => total + item.model_turns, 0)}；input ${usage.reduce((total, item) => total + item.tokens_input, 0)}；output ${usage.reduce((total, item) => total + item.tokens_output, 0)}；cache read ${usage.reduce((total, item) => total + item.tokens_cache_read, 0)}`,
+              `- 工具调用 ${usage.reduce((total, item) => total + item.tool_calls, 0)}；read ${usage.reduce((total, item) => total + item.read_calls, 0)} 次 / ${usage.reduce((total, item) => total + item.read_bytes, 0)} bytes`,
+              ...(firstProfiles.length > 0
+                ? [
+                    `- 首轮上下文均值：agent ${average("agent_prompt")} + environment ${average("environment")} + repo instructions ${average("instructions")} + MCP ${average("mcp_instructions")} + skills ${average("skills")} + history ${average("messages")} + tool schema ${average("tool_schema")} tokens`,
+                  ]
+                : []),
+            )
           }
 
           // 调度错误必须持久可见：issued 只表示凭据已签发，不代表 dispatcher 已成功创建后台任务。
@@ -849,7 +892,38 @@ function buildWorkerPrompt(
   worktree: string,
   executionDir: string,
   taskMap: Map<string, ScheduledTask>,
+  execution: CoordinatorExecution,
+  stage: "production" | "verification" = "production",
 ): string {
+  if (execution.context_protocol === "capsule_v1") {
+    const mode: VerificationMode = task.verification_mode ?? "human_judgment"
+    const capsule = buildTaskContextCapsule({
+      execution,
+      task,
+      runtime: task.runtime,
+      taskMap,
+      role: "worker",
+      spec_hash: taskSpecHash(task),
+    })
+    const factual = mode === "factual_verification"
+    return [
+      `<!--coordinator-tool-profile:${stage === "verification" ? "verification" : "worker"}${factual ? "_factual" : "_code"}-->`,
+      `## ${stage === "verification" ? "验证补证" : "生产任务"}：${task.title}`,
+      `项目根目录：${worktree}`,
+      stage === "verification"
+        ? "产物已经存在。本轮只运行验证并形成运行时证据，禁止修改项目文件。"
+        : "直接完成任务并用 apply_patch 一次提交尽可能多的文件改动。",
+      "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
+      task.runtime.clarification ? `人工补充：${task.runtime.clarification}` : "",
+      `验证证据目录：${path.join(taskArtifactDir(executionDir, task), "evidence")}`,
+      "最终回复只给摘要、产物清单、证据摘录和状态，不要粘贴文件全文。",
+      "",
+      "### TaskContextCapsule",
+      JSON.stringify(capsule),
+    ]
+      .filter(Boolean)
+      .join("\n")
+  }
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
@@ -956,7 +1030,37 @@ function buildReviewPrompt(
   executionDir: string,
   workerResultRef: string,
   taskMap: Map<string, ScheduledTask>,
+  execution: CoordinatorExecution,
 ): string {
+  if (execution.context_protocol === "capsule_v1") {
+    const tier = effectiveReviewMode(task) === "full" ? "full" : "light"
+    const factual = task.verification_mode === "factual_verification"
+    const capsule = buildTaskContextCapsule({
+      execution,
+      task,
+      runtime: task.runtime,
+      taskMap,
+      role: "reviewer",
+      spec_hash: taskSpecHash(task),
+    })
+    return [
+      `<!--coordinator-review-mode:${tier}-->`,
+      `<!--coordinator-tool-profile:review_${tier}${factual ? "_factual" : ""}-->`,
+      `## 审查：${task.title}`,
+      tier === "light"
+        ? "这是单请求轻审查。只根据 TaskContextCapsule 核对，不读取文件、不运行命令；证据不足时提交 insufficient_context，系统会无损升级 full。"
+        : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
+      "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
+      "human_judgment 任务满足当前规格时仍可 pass；是否等待人工批准由 approval_mode 单独决定。",
+      `Worker 摘要：${workerResultRef.slice(0, 1200)}`,
+      tier === "full"
+        ? "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context。"
+        : "最终按要求返回结构化 verdict、reasons 与 report；不要调用工具。",
+      "",
+      "### TaskContextCapsule",
+      JSON.stringify(capsule),
+    ].join("\n")
+  }
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
@@ -1129,6 +1233,7 @@ type ReviewTier = "gates_only" | "light" | "full"
 function effectiveReviewMode(task: ScheduledTask): ReviewTier {
   if (requiresHumanApproval(task)) return "full"
   if (task.runtime.review_escalated === true) return "full"
+  if (task.runtime.review_context_escalated === true) return "full"
   return task.review_mode ?? "light"
 }
 
@@ -1319,7 +1424,7 @@ function checkReviewReport(
     const needsShellProbe =
       mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace"
     const needsWebProbe = mode === "factual_verification"
-    if (probes.length > 0 && (needsShellProbe || needsWebProbe)) {
+    if ((execution.context_protocol === "capsule_v1" || probes.length > 0) && (needsShellProbe || needsWebProbe)) {
       const tools = needsWebProbe ? WEB_TOOLS : SHELL_TOOLS
       if (!hasSuccessfulExecution(probes, tools)) {
         return {
@@ -1356,6 +1461,31 @@ function checkReviewReport(
     }
   }
   return { ok: true }
+}
+
+const INSPECTION_POLICY_VERSION = "capsule-review-v1"
+
+function inspectionIdentity(task: ScheduledTask, execution: CoordinatorExecution) {
+  if (execution.context_protocol !== "capsule_v1") return null
+  const revision = taskArtifactRevision(task.runtime)
+  if (!revision) return null
+  const attempt = readCoordinatorAttempt(execution, task.id, revision)
+  if (attempt?.status !== "committed" || !attempt.manifest_sha256) return null
+  const specHash = taskSpecHash(task)
+  const verificationHash = createHash("sha256")
+    .update(JSON.stringify(readToolExecutions(execution.directory, task.id, "worker")))
+    .digest("hex")
+  const policyVersion = `${INSPECTION_POLICY_VERSION}:${effectiveReviewMode(task)}`
+  return {
+    cache_key: createHash("sha256")
+      .update([execution.id, task.id, specHash, attempt.manifest_sha256, verificationHash, policyVersion].join("\0"))
+      .digest("hex"),
+    task_id: task.id,
+    spec_hash: specHash,
+    artifact_hash: attempt.manifest_sha256,
+    verification_hash: verificationHash,
+    policy_version: policyVersion,
+  }
 }
 
 /**
@@ -1704,6 +1834,31 @@ export function runCoordinatorTick(
           ingestNotes.push(`${task.id}: quiesce 停发（${action}），任务已落稳定态 ${task.runtime.state.kind}`)
           return
         }
+        if (role === "reviewer") {
+          const identity = inspectionIdentity(task, execution)
+          const cached = identity ? readCoordinatorInspectionCache(execution, identity) : null
+          if (cached) {
+            if (requiresHumanApproval(task)) {
+              setTaskCachedReviewPassed(task.runtime, cached.report)
+              const state = task.runtime.state
+              approvals.push({
+                task_id: task.id,
+                title: task.title,
+                since: state.kind === "awaiting_human_approval" ? state.since : Date.now(),
+              })
+            } else {
+              setTaskCachedReviewPassed(task.runtime, null)
+            }
+            events.push({
+              type: "inspection_cache_hit",
+              task_id: task.id,
+              cache_key: cached.cache_key,
+              policy_version: cached.policy_version,
+            })
+            ingestNotes.push(`${task.id}: 命中精确审查缓存，跳过 reviewer`)
+            return
+          }
+        }
         const key = issueTaskDispatch(execution.id, task.id, task.runtime, role)
         let resolved = typeof prompt === "string" ? prompt : prompt()
         if (role === "worker") {
@@ -1822,7 +1977,7 @@ export function runCoordinatorTick(
                   "## 瞬时故障恢复",
                   "上一个生产 job 因限流/网络等瞬时故障中断（非任务失败），请重新完整执行本任务。",
                   "",
-                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                 ].join("\n"),
               `瞬时故障恢复: ${task.title}`,
             )
@@ -1845,7 +2000,7 @@ export function runCoordinatorTick(
                     task,
                     `生产失败（第 ${retryCount + 1}/${budget} 次返工）。错误摘要：\n${text.slice(0, 1500) || "（无错误输出）"}`,
                   ),
-                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                 ].join("\n\n"),
               `返工: ${task.title}`,
             )
@@ -1871,7 +2026,7 @@ export function runCoordinatorTick(
               () =>
                 [
                   buildReworkPrompt(task, `检测到降级措辞: ${fallbackHits.join(", ")}`),
-                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                 ].join("\n\n"),
               `退回重做（降级措辞: ${fallbackHits.slice(0, 3).join(", ")}）`,
             )
@@ -1910,7 +2065,7 @@ export function runCoordinatorTick(
                 "",
                 failureGuidance(task),
                 "",
-                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
               ].join("\n"),
             `补产出: ${task.title}（缺 ${declared.missing.length} 个，第 ${retryCount + 1}/${budget} 次）`,
           )
@@ -1944,7 +2099,7 @@ export function runCoordinatorTick(
                   "",
                   failureGuidance(task),
                   "",
-                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                 ].join("\n"),
               `产物未变更: ${task.title}（第 ${retryCount + 1}/${budget} 次）`,
             )
@@ -1973,7 +2128,7 @@ export function runCoordinatorTick(
               [
                 evidence.reworkPrompt ?? `## 补充证据：${evidence.reason ?? task.title}`,
                 failureGuidance(task),
-                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                buildWorkerPrompt(task, worktree, executionDir, taskMap, execution, "verification"),
               ].join("\n\n"),
             `补充证据: ${task.title}（${evidence.reason ?? ""}，第 ${retryCount + 1}/${budget} 次）`,
           )
@@ -2000,7 +2155,15 @@ export function runCoordinatorTick(
         const reviewTier = effectiveReviewMode(task)
         if (reviewTier === "gates_only") {
           const records = readToolExecutions(executionDir, task.id, "worker")
-          if (records.length > 0) {
+          const declaredVerifiers = task.constraints?.verifiers ?? []
+          const coverage = verificationCoversOutputs(records, {
+            worktree,
+            outputs: task.outputs ?? [],
+            verifiers: declaredVerifiers,
+          })
+          const gatesEligible =
+            execution.context_protocol === "legacy" ? records.length > 0 : declaredVerifiers.length > 0 && coverage.ok
+          if (gatesEligible) {
             setTaskGatesOnlyCompleted(task.runtime)
             const artifactRevision = taskArtifactRevision(task.runtime)
             if (artifactRevision) {
@@ -2020,29 +2183,99 @@ export function runCoordinatorTick(
             task_id: task.id,
             tier: "gates_only",
             outcome: "upgraded_light",
-            reason: "no_tool_records",
+            reason:
+              records.length === 0
+                ? "no_tool_records"
+                : declaredVerifiers.length === 0
+                  ? "no_declared_verifier"
+                  : (coverage.reason ?? "verification_does_not_cover_outputs"),
           })
-          ingestNotes.push(`${task.id}: 声明 gates_only 但无运行时工具记录（信任根缺失），本次按 light 派审`)
+          ingestNotes.push(
+            `${task.id}: gates_only 资格不足（${records.length === 0 ? "无运行时工具记录" : declaredVerifiers.length === 0 ? "未声明 constraints.verifiers" : (coverage.reason ?? "验证未覆盖产物")}），本次按 light 派审`,
+          )
         }
         dispatchAction(
           task,
           "reviewer",
           "dispatch_reviewer",
-          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读项目内产物核查）", taskMap),
+          buildReviewPrompt(
+            task,
+            worktree,
+            executionDir,
+            text || "（无摘要，直接读项目内产物核查）",
+            taskMap,
+            execution,
+          ),
           `审查: ${task.title}`,
         )
       }
 
       const ingestReviewerFailure = (task: ScheduledTask, errorText: string) => {
         transitions++
-        task.runtime.dispatch_recovery_count = 0
-        if (classifyJobError(errorText) === "fatal") {
+        const errorClass = classifyJobError(errorText)
+        if (errorClass === "fatal") {
           // 执行级致命错误（没钱/凭据/模型）：审查再重试 2 次也一样死，直接阻塞并暂停执行
           blockTask(task, "infrastructure", fatalErrorAdvice(errorText))
           events.push({ type: "fatal_error", task_id: task.id, detail: errorText.slice(0, 300) })
           fatalStop = true
           return
         }
+        if (
+          execution.context_protocol === "capsule_v1" &&
+          /structured output|invalid structured output/i.test(errorText)
+        ) {
+          task.runtime.dispatch_recovery_count = 0
+          const invalidCount = task.runtime.review_invalid_count
+          if (invalidCount < 2) {
+            task.runtime.review_invalid_count = invalidCount + 1
+            dispatchAction(
+              task,
+              "reviewer",
+              "dispatch_reviewer",
+              buildReviewPrompt(
+                task,
+                worktree,
+                executionDir,
+                "（结构化输出无效，重新按 schema 提交）",
+                taskMap,
+                execution,
+              ),
+              `重审（结构化输出无效）: ${task.title}`,
+            )
+          } else {
+            blockTask(task, "review_failed", "连续多次无法生成有效结构化审查输出，需人工介入。")
+          }
+          return
+        }
+        if (errorClass === "transient") {
+          const recoveryCount = task.runtime.dispatch_recovery_count
+          if (recoveryCount >= 3) {
+            blockTask(
+              task,
+              "infrastructure",
+              `审查持续遭遇限流/网络故障（3 次换凭据恢复均失败），需等待服务恢复或切换模型。最后错误：${errorText.slice(0, 500)}`,
+            )
+            return
+          }
+          task.runtime.dispatch_recovery_count = recoveryCount + 1
+          dispatchAction(
+            task,
+            "reviewer",
+            "dispatch_reviewer",
+            buildReviewPrompt(
+              task,
+              worktree,
+              executionDir,
+              "（审查因瞬时基础设施故障中断，重新核查同一产物）",
+              taskMap,
+              execution,
+            ),
+            `审查瞬时故障恢复: ${task.title}`,
+          )
+          events.push({ type: "recover", task_id: task.id, via: "transient_error", role: "reviewer" })
+          return
+        }
+        task.runtime.dispatch_recovery_count = 0
         const failureCount = task.runtime.review_failure_count
         if (failureCount < 2) {
           task.runtime.review_failure_count = failureCount + 1
@@ -2050,7 +2283,7 @@ export function runCoordinatorTick(
             task,
             "reviewer",
             "dispatch_reviewer",
-            buildReviewPrompt(task, worktree, executionDir, "（审查中断重试：直接读产物目录核查）", taskMap),
+            buildReviewPrompt(task, worktree, executionDir, "（审查中断重试：直接读产物目录核查）", taskMap, execution),
             `重审: ${task.title}`,
           )
         } else {
@@ -2078,15 +2311,19 @@ export function runCoordinatorTick(
           decision.produced_graph_revision === task.runtime.artifact_graph_revision &&
           decision.produced_spec_hash === task.runtime.artifact_spec_hash
         const invalidSpec = decisionMatches && decision?.verdict === "invalid_spec"
+        const insufficientContext = decisionMatches && decision?.verdict === "insufficient_context"
         const verdict =
           execution.review_protocol === "structured"
-            ? decisionMatches && decision && decision.verdict !== "invalid_spec"
+            ? decisionMatches &&
+              decision &&
+              decision.verdict !== "invalid_spec" &&
+              decision.verdict !== "insufficient_context"
               ? (decision.verdict.toUpperCase() as "PASS" | "FAIL")
               : null
             : parseReviewVerdict(reportText)
         // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
         const review = verdict ? checkReviewReport(task, reportText, worktree, execution, verdict) : { ok: true }
-        if ((!invalidSpec && verdict === null) || !review.ok) {
+        if ((!invalidSpec && !insufficientContext && verdict === null) || !review.ok) {
           const invalidCount = task.runtime.review_invalid_count
           const protocolReason =
             execution.review_protocol === "structured"
@@ -2103,7 +2340,7 @@ export function runCoordinatorTick(
               [
                 review.reReviewPrompt ??
                   `## 重审（报告无效）：${task.title}\n上一次审查无有效控制结论：${protocolReason}。`,
-                buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）", taskMap),
+                buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）", taskMap, execution),
               ].join("\n\n"),
               `重审（${review.reason ?? protocolReason}）`,
             )
@@ -2121,12 +2358,42 @@ export function runCoordinatorTick(
         events.push({
           type: "review_audit",
           task_id: task.id,
-          verdict: invalidSpec ? "INVALID_SPEC" : verdict,
+          verdict: invalidSpec ? "INVALID_SPEC" : insufficientContext ? "INSUFFICIENT_CONTEXT" : verdict,
           produced_graph_revision: task.runtime.artifact_graph_revision,
           produced_spec_hash: task.runtime.artifact_spec_hash,
           reviewed_graph_revision: execution.graph_revision,
           reviewed_spec_hash: taskSpecHash(task),
         })
+        if (insufficientContext && decision) {
+          const reason = decision.reasons.join("；")
+          if (effectiveReviewMode(task) !== "full") {
+            task.runtime.review_context_escalated = true
+            dispatchAction(
+              task,
+              "reviewer",
+              "dispatch_reviewer",
+              buildReviewPrompt(
+                task,
+                worktree,
+                executionDir,
+                `轻审查证据不足：${reason || "需要读取或运行产物后才能判断"}`,
+                taskMap,
+                execution,
+              ),
+              `升级 full 审查: ${task.title}`,
+            )
+            events.push({ type: "review_context_escalated", task_id: task.id, reasons: decision.reasons })
+            ingestNotes.push(`${task.id}: light reviewer 证据不足，已无损升级 full（未消耗返工或审查预算）`)
+            return
+          }
+          blockTask(
+            task,
+            "review_failed",
+            `full 审查仍报告上下文不足，已停止自动循环，需人工核查。原因：${reason || "未提供原因"}`,
+          )
+          events.push({ type: "review_context_blocked", task_id: task.id, reasons: decision.reasons })
+          return
+        }
         if (invalidSpec && decision) {
           const reason = decision.reasons.join("；")
           setTaskInvalidSpecBlocked(
@@ -2158,7 +2425,7 @@ export function runCoordinatorTick(
               () =>
                 [
                   buildReworkPrompt(task, `审查未通过（FAIL）。审查报告摘录：\n${reportText.slice(0, 1800)}`),
-                  buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                  buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                 ].join("\n\n"),
               `返工（审查 FAIL）: ${task.title}`,
             )
@@ -2170,6 +2437,15 @@ export function runCoordinatorTick(
             )
           }
           return
+        }
+        const identity = inspectionIdentity(task, execution)
+        if (identity && decision) {
+          writeCoordinatorInspectionCache(execution, {
+            ...identity,
+            reasons: decision.reasons,
+            report: reportText,
+          })
+          events.push({ type: "inspection_cache_store", task_id: task.id, cache_key: identity.cache_key })
         }
         const artifactRevision = taskArtifactRevision(task.runtime)
         if (artifactRevision) {
@@ -2245,7 +2521,7 @@ export function runCoordinatorTick(
                     "## Owner takeover 恢复",
                     "上一个 job owner lease 已失效；旧 owner 的迟到提交会被 epoch fence 拒绝。",
                     "",
-                    buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                    buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                   ].join("\n"),
                 `Owner 恢复: ${task.title}`,
               )
@@ -2254,7 +2530,14 @@ export function runCoordinatorTick(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
-                buildReviewPrompt(task, worktree, executionDir, "（Reviewer owner 失效后重新核查）", taskMap),
+                buildReviewPrompt(
+                  task,
+                  worktree,
+                  executionDir,
+                  "（Reviewer owner 失效后重新核查）",
+                  taskMap,
+                  execution,
+                ),
                 `Owner 恢复重审: ${task.title}`,
               )
             }
@@ -2287,7 +2570,7 @@ export function runCoordinatorTick(
                     "## 外部取消恢复",
                     "上一个生产 job 被外部取消（非任务失败），请重新完整执行本任务。",
                     "",
-                    buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                    buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
                   ].join("\n"),
                 `外部取消恢复: ${task.title}`,
               )
@@ -2296,7 +2579,14 @@ export function runCoordinatorTick(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
-                buildReviewPrompt(task, worktree, executionDir, "（审查 job 被外部取消后重新核查）", taskMap),
+                buildReviewPrompt(
+                  task,
+                  worktree,
+                  executionDir,
+                  "（审查 job 被外部取消后重新核查）",
+                  taskMap,
+                  execution,
+                ),
                 `外部取消恢复重审: ${task.title}`,
               )
             }
@@ -2356,7 +2646,7 @@ export function runCoordinatorTick(
                 "## 派发中断恢复",
                 "上一次派发没有对应的已注册后台任务。旧凭据已经失效，请在项目声明路径上重新完整写入产物。",
                 "",
-                buildWorkerPrompt(task, worktree, executionDir, taskMap),
+                buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
               ].join("\n"),
             `中断恢复: ${task.title}`,
           )
@@ -2367,7 +2657,14 @@ export function runCoordinatorTick(
             task,
             "reviewer",
             "dispatch_reviewer",
-            buildReviewPrompt(task, worktree, executionDir, "（审查派发中断重试：直接读取产物核查）", taskMap),
+            buildReviewPrompt(
+              task,
+              worktree,
+              executionDir,
+              "（审查派发中断重试：直接读取产物核查）",
+              taskMap,
+              execution,
+            ),
             `重审（派发恢复）: ${task.title}`,
           )
           ingestNotes.push(`${task.id}: reviewer 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
@@ -2436,7 +2733,7 @@ export function runCoordinatorTick(
               task,
               "reviewer",
               "dispatch_reviewer",
-              buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）", taskMap),
+              buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）", taskMap, execution),
               `审查: ${task.title}`,
             ),
           )
@@ -2503,7 +2800,7 @@ export function runCoordinatorTick(
             task,
             "worker",
             "dispatch_worker",
-            () => buildWorkerPrompt(task, worktree, executionDir, taskMap),
+            () => buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
             task.title,
           )
         }

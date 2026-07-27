@@ -105,6 +105,35 @@ export interface TaskGraph {
     active_dispatch?: LegacyDispatchRecord
   }>
   architect_dispatch_total?: number
+  /** 超出软成本阈值时由 Architect 说明为何不能进一步合并；仅告警，不拒绝发布。 */
+  cost_justification?: string
+}
+
+export function estimateTaskGraphCost(graph: TaskGraph) {
+  const expectedReviewers = graph.tasks.filter((task) => task.review_mode !== "gates_only").length
+  const phaseCounts = graph.tasks.reduce<Record<string, number>>((counts, task) => {
+    const phase = String(task.phase ?? 0)
+    counts[phase] = (counts[phase] ?? 0) + 1
+    return counts
+  }, {})
+  const tasks = graph.tasks.length
+  const expectedWorkers = tasks
+  const projectedDispatches = expectedWorkers + expectedReviewers
+  const maxPhaseTasks = Math.max(0, ...Object.values(phaseCounts))
+  const warnings = [
+    ...(tasks > 12 ? [`任务数 ${tasks} 超过建议值 12`] : []),
+    ...(projectedDispatches > 24 ? [`预计初始派发 ${projectedDispatches} 次超过建议值 24`] : []),
+    ...(maxPhaseTasks > 8 ? [`单阶段最多 ${maxPhaseTasks} 个任务超过建议值 8`] : []),
+  ]
+  return {
+    tasks,
+    expected_workers: expectedWorkers,
+    expected_reviewers: expectedReviewers,
+    projected_dispatches: projectedDispatches,
+    max_phase_tasks: maxPhaseTasks,
+    warnings,
+    justified: typeof graph.cost_justification === "string" && graph.cost_justification.trim().length > 0,
+  }
 }
 
 export type TaskBlockCode =
@@ -185,6 +214,8 @@ export interface TaskRuntime {
    * 安全边际靠状态机记账，不靠人记得改图。置位点集中在 recordTaskFailure（致命错误除外）。
    */
   review_escalated?: boolean
+  /** capsule 轻审查证据不足后，同一产物只允许无损升级一次 full 审查。 */
+  review_context_escalated?: boolean
 }
 
 export type PhaseState =
@@ -268,6 +299,7 @@ export interface CoordinatorExecution {
   graph_hash?: string
   control_epoch: number
   review_protocol: "text" | "structured"
+  context_protocol: "legacy" | "capsule_v1"
 }
 
 export interface CoordinatorReviewDecision {
@@ -276,7 +308,7 @@ export interface CoordinatorReviewDecision {
   task_id: string
   dispatch_key: string
   artifact_revision: string
-  verdict: "pass" | "fail" | "invalid_spec"
+  verdict: "pass" | "fail" | "invalid_spec" | "insufficient_context"
   reasons: string[]
   produced_graph_revision?: number
   produced_spec_hash?: string
@@ -323,6 +355,38 @@ export interface CoordinatorJob {
   cancel_requested_at?: number
   output?: string
   error?: string
+}
+
+export interface CoordinatorJobUsage {
+  job_id: string
+  execution_id: string
+  model_turns: number
+  tokens_input: number
+  tokens_output: number
+  tokens_reasoning: number
+  tokens_cache_read: number
+  tokens_cache_write: number
+  cost: number
+  tool_calls: number
+  read_calls: number
+  read_bytes: number
+  tool_usage: Record<string, number>
+  context_profile: unknown[]
+  recorded_at: number
+}
+
+export interface CoordinatorInspectionCache {
+  cache_key: string
+  execution_id: string
+  task_id: string
+  spec_hash: string
+  artifact_hash: string
+  verification_hash: string
+  policy_version: string
+  verdict: "pass"
+  reasons: string[]
+  report: string
+  created_at: number
 }
 
 export interface CoordinatorEventInput {
@@ -467,6 +531,7 @@ export function createCoordinatorExecution(input: {
   start_paused?: boolean
   /** Low-level compatibility default is text; production creation paths explicitly select structured. */
   review_protocol?: CoordinatorExecution["review_protocol"]
+  context_protocol?: CoordinatorExecution["context_protocol"]
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const execution = withDatabase(projectDir, (database) =>
@@ -496,11 +561,14 @@ export function createCoordinatorExecution(input: {
         graph_revision: 0,
         control_epoch: 1,
         review_protocol: input.review_protocol ?? "text",
+        context_protocol: input.context_protocol ?? "legacy",
       }
       created.directory = executionDirectory(projectDir, created.id)
       database
         .statement(
-          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy, review_protocol) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO coordinator_execution " +
+            "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           created.id,
@@ -510,6 +578,7 @@ export function createCoordinatorExecution(input: {
           created.status,
           0,
           created.review_protocol,
+          created.context_protocol,
         )
       activateSessionExecution(database, input.session_id, created.id, Date.now())
       return created
@@ -557,6 +626,7 @@ export function importLegacyCoordinatorExecution(input: {
     graph_revision: 0,
     control_epoch: 1,
     review_protocol: "text",
+    context_protocol: "legacy",
   }
   created.directory = executionDirectory(projectDir, created.id)
   const staging = `${created.directory}.import-${ulid().toLowerCase()}.tmp`
@@ -583,6 +653,7 @@ export function importLegacyCoordinatorExecution(input: {
       created_at: new Date(created.created_at).toISOString(),
       status: created.status,
       review_protocol: created.review_protocol,
+      context_protocol: created.context_protocol,
       legacy_import: {
         source: path.relative(projectDir, source).replaceAll("\\", "/"),
         imported_at: new Date().toISOString(),
@@ -603,7 +674,8 @@ export function importLegacyCoordinatorExecution(input: {
           database
             .statement(
               "INSERT INTO coordinator_execution " +
-                "(id, root_session_id, label, created_at, status, legacy, review_protocol) VALUES (?, ?, ?, ?, ?, 1, 'text')",
+                "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol) " +
+                "VALUES (?, ?, ?, ?, ?, 1, 'text', 'legacy')",
             )
             .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status)
           database
@@ -634,14 +706,15 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       ? database
           .statement(
             "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
-              "e.graph_revision, e.graph_hash, e.control_epoch, e.review_protocol " +
+              "e.graph_revision, e.graph_hash, e.control_epoch, e.review_protocol, e.context_protocol " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
           )
           .all<ExecutionRow>(sessionID)
       : database
           .statement(
-            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, review_protocol " +
+            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, " +
+              "review_protocol, context_protocol " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
           .all<ExecutionRow>()
@@ -1749,6 +1822,113 @@ export function finishCoordinatorJob(
   return finished
 }
 
+export function recordCoordinatorJobUsage(
+  execution: CoordinatorExecution,
+  usage: Omit<CoordinatorJobUsage, "execution_id" | "recorded_at">,
+) {
+  withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "INSERT INTO coordinator_job_usage " +
+          "(job_id, execution_id, model_turns, tokens_input, tokens_output, tokens_reasoning, " +
+          "tokens_cache_read, tokens_cache_write, cost, tool_calls, read_calls, read_bytes, tool_usage, " +
+          "context_profile, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(job_id) DO UPDATE SET model_turns = excluded.model_turns, " +
+          "tokens_input = excluded.tokens_input, tokens_output = excluded.tokens_output, " +
+          "tokens_reasoning = excluded.tokens_reasoning, tokens_cache_read = excluded.tokens_cache_read, " +
+          "tokens_cache_write = excluded.tokens_cache_write, cost = excluded.cost, " +
+          "tool_calls = excluded.tool_calls, read_calls = excluded.read_calls, read_bytes = excluded.read_bytes, " +
+          "tool_usage = excluded.tool_usage, context_profile = excluded.context_profile, " +
+          "recorded_at = excluded.recorded_at",
+      )
+      .run(
+        usage.job_id,
+        execution.id,
+        usage.model_turns,
+        usage.tokens_input,
+        usage.tokens_output,
+        usage.tokens_reasoning,
+        usage.tokens_cache_read,
+        usage.tokens_cache_write,
+        usage.cost,
+        usage.tool_calls,
+        usage.read_calls,
+        usage.read_bytes,
+        JSON.stringify(usage.tool_usage),
+        JSON.stringify(usage.context_profile),
+        Date.now(),
+      ),
+  )
+}
+
+export function listCoordinatorJobUsage(execution: CoordinatorExecution): CoordinatorJobUsage[] {
+  return withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "SELECT job_id, execution_id, model_turns, tokens_input, tokens_output, tokens_reasoning, " +
+          "tokens_cache_read, tokens_cache_write, cost, tool_calls, read_calls, read_bytes, tool_usage, " +
+          "context_profile, recorded_at FROM coordinator_job_usage WHERE execution_id = ? ORDER BY recorded_at",
+      )
+      .all<
+        Omit<CoordinatorJobUsage, "tool_usage" | "context_profile"> & { tool_usage: string; context_profile: string }
+      >(execution.id)
+      .map((row) => ({
+        ...row,
+        tool_usage: JSON.parse(row.tool_usage) as Record<string, number>,
+        context_profile: JSON.parse(row.context_profile) as unknown[],
+      })),
+  )
+}
+
+export function readCoordinatorInspectionCache(
+  execution: CoordinatorExecution,
+  identity: Pick<
+    CoordinatorInspectionCache,
+    "task_id" | "spec_hash" | "artifact_hash" | "verification_hash" | "policy_version"
+  >,
+): CoordinatorInspectionCache | null {
+  return withDatabase(execution.project_directory, (database) => {
+    const row = database
+      .statement(
+        "SELECT cache_key, execution_id, task_id, spec_hash, artifact_hash, verification_hash, policy_version, " +
+          "verdict, reasons, report, created_at FROM coordinator_inspection_cache WHERE execution_id = ? " +
+          "AND task_id = ? AND spec_hash = ? AND artifact_hash = ? AND verification_hash = ? AND policy_version = ?",
+      )
+      .get<
+        Omit<CoordinatorInspectionCache, "reasons"> & { reasons: string }
+      >(execution.id, identity.task_id, identity.spec_hash, identity.artifact_hash, identity.verification_hash, identity.policy_version)
+    return row ? { ...row, reasons: JSON.parse(row.reasons) as string[] } : null
+  })
+}
+
+export function writeCoordinatorInspectionCache(
+  execution: CoordinatorExecution,
+  input: Omit<CoordinatorInspectionCache, "execution_id" | "verdict" | "created_at">,
+) {
+  withDatabase(execution.project_directory, (database) =>
+    database
+      .statement(
+        "INSERT INTO coordinator_inspection_cache " +
+          "(cache_key, execution_id, task_id, spec_hash, artifact_hash, verification_hash, policy_version, " +
+          "verdict, reasons, report, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pass', ?, ?, ?) " +
+          "ON CONFLICT(cache_key) DO UPDATE SET reasons = excluded.reasons, report = excluded.report, " +
+          "created_at = excluded.created_at",
+      )
+      .run(
+        input.cache_key,
+        execution.id,
+        input.task_id,
+        input.spec_hash,
+        input.artifact_hash,
+        input.verification_hash,
+        input.policy_version,
+        JSON.stringify(input.reasons),
+        input.report,
+        Date.now(),
+      ),
+  )
+}
+
 export function orphanStaleCoordinatorJobs(execution: CoordinatorExecution) {
   const count = withDatabase(execution.project_directory, (database) =>
     transaction(database, () => orphanExpiredJobs(database, Date.now(), execution.id)),
@@ -2269,6 +2449,14 @@ export function publishTaskGraph(
   writeJson(taskGraphPath(execution), JSON.parse(data))
   execution.graph_revision = published.revision
   execution.graph_hash = graphHash
+  const cost = estimateTaskGraphCost(graph)
+  if (published.changed && execution.context_protocol === "capsule_v1" && cost.warnings.length > 0) {
+    recordCoordinatorEvent(execution, {
+      type: "graph_cost_warning",
+      ...cost,
+      justification: graph.cost_justification?.trim() || null,
+    })
+  }
   if (published.changed) signalCoordinatorProject(execution.project_directory)
   return {
     revision: published.revision,
@@ -2684,6 +2872,24 @@ export function setTaskCompleted(task: TaskRuntime) {
  */
 export function setTaskGatesOnlyCompleted(task: TaskRuntime) {
   assertTaskTransition(task, task.state.kind === "review_ready", "completed")
+  setTaskState(task, { kind: "completed", completed_at: Date.now() })
+}
+
+/** 精确审查缓存从 review_ready 直接复用既有 PASS，不伪造 reviewer_running。 */
+export function setTaskCachedReviewPassed(task: TaskRuntime, reviewReport: string | null) {
+  assertTaskTransition(
+    task,
+    task.state.kind === "review_ready",
+    reviewReport !== null ? "awaiting_human_approval" : "completed",
+  )
+  if (reviewReport !== null) {
+    setTaskState(task, {
+      kind: "awaiting_human_approval",
+      review_report: reviewReport.slice(0, 2000),
+      since: Date.now(),
+    })
+    return
+  }
   setTaskState(task, { kind: "completed", completed_at: Date.now() })
 }
 
@@ -3148,6 +3354,7 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
       created_at: new Date(execution.created_at).toISOString(),
       status: execution.status,
       review_protocol: execution.review_protocol,
+      context_protocol: execution.context_protocol,
       legacy_import: execution.legacy ? { source: "unknown-pre-v3" } : null,
     })
     return
@@ -3374,6 +3581,7 @@ type ExecutionRow = {
   graph_hash: string | null
   control_epoch: number
   review_protocol: CoordinatorExecution["review_protocol"]
+  context_protocol: CoordinatorExecution["context_protocol"]
 }
 
 type ReviewDecisionRow = Omit<
@@ -3460,7 +3668,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
   const row = database
     .statement(
       "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
-        "e.control_epoch, e.review_protocol " +
+        "e.control_epoch, e.review_protocol, e.context_protocol " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
     )
@@ -3471,7 +3679,8 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
 function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
   const row = database
     .statement(
-      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, review_protocol " +
+      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, " +
+        "review_protocol, context_protocol " +
         "FROM coordinator_execution WHERE id = ?",
     )
     .get<ExecutionRow>(executionID)
@@ -3492,6 +3701,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
     control_epoch: row.control_epoch,
     review_protocol: row.review_protocol,
+    context_protocol: row.context_protocol,
   }
 }
 

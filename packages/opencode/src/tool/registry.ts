@@ -39,6 +39,7 @@ import {
 import { CoordinatorOperationsTool } from "./coordinator-operations"
 import { CoordinatorControlTool } from "./coordinator-control"
 import { CoordinatorReviewVerdictTool } from "./coordinator-review-verdict"
+import { CoordinatorContextFetchTool } from "./coordinator-context-fetch"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -127,6 +128,7 @@ const layer = Layer.effect(
     const coordinatorOperations = yield* CoordinatorOperationsTool
     const coordinatorControl = yield* CoordinatorControlTool
     const coordinatorReviewVerdict = yield* CoordinatorReviewVerdictTool
+    const coordinatorContextFetch = yield* CoordinatorContextFetchTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -242,6 +244,7 @@ const layer = Layer.effect(
           coordinatorOperations: Tool.init(coordinatorOperations),
           coordinatorControl: Tool.init(coordinatorControl),
           coordinatorReviewVerdict: Tool.init(coordinatorReviewVerdict),
+          coordinatorContextFetch: Tool.init(coordinatorContextFetch),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -272,6 +275,7 @@ const layer = Layer.effect(
             tool.coordinatorGraph,
             tool.coordinatorControl,
             tool.coordinatorReviewVerdict,
+            tool.coordinatorContextFetch,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),
@@ -318,6 +322,11 @@ const layer = Layer.effect(
     })
 
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
+      const capsuleWorker =
+        input.agent.name === "worker" &&
+        input.permission?.some(
+          (rule) => rule.permission === "coordinator_capsule" && rule.pattern === "*" && rule.action === "allow",
+        )
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
@@ -325,8 +334,8 @@ const layer = Layer.effect(
 
         const usePatch =
           input.modelID.includes("gpt-") && !input.modelID.includes("oss") && !input.modelID.includes("gpt-4")
-        if (tool.id === ApplyPatchTool.id) return usePatch
-        if (tool.id === EditTool.id || tool.id === WriteTool.id) return !usePatch
+        if (tool.id === ApplyPatchTool.id) return capsuleWorker || usePatch
+        if (tool.id === EditTool.id || tool.id === WriteTool.id) return !capsuleWorker && !usePatch
 
         return true
       })

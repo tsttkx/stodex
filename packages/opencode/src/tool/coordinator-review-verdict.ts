@@ -4,18 +4,18 @@ import { Tool } from "./tool"
 import { submitCoordinatorReviewDecision } from "./coordinator-state"
 
 const ReviewVerdictParams = Schema.Struct({
-  verdict: Schema.Literals(["pass", "fail", "invalid_spec"]).annotate({
+  verdict: Schema.Literals(["pass", "fail", "invalid_spec", "insufficient_context"]).annotate({
     description:
-      "pass when this task satisfies its scope; fail for defects in this task; invalid_spec for an impossible or downstream-dependent specification.",
+      "pass when this task satisfies its scope; fail for defects in this task; invalid_spec for an impossible specification; insufficient_context when a light review needs full inspection.",
   }),
   reasons: Schema.Array(Schema.String).annotate({
     description:
-      "Concise blocking reasons. Required for fail and invalid_spec; omit details already present in the report.",
+      "Concise reasons. Required for fail, invalid_spec, and insufficient_context; omit details already present in the report.",
   }),
 })
 
 type ReviewVerdictMetadata = {
-  verdict: "pass" | "fail" | "invalid_spec"
+  verdict: "pass" | "fail" | "invalid_spec" | "insufficient_context"
   taskID: string
   dispatchKey: string
 }
