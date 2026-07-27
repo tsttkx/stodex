@@ -19,6 +19,8 @@ import { SessionStatus } from "@/session/status"
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
 import { CoordinatorStatusTool, CoordinatorTickTool, runCoordinatorTick } from "../../src/tool/coordinator"
 import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
+import { CoordinatorContextFetchTool } from "../../src/tool/coordinator-context-fetch"
+import { buildTaskContextCapsule } from "../../src/tool/coordinator-context"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
   approveCoordinatorTask,
@@ -51,6 +53,8 @@ import {
   setTaskAwaitingApproval,
   readTaskGraph,
   recordCoordinatorEvent,
+  readCoordinatorReviewDecision,
+  readCoordinatorEvents,
   readTaskRuntime,
   registerCoordinatorJob,
   renewCoordinatorLease,
@@ -1917,6 +1921,7 @@ describe("tool.task", () => {
           project_directory: test.directory,
           session_id: chat.id,
           mode: "ensure",
+          context_protocol: "capsule_v1",
         })
         const ctx = {
           sessionID: chat.id,
@@ -1939,6 +1944,7 @@ describe("tool.task", () => {
               outputs: ["src/mod.py"],
               verification_mode: "executable_check" as const,
               review_mode: "gates_only" as const,
+              constraints: { verifiers: ["pytest"] },
             },
           ],
         })
@@ -1994,8 +2000,8 @@ describe("tool.task", () => {
   )
 
   background.instance(
-    // 信任根前提：声明 gates_only 但运行时工具记录缺失 → 零审查不被允许，自动按 light 派审
-    "review tiering: gates_only without tool records auto-upgrades to a light review",
+    // capsule 协议还要求声明验证器：只有工具记录但未声明完整 verifier 也不能免审。
+    "review tiering: capsule gates_only without a declared verifier auto-upgrades to light",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -2005,6 +2011,7 @@ describe("tool.task", () => {
           project_directory: test.directory,
           session_id: chat.id,
           mode: "ensure",
+          context_protocol: "capsule_v1",
         })
         const ctx = {
           sessionID: chat.id,
@@ -2039,6 +2046,7 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
+        writeWorkerToolEvidence(execution.directory)
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -2058,7 +2066,7 @@ describe("tool.task", () => {
         expect(after.tasks["t-001"]!.state.kind).toBe("reviewer_issued")
         const review = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
         expect(review).toBeDefined()
-        expect(review.prompt).toContain("审查档位：light")
+        expect(review.prompt).toContain("<!--coordinator-review-mode:light-->")
       }),
   )
 
@@ -4261,6 +4269,410 @@ describe("tool.task", () => {
       expect(execution.status).toBe("completed")
       expect(notifications).toHaveLength(1)
       expect(notifications[0]?.payload).toMatchObject({ status: "completed", session_id: chat.id })
+    }),
+  )
+
+  background.instance("capsule worker exposes only the bounded mutation and context tools", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const agents = yield* Agent.Service
+      const registry = yield* ToolRegistry.Service
+      const { chat, assistant } = yield* seed("Capsule worker tools")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        context_protocol: "capsule_v1",
+      })
+      const graph = { tasks: [{ id: "t-001", type: "code", title: "Patch files", outputs: [] }] }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      fs.writeFileSync(path.join(test.directory, "package.json"), '{"name":"capsule"}', "utf-8")
+      fs.writeFileSync(path.join(test.directory, "secret.txt"), "not in capsule", "utf-8")
+      buildTaskContextCapsule({
+        execution,
+        task: graph.tasks[0]!,
+        runtime: runtime.tasks["t-001"]!,
+        taskMap: new Map(graph.tasks.map((item) => [item.id, item])),
+        role: "worker",
+        spec_hash: "spec",
+      })
+      const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+      writeTaskRuntime(execution, runtime)
+      const task = yield* TaskTool
+      const result = yield* (yield* task.init()).execute(
+        {
+          description: "capsule worker tools",
+          prompt: `<!--dispatch:${dispatch}-->\n<!--coordinator-tool-profile:worker_code-->\npatch the files`,
+          subagent_type: "worker",
+          background: true,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: { coordinatorProgrammatic: true, promptOps: stubOps() },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+      yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
+      const child = yield* sessions.get(result.metadata.sessionId)
+      const worker = yield* agents.get("worker")
+      const tools = yield* registry.tools({ ...ref, agent: worker, permission: child.permission })
+      const ids = tools.map((tool) => tool.id)
+
+      expect(ids).toEqual(expect.arrayContaining(["apply_patch", "bash", "coordinator_context_fetch"]))
+      expect(ids).not.toEqual(expect.arrayContaining(["read", "edit", "write", "webfetch", "websearch"]))
+      const fetch = yield* CoordinatorContextFetchTool
+      const fetchDef = yield* fetch.init()
+      const fetchContext = {
+        sessionID: result.metadata.sessionId,
+        messageID: assistant.id,
+        agent: "worker",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const allowed = yield* fetchDef.execute({ requests: [{ path: "package.json" }] }, fetchContext)
+      const rejected = yield* fetchDef
+        .execute({ requests: [{ path: "secret.txt" }] }, fetchContext)
+        .pipe(Effect.exit)
+      expect((JSON.parse(allowed.output) as Array<{ content: string }>)[0]?.content).toBe('{"name":"capsule"}')
+      expect(Exit.isFailure(rejected)).toBe(true)
+    }),
+  )
+
+  background.instance("capsule light review submits one structured decision in one prompt request", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed("Capsule light review")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        review_protocol: "structured",
+        context_protocol: "capsule_v1",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const tick = yield* CoordinatorTickTool
+      const tickDef = yield* tick.init()
+      writeTaskGraph(execution, {
+        tasks: [
+          {
+            id: "t-001",
+            type: "analysis",
+            title: "Bounded review",
+            outputs: [],
+            verification_mode: "human_judgment" as const,
+            acceptance_criteria: ["Summary is internally consistent"],
+          },
+          {
+            id: "t-002",
+            type: "analysis",
+            title: "Keep execution active",
+            outputs: [],
+            dependencies: ["t-001"],
+          },
+        ],
+      })
+      const held = readTaskRuntime(execution, readTaskGraph(execution)!)
+      setTaskBlocked(held.tasks["t-002"]!, "held for cache recovery test")
+      writeTaskRuntime(execution, held)
+
+      yield* tickDef.execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "worker")!
+      expect(workerAction.prompt).toContain("TaskContextCapsule")
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "capsule-worker").ok).toBe(
+        true,
+      )
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "capsule-worker")).toBe(true)
+      const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
+      fs.mkdirSync(evidence, { recursive: true })
+      fs.writeFileSync(path.join(evidence, "evidence.md"), "人工核对完成", "utf-8")
+      yield* jobs.start({
+        id: "capsule-worker",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: workerAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "worker",
+          coordinator_artifact_revision: "current",
+        },
+        run: Effect.succeed("完成"),
+      })
+      yield* jobs.wait({ id: "capsule-worker", timeout: 1_000 })
+      yield* tickDef.execute({}, ctx)
+
+      const reviewAction = listCoordinatorDispatchActions(execution).find(
+        (action) => action.subagent_type === "reviewer",
+      )!
+      expect(reviewAction.prompt).toContain("<!--coordinator-review-mode:light-->")
+      let calls = 0
+      let format: SessionPrompt.PromptInput["format"]
+      const task = yield* TaskTool
+      const result = yield* (yield* task.init()).execute(
+        {
+          description: "structured light review",
+          prompt: reviewAction.prompt,
+          subagent_type: "reviewer",
+          background: true,
+        },
+        {
+          ...ctx,
+          extra: {
+            coordinatorProgrammatic: true,
+            promptOps: {
+              cancel: () => Effect.void,
+              resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+              prompt: (input) =>
+                Effect.sync(() => {
+                  calls++
+                  format = input.format
+                  const response = reply(input, "unused")
+                  return {
+                    ...response,
+                    info: {
+                      ...response.info,
+                      structured: { verdict: "pass", reasons: ["all criteria covered"], report: "review passed" },
+                    },
+                  }
+                }),
+            } satisfies TaskPromptOps,
+          },
+        },
+      )
+      yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
+
+      expect(calls).toBe(1)
+      expect(format?.type).toBe("json_schema")
+      const reviewerSession = yield* sessions.get(result.metadata.sessionId)
+      expect(reviewerSession.permission).toEqual(
+        expect.arrayContaining([
+          { permission: "*", pattern: "*", action: "deny" },
+          { permission: "coordinator_capsule", pattern: "*", action: "allow" },
+        ]),
+      )
+      expect(
+        reviewerSession.permission?.some(
+          (rule) =>
+            rule.action === "allow" &&
+            (rule.permission === "coordinator_context_fetch" || rule.permission === "coordinator_review_verdict"),
+        ),
+      ).toBe(false)
+      expect(readCoordinatorReviewDecision(execution, result.metadata.sessionId)).toMatchObject({
+        verdict: "pass",
+        reasons: ["all criteria covered"],
+      })
+      yield* tickDef.execute({}, ctx)
+      const completed = readTaskRuntime(execution, readTaskGraph(execution)!)
+      expect(completed.tasks["t-001"]?.state.kind).toBe("completed")
+      const dispatchSequence = completed.tasks["t-001"]!.dispatch_seq
+      completed.tasks["t-001"]!.state = { kind: "review_ready" }
+      writeTaskRuntime(execution, completed)
+      yield* tickDef.execute({}, ctx)
+      const cached = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(cached.state.kind).toBe("completed")
+      expect(cached.dispatch_seq).toBe(dispatchSequence)
+      expect(readCoordinatorEvents(execution).some((event) => event.type === "inspection_cache_hit")).toBe(true)
+    }),
+  )
+
+  background.instance("insufficient_context upgrades light once without burning retry budgets", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("Insufficient review context")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        review_protocol: "structured",
+        context_protocol: "capsule_v1",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const tick = yield* CoordinatorTickTool
+      const tickDef = yield* tick.init()
+      writeTaskGraph(execution, {
+        tasks: [
+          {
+            id: "t-001",
+            type: "analysis",
+            title: "Needs full inspection",
+            outputs: [],
+            verification_mode: "human_judgment" as const,
+          },
+        ],
+      })
+
+      yield* tickDef.execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "worker")!
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "context-worker").ok).toBe(
+        true,
+      )
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "context-worker")).toBe(true)
+      const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
+      fs.mkdirSync(evidence, { recursive: true })
+      fs.writeFileSync(path.join(evidence, "evidence.md"), "人工核对完成", "utf-8")
+      yield* jobs.start({
+        id: "context-worker",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: workerAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "worker",
+          coordinator_artifact_revision: "current",
+        },
+        run: Effect.succeed("完成"),
+      })
+      yield* jobs.wait({ id: "context-worker", timeout: 1_000 })
+      yield* tickDef.execute({}, ctx)
+
+      const submitInsufficient = (dispatchKey: string, jobID: string) => {
+        expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: jobID,
+          dispatch_key: dispatchKey,
+          task_id: "t-001",
+          role: "reviewer",
+          artifact_revision: "current",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, dispatchKey, jobID)).toBe(true)
+        startCoordinatorJob(execution, jobID, ownership.owner_epoch)
+        bindCoordinatorSession(execution, jobID)
+        setCoordinatorSessionScope({
+          execution,
+          session_id: jobID,
+          role: "reviewer",
+          task_id: "t-001",
+          artifact_revision: "current",
+        })
+        submitCoordinatorReviewDecision({
+          project_directory: test.directory,
+          session_id: jobID,
+          verdict: "insufficient_context",
+          reasons: ["capsule does not include the required implementation detail"],
+        })
+        finishCoordinatorJob(execution, jobID, "completed", "需要完整检查", ownership.owner_epoch)
+      }
+
+      const light = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")!
+      expect(light.prompt).toContain("<!--coordinator-review-mode:light-->")
+      submitInsufficient(light.dispatch_key, "light-insufficient")
+      yield* tickDef.execute({}, ctx)
+
+      const upgraded = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(upgraded.review_context_escalated).toBe(true)
+      expect(upgraded.retry_count).toBe(0)
+      expect(upgraded.review_failure_count).toBe(0)
+      expect(upgraded.review_invalid_count).toBe(0)
+      const full = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")!
+      expect(full.prompt).toContain("<!--coordinator-review-mode:full-->")
+
+      submitInsufficient(full.dispatch_key, "full-insufficient")
+      yield* tickDef.execute({}, ctx)
+      const blocked = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(blocked.state).toMatchObject({ kind: "blocked", code: "review_failed" })
+      expect(blocked.retry_count).toBe(0)
+      expect(blocked.review_failure_count).toBe(0)
+      expect(blocked.review_invalid_count).toBe(0)
+    }),
+  )
+
+  background.instance("capsule reviewer failures consume only their stage-specific budgets", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { chat, assistant } = yield* seed("Reviewer budget isolation")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        review_protocol: "structured",
+        context_protocol: "capsule_v1",
+      })
+      const graph = {
+        tasks: [{ id: "t-001", type: "analysis", title: "Budget isolation", outputs: [] }],
+      }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+      observeTaskDispatch(runtime.tasks["t-001"]!, "worker-job", Date.now())
+      commitTaskArtifact(runtime.tasks["t-001"]!, "worker-job")
+      const firstDispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "reviewer")
+      writeTaskRuntime(execution, runtime)
+      const tick = yield* CoordinatorTickTool
+      const tickDef = yield* tick.init()
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const failReview = (dispatchKey: string, jobID: string, error: string) => {
+        expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: jobID,
+          dispatch_key: dispatchKey,
+          task_id: "t-001",
+          role: "reviewer",
+          artifact_revision: "current",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, dispatchKey, jobID)).toBe(true)
+        startCoordinatorJob(execution, jobID, ownership.owner_epoch)
+        finishCoordinatorJob(execution, jobID, "error", error, ownership.owner_epoch)
+      }
+
+      failReview(firstDispatch, "invalid-review", "Light reviewer returned invalid structured output")
+      yield* tickDef.execute({}, ctx)
+      const invalid = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(invalid.review_invalid_count).toBe(1)
+      expect(invalid.dispatch_recovery_count).toBe(0)
+      expect(invalid.review_failure_count).toBe(0)
+      expect(invalid.retry_count).toBe(0)
+
+      const second = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")!
+      failReview(second.dispatch_key, "limited-review", "429 Too Many Requests: rate limit exceeded")
+      yield* tickDef.execute({}, ctx)
+      const recovered = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(recovered.review_invalid_count).toBe(1)
+      expect(recovered.dispatch_recovery_count).toBe(1)
+      expect(recovered.review_failure_count).toBe(0)
+      expect(recovered.retry_count).toBe(0)
+      expect(listCoordinatorDispatchActions(execution).at(-1)?.prompt).toContain("审查因瞬时基础设施故障中断")
     }),
   )
 })

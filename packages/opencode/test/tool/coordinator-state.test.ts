@@ -12,6 +12,7 @@ import {
   CoordinatorLeaseConflictError,
   createCoordinatorExecution,
   enqueueCoordinatorWake,
+  estimateTaskGraphCost,
   heartbeatCoordinatorJob,
   finishCoordinatorJob,
   failCoordinatorOutbox,
@@ -20,6 +21,7 @@ import {
   issueTaskDispatch,
   listCoordinatorExecutions,
   listCoordinatorJobs,
+  listCoordinatorJobUsage,
   listCoordinatorOutbox,
   listCoordinatorDeadLetters,
   observeTaskDispatch,
@@ -29,8 +31,10 @@ import {
   readTaskGraph,
   readTaskRuntime,
   readCoordinatorEvents,
+  readCoordinatorInspectionCache,
   readCoordinatorReviewDecision,
   registerCoordinatorJob,
+  recordCoordinatorJobUsage,
   releaseCoordinatorLease,
   renewCoordinatorLease,
   resolveCoordinatorExecution,
@@ -49,6 +53,7 @@ import {
   validateTaskGraph,
   writeTaskGraph,
   writeTaskRuntime,
+  writeCoordinatorInspectionCache,
   useCoordinatorExecution,
   type TaskGraph,
 } from "../../src/tool/coordinator-state"
@@ -688,10 +693,118 @@ describe("coordinator task state", () => {
       { version: 7, id: "coordinator-control-v7" },
       { version: 8, id: "coordinator-manifest-sync-v8" },
       { version: 9, id: "coordinator-review-verdict-v9" },
+      { version: 10, id: "coordinator-context-v10" },
     ])
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
     )
+  })
+
+  test("v10 migration preserves existing structured review decisions", () => {
+    const database = new Database(":memory:")
+    database.exec(`
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE coordinator_execution (id TEXT PRIMARY KEY);
+      CREATE TABLE coordinator_job (id TEXT PRIMARY KEY);
+      CREATE TABLE coordinator_dispatch (key TEXT PRIMARY KEY);
+      CREATE TABLE coordinator_review_decision (
+        reviewer_job_id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        dispatch_key TEXT NOT NULL UNIQUE,
+        artifact_revision TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK(verdict IN ('pass', 'fail', 'invalid_spec')),
+        reasons TEXT NOT NULL,
+        produced_graph_revision INTEGER,
+        produced_spec_hash TEXT,
+        submitted_at INTEGER NOT NULL
+      );
+      INSERT INTO coordinator_execution(id) VALUES ('exe');
+      INSERT INTO coordinator_review_decision VALUES ('job', 'exe', 't-001', 'dispatch', 'current', 'pass', '[]', 1, 'spec', 10);
+    `)
+    database.exec(coordinatorMigrations.find((migration) => migration.version === 10)!.sql)
+    const row = database
+      .query("SELECT verdict, reasons FROM coordinator_review_decision WHERE reviewer_job_id = 'job'")
+      .get() as { verdict: string; reasons: string }
+    const execution = database.query("SELECT context_protocol FROM coordinator_execution WHERE id = 'exe'").get() as {
+      context_protocol: string
+    }
+    database.close()
+
+    expect(row).toEqual({ verdict: "pass", reasons: "[]" })
+    expect(execution.context_protocol).toBe("legacy")
+  })
+
+  test("persists capsule usage, exact inspection cache, and soft graph cost warnings", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "capsule-metrics",
+      mode: "ensure",
+      context_protocol: "capsule_v1",
+    })
+    expect(execution.context_protocol).toBe("capsule_v1")
+    const legacy = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "legacy-default",
+      mode: "new",
+      allow_parallel: true,
+    })
+    expect(legacy.context_protocol).toBe("legacy")
+
+    const graph = {
+      tasks: Array.from({ length: 13 }, (_, index) => ({
+        id: `t-${String(index + 1).padStart(3, "0")}`,
+        type: "item",
+        title: `Task ${index + 1}`,
+        outputs: [],
+      })),
+    }
+    publishTaskGraph(execution, graph, 0)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "usage-job").ok).toBe(true)
+    registerCoordinatorJob({
+      execution,
+      id: "usage-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+    })
+    recordCoordinatorJobUsage(execution, {
+      job_id: "usage-job",
+      model_turns: 2,
+      tokens_input: 100,
+      tokens_output: 10,
+      tokens_reasoning: 5,
+      tokens_cache_read: 20,
+      tokens_cache_write: 0,
+      cost: 0.01,
+      tool_calls: 3,
+      read_calls: 1,
+      read_bytes: 200,
+      tool_usage: { read: 1, bash: 2 },
+      context_profile: [{ step: 0 }],
+    })
+    expect(listCoordinatorJobUsage(execution)).toEqual([
+      expect.objectContaining({ job_id: "usage-job", model_turns: 2, tool_usage: { read: 1, bash: 2 } }),
+    ])
+
+    const identity = {
+      cache_key: "cache-key",
+      task_id: "t-001",
+      spec_hash: "spec",
+      artifact_hash: "artifact",
+      verification_hash: "verification",
+      policy_version: "capsule-review-v1:light",
+    }
+    writeCoordinatorInspectionCache(execution, { ...identity, reasons: ["ok"], report: "passed" })
+    expect(readCoordinatorInspectionCache(execution, identity)).toEqual(
+      expect.objectContaining({ verdict: "pass", reasons: ["ok"], report: "passed" }),
+    )
+    expect(estimateTaskGraphCost(graph).warnings.length).toBeGreaterThan(0)
+    expect(readCoordinatorEvents(execution).some((event) => event.type === "graph_cost_warning")).toBe(true)
   })
 
   test("rejects unsupported future coordinator schemas before business access", async () => {
@@ -701,7 +814,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 9")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 10")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
