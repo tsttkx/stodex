@@ -56,6 +56,12 @@ const WORKER_SIDE_DENIES = {
   coordinator_control: "deny",
   coordinator_operations: "deny",
   coordinator_listen: "deny",
+  coordinator_review_verdict: "deny",
+} as const
+
+const REVIEWER_SIDE_PERMISSIONS = {
+  ...WORKER_SIDE_DENIES,
+  coordinator_review_verdict: "allow",
 } as const
 
 export const Info = Schema.Struct({
@@ -440,7 +446,7 @@ const layer = Layer.effect(
               // 项目外文件仍走 defaults 的 external_directory: ask（经 Main 审批）。审查独立性由产物哈希审计
               // 兜底——改了已交付文件其哈希对不上 → 审查作废，无需靠权限限制。
               // 同样砍掉用不到的编排类工具，减少每次派发的 schema token。
-              Permission.fromConfig(WORKER_SIDE_DENIES),
+              Permission.fromConfig(REVIEWER_SIDE_PERMISSIONS),
               user,
             ),
             prompt: PROMPT_REVIEWER,

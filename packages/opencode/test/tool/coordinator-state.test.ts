@@ -3,6 +3,7 @@ import {
   bindCoordinatorSession,
   attachCoordinatorExecution,
   claimCoordinatorDispatch,
+  confirmCoordinatorDispatch,
   claimCoordinatorWakes,
   clarifyCoordinatorTask,
   setTaskBlocked,
@@ -28,6 +29,7 @@ import {
   readTaskGraph,
   readTaskRuntime,
   readCoordinatorEvents,
+  readCoordinatorReviewDecision,
   registerCoordinatorJob,
   releaseCoordinatorLease,
   renewCoordinatorLease,
@@ -35,9 +37,15 @@ import {
   requestCoordinatorJobCancellation,
   resolveCoordinatorDeadLetter,
   retryCoordinatorDeadLetter,
+  retryCoordinatorTask,
   runtimeGraphConflicts,
   setTaskCompleted,
+  setTaskInvalidSpecBlocked,
+  setCoordinatorSessionScope,
+  startCoordinatorJob,
+  submitCoordinatorReviewDecision,
   stripLegacyRuntime,
+  taskSpecHash,
   validateTaskGraph,
   writeTaskGraph,
   writeTaskRuntime,
@@ -320,6 +328,58 @@ describe("coordinator task state", () => {
     expect(fs.readdirSync(path.join(execution.directory, "plan"))).toEqual([])
     expect(fs.readdirSync(path.join(execution.directory, "artifacts"))).toEqual([])
     expect(fs.readFileSync(path.join(legacyArtifacts, "deliverable.md"), "utf-8")).toBe("legacy artifact")
+  })
+
+  test("records one dispatch-bound structured reviewer decision idempotently", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "structured-review",
+      mode: "ensure",
+      review_protocol: "structured",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const task = runtime.tasks["t-001"]!
+    issueTaskDispatch(execution.id, "t-001", task, "worker")
+    observeTaskDispatch(task, "worker-job", Date.now())
+    commitTaskArtifact(task, "worker-job")
+    const dispatchKey = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, dispatchKey, "reviewer", "review-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({
+      execution,
+      id: "review-job",
+      dispatch_key: dispatchKey,
+      task_id: "t-001",
+      role: "reviewer",
+      artifact_revision: "current",
+      provider_id: "test",
+    })
+    expect(confirmCoordinatorDispatch(directory.path, dispatchKey, "review-job")).toBe(true)
+    startCoordinatorJob(execution, "review-job", ownership.owner_epoch)
+    bindCoordinatorSession(execution, "review-job")
+    setCoordinatorSessionScope({
+      execution,
+      session_id: "review-job",
+      role: "reviewer",
+      task_id: "t-001",
+      artifact_revision: "current",
+    })
+
+    const input = {
+      project_directory: directory.path,
+      session_id: "review-job",
+      verdict: "pass" as const,
+      reasons: [],
+    }
+    const decision = submitCoordinatorReviewDecision(input)
+    expect(submitCoordinatorReviewDecision(input)).toEqual(decision)
+    expect(readCoordinatorReviewDecision(execution, "review-job")).toEqual(decision)
+    expect(() => submitCoordinatorReviewDecision({ ...input, verdict: "fail", reasons: ["changed"] })).toThrow(
+      "conflicting verdict",
+    )
   })
 
   test("repairs a stale execution manifest from the SQLite source of truth", async () => {
@@ -629,6 +689,7 @@ describe("coordinator task state", () => {
       { version: 6, id: "coordinator-capacity-v6" },
       { version: 7, id: "coordinator-control-v7" },
       { version: 8, id: "coordinator-manifest-sync-v8" },
+      { version: 9, id: "coordinator-review-verdict-v9" },
     ])
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
@@ -642,7 +703,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 8")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 9")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
@@ -724,6 +785,81 @@ describe("coordinator task state", () => {
     expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.clarification).toBe(
       "用 UTF-8 编码\n第二条补充",
     )
+  })
+
+  test("invalid_spec stays blocked until its own specification changes", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "invalid-spec-repair",
+      mode: "ensure",
+    })
+    const task = (criteria: string, dependencies: string[] = []) => ({
+      id: "t-001",
+      type: "lesson",
+      title: "Scoped deliverable",
+      outputs: [],
+      acceptance_criteria: [criteria],
+      ...(dependencies.length > 0 ? { dependencies } : {}),
+    })
+    const graph: TaskGraph = { tasks: [task("v1")] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const current = runtime.tasks["t-001"]!
+    issueTaskDispatch(execution.id, "t-001", current, "worker")
+    observeTaskDispatch(current, "artifact-job", Date.now())
+    commitTaskArtifact(current, "artifact-job")
+    current.review_invalid_count = 2
+    current.review_failure_count = 2
+    setTaskInvalidSpecBlocked(current, "criteria requires a downstream page", taskSpecHash(graph.tasks[0]!))
+    writeTaskRuntime(execution, runtime)
+
+    expect(clarifyCoordinatorTask(execution, "t-001", "The page will be added later")).toMatchObject({
+      ok: true,
+      state: "blocked",
+    })
+    expect(retryCoordinatorTask(execution, "t-001")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("invalid_spec"),
+    })
+    const unrelated = publishTaskGraph(
+      execution,
+      { tasks: [task("v1"), { id: "t-002", type: "lesson", title: "Unrelated", outputs: [] }] },
+      execution.graph_revision,
+      "user",
+    )
+    expect(readTaskRuntime(execution, unrelated.graph).tasks["t-001"]?.state.kind).toBe("blocked")
+
+    const revised = publishTaskGraph(
+      execution,
+      { tasks: [task("v2"), { id: "t-002", type: "lesson", title: "Unrelated", outputs: [] }] },
+      execution.graph_revision,
+      "user",
+    )
+    const reviewReady = readTaskRuntime(execution, revised.graph)
+    expect(reviewReady.tasks["t-001"]?.state.kind).toBe("review_ready")
+    expect(reviewReady.tasks["t-001"]?.review_invalid_count).toBe(0)
+    expect(reviewReady.tasks["t-001"]?.review_failure_count).toBe(0)
+
+    setTaskInvalidSpecBlocked(
+      reviewReady.tasks["t-001"]!,
+      "dependencies are incomplete",
+      taskSpecHash(revised.graph.tasks[0]!),
+    )
+    writeTaskRuntime(execution, reviewReady)
+    const dependencyChanged = publishTaskGraph(
+      execution,
+      {
+        tasks: [
+          { id: "t-000", type: "lesson", title: "New prerequisite", outputs: [] },
+          task("v2", ["t-000"]),
+          { id: "t-002", type: "lesson", title: "Unrelated", outputs: [] },
+        ],
+      },
+      execution.graph_revision,
+      "user",
+    )
+    expect(readTaskRuntime(execution, dependencyChanged.graph).tasks["t-001"]?.state.kind).toBe("waiting")
   })
 
   test("enforces one atomic cross-execution concurrency budget (role caps are project-wide)", async () => {

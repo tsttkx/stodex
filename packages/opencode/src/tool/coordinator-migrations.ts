@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 8
+export const COORDINATOR_SCHEMA_VERSION = 9
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -379,6 +379,31 @@ export const coordinatorMigrations = [
         ON coordinator_outbox(execution_id, dead_lettered_at, resolved_at);
       CREATE UNIQUE INDEX coordinator_outbox_idempotency
         ON coordinator_outbox(execution_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+    `,
+  },
+  {
+    version: 9,
+    id: "coordinator-review-verdict-v9",
+    sql: `
+      ALTER TABLE coordinator_execution ADD COLUMN review_protocol TEXT NOT NULL DEFAULT 'text'
+        CHECK(review_protocol IN ('text', 'structured'));
+      CREATE TABLE coordinator_review_decision (
+        reviewer_job_id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        dispatch_key TEXT NOT NULL UNIQUE,
+        artifact_revision TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK(verdict IN ('pass', 'fail', 'invalid_spec')),
+        reasons TEXT NOT NULL,
+        produced_graph_revision INTEGER,
+        produced_spec_hash TEXT,
+        submitted_at INTEGER NOT NULL,
+        FOREIGN KEY(execution_id) REFERENCES coordinator_execution(id) ON DELETE CASCADE,
+        FOREIGN KEY(reviewer_job_id) REFERENCES coordinator_job(id) ON DELETE CASCADE,
+        FOREIGN KEY(dispatch_key) REFERENCES coordinator_dispatch(key) ON DELETE CASCADE
+      );
+      CREATE INDEX coordinator_review_decision_execution
+        ON coordinator_review_decision(execution_id, task_id, submitted_at);
     `,
   },
 ] as const

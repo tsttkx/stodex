@@ -1,0 +1,49 @@
+import { Effect, Schema } from "effect"
+import { InstanceState } from "@/effect/instance-state"
+import { Tool } from "./tool"
+import { submitCoordinatorReviewDecision } from "./coordinator-state"
+
+const ReviewVerdictParams = Schema.Struct({
+  verdict: Schema.Literals(["pass", "fail", "invalid_spec"]).annotate({
+    description:
+      "pass when this task satisfies its scope; fail for defects in this task; invalid_spec for an impossible or downstream-dependent specification.",
+  }),
+  reasons: Schema.Array(Schema.String).annotate({
+    description:
+      "Concise blocking reasons. Required for fail and invalid_spec; omit details already present in the report.",
+  }),
+})
+
+type ReviewVerdictMetadata = {
+  verdict: "pass" | "fail" | "invalid_spec"
+  taskID: string
+  dispatchKey: string
+}
+
+export const CoordinatorReviewVerdictTool = Tool.define(
+  "coordinator_review_verdict",
+  Effect.succeed({
+    description:
+      "Submit the reviewer decision through the durable coordinator protocol. This records a decision for the current reviewer job; it never directly advances task state.",
+    parameters: ReviewVerdictParams,
+    execute: (params: Schema.Schema.Type<typeof ReviewVerdictParams>, ctx: Tool.Context<ReviewVerdictMetadata>) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceState.context
+        const decision = submitCoordinatorReviewDecision({
+          project_directory: instance.directory,
+          session_id: ctx.sessionID,
+          verdict: params.verdict,
+          reasons: [...params.reasons],
+        })
+        return {
+          title: `coordinator_review_verdict: ${decision.verdict}`,
+          metadata: {
+            verdict: decision.verdict,
+            taskID: decision.task_id,
+            dispatchKey: decision.dispatch_key,
+          },
+          output: `已记录 ${decision.task_id} 的结构化审查结论：${decision.verdict}。最终报告仅作为审计附件。`,
+        }
+      }),
+  } satisfies Tool.DefWithoutID<typeof ReviewVerdictParams, ReviewVerdictMetadata>),
+)

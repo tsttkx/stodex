@@ -106,6 +106,19 @@ it.instance("main has full tools and can orchestrate, but never launches worker/
   }),
 )
 
+it.instance("reviewer alone can submit a coordinator verdict", () =>
+  Effect.gen(function* () {
+    const worker = yield* load((svc) => svc.get("worker"))
+    const reviewer = yield* load((svc) => svc.get("reviewer"))
+
+    expect(evalPerm(worker, "coordinator_review_verdict")).toBe("deny")
+    expect(evalPerm(reviewer, "coordinator_review_verdict")).toBe("allow")
+    expect(evalPerm(reviewer, "coordinator_execution")).toBe("deny")
+    expect(evalPerm(reviewer, "coordinator_control")).toBe("deny")
+    expect(evalPerm(reviewer, "coordinator_operations")).toBe("deny")
+  }),
+)
+
 it.instance("plan agent denies edits except .opencode/plans/*", () =>
   Effect.gen(function* () {
     const plan = yield* load((svc) => svc.get("plan"))

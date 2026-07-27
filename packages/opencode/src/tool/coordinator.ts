@@ -41,6 +41,7 @@ import {
   readTaskGraphSnapshot,
   readCoordinatorAttempt,
   readCoordinatorEvents,
+  readCoordinatorReviewDecision,
   readTaskRuntime,
   releaseCoordinatorLease,
   resolveCoordinatorExecution,
@@ -50,6 +51,7 @@ import {
   setTaskAwaitingApproval,
   setTaskCompleted,
   setTaskGatesOnlyCompleted,
+  setTaskInvalidSpecBlocked,
   setTaskWaiting,
   stripLegacyRuntime,
   taskBlockedReason,
@@ -193,6 +195,7 @@ export const CoordinatorExecutionTool = Tool.define(
           label: params.label,
           allow_parallel: params.allow_parallel,
           start_paused: true,
+          review_protocol: "structured",
         })
         const created = !current || current.id !== execution.id
         return {
@@ -941,6 +944,7 @@ function buildReviewPrompt(
   worktree: string,
   executionDir: string,
   workerResultRef: string,
+  taskMap: Map<string, ScheduledTask>,
 ): string {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
@@ -969,6 +973,23 @@ function buildReviewPrompt(
   for (const out of task.outputs ?? []) lines.push(`- ${path.join(worktree, out)}`)
   lines.push(`验证证据：${path.join(taskArtifactDir(executionDir, task), "evidence")}`)
   lines.push("注意：不要改动这些交付文件——改了其哈希会对不上提交清单，你的审查会被判无效作废。")
+  const upstream = (task.dependencies ?? [])
+    .map((dependency) => taskMap.get(typeof dependency === "string" ? dependency : dependency.task_id))
+    .filter((dependency): dependency is ScheduledTask => dependency !== undefined)
+  const downstream = [...taskMap.values()].filter((candidate) => taskDependsOn(candidate, task.id, taskMap))
+  lines.push("")
+  lines.push("### DAG 验收边界（调度器事实）")
+  lines.push(`当前任务只能因自身 outputs 判 FAIL：${(task.outputs ?? []).join("、") || "（无文件产出）"}`)
+  lines.push(
+    `可作为已存在前提的直接上游 outputs：${upstream.flatMap((dependency) => dependency.outputs ?? []).join("、") || "（无）"}`,
+  )
+  if (downstream.length > 0) {
+    lines.push("以下是尚未由当前任务负责的下游产物；缺失、未接入或导致全量构建失败均不得判当前任务 FAIL：")
+    downstream.forEach((candidate) =>
+      lines.push(`- ${candidate.id} ${candidate.title}: ${(candidate.outputs ?? []).join("、") || "（无文件产出）"}`),
+    )
+  }
+  lines.push("验收标准若必须依赖上述下游产物才能判断，调用 coordinator_review_verdict 提交 invalid_spec。")
   lines.push("")
   lines.push("### Worker 结果摘要（仅供参考，以产物文件为准）")
   lines.push(workerResultRef.slice(0, 3000))
@@ -993,7 +1014,9 @@ function buildReviewPrompt(
   }
   if (gate.requiresHuman) {
     lines.push("")
-    lines.push("⚠️ human_judgment：给出审查意见后必须标注「需人工最终确认」，不得直接判定终审通过。")
+    lines.push(
+      "⚠️ human_judgment：给出审查意见并标注「需人工最终确认」；若当前任务满足要求仍提交 pass。pass 仅代表 reviewer 意见，是否等待用户批准只由 approval_mode 决定。",
+    )
   }
   lines.push("")
   lines.push("### 报告提交")
@@ -1001,8 +1024,20 @@ function buildReviewPrompt(
   lines.push("调度引擎会把当前 dispatch/job 身份与报告一起写入独立 reviews 目录。")
   lines.push("")
   lines.push("### 结论")
+  lines.push(
+    "最终回复前必须调用 coordinator_review_verdict：当前任务合格提交 pass，当前产物有缺陷提交 fail，验收规格越界或不可满足提交 invalid_spec。",
+  )
   lines.push("单独一行写「审查结论：PASS」或「审查结论：FAIL」（二选一，不得写成「PASS / FAIL」）")
   return lines.join("\n")
+}
+
+function taskDependsOn(task: ScheduledTask, dependencyIDToFind: string, taskMap: Map<string, ScheduledTask>): boolean {
+  return (task.dependencies ?? []).some((dependency) => {
+    const id = typeof dependency === "string" ? dependency : dependency.task_id
+    if (id === dependencyIDToFind) return true
+    const upstream = taskMap.get(id)
+    return upstream ? taskDependsOn(upstream, dependencyIDToFind, taskMap) : false
+  })
 }
 
 /**
@@ -1599,6 +1634,7 @@ export function runCoordinatorTick(
       const actions: CoordinatorDispatchAction[] = listCoordinatorDispatchActions(execution)
       const durableActionKeys = new Set(actions.map((action) => action.dispatch_key))
       const escalations: Array<{ task_id: string; title: string; detail: string }> = []
+      const invalidSpecRepairs: Array<{ task_id: string; title: string; reason: string; spec_hash: string }> = []
       // 本轮新进入 awaiting_human_approval 的任务：单独 durable 上报（不混进 blocked 措辞）。
       // Reactor 驱动的 tick 输出没人看，不发通知的话 Main 只能等到全局停滞才知道有任务在等人批准。
       const approvals: Array<{ task_id: string; title: string; since: number }> = []
@@ -1615,7 +1651,7 @@ export function runCoordinatorTick(
           task.runtime.clarification = task.runtime.clarification
             ? `${task.runtime.clarification}\n${r.clarification}`
             : r.clarification
-          if (task.runtime.state.kind === "blocked") {
+          if (task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec") {
             setTaskWaiting(task.runtime)
             task.runtime.retry_count = 0
             resumed++
@@ -1954,7 +1990,7 @@ export function runCoordinatorTick(
           task,
           "reviewer",
           "dispatch_reviewer",
-          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读项目内产物核查）"),
+          buildReviewPrompt(task, worktree, executionDir, text || "（无摘要，直接读项目内产物核查）", taskMap),
           `审查: ${task.title}`,
         )
       }
@@ -1976,7 +2012,7 @@ export function runCoordinatorTick(
             task,
             "reviewer",
             "dispatch_reviewer",
-            buildReviewPrompt(task, worktree, executionDir, "（审查中断重试：直接读产物目录核查）"),
+            buildReviewPrompt(task, worktree, executionDir, "（审查中断重试：直接读产物目录核查）", taskMap),
             `重审: ${task.title}`,
           )
         } else {
@@ -1994,11 +2030,32 @@ export function runCoordinatorTick(
         }
         // The matching durable job output is dispatch-bound; coordinator persists the report separately.
         const reportText = text
-        const verdict = parseReviewVerdict(reportText)
+        const decision =
+          execution.review_protocol === "structured" ? readCoordinatorReviewDecision(execution, jobID) : null
+        const decisionMatches =
+          decision !== null &&
+          decision.task_id === task.id &&
+          decision.dispatch_key === dispatchKey &&
+          decision.artifact_revision === taskArtifactRevision(task.runtime) &&
+          decision.produced_graph_revision === task.runtime.artifact_graph_revision &&
+          decision.produced_spec_hash === task.runtime.artifact_spec_hash
+        const invalidSpec = decisionMatches && decision?.verdict === "invalid_spec"
+        const verdict =
+          execution.review_protocol === "structured"
+            ? decisionMatches && decision && decision.verdict !== "invalid_spec"
+              ? (decision.verdict.toUpperCase() as "PASS" | "FAIL")
+              : null
+            : parseReviewVerdict(reportText)
         // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
         const review = verdict ? checkReviewReport(task, reportText, worktree, execution, verdict) : { ok: true }
-        if (verdict === null || !review.ok) {
+        if ((!invalidSpec && verdict === null) || !review.ok) {
           const invalidCount = task.runtime.review_invalid_count
+          const protocolReason =
+            execution.review_protocol === "structured"
+              ? decision
+                ? "结构化结论与当前 reviewer dispatch 或产物身份不匹配"
+                : "reviewer 未调用 coordinator_review_verdict 提交结构化结论"
+              : "未识别到明确 PASS/FAIL 结论"
           if (invalidCount < 2) {
             task.runtime.review_invalid_count = invalidCount + 1
             dispatchAction(
@@ -2007,15 +2064,15 @@ export function runCoordinatorTick(
               "dispatch_reviewer",
               [
                 review.reReviewPrompt ??
-                  `## 重审（报告无效）：${task.title}\n上一次审查未给出明确的「审查结论: PASS」或「审查结论: FAIL」。`,
-                buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）"),
+                  `## 重审（报告无效）：${task.title}\n上一次审查无有效控制结论：${protocolReason}。`,
+                buildReviewPrompt(task, worktree, executionDir, "（重审：直接读产物目录核查）", taskMap),
               ].join("\n\n"),
-              `重审（${review.reason ?? "缺少明确 PASS/FAIL 结论"}）`,
+              `重审（${review.reason ?? protocolReason}）`,
             )
           } else {
             blockTask(
               task,
-              `连续多次审查报告无效，需人工介入。最后一次：${verdict === null ? "未识别到明确 PASS/FAIL 结论" : (review.reason ?? "审查报告未通过合格性门禁")}`,
+              `连续多次审查报告无效，需人工介入。最后一次：${verdict === null ? protocolReason : (review.reason ?? "审查报告未通过合格性门禁")}`,
             )
           }
           return
@@ -2025,12 +2082,29 @@ export function runCoordinatorTick(
         events.push({
           type: "review_audit",
           task_id: task.id,
-          verdict,
+          verdict: invalidSpec ? "INVALID_SPEC" : verdict,
           produced_graph_revision: task.runtime.artifact_graph_revision,
           produced_spec_hash: task.runtime.artifact_spec_hash,
           reviewed_graph_revision: execution.graph_revision,
           reviewed_spec_hash: taskSpecHash(task),
         })
+        if (invalidSpec && decision) {
+          const reason = decision.reasons.join("；")
+          setTaskInvalidSpecBlocked(
+            task.runtime,
+            `审查发现任务规格越界或不可满足：${reason}\n请让 Architect 修订任务 ${task.id} 的验收范围；规格实际变化后会自动复审或重产。`,
+            taskSpecHash(task),
+          )
+          invalidSpecRepairs.push({
+            task_id: task.id,
+            title: task.title,
+            reason,
+            spec_hash: taskSpecHash(task),
+          })
+          events.push({ type: "invalid_spec", task_id: task.id, reasons: decision.reasons })
+          ingestNotes.push(`${task.id}: reviewer 提交 invalid_spec，等待 Architect 修订本任务规格`)
+          return
+        }
         if (verdict === "FAIL") {
           // 审查未通过 → 派 worker 携审查报告返工（预算内）
           recordTaskFailure(task, "审查 FAIL", reportText)
@@ -2133,7 +2207,7 @@ export function runCoordinatorTick(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
-                buildReviewPrompt(task, worktree, executionDir, "（Reviewer owner 失效后重新核查）"),
+                buildReviewPrompt(task, worktree, executionDir, "（Reviewer owner 失效后重新核查）", taskMap),
                 `Owner 恢复重审: ${task.title}`,
               )
             }
@@ -2171,7 +2245,7 @@ export function runCoordinatorTick(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
-                buildReviewPrompt(task, worktree, executionDir, "（审查 job 被外部取消后重新核查）"),
+                buildReviewPrompt(task, worktree, executionDir, "（审查 job 被外部取消后重新核查）", taskMap),
                 `外部取消恢复重审: ${task.title}`,
               )
             }
@@ -2238,7 +2312,7 @@ export function runCoordinatorTick(
             task,
             "reviewer",
             "dispatch_reviewer",
-            buildReviewPrompt(task, worktree, executionDir, "（审查派发中断重试：直接读取产物核查）"),
+            buildReviewPrompt(task, worktree, executionDir, "（审查派发中断重试：直接读取产物核查）", taskMap),
             `重审（派发恢复）: ${task.title}`,
           )
           ingestNotes.push(`${task.id}: reviewer 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
@@ -2307,7 +2381,7 @@ export function runCoordinatorTick(
               task,
               "reviewer",
               "dispatch_reviewer",
-              buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）"),
+              buildReviewPrompt(task, worktree, executionDir, "（迁移恢复：直接读取产物核查）", taskMap),
               `审查: ${task.title}`,
             ),
           )
@@ -2495,6 +2569,27 @@ export function runCoordinatorTick(
           ].join("\n"),
         })
       }
+      if (invalidSpecRepairs.length > 0 && canProgress && mode === "active") {
+        const fingerprint = createHash("sha256")
+          .update(invalidSpecRepairs.map((item) => `${item.task_id}:${item.spec_hash}`).join("|"))
+          .digest("hex")
+          .slice(0, 16)
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:invalid-spec:${fingerprint}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "blocked",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="blocked">`,
+            `${invalidSpecRepairs.length} 个任务被 reviewer 判定为 invalid_spec；其余可运行任务继续推进。`,
+            ...invalidSpecRepairs.map((item) => `- ${item.task_id} ${item.title}: ${item.reason}`),
+            "请让 Architect 修订这些任务的验收范围或依赖并重新发布任务图。只有本任务规格实际变化才会自动解冻；clarify/resume/retry_task 不会解冻 invalid_spec。",
+            "请先调用 coordinator_status 核验当前状态。",
+            "</coordinator-event>",
+          ].join("\n"),
+        })
+      }
       if (allSucceeded && mode === "active") {
         outbox.push({
           kind: "notify_main",
@@ -2530,13 +2625,21 @@ export function runCoordinatorTick(
           text: [
             `<coordinator-event execution="${execution.id}" status="blocked">`,
             `本轮有 ${escalations.length} 个任务升级为 blocked（其余任务仍在推进，调度未停）。`,
-            ...escalations.map((item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`),
+            ...escalations.map(
+              (item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
+            ),
             "请先 coordinator_status 核验，然后把每条「待澄清」用 question 问用户；拿到答复后 coordinator_tick(resume=...) 解冻。无需干预其余在途任务。",
             "</coordinator-event>",
           ].join("\n"),
         })
       } else if (stalled && mode === "active") {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
+        const invalidSpecTasks = blockedTasks.filter(
+          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code === "invalid_spec",
+        )
+        const clarificationTasks = blockedTasks.filter(
+          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec",
+        )
         // awaiting_human_approval 不是故障：无事可做但有任务在等用户批准时，必须说清"等的是人、等的是批准"。
         // 此前这种局面走到 else 分支被上报成 status:"failed"+「执行已停滞」且正文为空——
         // 弱 Main 拿到只会盲目 cancel/重试（真实设计缺陷）。
@@ -2557,13 +2660,16 @@ export function runCoordinatorTick(
           text: [
             `<coordinator-event execution="${execution.id}" status="${status}">`,
             blockedTasks.length > 0
-              ? `执行已暂停，存在 ${blockedTasks.length} 个需要用户介入的任务${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
+              ? `执行已暂停，存在 ${blockedTasks.length} 个 blocked 任务（${invalidSpecTasks.length} 个需修订规格，${clarificationTasks.length} 个待澄清）${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
               : awaitingTasks.length > 0
                 ? `执行当前无事可做：${awaitingTasks.length} 个任务审查已通过、停在 awaiting_human_approval 等待用户批准，其余任务均已终态或依赖其结果。这不是故障。`
                 : "执行已停滞，当前没有可派发任务或在途任务。",
             detail,
-            blockedTasks.length > 0
+            clarificationTasks.length > 0
               ? "blocked 任务由 Main 使用 question 向用户逐项澄清；拿到答复后调用 coordinator_tick(resume=...) 恢复。"
+              : "",
+            invalidSpecTasks.length > 0
+              ? "invalid_spec 任务不能用 clarify/resume/retry_task 解冻；请让 Architect 修订任务的验收范围或依赖并重新发布任务图。规格实际变化后会自动复审或重产。"
               : "",
             awaitingTasks.length > 0
               ? '等待批准的任务：把审查结论原文呈现给用户，用户明确同意后调用 coordinator_control({action:"approve_task", task_id:"..."})；代理不得代替用户批准。'
@@ -2686,20 +2792,37 @@ export function runCoordinatorTick(
         releaseCoordinatorLease(execution, leaseOwner)
       } else if (!canProgress) {
         const blockedTasks = tasks.filter((task) => task.runtime.state.kind === "blocked")
+        const invalidSpecTasks = blockedTasks.filter(
+          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code === "invalid_spec",
+        )
+        const clarificationTasks = blockedTasks.filter(
+          (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec",
+        )
         if (blockedTasks.length === 0 && allSucceeded) {
           lines.push("## 所有任务已完成")
         } else {
           lines.push("## ⛔ 停止调度 —— 返回 Main Agent（需要用户介入）")
           lines.push("")
-          if (blockedTasks.length > 0) {
-            lines.push(`### 待用户澄清（${blockedTasks.length} 个 blocked）`)
+          if (clarificationTasks.length > 0) {
+            lines.push(`### 待用户澄清（${clarificationTasks.length} 个 blocked）`)
             lines.push(
               // 与 main.txt / scheduler.txt 对齐：scheduler 是只读顾问、禁止调 coordinator_tick，
               // 解冻动作由 Main 自己做（此前这里让"重新派发 scheduler 传 resume"，三处文本互相矛盾）。
               "**不要把它们当作 task 派发**。由 Main 用 question 向用户逐项澄清，拿到答复后由 Main 直接调用 " +
                 "coordinator_tick 传 `resume:[{task_id, clarification}]` 解冻（Reactor 会接续调度）。",
             )
-            for (const task of blockedTasks) {
+            for (const task of clarificationTasks) {
+              lines.push(`\n#### ${task.id} — ${task.title}`)
+              lines.push(taskBlockedReason(task.runtime) ?? "（原因未记录）")
+            }
+            lines.push("")
+          }
+          if (invalidSpecTasks.length > 0) {
+            lines.push(`### 待 Architect 修订规格（${invalidSpecTasks.length} 个 invalid_spec）`)
+            lines.push(
+              "clarify/resume/retry_task 不会解冻这些任务；修订本任务的验收范围或依赖并重新发布任务图后，调度器会自动复审或重产。",
+            )
+            for (const task of invalidSpecTasks) {
               lines.push(`\n#### ${task.id} — ${task.title}`)
               lines.push(taskBlockedReason(task.runtime) ?? "（原因未记录）")
             }

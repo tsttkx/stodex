@@ -45,7 +45,7 @@ export interface TaskGraphTask {
    * verification_mode 管「要什么证据」，approval_mode 管「谁放行」：
    * 一个安全敏感的编码任务完全可能既要可执行证据、又要人工批准，两者不该二选一。
    * "human" → 审查 PASS 后停在 awaiting_human_approval，必须经 approve_task 才完成。
-   * 省略 = automatic。verification_mode 为 human_judgment 时隐含要求人工批准（向后兼容原意图）。
+   * 省略 = automatic。verification_mode 不隐含人工批准；需要用户放行必须显式声明。
    */
   approval_mode?: "automatic" | "human"
   /**
@@ -136,7 +136,7 @@ export type TaskState =
    */
   | { kind: "awaiting_human_approval"; review_report: string; since: number }
   | { kind: "completed"; completed_at: number }
-  | { kind: "blocked"; reason: string }
+  | { kind: "blocked"; reason: string; code?: "invalid_spec"; spec_hash?: string }
   | { kind: "cancelled"; reason: string; cancelled_at: number }
 
 export interface TaskRuntime {
@@ -254,6 +254,20 @@ export interface CoordinatorExecution {
   graph_revision: number
   graph_hash?: string
   control_epoch: number
+  review_protocol: "text" | "structured"
+}
+
+export interface CoordinatorReviewDecision {
+  reviewer_job_id: string
+  execution_id: string
+  task_id: string
+  dispatch_key: string
+  artifact_revision: string
+  verdict: "pass" | "fail" | "invalid_spec"
+  reasons: string[]
+  produced_graph_revision?: number
+  produced_spec_hash?: string
+  submitted_at: number
 }
 
 export interface CoordinatorTaskGraphSnapshot {
@@ -438,6 +452,8 @@ export function createCoordinatorExecution(input: {
   allow_parallel?: boolean
   /** true = 创建即 paused（硬确认门闸）：蓝图发布不会自动执行，用户确认后 resume 才启动调度。工具入口一律为 true。 */
   start_paused?: boolean
+  /** Low-level compatibility default is text; production creation paths explicitly select structured. */
+  review_protocol?: CoordinatorExecution["review_protocol"]
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const execution = withDatabase(projectDir, (database) =>
@@ -461,13 +477,22 @@ export function createCoordinatorExecution(input: {
         legacy: false,
         graph_revision: 0,
         control_epoch: 1,
+        review_protocol: input.review_protocol ?? "text",
       }
       created.directory = executionDirectory(projectDir, created.id)
       database
         .statement(
-          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO coordinator_execution (id, root_session_id, label, created_at, status, legacy, review_protocol) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status, 0)
+        .run(
+          created.id,
+          created.root_session_id,
+          created.label ?? null,
+          created.created_at,
+          created.status,
+          0,
+          created.review_protocol,
+        )
       activateSessionExecution(database, input.session_id, created.id, Date.now())
       return created
     }),
@@ -513,6 +538,7 @@ export function importLegacyCoordinatorExecution(input: {
     legacy: true,
     graph_revision: 0,
     control_epoch: 1,
+    review_protocol: "text",
   }
   created.directory = executionDirectory(projectDir, created.id)
   const staging = `${created.directory}.import-${ulid().toLowerCase()}.tmp`
@@ -538,6 +564,7 @@ export function importLegacyCoordinatorExecution(input: {
       label: created.label,
       created_at: new Date(created.created_at).toISOString(),
       status: created.status,
+      review_protocol: created.review_protocol,
       legacy_import: {
         source: path.relative(projectDir, source).replaceAll("\\", "/"),
         imported_at: new Date().toISOString(),
@@ -558,7 +585,7 @@ export function importLegacyCoordinatorExecution(input: {
           database
             .statement(
               "INSERT INTO coordinator_execution " +
-                "(id, root_session_id, label, created_at, status, legacy) VALUES (?, ?, ?, ?, ?, 1)",
+                "(id, root_session_id, label, created_at, status, legacy, review_protocol) VALUES (?, ?, ?, ?, ?, 1, 'text')",
             )
             .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status)
           database
@@ -589,14 +616,14 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       ? database
           .statement(
             "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
-              "e.graph_revision, e.graph_hash, e.control_epoch " +
+              "e.graph_revision, e.graph_hash, e.control_epoch, e.review_protocol " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
           )
           .all<ExecutionRow>(sessionID)
       : database
           .statement(
-            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch " +
+            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, review_protocol " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
           .all<ExecutionRow>()
@@ -973,6 +1000,11 @@ export function retryCoordinatorTask(execution: CoordinatorExecution, taskID: st
       if (task.state.kind === "cancelled") {
         return taskControlFailure(`任务 ${taskID} 已取消（终态）；要恢复它请让 architect 发布替代任务`)
       }
+      if (task.state.kind === "blocked" && task.state.code === "invalid_spec") {
+        return taskControlFailure(
+          `任务 ${taskID} 因 invalid_spec 阻塞；retry_task 不能修复错误规格，请让 architect 修订本任务并重新发布任务图`,
+        )
+      }
       const jobs = requestTaskJobCancellations(database, execution.id, taskID)
       // 产物完好、只差审查对账时禁止重试：cancel 会白扔已完成的交付物
       if (jobs.length === 0 && taskPublicStatus(task) === "pending_review") {
@@ -1073,9 +1105,11 @@ export function clarifyCoordinatorTask(
       task.clarification = task.clarification ? `${task.clarification}\n${trimmed}` : trimmed
       let state: TaskState["kind"] = task.state.kind
       if (task.state.kind === "blocked") {
-        setTaskWaiting(task)
-        task.retry_count = 0
-        state = "waiting"
+        if (task.state.code !== "invalid_spec") {
+          setTaskWaiting(task)
+          task.retry_count = 0
+          state = "waiting"
+        }
       }
       writeRuntime(database, execution, runtime)
       persistMutation(database, execution, {
@@ -2093,16 +2127,33 @@ export function publishTaskGraph(
           const previous = new Map((JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, task]))
           const guarded: string[] = []
           const demoted: string[] = []
+          const repairedSpecs: Array<{ task_id: string; revalidate: boolean }> = []
           for (const task of graph.tasks) {
             const before = previous.get(task.id)
             if (before === undefined || canonicalJson(before) === canonicalJson(task)) continue
             const state = runtime.tasks[task.id]?.state.kind
             if (state === undefined) continue
             if (state.startsWith("worker_") || state.startsWith("reviewer_")) {
-              guarded.push(`${task.id}（state=${state}）在途中，规格不可静默变更；先 coordinator_control cancel_task/retry_task 或 pause 等其收尾`)
+              guarded.push(
+                `${task.id}（state=${state}）在途中，规格不可静默变更；先 coordinator_control cancel_task/retry_task 或 pause 等其收尾`,
+              )
             }
             if (state === "completed") {
               guarded.push(`${task.id} 已完成，有正式产物，禁止改写规格；变更请新增替代任务实现（completed 不可取消）`)
+            }
+            const taskRuntime = runtime.tasks[task.id]
+            if (taskRuntime?.state.kind === "blocked" && taskRuntime.state.code === "invalid_spec") {
+              const dependenciesChanged =
+                canonicalJson(before.dependencies ?? []) !== canonicalJson(task.dependencies ?? [])
+              if (dependenciesChanged || taskRuntime.artifact_committed_at === undefined) {
+                setTaskWaiting(taskRuntime)
+                repairedSpecs.push({ task_id: task.id, revalidate: false })
+              } else {
+                setTaskState(taskRuntime, { kind: "review_ready" })
+                repairedSpecs.push({ task_id: task.id, revalidate: true })
+              }
+              taskRuntime.review_invalid_count = 0
+              taskRuntime.review_failure_count = 0
             }
             // review_ready 改验收标准/范围 → 保留产物按新规格复审；但改依赖 = 旧产物没读过新上游，必须退回重产
             if (
@@ -2117,6 +2168,11 @@ export function publishTaskGraph(
             for (const taskID of demoted) setTaskWaiting(runtime.tasks[taskID]!)
             persistMutation(database, execution, {
               events: [{ type: "spec_dependency_rework", tasks: demoted, revision: actual + 1 }],
+            })
+          }
+          if (repairedSpecs.length > 0) {
+            persistMutation(database, execution, {
+              events: [{ type: "invalid_spec_repaired", tasks: repairedSpecs, revision: actual + 1 }],
             })
           }
         }
@@ -2967,12 +3023,149 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
       label: execution.label,
       created_at: new Date(execution.created_at).toISOString(),
       status: execution.status,
+      review_protocol: execution.review_protocol,
       legacy_import: execution.legacy ? { source: "unknown-pre-v3" } : null,
     })
     return
   }
   const snapshot = JSON.parse(fs.readFileSync(manifest, "utf-8")) as { status?: CoordinatorExecution["status"] }
   if (snapshot.status !== execution.status) enqueueExecutionManifestSync(execution)
+}
+
+export function setTaskInvalidSpecBlocked(task: TaskRuntime, reason: string, specHash: string) {
+  assertTaskTransition(task, task.state.kind !== "completed" && task.state.kind !== "cancelled", "blocked")
+  setTaskState(task, { kind: "blocked", code: "invalid_spec", reason: reason.slice(0, 1500), spec_hash: specHash })
+}
+
+export function submitCoordinatorReviewDecision(input: {
+  project_directory: string
+  session_id: string
+  verdict: CoordinatorReviewDecision["verdict"]
+  reasons: string[]
+}): CoordinatorReviewDecision {
+  const project = path.resolve(input.project_directory)
+  const reasons = input.reasons
+    .map((reason) => reason.trim())
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((reason) => reason.slice(0, 500))
+  if (input.verdict !== "pass" && reasons.length === 0) throw new Error(`${input.verdict} verdict requires reasons`)
+  return withDatabase(project, (database) =>
+    transaction(database, () => {
+      const scope = database
+        .statement(
+          "SELECT execution_id, role, task_id, artifact_revision FROM coordinator_session_scope WHERE session_id = ?",
+        )
+        .get<{
+          execution_id: string
+          role: string
+          task_id: string | null
+          artifact_revision: string | null
+        }>(input.session_id)
+      if (!scope || scope.role !== "reviewer" || !scope.task_id || !scope.artifact_revision) {
+        throw new Error("coordinator_review_verdict is only available inside an active reviewer dispatch")
+      }
+      const job = database
+        .statement(
+          "SELECT execution_id, dispatch_key, task_id, role, artifact_revision, status FROM coordinator_job WHERE id = ?",
+        )
+        .get<{
+          execution_id: string
+          dispatch_key: string
+          task_id: string
+          role: string
+          artifact_revision: string | null
+          status: CoordinatorJobStatus
+        }>(input.session_id)
+      if (
+        !job ||
+        job.role !== "reviewer" ||
+        !["claimed", "running"].includes(job.status) ||
+        job.execution_id !== scope.execution_id ||
+        job.task_id !== scope.task_id ||
+        job.artifact_revision !== scope.artifact_revision
+      ) {
+        throw new Error("Reviewer job identity no longer matches the active coordinator scope")
+      }
+      const dispatch = database
+        .statement("SELECT state, job_id, artifact_revision FROM coordinator_dispatch WHERE key = ?")
+        .get<{ state: string; job_id: string | null; artifact_revision: string | null }>(job.dispatch_key)
+      if (
+        !dispatch ||
+        !["claimed", "started"].includes(dispatch.state) ||
+        dispatch.job_id !== input.session_id ||
+        dispatch.artifact_revision !== scope.artifact_revision
+      ) {
+        throw new Error("Reviewer dispatch is stale or belongs to another artifact")
+      }
+      const runtime = database
+        .statement("SELECT data FROM coordinator_runtime WHERE execution_id = ?")
+        .get<{ data: string }>(scope.execution_id)
+      const task = runtime ? (JSON.parse(runtime.data) as TaskRuntimeFile).tasks[scope.task_id] : undefined
+      const existing = database
+        .statement(
+          "SELECT reviewer_job_id, execution_id, task_id, dispatch_key, artifact_revision, verdict, reasons, " +
+            "produced_graph_revision, produced_spec_hash, submitted_at FROM coordinator_review_decision WHERE reviewer_job_id = ?",
+        )
+        .get<ReviewDecisionRow>(input.session_id)
+      if (existing) {
+        const decision = reviewDecisionFromRow(existing)
+        if (decision.verdict === input.verdict && JSON.stringify(decision.reasons) === JSON.stringify(reasons)) {
+          return decision
+        }
+        throw new Error("Reviewer job already submitted a conflicting verdict")
+      }
+      const submittedAt = Date.now()
+      database
+        .statement(
+          "INSERT INTO coordinator_review_decision " +
+            "(reviewer_job_id, execution_id, task_id, dispatch_key, artifact_revision, verdict, reasons, " +
+            "produced_graph_revision, produced_spec_hash, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          input.session_id,
+          scope.execution_id,
+          scope.task_id,
+          job.dispatch_key,
+          scope.artifact_revision,
+          input.verdict,
+          JSON.stringify(reasons),
+          task?.artifact_graph_revision ?? null,
+          task?.artifact_spec_hash ?? null,
+          submittedAt,
+        )
+      return {
+        reviewer_job_id: input.session_id,
+        execution_id: scope.execution_id,
+        task_id: scope.task_id,
+        dispatch_key: job.dispatch_key,
+        artifact_revision: scope.artifact_revision,
+        verdict: input.verdict,
+        reasons,
+        ...(task?.artifact_graph_revision === undefined
+          ? {}
+          : { produced_graph_revision: task.artifact_graph_revision }),
+        ...(task?.artifact_spec_hash ? { produced_spec_hash: task.artifact_spec_hash } : {}),
+        submitted_at: submittedAt,
+      }
+    }),
+  )
+}
+
+export function readCoordinatorReviewDecision(
+  execution: CoordinatorExecution,
+  reviewerJobID: string,
+): CoordinatorReviewDecision | null {
+  return withDatabase(execution.project_directory, (database) => {
+    const row = database
+      .statement(
+        "SELECT reviewer_job_id, execution_id, task_id, dispatch_key, artifact_revision, verdict, reasons, " +
+          "produced_graph_revision, produced_spec_hash, submitted_at FROM coordinator_review_decision " +
+          "WHERE reviewer_job_id = ? AND execution_id = ?",
+      )
+      .get<ReviewDecisionRow>(reviewerJobID, execution.id)
+    return row ? reviewDecisionFromRow(row) : null
+  })
 }
 
 function enqueueExecutionManifestSync(execution: CoordinatorExecution) {
@@ -3056,6 +3249,31 @@ type ExecutionRow = {
   graph_revision: number
   graph_hash: string | null
   control_epoch: number
+  review_protocol: CoordinatorExecution["review_protocol"]
+}
+
+type ReviewDecisionRow = Omit<
+  CoordinatorReviewDecision,
+  "reasons" | "produced_graph_revision" | "produced_spec_hash"
+> & {
+  reasons: string
+  produced_graph_revision: number | null
+  produced_spec_hash: string | null
+}
+
+function reviewDecisionFromRow(row: ReviewDecisionRow): CoordinatorReviewDecision {
+  return {
+    reviewer_job_id: row.reviewer_job_id,
+    execution_id: row.execution_id,
+    task_id: row.task_id,
+    dispatch_key: row.dispatch_key,
+    artifact_revision: row.artifact_revision,
+    verdict: row.verdict,
+    reasons: JSON.parse(row.reasons) as string[],
+    ...(row.produced_graph_revision === null ? {} : { produced_graph_revision: row.produced_graph_revision }),
+    ...(row.produced_spec_hash === null ? {} : { produced_spec_hash: row.produced_spec_hash }),
+    submitted_at: row.submitted_at,
+  }
 }
 
 type CoordinatorJobRow = Omit<
@@ -3118,7 +3336,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
   const row = database
     .statement(
       "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
-        "e.control_epoch " +
+        "e.control_epoch, e.review_protocol " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
     )
@@ -3129,7 +3347,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
 function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
   const row = database
     .statement(
-      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch " +
+      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, review_protocol " +
         "FROM coordinator_execution WHERE id = ?",
     )
     .get<ExecutionRow>(executionID)
@@ -3149,6 +3367,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     graph_revision: row.graph_revision,
     ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
     control_epoch: row.control_epoch,
+    review_protocol: row.review_protocol,
   }
 }
 

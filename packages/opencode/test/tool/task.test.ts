@@ -26,12 +26,14 @@ import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
   approveCoordinatorTask,
+  bindCoordinatorSession,
   cancelCoordinatorTask,
   claimCoordinatorDispatch,
   commitTaskArtifact,
   confirmCoordinatorDispatch,
   coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
+  finishCoordinatorJob,
   getCoordinatorExecution,
   issueTaskDispatch,
   pauseCoordinatorExecution,
@@ -53,9 +55,13 @@ import {
   setTaskAwaitingApproval,
   readTaskGraph,
   readTaskRuntime,
+  registerCoordinatorJob,
   renewCoordinatorLease,
   taskDispatch,
   setTaskBlocked,
+  setCoordinatorSessionScope,
+  startCoordinatorJob,
+  submitCoordinatorReviewDecision,
   writeTaskGraph,
   writeTaskRuntime,
 } from "../../src/tool/coordinator-state"
@@ -1253,7 +1259,9 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("end-to-end: worker produces at the real project path, gate A passes, review completes", () =>
+  background.instance(
+    "end-to-end: worker produces at the real project path, gate A passes, review completes",
+    () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
       const jobs = yield* BackgroundJob.Service
@@ -1262,6 +1270,7 @@ describe("tool.task", () => {
         project_directory: test.directory,
         session_id: chat.id,
         mode: "ensure",
+          review_protocol: "structured",
       })
       const ctx = {
         sessionID: chat.id,
@@ -1278,7 +1287,13 @@ describe("tool.task", () => {
 
       writeTaskGraph(execution, {
         tasks: [
-          { id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"], verification_mode: "human_judgment" as const },
+            {
+              id: "t-001",
+              type: "code",
+              title: "模块",
+              outputs: ["src/mod.py"],
+              verification_mode: "human_judgment" as const,
+            },
         ],
       })
 
@@ -1319,7 +1334,32 @@ describe("tool.task", () => {
 
       // 4) 模拟 reviewer PASS → completed
       expect(claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "r-job").ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: "r-job",
+          dispatch_key: reviewAction.dispatch_key,
+          task_id: "t-001",
+          role: "reviewer",
+          artifact_revision: "current",
+          provider_id: "test",
+        })
       expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
+        startCoordinatorJob(execution, "r-job", ownership.owner_epoch)
+        bindCoordinatorSession(execution, "r-job")
+        setCoordinatorSessionScope({
+          execution,
+          session_id: "r-job",
+          role: "reviewer",
+          task_id: "t-001",
+          artifact_revision: "current",
+        })
+        submitCoordinatorReviewDecision({
+          project_directory: test.directory,
+          session_id: "r-job",
+          verdict: "pass",
+          reasons: [],
+        })
+        const reviewReport = "一、验收标准核对\n独立运行 f()=1，与声称一致\n**审查结论：PASS**"
       yield* jobs.start({
         id: "r-job",
         type: "task",
@@ -1329,20 +1369,158 @@ describe("tool.task", () => {
           coordinator_task: "t-001",
           coordinator_role: "reviewer",
         },
-        run: Effect.succeed("一、验收标准核对\n独立运行 f()=1，与声称一致\n**审查结论：PASS**"),
+          run: Effect.succeed(reviewReport),
       })
       yield* jobs.wait({ id: "r-job", timeout: 1_000 })
+        finishCoordinatorJob(execution, "r-job", "completed", reviewReport, ownership.owner_epoch)
       yield* tickDef.execute({}, ctx)
 
       expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.state.kind).toBe("completed")
       // 交付物留在项目真实路径
       expect(fs.readFileSync(path.join(test.directory, "src", "mod.py"), "utf-8")).toContain("return 1")
     }),
+    10_000,
   )
 
   background.instance(
-    "executable_check still gets an independent reviewer (no auto-complete shortcut)",
+    "structured invalid_spec blocks for graph repair without consuming worker retries",
     () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed("E2E invalid spec")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+          review_protocol: "structured",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tickTool = yield* CoordinatorTickTool
+        const tickDef = yield* tickTool.init()
+        writeTaskGraph(execution, {
+          tasks: [
+            {
+              id: "t-001",
+              type: "code",
+              title: "Recommendation hook",
+              outputs: ["src/useRecommendations.ts"],
+              acceptance_criteria: ["Confirm HomePage invokes this hook"],
+              verification_mode: "human_judgment" as const,
+            },
+            {
+              id: "t-002",
+              type: "code",
+              title: "Home page integration",
+              outputs: ["src/HomePage.vue"],
+              dependencies: ["t-001"],
+            },
+          ],
+        })
+
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find(
+          (action) => action.task_id === "t-001" && action.subagent_type === "worker",
+        )!
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "invalid-worker").ok).toBe(
+          true,
+        )
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "invalid-worker")).toBe(true)
+        fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
+        fs.writeFileSync(path.join(test.directory, "src", "useRecommendations.ts"), "export const ready = true\n")
+        const artifact = path.join(execution.directory, "artifacts", "t-001")
+        fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
+        fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "Hook module loads successfully")
+        yield* jobs.start({
+          id: "invalid-worker",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed("Implemented src/useRecommendations.ts"),
+        })
+        yield* jobs.wait({ id: "invalid-worker", timeout: 1_000 })
+        yield* tickDef.execute({}, ctx)
+
+        const reviewAction = listCoordinatorDispatchActions(execution).find(
+          (action) => action.task_id === "t-001" && action.subagent_type === "reviewer",
+        )!
+        expect(reviewAction.prompt).toContain("t-002 Home page integration")
+        expect(reviewAction.prompt).toContain("src/HomePage.vue")
+        expect(
+          claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "invalid-review").ok,
+        ).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: "invalid-review",
+          dispatch_key: reviewAction.dispatch_key,
+          task_id: "t-001",
+          role: "reviewer",
+          artifact_revision: "current",
+          provider_id: "test",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "invalid-review")).toBe(true)
+        startCoordinatorJob(execution, "invalid-review", ownership.owner_epoch)
+        bindCoordinatorSession(execution, "invalid-review")
+        setCoordinatorSessionScope({
+          execution,
+          session_id: "invalid-review",
+          role: "reviewer",
+          task_id: "t-001",
+          artifact_revision: "current",
+        })
+        submitCoordinatorReviewDecision({
+          project_directory: test.directory,
+          session_id: "invalid-review",
+          verdict: "invalid_spec",
+          reasons: ["HomePage.vue belongs to downstream task t-002 and cannot exist before t-001 passes"],
+        })
+        finishCoordinatorJob(
+          execution,
+          "invalid-review",
+          "completed",
+          "The hook itself is valid, but page integration is downstream.\n**审查结论：FAIL**",
+          ownership.owner_epoch,
+        )
+        yield* tickDef.execute({}, ctx)
+
+        const task = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(task.state).toMatchObject({ kind: "blocked", code: "invalid_spec" })
+        expect(task.retry_count).toBe(0)
+        expect(task.review_failure_count).toBe(0)
+        expect(task.review_invalid_count).toBe(0)
+        expect(task.dispatch_seq).toBe(2)
+        expect(
+          listCoordinatorOutbox(execution)
+            .flatMap((record) => (record.payload.kind === "notify_main" ? [record.payload.text] : []))
+            .some((text) => text.includes("invalid_spec") && text.includes("Architect")),
+        ).toBe(true)
+
+        yield* tickDef.execute(
+          { resume: JSON.stringify([{ task_id: "t-001", clarification: "The downstream page will be added later" }]) },
+          ctx,
+        )
+        const afterResume = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(afterResume.state).toMatchObject({ kind: "blocked", code: "invalid_spec" })
+        expect(afterResume.dispatch_seq).toBe(2)
+      }),
+    10_000,
+  )
+
+  background.instance("executable_check still gets an independent reviewer (no auto-complete shortcut)", () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
         const jobs = yield* BackgroundJob.Service
@@ -1535,12 +1713,7 @@ describe("tool.task", () => {
       }),
   )
 
-  background.instance(
-    // 回归锁：裸词兜底判 PASS 曾是全流水线唯一能靠散文造成不可逆推进的口子——
-    // 报告里散落一句「所有断言 pass」（无规范结论行）就把任务判 completed，未经有效审查直接交付。
-    // 规则改为非对称：裸词只能兜出 FAIL（错杀=多一轮返工），PASS 必须有规范结论行。
-    "bare-word PASS is not a verdict: report without the canonical conclusion line goes to re-review",
-    () =>
+  background.instance("structured review ignores a textual PASS when the reviewer omits its decision", () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
         const jobs = yield* BackgroundJob.Service
@@ -1549,6 +1722,7 @@ describe("tool.task", () => {
           project_directory: test.directory,
           session_id: chat.id,
           mode: "ensure",
+        review_protocol: "structured",
         })
         const ctx = {
           sessionID: chat.id,
@@ -1599,28 +1773,35 @@ describe("tool.task", () => {
         yield* jobs.wait({ id: "w-job", timeout: 1_000 })
         yield* tickDef.execute({}, ctx)
 
-        // reviewer 报告散落 pass 字样但没有规范结论行
+      // structured execution 不再消费散文结论，即使报告写了规范 PASS 也必须有结构化 decision
         const reviewAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
         expect(claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "r-job").ok).toBe(true)
-        expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
-        yield* jobs.start({
+      const ownership = registerCoordinatorJob({
+        execution,
           id: "r-job",
-          type: "task",
-          metadata: {
-            coordinator_execution: execution.id,
-            coordinator_dispatch: reviewAction.dispatch_key,
-            coordinator_task: "t-001",
-            coordinator_role: "reviewer",
-          },
-          run: Effect.succeed("一、验收标准核对\n所有断言 pass，一切正常"),
+        dispatch_key: reviewAction.dispatch_key,
+        task_id: "t-001",
+        role: "reviewer",
+        artifact_revision: "current",
+        provider_id: "test",
         })
-        yield* jobs.wait({ id: "r-job", timeout: 1_000 })
+      expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
+      startCoordinatorJob(execution, "r-job", ownership.owner_epoch)
+      finishCoordinatorJob(
+        execution,
+        "r-job",
+        "completed",
+        "一、验收标准核对\n所有断言通过\n**审查结论：PASS**",
+        ownership.owner_epoch,
+      )
         yield* tickDef.execute({}, ctx)
 
-        // 不得 completed；按无效报告退回重审（计入 review_invalid_count）
+      // 不得 completed；只烧无效审查预算，不让 worker 为协议缺失返工
         const after = readTaskRuntime(execution, readTaskGraph(execution)!)
         expect(after.tasks["t-001"]!.state.kind).toBe("reviewer_issued")
         expect(after.tasks["t-001"]!.review_invalid_count).toBe(1)
+      expect(after.tasks["t-001"]!.retry_count).toBe(0)
+      expect(after.tasks["t-001"]!.review_failure_count).toBe(0)
       }),
   )
 

@@ -38,6 +38,7 @@ import {
 } from "./coordinator"
 import { CoordinatorOperationsTool } from "./coordinator-operations"
 import { CoordinatorControlTool } from "./coordinator-control"
+import { CoordinatorReviewVerdictTool } from "./coordinator-review-verdict"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -125,6 +126,7 @@ const layer = Layer.effect(
     const coordinatorGraph = yield* CoordinatorGraphTool
     const coordinatorOperations = yield* CoordinatorOperationsTool
     const coordinatorControl = yield* CoordinatorControlTool
+    const coordinatorReviewVerdict = yield* CoordinatorReviewVerdictTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -239,6 +241,7 @@ const layer = Layer.effect(
           coordinatorGraph: Tool.init(coordinatorGraph),
           coordinatorOperations: Tool.init(coordinatorOperations),
           coordinatorControl: Tool.init(coordinatorControl),
+          coordinatorReviewVerdict: Tool.init(coordinatorReviewVerdict),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -268,6 +271,7 @@ const layer = Layer.effect(
             tool.coordinatorExecution,
             tool.coordinatorGraph,
             tool.coordinatorControl,
+            tool.coordinatorReviewVerdict,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),
