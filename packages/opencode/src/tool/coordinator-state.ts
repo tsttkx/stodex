@@ -1196,7 +1196,7 @@ export function approveCoordinatorTask(
  * clarify_task：给任务追加用户澄清（与 coordinator_tick 的 HITL resume 同语义）：
  * needs_input / legacy blocked → 解冻回 waiting 并清零重试预算；其余 blocked 只追加说明，
  * 必须由 retry_task、修订规格或修复基础设施来恢复。不能把“缺产物/缺证据”伪装成用户没说清楚。
- * 其余非终态只追加澄清（下次派发时注入提示词）。这是 UI 一键澄清的状态机入口——
+ * 其余非终态只追加澄清（下次派发时注入提示词）。这是 Main 收到用户回答后的状态机入口——
  * 用户答复直接进状态机，不经任何代理转述。
  */
 export function clarifyCoordinatorTask(

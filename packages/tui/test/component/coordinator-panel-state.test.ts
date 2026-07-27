@@ -1,54 +1,41 @@
 import { describe, expect, test } from "bun:test"
-import {
-  blockedAction,
-  blockedAnnotation,
-  clarificationFeedback,
-  retryFeedback,
-} from "../../src/component/coordinator-panel-state"
+import { blockedAnnotation } from "../../src/component/coordinator-panel-state"
 
 describe("coordinator panel state", () => {
-  test("does not claim invalid_spec was thawed when clarification only records context", () => {
-    const task = { id: "t-010", status: "blocked", blockedCode: "invalid_spec" as const }
+  test("keeps the pipeline panel strictly read-only", async () => {
+    const source = await Bun.file(new URL("../../src/component/coordinator-panel.tsx", import.meta.url)).text()
 
-    expect(clarificationFeedback(task, { ok: true, status: "blocked" })).toEqual({
-      message: "t-010 已记录说明；规格越界需 Architect 修订任务图后才能继续",
-      variant: "warning",
-    })
-    expect(blockedAnnotation(task)).toBe("规格越界 · 点击处理")
-    expect(blockedAction(task)).toBe("repair_spec")
+    expect(source).not.toContain("onMouse")
+    expect(source).not.toContain("onClick")
+    expect(source).not.toContain("DialogPrompt")
+    expect(source).not.toContain("DialogConfirm")
+    expect(source).not.toContain("DialogAlert")
+    expect(source).not.toContain("coordinator.control")
   })
 
-  test("keeps the successful thaw message for ordinary blocked tasks", () => {
+  test("labels invalid specs as an Architect responsibility", () => {
+    const task = { id: "t-010", status: "blocked", blockedCode: "invalid_spec" as const }
+
+    expect(blockedAnnotation(task)).toBe("等待 Architect 修订")
+  })
+
+  test("labels missing input as a Main responsibility", () => {
     const task = { id: "t-001", status: "blocked" }
 
-    expect(clarificationFeedback(task, { ok: true, status: "waiting" })).toEqual({
-      message: "t-001 已解冻",
-      variant: "success",
-    })
-    expect(blockedAnnotation(task)).toBe("待补充信息 · 点击处理")
-    expect(blockedAction(task)).toBe("clarify")
+    expect(blockedAnnotation(task)).toBe("等待 Main 提问")
   })
 
   test.each([
-    ["needs_input", "待补充信息 · 点击处理", "clarify"],
-    ["infrastructure", "运行环境异常 · 点击重试", "retry"],
-    ["production_failed", "生产失败 · 点击重试", "retry"],
-    ["missing_output", "缺产物 · 点击重试", "retry"],
-    ["unchanged_output", "产物未更新 · 点击重试", "retry"],
-    ["missing_evidence", "缺验证记录 · 点击重试", "retry"],
-    ["review_failed", "审查失败 · 点击重试", "retry"],
-    ["dependency_cancelled", "依赖已取消 · 查看原因", "inspect"],
-  ] as const)("maps %s to its real recovery action", (blockedCode, annotation, action) => {
+    ["needs_input", "等待 Main 提问"],
+    ["infrastructure", "运行环境异常"],
+    ["production_failed", "生产失败"],
+    ["missing_output", "缺产物"],
+    ["unchanged_output", "产物未更新"],
+    ["missing_evidence", "缺验证记录"],
+    ["review_failed", "审查失败"],
+    ["dependency_cancelled", "依赖已取消"],
+  ] as const)("maps %s to a passive status annotation", (blockedCode, annotation) => {
     const task = { id: "t-002", status: "blocked", blockedCode }
     expect(blockedAnnotation(task)).toBe(annotation)
-    expect(blockedAction(task)).toBe(action)
-  })
-
-  test("reports a manual retry as a new queue admission", () => {
-    const task = { id: "t-004", status: "blocked", blockedCode: "missing_output" }
-    expect(retryFeedback(task, { ok: true, status: "waiting" })).toEqual({
-      message: "t-004 已重新排队",
-      variant: "success",
-    })
   })
 })

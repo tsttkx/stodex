@@ -41,8 +41,8 @@
 
 ### 澄清与异常（HITL 收口）
 - intake/architect 带 `open_questions` / 返回 blocked → **先 `question` 问用户补齐**，未解决不许发布任务图。
-- 中途 `coordinator_status` 显示 blocked 且无其他可推进任务 → 逐条 `question` 问用户，拿到答复后 `coordinator_tick(resume='[{"task_id":"...","clarification":"用户答复原文"}]')`。
-- 收到 `<coordinator-event>` 按状态收口：completed 先 `coordinator_status` 核验再交付；blocked 先核验再逐条澄清（只处理列出的任务，勿动其余在途）；failed 先看是否「调度引擎 tick 报错」（引擎级故障→如实报告，勿盲目 cancel），再 `coordinator_operations` 查死信；paused 表示暂停落定，可改蓝图或按指示 resume；cancelled 表示已终止，向用户确认后续。事件是程序化 Reactor 的可靠唤醒，不是新需求。
+- 中途 `coordinator_status` 出现 `needs_input` → **同一回合直接调用 `question`**，问题正文必须包含任务标题、具体阻塞原因和需要用户决定的事项；禁止只回复“请去流水线面板澄清”。拿到答复后调用 `coordinator_control({action:"clarify_task", task_id:"...", clarification:"用户答复原文"})`，Reactor 会自动接续。
+- 收到 `<coordinator-event>` 按状态收口：completed 先 `coordinator_status` 核验再交付；blocked 先核验，`needs_input` 立即按上一条用 `question` 提问（只处理列出的任务，勿动其余在途），其他故障呈现真实恢复动作；failed 先看是否「调度引擎 tick 报错」（引擎级故障→如实报告，勿盲目 cancel），再 `coordinator_operations` 查死信；paused 表示暂停落定，可改蓝图或按指示 resume；cancelled 表示已终止，向用户确认后续。事件是程序化 Reactor 的可靠唤醒，不是新需求。
 - `coordinator_operations` 仅用于死信治理：先 list 看证据；可安全恢复时 retry；确认外部副作用已人工完成或明确放弃才 resolve 并记录原因。
 - 产物位置**一律指认项目工作区路径**——worker 直接把交付物写在项目声明的路径上（就在项目里，随时可见）；`.stodex` 只放验证证据与审计记录，绝不让用户去 `.stodex` 取交付物。
 

@@ -1,17 +1,12 @@
-import { For, Show, createMemo, createSignal } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import type { CoordinatorTaskSnapshot } from "@opencode-ai/sdk/v2"
 import { useTheme } from "../context/theme"
 import { useCoordinator } from "../context/coordinator"
-import { useDialog } from "../ui/dialog"
-import { DialogAlert } from "../ui/dialog-alert"
-import { DialogConfirm } from "../ui/dialog-confirm"
-import { DialogPrompt } from "../ui/dialog-prompt"
-import { useToast } from "../ui/toast"
-import { blockedAction, blockedAnnotation, clarificationFeedback, retryFeedback } from "./coordinator-panel-state"
+import { blockedAnnotation } from "./coordinator-panel-state"
 
 /**
  * 常驻流水线面板：钉在输入区上方、工作指示（✻）之下，随内容动态让位。
- * 折叠行（「✓ 已完成 N 项」「… 其余 N 项」）可点击展开/收起全量任务。
+ * 流水线面板只展示状态，不承载点击、批准、重试或澄清等控制动作。
  *
  * Claude Code todo 风格（真实反馈：状态优先排序 + 完成即隐藏「谁看得懂」）：
  * - 任务按计划顺序（id 序）排，不按状态重排——看得出「走到哪一步」
@@ -43,95 +38,6 @@ const EXECUTION_LABEL: Record<string, string> = {
 export function CoordinatorPanel() {
   const { theme } = useTheme()
   const coordinator = useCoordinator()
-  const dialog = useDialog()
-  const toast = useToast()
-
-  const report = (outcome?: { ok: boolean; reason?: string }, success = "已执行") => {
-    if (outcome?.ok) toast.show({ message: success, variant: "success" })
-    else toast.show({ message: outcome?.reason ?? "操作失败", variant: "error" })
-  }
-
-  const blockedDescription = (task: CoordinatorTaskSnapshot) => () => (
-    <box gap={1}>
-      <text fg={theme.warning}>当前阻塞原因</text>
-      <text fg={theme.text} wrapMode="word">
-        {task.blockedReason ?? "协调器没有记录具体原因。请先查看 coordinator_status，避免盲目重试。"}
-      </text>
-    </box>
-  )
-
-  const handleBlocked = async (task: CoordinatorTaskSnapshot) => {
-    const action = blockedAction(task)
-    if (action === "inspect") {
-      await DialogAlert.show(
-        dialog,
-        `${task.id} — ${task.title}`,
-        task.blockedReason ?? "协调器没有记录具体原因。请查看 coordinator_status。",
-      )
-      return
-    }
-    const retry = action === "retry"
-    const specRepair = action === "repair_spec"
-    const answer = await DialogPrompt.show(
-      dialog,
-      `${retry ? "重试" : specRepair ? "补充规格说明" : "补充信息"} ${task.id} — ${task.title}`,
-      {
-        description: blockedDescription(task),
-        placeholder: retry
-          ? "可选：给下一轮 worker/reviewer 的补充说明（留空直接重试）"
-          : specRepair
-            ? "可选：供 Architect 修订任务图参考的说明"
-            : "请补充协调器所问的信息（将注入下一轮生产提示词）",
-      },
-    )
-    if (answer === null) return
-    if (!retry && !answer.trim()) return
-    if (retry) {
-      toast.show(
-        retryFeedback(
-          task,
-          await coordinator.control({
-            action: "retry_task",
-            taskID: task.id,
-            clarification: answer.trim() || undefined,
-          }),
-        ),
-      )
-      return
-    }
-    toast.show(
-      clarificationFeedback(
-        task,
-        await coordinator.control({ action: "clarify_task", taskID: task.id, clarification: answer }),
-      ),
-    )
-  }
-
-  /** awaiting_approval → 批准：确认即记录人工批准，任务转 completed，下游开始调度。 */
-  const approve = async (task: CoordinatorTaskSnapshot) => {
-    const excerpt = (task.reviewReport ?? "（无审查报告）").slice(0, 600)
-    const confirmed = await DialogConfirm.show(
-      dialog,
-      `批准 ${task.id} — ${task.title}？`,
-      `审查结论：\n${excerpt}\n\n确认即记录你的人工批准，任务转 completed，下游开始调度。`,
-      "批准",
-    )
-    if (!confirmed) return
-    report(
-      await coordinator.control({ action: "approve_task", taskID: task.id, reason: "TUI 人工批准" }),
-      `${task.id} 已批准`,
-    )
-  }
-
-  /** 只有等人的两种状态可点；其余行保持惰性，避免误触。 */
-  const actionable = (status: string) => status === "blocked" || status === "awaiting_approval"
-  const act = (task: CoordinatorTaskSnapshot) => {
-    if (task.status === "blocked") {
-      void handleBlocked(task)
-      return
-    }
-    if (task.status === "awaiting_approval") void approve(task)
-  }
 
   const snapshot = createMemo(() => coordinator.snapshot())
   // 不排序：服务端按 graph.tasks 数组下发，那就是权威计划序（客户端 localeCompare
@@ -146,8 +52,6 @@ export function CoordinatorPanel() {
    * 完成任务夹在中间是常态，按位置折叠会把「等待你批准」挤进不可见（审查工作流实锤）。
    * 剩余空间给**最近完成**的任务留 ✓ 行，更早的折叠成汇总行（完成与取消分开计数，不谎报）。
    */
-  const [expanded, setExpanded] = createSignal(false)
-
   const collapsed = createMemo(() => {
     const all = tasks()
     if (all.length <= MAX_ROWS) return undefined
@@ -165,14 +69,10 @@ export function CoordinatorPanel() {
     }
   })
 
-  // 展开态直接铺全量；overflow 判定留在 collapsed() 里，与 expanded 解耦——
-  // 否则展开后折叠行消失，收起入口跟着没了，展开就成了单向操作
   const view = createMemo(() => {
     const packed = collapsed()
-    if (!packed || expanded()) return { rows: tasks(), doneHidden: 0, cancelledHidden: 0, tail: 0 }
-    return packed
+    return packed ?? { rows: tasks(), doneHidden: 0, cancelledHidden: 0, tail: 0 }
   })
-  const toggle = () => setExpanded((prev) => !prev)
 
   const statusColor = (status: string) => {
     if (status === "blocked") return theme.error
@@ -186,8 +86,7 @@ export function CoordinatorPanel() {
     const retry = typeof task.retryCount === "number" ? task.retryCount : 0
     if (retry > 0) parts.push({ text: `返工${retry}`, warn: true })
     if (task.reviewEscalated) parts.push({ text: "审查↑full", warn: true })
-    // 标注必须自带真实出路；invalid_spec 不能伪装成可用澄清解冻的普通 blocked。
-    if (task.status === "awaiting_approval") parts.push({ text: "等待你批准 · 点击批准", warn: true })
+    if (task.status === "awaiting_approval") parts.push({ text: "等待用户批准", warn: true })
     const blocked = blockedAnnotation(task)
     if (blocked) parts.push({ text: blocked, warn: true })
     return parts
@@ -228,16 +127,16 @@ export function CoordinatorPanel() {
           </text>
           <box paddingLeft={2}>
             <Show when={view().doneHidden + view().cancelledHidden > 0}>
-              <box onMouseUp={toggle}>
+              <box>
                 <text fg={theme.textMuted} wrapMode="none">
                   ✓ 已完成 {view().doneHidden} 项
-                  {view().cancelledHidden > 0 ? ` · × 取消 ${view().cancelledHidden} 项` : ""} · 点击展开
+                  {view().cancelledHidden > 0 ? ` · × 取消 ${view().cancelledHidden} 项` : ""}
                 </text>
               </box>
             </Show>
             <For each={view().rows}>
               {(task) => (
-                <box flexDirection="row" gap={1} onMouseUp={actionable(task.status) ? () => act(task) : undefined}>
+                <box flexDirection="row" gap={1}>
                   <text flexShrink={0} fg={statusColor(task.status)}>
                     {STATUS_GLYPH[task.status] ?? "?"}
                   </text>
@@ -257,13 +156,8 @@ export function CoordinatorPanel() {
               )}
             </For>
             <Show when={view().tail > 0}>
-              <box onMouseUp={toggle}>
-                <text fg={theme.textMuted}>… 其余 {view().tail} 项 · 点击展开</text>
-              </box>
-            </Show>
-            <Show when={expanded() && collapsed()}>
-              <box onMouseUp={toggle}>
-                <text fg={theme.textMuted}>收起</text>
+              <box>
+                <text fg={theme.textMuted}>… 其余 {view().tail} 项</text>
               </box>
             </Show>
           </box>

@@ -18,7 +18,7 @@ export function Footer() {
   const directory = useDirectory()
   const connected = useConnected()
   const coordinator = useCoordinator()
-  // 流水线段：仅当项目存在协调器执行实例时出现（非流水线会话零侵入），点击展开任务面板
+  // 流水线段只读展示；所有控制与问答统一由 Main 在会话中完成。
   const pipeline = createMemo(() => {
     // 子 agent 界面不显示流水线（真实反馈：只有主界面才承担流水线视图）
     if (route.data.type === "session" && sync.session.get(route.data.sessionID)?.parentID) return undefined

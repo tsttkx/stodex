@@ -2983,7 +2983,7 @@ export function runCoordinatorTick(
                 `- ${item.task_id} ${item.title}${item.code ? ` [${item.code}]` : " [里程碑顾问意见]"}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
             ),
             escalations.some((item) => item.code === "needs_input")
-              ? "needs_input：把具体问题和阻塞原因原文问用户，答复后调用 clarify_task。"
+              ? "needs_input：本回合先 coordinator_status 核验，再直接调用 question，把任务标题、具体问题和阻塞原因一起问用户；答复后调用 coordinator_control clarify_task。禁止让用户去面板点击澄清。"
               : "",
             escalations.some((item) =>
               [
@@ -3057,7 +3057,7 @@ export function runCoordinatorTick(
                 : "执行已停滞，当前没有可派发任务或在途任务。",
             detail,
             clarificationTasks.length > 0
-              ? "needs_input / 遗留无代码任务：把具体问题和阻塞原因原文问用户；答复后调用 clarify_task 恢复。"
+              ? "needs_input / 遗留无代码任务：本回合直接调用 question，把任务标题、具体问题和阻塞原因一起问用户；答复后调用 coordinator_control clarify_task 恢复。禁止让用户去面板点击澄清。"
               : "",
             retryableTasks.length > 0
               ? "可重试故障：呈现 blockedReason，由用户决定 retry_task（可附补充说明）或由 Architect 修订错误规格；clarify_task 不会假装解冻。"
@@ -3201,12 +3201,12 @@ export function runCoordinatorTick(
           lines.push("## ⛔ 停止调度 —— 返回 Main Agent（需要用户介入）")
           lines.push("")
           if (clarificationTasks.length > 0) {
-            lines.push(`### 待用户澄清（${clarificationTasks.length} 个 blocked）`)
+            lines.push(`### 由 Main 直接询问用户（${clarificationTasks.length} 个 blocked）`)
             lines.push(
               // 与 main.txt / scheduler.txt 对齐：scheduler 是只读顾问、禁止调 coordinator_tick，
               // 解冻动作由 Main 自己做（此前这里让"重新派发 scheduler 传 resume"，三处文本互相矛盾）。
-              "**不要把它们当作 task 派发**。由 Main 用 question 向用户逐项澄清，拿到答复后由 Main 直接调用 " +
-                "coordinator_tick 传 `resume:[{task_id, clarification}]` 解冻（Reactor 会接续调度）。",
+              "**不要把它们当作 task 派发，也不要让用户去面板点击澄清**。Main 必须在本回合用 question 向用户逐项询问，拿到答复后直接调用 " +
+                "coordinator_control({action:\"clarify_task\", task_id, clarification}) 解冻（Reactor 会接续调度）。",
             )
             for (const task of clarificationTasks) {
               lines.push(`\n#### ${task.id} — ${task.title}`)
