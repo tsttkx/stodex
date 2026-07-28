@@ -14,12 +14,11 @@ import {
 } from "../../src/tool/coordinator-state"
 
 describe("model capacity", () => {
-  test("serializes the same model across managers and preserves FIFO order", async () => {
+  test("shares one model concurrency lease across managers", async () => {
     await using directory = await tmpdir()
     const execution = createExecution(directory.path, 3)
     const database = path.join(directory.path, "global", "model-capacity.sqlite")
-    const wakes: string[] = []
-    const firstManager = makeModelCapacity(database, (waiter) => wakes.push(waiter.execution_id))
+    const firstManager = makeModelCapacity(database)
     const secondManager = makeModelCapacity(database)
     const requests = dispatches(execution, 3).map((dispatch) => request(execution, dispatch, 1))
 
@@ -29,43 +28,99 @@ describe("model capacity", () => {
     expect(first.acquired).toBe(true)
     expect(second.acquired).toBe(false)
     expect(third.acquired).toBe(false)
-    expect(await Effect.runPromise(firstManager.snapshot(requests[0]!))).toMatchObject({ inflight: 1, waiting: 2 })
+    expect(await Effect.runPromise(firstManager.snapshot(requests[0]!))).toMatchObject({ inflight: 1 })
 
     if (!first.acquired) throw new Error("first capacity lease was not acquired")
     await Effect.runPromise(firstManager.release(first.lease, "success"))
-    expect(wakes).toContain(execution.id)
-    expect((await Effect.runPromise(secondManager.acquire(requests[2]!))).acquired).toBe(false)
-    const promoted = await Effect.runPromise(secondManager.acquire(requests[1]!))
-    expect(promoted.acquired).toBe(true)
-    if (!promoted.acquired) throw new Error("FIFO waiter was not promoted")
-    await Effect.runPromise(secondManager.release(promoted.lease, "success"))
-    expect((await Effect.runPromise(firstManager.acquire({ ...requests[2]!, configured_limit: 4 }))).acquired).toBe(
-      true,
-    )
-    expect(await Effect.runPromise(firstManager.snapshot(requests[2]!))).toMatchObject({
-      configured_limit: 1,
-      effective_limit: 1,
-    })
+    const next = await Effect.runPromise(secondManager.acquire(requests[1]!))
+    expect(next.acquired).toBe(true)
+    if (next.acquired) await Effect.runPromise(secondManager.release(next.lease, "success"))
   })
 
-  test("drops stale waiters instead of blocking the queue head", async () => {
+  test("does not reap a live process-local reservation during delayed task startup", async () => {
+    await using directory = await tmpdir()
+    const execution = createExecution(directory.path, 2)
+    const databasePath = path.join(directory.path, "global", "model-capacity.sqlite")
+    const manager = makeModelCapacity(databasePath)
+    const requests = dispatches(execution, 2).map((dispatch) => request(execution, dispatch, 1))
+    const first = await Effect.runPromise(manager.acquire(requests[0]!))
+    if (!first.acquired) throw new Error("first capacity lease was not acquired")
+
+    const database = openTestDatabase(databasePath)
+    try {
+      database
+        .statement("UPDATE model_capacity_lease SET expires_at = ? WHERE id = ?")
+        .run(Date.now() - 1, first.lease.id)
+    } finally {
+      database.close()
+    }
+
+    expect(await Effect.runPromise(manager.acquire(requests[1]!))).toMatchObject({ acquired: false })
+    expect(await Effect.runPromise(manager.heartbeat(first.lease))).toBe(true)
+    await Effect.runPromise(manager.release(first.lease, "success"))
+  })
+
+  test("drops the legacy durable waiter table", async () => {
+    await using directory = await tmpdir()
+    const databasePath = path.join(directory.path, "global", "model-capacity.sqlite")
+    const manager = makeModelCapacity(databasePath)
+    await Effect.runPromise(
+      manager.snapshot({ provider_id: "test-provider", model_id: "test-model", capacity_key: "test-account" }),
+    )
+    const legacy = openTestDatabase(databasePath)
+    try {
+      legacy.exec("CREATE TABLE model_capacity_waiter (dispatch_key TEXT PRIMARY KEY)")
+      legacy.exec("PRAGMA user_version = 0")
+      legacy.statement("INSERT INTO model_capacity_waiter (dispatch_key) VALUES (?)").run("stale-dispatch")
+    } finally {
+      legacy.close()
+    }
+    await Effect.runPromise(
+      manager.snapshot({ provider_id: "test-provider", model_id: "test-model", capacity_key: "test-account" }),
+    )
+    const migrated = openTestDatabase(databasePath)
+    try {
+      expect(
+        migrated
+          .statement("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'model_capacity_waiter'")
+          .get(),
+      ).toBeNull()
+      expect(migrated.statement("PRAGMA user_version").get<{ user_version: number }>()).toEqual({
+        user_version: 1,
+      })
+    } finally {
+      migrated.close()
+    }
+  })
+
+  test("applies configured limit increases without erasing an active pressure reduction", async () => {
     await using directory = await tmpdir()
     const execution = createExecution(directory.path, 3)
     const manager = makeModelCapacity(path.join(directory.path, "global", "model-capacity.sqlite"))
-    const keys = dispatches(execution, 3)
-    const first = await Effect.runPromise(manager.acquire(request(execution, keys[0]!, 1)))
-    await Effect.runPromise(manager.acquire(request(execution, keys[1]!, 1)))
-    await Effect.runPromise(manager.acquire(request(execution, keys[2]!, 1)))
+    const requests = dispatches(execution, 3).map((dispatch) => request(execution, dispatch, 1))
+    const initial = await Effect.runPromise(manager.acquire(requests[0]!))
+    expect(initial.acquired).toBe(true)
+    if (!initial.acquired) throw new Error("initial capacity lease was not acquired")
+    await Effect.runPromise(manager.release(initial.lease, "success"))
 
-    const graph = { tasks: Array.from({ length: 3 }, (_, index) => task(index)) }
-    const runtime = readTaskRuntime(execution, graph)
-    runtime.tasks["t-002"]!.state = { kind: "blocked", reason: "cancelled while queued" }
-    runtime.tasks["t-002"]!.revision++
-    writeTaskRuntime(execution, runtime)
-    if (!first.acquired) throw new Error("first capacity lease was not acquired")
-    await Effect.runPromise(manager.release(first.lease, "success"))
+    const raised = await Effect.runPromise(manager.acquire({ ...requests[1]!, configured_limit: 4 }))
+    expect(raised.acquired).toBe(true)
+    expect(await Effect.runPromise(manager.snapshot(requests[1]!))).toMatchObject({
+      configured_limit: 4,
+      effective_limit: 4,
+    })
+    if (!raised.acquired) throw new Error("raised capacity lease was not acquired")
+    await Effect.runPromise(manager.pressure(raised.lease, Date.now()))
+    await Effect.runPromise(manager.release(raised.lease, "failure"))
 
-    expect((await Effect.runPromise(manager.acquire(request(execution, keys[2]!, 1)))).acquired).toBe(true)
+    expect(await Effect.runPromise(manager.acquire({ ...requests[2]!, configured_limit: 8 }))).toMatchObject({
+      acquired: false,
+      effective_limit: 2,
+    })
+    expect(await Effect.runPromise(manager.snapshot(requests[2]!))).toMatchObject({
+      configured_limit: 8,
+      effective_limit: 2,
+    })
   })
 
   test("halves on pressure (AIMD) instead of collapsing straight to serial", async () => {

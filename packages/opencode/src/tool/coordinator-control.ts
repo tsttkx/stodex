@@ -51,6 +51,7 @@ type ControlMetadata = {
   inflightJobs?: number
   taskState?: string
   killed?: number
+  sessionTurnBoundary?: boolean
 }
 
 function renderTaskControlResult(action: string, taskID: string, result: CoordinatorTaskControlResult): string {
@@ -62,10 +63,7 @@ function renderTaskControlResult(action: string, taskID: string, result: Coordin
     ].join("\n")
   }
   if (action === "approve_task") {
-    return [
-      `任务 ${taskID} 已记录用户的人工批准，转为 completed。`,
-      "其下游依赖任务现在可以被调度了。",
-    ].join("\n")
+    return [`任务 ${taskID} 已记录用户的人工批准，转为 completed。`, "其下游依赖任务现在可以被调度了。"].join("\n")
   }
   return [
     `任务 ${taskID} 已重置为 waiting（计入返工）${result.killed > 0 ? `，已请求终止 ${result.killed} 个在途 job` : ""}。`,
@@ -80,7 +78,7 @@ function renderControlResult(action: string, result: CoordinatorControlResult): 
       return [
         `执行已暂停（paused，epoch ${result.control_epoch}）。已废除 ${result.revoked_dispatches} 个派发凭据，无在途 job。`,
         "现在可以派 architect 修改蓝图并用 coordinator_graph 按 revision CAS 发布；发布不会触发执行。",
-        "改完后用 coordinator_control({action:\"resume\"}) 恢复调度。",
+        '改完后用 coordinator_control({action:"resume"}) 恢复调度。',
       ].join("\n")
     }
     return [
@@ -95,7 +93,7 @@ function renderControlResult(action: string, result: CoordinatorControlResult): 
   if (result.status === "cancelled") {
     return [
       `执行已取消（cancelled，终态，epoch ${result.control_epoch}）：废除 ${result.revoked_dispatches} 个派发，无在途 job。`,
-      "该执行不可恢复。如需重新开始，用 coordinator_execution({mode:\"new\"}) 创建新执行实例。",
+      '该执行不可恢复。如需重新开始，用 coordinator_execution({mode:"new"}) 创建新执行实例。',
     ].join("\n")
   }
   return [
@@ -165,6 +163,7 @@ export const CoordinatorControlTool = Tool.define(
                   controlEpoch: result.control_epoch,
                   revoked: result.revoked_dispatches,
                   inflightJobs: result.inflight_jobs,
+                  sessionTurnBoundary: params.action === "resume" && result.ok,
                 } as ControlMetadata,
                 output: renderControlResult(params.action, result),
               }

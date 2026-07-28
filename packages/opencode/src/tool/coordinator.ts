@@ -1048,14 +1048,12 @@ function buildReviewPrompt(
       `<!--coordinator-tool-profile:review_${tier}${factual ? "_factual" : ""}-->`,
       `## 审查：${task.title}`,
       tier === "light"
-        ? "这是单请求轻审查。只根据 TaskContextCapsule 核对，不读取文件、不运行命令；证据不足时提交 insufficient_context，系统会无损升级 full。"
+        ? "这是轻审查。优先只根据 TaskContextCapsule 核对；证据不足时提交 insufficient_context，系统会无损升级 full。"
         : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
       "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
       "human_judgment 任务满足当前规格时仍可 pass；是否等待人工批准由 approval_mode 单独决定。",
       `Worker 摘要：${workerResultRef.slice(0, 1200)}`,
-      tier === "full"
-        ? "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context。"
-        : "最终按要求返回结构化 verdict、reasons 与 report；不要调用工具。",
+      "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context。",
       "",
       "### TaskContextCapsule",
       JSON.stringify(capsule),
@@ -2218,33 +2216,6 @@ export function runCoordinatorTick(
           blockTask(task, "infrastructure", fatalErrorAdvice(errorText))
           events.push({ type: "fatal_error", task_id: task.id, detail: errorText.slice(0, 300) })
           fatalStop = true
-          return
-        }
-        if (
-          execution.context_protocol === "capsule_v1" &&
-          /structured output|invalid structured output/i.test(errorText)
-        ) {
-          task.runtime.dispatch_recovery_count = 0
-          const invalidCount = task.runtime.review_invalid_count
-          if (invalidCount < 2) {
-            task.runtime.review_invalid_count = invalidCount + 1
-            dispatchAction(
-              task,
-              "reviewer",
-              "dispatch_reviewer",
-              buildReviewPrompt(
-                task,
-                worktree,
-                executionDir,
-                "（结构化输出无效，重新按 schema 提交）",
-                taskMap,
-                execution,
-              ),
-              `重审（结构化输出无效）: ${task.title}`,
-            )
-          } else {
-            blockTask(task, "review_failed", "连续多次无法生成有效结构化审查输出，需人工介入。")
-          }
           return
         }
         if (errorClass === "transient") {

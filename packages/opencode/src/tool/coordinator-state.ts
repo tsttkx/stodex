@@ -472,7 +472,7 @@ export interface CoordinatorSessionScope {
 
 const locks = KeyedMutex.makeUnsafe<string>()
 const coordinatorProcessID = `${process.pid}-${ulid().toLowerCase()}`
-const JOB_LEASE_MS = 30_000
+const JOB_LEASE_MS = 120_000
 /**
  * 并发上限分两类，职责不同：
  * - ROLE_CONCURRENCY 是**调度策略**：每个角色同时在跑多少（与 tick 的 MAX_PARALLEL、ModelCapacity AIMD 协同）。
@@ -921,13 +921,16 @@ export function resumeCoordinatorExecution(execution: CoordinatorExecution): Coo
           inflight_jobs: 0,
         }
       }
-      if (current.status !== "paused" && current.status !== "pausing") {
+      if (current.status === "pausing") {
+        return controlFailure(execution, "执行仍在停止旧 job，不能恢复；等待进入 paused，或 cancel_execution 终止", current)
+      }
+      if (current.status !== "paused") {
         return controlFailure(execution, `状态 ${current.status} 的执行不能恢复`, current)
       }
       const updated = database
         .statement(
           "UPDATE coordinator_execution SET status = 'active', control_epoch = control_epoch + 1 " +
-            "WHERE id = ? AND status IN ('paused', 'pausing')",
+            "WHERE id = ? AND status = 'paused'",
         )
         .run(execution.id)
       if (updated.changes === 0) return controlFailure(execution, "恢复失败：执行状态被并发修改", current)
@@ -1560,6 +1563,7 @@ export function registerCoordinatorJob(input: {
   role: DispatchRole
   artifact_revision?: string
   provider_id?: string
+  active_job_ids?: ReadonlySet<string>
 }) {
   return withDatabase(input.execution.project_directory, (database) =>
     transaction(database, () => {
@@ -1589,7 +1593,7 @@ export function registerCoordinatorJob(input: {
         throw new Error(`Cannot register job ${input.id}: dispatch ${input.dispatch_key} is not its active claim`)
       }
       const now = Date.now()
-      orphanExpiredJobs(database, now)
+      orphanExpiredJobs(database, now, undefined, input.active_job_ids)
       const existing = database
         .statement("SELECT dispatch_key, owner_process_id, owner_epoch, status FROM coordinator_job WHERE id = ?")
         .get<{
@@ -1929,9 +1933,9 @@ export function writeCoordinatorInspectionCache(
   )
 }
 
-export function orphanStaleCoordinatorJobs(execution: CoordinatorExecution) {
+export function orphanStaleCoordinatorJobs(execution: CoordinatorExecution, activeJobIDs?: ReadonlySet<string>) {
   const count = withDatabase(execution.project_directory, (database) =>
-    transaction(database, () => orphanExpiredJobs(database, Date.now(), execution.id)),
+    transaction(database, () => orphanExpiredJobs(database, Date.now(), execution.id, activeJobIDs)),
   )
   if (count > 0) {
     enqueueCoordinatorWake(execution, "job_orphaned")
@@ -1939,7 +1943,7 @@ export function orphanStaleCoordinatorJobs(execution: CoordinatorExecution) {
   return count
 }
 
-export function listCoordinatorJobs(execution: CoordinatorExecution, staleAfter = 30_000): CoordinatorJob[] {
+export function listCoordinatorJobs(execution: CoordinatorExecution, staleAfter = JOB_LEASE_MS): CoordinatorJob[] {
   const now = Date.now()
   return withDatabase(execution.project_directory, (database) =>
     database
@@ -3346,7 +3350,7 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
   fs.mkdirSync(path.join(execution.directory, "artifacts"), { recursive: true })
   fs.mkdirSync(path.join(execution.directory, "log"), { recursive: true })
   if (bootstrap) {
-    writeJson(manifest, {
+    writeJsonOnce(manifest, {
       schema_version: 4,
       execution_id: execution.id,
       root_session_id: execution.root_session_id,
@@ -3644,7 +3648,12 @@ function coordinatorJobFromRow(row: CoordinatorJobRow): CoordinatorJob {
   }
 }
 
-function orphanExpiredJobs(database: CoordinatorDatabase, now: number, executionID?: string) {
+function orphanExpiredJobs(
+  database: CoordinatorDatabase,
+  now: number,
+  executionID?: string,
+  activeJobIDs?: ReadonlySet<string>,
+) {
   const rows = database
     .statement(
       "SELECT id FROM coordinator_job WHERE status IN ('claimed', 'running') AND lease_expires_at <= ?" +
@@ -3652,7 +3661,8 @@ function orphanExpiredJobs(database: CoordinatorDatabase, now: number, execution
     )
     .all<{ id: string }>(now, ...(executionID ? [executionID] : []))
   if (rows.length === 0) return 0
-  const ids = rows.map((row) => row.id)
+  const ids = rows.map((row) => row.id).filter((id) => !activeJobIDs?.has(id))
+  if (ids.length === 0) return 0
   database
     .statement(
       `UPDATE coordinator_job SET status = 'orphaned', finished_at = ?, error = ? WHERE id IN (${ids.map(() => "?").join(",")}) AND status IN ('claimed', 'running')`,
@@ -4092,6 +4102,20 @@ function writeJson(filePath: string, value: unknown) {
   const temporary = `${filePath}.${process.pid}.${ulid().toLowerCase()}.tmp`
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
   fs.renameSync(temporary, filePath)
+}
+
+function writeJsonOnce(filePath: string, value: unknown) {
+  if (!fs.existsSync(path.dirname(filePath))) fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const temporary = `${filePath}.${process.pid}.${ulid().toLowerCase()}.tmp`
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
+  try {
+    fs.linkSync(temporary, filePath)
+  } catch (cause) {
+    if (!fs.existsSync(filePath)) throw cause
+    JSON.parse(fs.readFileSync(filePath, "utf-8"))
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
 }
 
 function canonicalJson(value: unknown): string {

@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { Tool } from "./tool"
 import { submitCoordinatorReviewDecision } from "./coordinator-state"
@@ -8,11 +8,20 @@ const ReviewVerdictParams = Schema.Struct({
     description:
       "pass when this task satisfies its scope; fail for defects in this task; invalid_spec for an impossible specification; insufficient_context when a light review needs full inspection.",
   }),
-  reasons: Schema.Array(Schema.String).annotate({
+  reasons: Schema.Union([Schema.Array(Schema.String), Schema.String]).annotate({
     description:
-      "Concise reasons. Required for fail, invalid_spec, and insufficient_context; omit details already present in the report.",
+      "One concise reason or a list of reasons. Required for fail, invalid_spec, and insufficient_context; omit details already present in the report.",
   }),
 })
+
+const decodeJsonReasons = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)))
+
+function normalizeReasons(reasons: string | readonly string[]) {
+  if (typeof reasons !== "string") return [...reasons]
+  const decoded = decodeJsonReasons(reasons)
+  if (Option.isSome(decoded)) return [...decoded.value]
+  return [reasons]
+}
 
 type ReviewVerdictMetadata = {
   verdict: "pass" | "fail" | "invalid_spec" | "insufficient_context"
@@ -33,7 +42,7 @@ export const CoordinatorReviewVerdictTool = Tool.define(
           project_directory: instance.directory,
           session_id: ctx.sessionID,
           verdict: params.verdict,
-          reasons: [...params.reasons],
+          reasons: normalizeReasons(params.reasons),
         })
         return {
           title: `coordinator_review_verdict: ${decision.verdict}`,

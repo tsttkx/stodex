@@ -175,6 +175,9 @@ describe("coordinator execution control", () => {
     expect(pausing.ok).toBe(true)
     expect(pausing.status).toBe("pausing")
     expect(pausing.inflight_jobs).toBe(1)
+    const earlyResume = resumeCoordinatorExecution(execution)
+    expect(earlyResume.ok).toBe(false)
+    expect(earlyResume.status).toBe("pausing")
     // 立即生效：在途 job 收到终止请求、任务落稳定态（未提交→waiting 不计返工；已提交→review_ready 产物保留）
     expect(listCoordinatorOutbox(execution).some((item) => item.kind === "cancel_job")).toBe(true)
     const parked = readTaskRuntime(execution, graph)

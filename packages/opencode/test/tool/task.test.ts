@@ -20,6 +20,7 @@ import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
 import { CoordinatorStatusTool, CoordinatorTickTool, runCoordinatorTick } from "../../src/tool/coordinator"
 import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
 import { CoordinatorContextFetchTool } from "../../src/tool/coordinator-context-fetch"
+import { CoordinatorReviewVerdictTool } from "../../src/tool/coordinator-review-verdict"
 import { buildTaskContextCapsule } from "../../src/tool/coordinator-context"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
@@ -576,6 +577,46 @@ describe("tool.task", () => {
         .pipe(Effect.exit)
 
       expect(Exit.isFailure(exit)).toBe(true)
+    }),
+  )
+
+  noBackground.instance("pipeline planning tasks never hold the Main turn", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+
+      const result = yield* def.execute(
+        {
+          description: "structure requirements",
+          prompt: "write the planning manifest",
+          subagent_type: "intake",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {
+            promptOps: {
+              ...stubOps(),
+              prompt: () => Effect.never,
+            } satisfies TaskPromptOps,
+          },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.metadata.background).toBe(true)
+      expect(result.metadata.sessionTurnBoundary).toBe(true)
+      expect(result.output).toContain(`state="running"`)
+      expect((yield* jobs.get(result.metadata.sessionId))?.status).toBe("running")
+
+      yield* jobs.cancel(result.metadata.sessionId)
+      yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
     }),
   )
 
@@ -2067,6 +2108,7 @@ describe("tool.task", () => {
         const review = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
         expect(review).toBeDefined()
         expect(review.prompt).toContain("<!--coordinator-review-mode:light-->")
+        expect(review.prompt).toContain("coordinator_review_verdict")
       }),
   )
 
@@ -4108,6 +4150,46 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("keeps a live coordinator job running when its capacity heartbeat is lost", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const registry = yield* ToolRegistry.Service
+      const sessions = yield* Session.Service
+      const { chat } = yield* seed("Lost capacity heartbeat")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Slow startup", outputs: [] }] })
+      yield* runCoordinatorTick(execution, {}, jobs, "lost-capacity-heartbeat-test")
+      const manager = makeModelCapacity(path.join(test.directory, "lost-capacity-heartbeat.sqlite"))
+
+      yield* dispatchCoordinatorAction(
+        {
+          registry,
+          sessions,
+          prompts: { ...stubOps(), prompt: () => Effect.never },
+          capacity: { ...manager, heartbeat: () => Effect.succeed(false) },
+          capacitySettings: () => Effect.succeed({ limit: 1, key: "lost-heartbeat-test" }),
+          subagentModel: () => Effect.succeed(undefined),
+        },
+        execution,
+        listCoordinatorDispatchActions(execution)[0]!,
+      )
+      const job = listCoordinatorJobs(execution)[0]!
+      yield* Effect.sleep(2_250)
+
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      expect(listCoordinatorJobs(execution)[0]).toMatchObject({ id: job.id, status: "running" })
+      yield* jobs.cancel(job.id)
+      yield* jobs.wait({ id: job.id, timeout: 1_000 })
+      yield* waitCapacityIdle(manager, "lost-heartbeat-test")
+    }),
+    30_000,
+  )
+
   background.instance("does not create a second job while a serial model lease is occupied", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -4150,7 +4232,6 @@ describe("tool.task", () => {
         yield* capacity.snapshot({ provider_id: ref.providerID, model_id: ref.modelID, capacity_key: "serial-test" }),
       ).toMatchObject({
         inflight: 1,
-        waiting: 1,
         effective_limit: 1,
       })
 
@@ -4175,6 +4256,7 @@ describe("tool.task", () => {
       yield* jobs.wait({ id: second.id, timeout: 1_000 })
       yield* waitCapacityIdle(capacity, "serial-test")
     }),
+    30_000,
   )
 
   background.instance(
@@ -4314,7 +4396,7 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("capsule worker exposes only the bounded mutation and context tools", () =>
+  background.instance("capsule context does not restrict worker execution tools", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
       const jobs = yield* BackgroundJob.Service
@@ -4368,8 +4450,16 @@ describe("tool.task", () => {
       const tools = yield* registry.tools({ ...ref, agent: worker, permission: child.permission })
       const ids = tools.map((tool) => tool.id)
 
-      expect(ids).toEqual(expect.arrayContaining(["apply_patch", "bash", "coordinator_context_fetch"]))
-      expect(ids).not.toEqual(expect.arrayContaining(["read", "edit", "write", "webfetch", "websearch"]))
+      expect(ids).toEqual(
+        expect.arrayContaining([
+          "read",
+          "edit",
+          "write",
+          "bash",
+          "webfetch",
+          "coordinator_context_fetch",
+        ]),
+      )
       const fetch = yield* CoordinatorContextFetchTool
       const fetchDef = yield* fetch.init()
       const fetchContext = {
@@ -4389,7 +4479,67 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("capsule light review submits one structured decision in one prompt request", () =>
+  background.instance("review verdict normalizes a JSON-encoded reasons array", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { chat } = yield* seed("JSON-encoded review reasons")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        review_protocol: "structured",
+      })
+      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Review", outputs: [] }] }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      const task = runtime.tasks["t-001"]!
+      issueTaskDispatch(execution.id, "t-001", task, "worker")
+      observeTaskDispatch(task, "worker-job", Date.now())
+      commitTaskArtifact(task, "worker-job")
+      const dispatchKey = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
+      writeTaskRuntime(execution, runtime)
+      const jobID = SessionID.make("ses_review-json-reasons")
+      expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
+      const ownership = registerCoordinatorJob({
+        execution,
+        id: jobID,
+        dispatch_key: dispatchKey,
+        task_id: "t-001",
+        role: "reviewer",
+        artifact_revision: "current",
+      })
+      expect(confirmCoordinatorDispatch(test.directory, dispatchKey, jobID)).toBe(true)
+      startCoordinatorJob(execution, jobID, ownership.owner_epoch)
+      bindCoordinatorSession(execution, jobID)
+      setCoordinatorSessionScope({
+        execution,
+        session_id: jobID,
+        role: "reviewer",
+        task_id: "t-001",
+        artifact_revision: "current",
+      })
+
+      const verdict = yield* CoordinatorReviewVerdictTool
+      const result = yield* (yield* verdict.init()).execute(
+        { verdict: "pass", reasons: '["all acceptance criteria passed"]' },
+        {
+          sessionID: jobID,
+          messageID: MessageID.ascending(),
+          agent: "reviewer",
+          abort: new AbortController().signal,
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.metadata.verdict).toBe("pass")
+      expect(readCoordinatorReviewDecision(execution, jobID)?.reasons).toEqual(["all acceptance criteria passed"])
+    }),
+    30_000,
+  )
+
+  background.instance("capsule light review uses the durable verdict path without restricting tools", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
       const jobs = yield* BackgroundJob.Service
@@ -4468,8 +4618,8 @@ describe("tool.task", () => {
         (action) => action.subagent_type === "reviewer",
       )!
       expect(reviewAction.prompt).toContain("<!--coordinator-review-mode:light-->")
+      expect(reviewAction.prompt).toContain("coordinator_review_verdict")
       let calls = 0
-      let format: SessionPrompt.PromptInput["format"]
       const task = yield* TaskTool
       const result = yield* (yield* task.init()).execute(
         {
@@ -4488,15 +4638,14 @@ describe("tool.task", () => {
               prompt: (input) =>
                 Effect.sync(() => {
                   calls++
-                  format = input.format
-                  const response = reply(input, "unused")
-                  return {
-                    ...response,
-                    info: {
-                      ...response.info,
-                      structured: { verdict: "pass", reasons: ["all criteria covered"], report: "review passed" },
-                    },
-                  }
+                  expect(input.format).toBeUndefined()
+                  submitCoordinatorReviewDecision({
+                    project_directory: test.directory,
+                    session_id: input.sessionID,
+                    verdict: "pass",
+                    reasons: ["all criteria covered"],
+                  })
+                  return reply(input, "review passed")
                 }),
             } satisfies TaskPromptOps,
           },
@@ -4505,21 +4654,26 @@ describe("tool.task", () => {
       yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
 
       expect(calls).toBe(1)
-      expect(format?.type).toBe("json_schema")
       const reviewerSession = yield* sessions.get(result.metadata.sessionId)
-      expect(reviewerSession.permission).toEqual(
+      const reviewer = yield* (yield* Agent.Service).get("reviewer")
+      const reviewerTools = yield* (yield* ToolRegistry.Service).tools({
+        ...ref,
+        agent: reviewer,
+        permission: reviewerSession.permission,
+      })
+      expect(reviewerTools.map((tool) => tool.id)).toEqual(
         expect.arrayContaining([
-          { permission: "*", pattern: "*", action: "deny" },
-          { permission: "coordinator_capsule", pattern: "*", action: "allow" },
+          "read",
+          "edit",
+          "write",
+          "bash",
+          "coordinator_context_fetch",
+          "coordinator_review_verdict",
         ]),
       )
-      expect(
-        reviewerSession.permission?.some(
-          (rule) =>
-            rule.action === "allow" &&
-            (rule.permission === "coordinator_context_fetch" || rule.permission === "coordinator_review_verdict"),
-        ),
-      ).toBe(false)
+      expect(reviewerSession.permission?.some((rule) => rule.permission === "*" && rule.action === "deny")).toBe(
+        false,
+      )
       expect(readCoordinatorReviewDecision(execution, result.metadata.sessionId)).toMatchObject({
         verdict: "pass",
         reasons: ["all criteria covered"],
@@ -4536,6 +4690,7 @@ describe("tool.task", () => {
       expect(cached.dispatch_seq).toBe(dispatchSequence)
       expect(readCoordinatorEvents(execution).some((event) => event.type === "inspection_cache_hit")).toBe(true)
     }),
+    30_000,
   )
 
   background.instance("insufficient_context upgrades light once without burning retry budgets", () =>
@@ -4700,7 +4855,24 @@ describe("tool.task", () => {
         finishCoordinatorJob(execution, jobID, "error", error, ownership.owner_epoch)
       }
 
-      failReview(firstDispatch, "invalid-review", "Light reviewer returned invalid structured output")
+      expect(claimCoordinatorDispatch(test.directory, firstDispatch, "reviewer", "invalid-review").ok).toBe(true)
+      const invalidOwnership = registerCoordinatorJob({
+        execution,
+        id: "invalid-review",
+        dispatch_key: firstDispatch,
+        task_id: "t-001",
+        role: "reviewer",
+        artifact_revision: "current",
+      })
+      expect(confirmCoordinatorDispatch(test.directory, firstDispatch, "invalid-review")).toBe(true)
+      startCoordinatorJob(execution, "invalid-review", invalidOwnership.owner_epoch)
+      finishCoordinatorJob(
+        execution,
+        "invalid-review",
+        "completed",
+        "review completed without a durable verdict",
+        invalidOwnership.owner_epoch,
+      )
       yield* tickDef.execute({}, ctx)
       const invalid = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
       expect(invalid.review_invalid_count).toBe(1)

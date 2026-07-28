@@ -7,9 +7,9 @@ import { createHash } from "crypto"
 import fs from "fs"
 import path from "path"
 import { ulid } from "ulid"
-import { coordinatorDispatchIsIssued, enqueueCoordinatorWake, getCoordinatorExecution } from "./coordinator-state"
 
 const LEASE_MS = 30_000
+const MODEL_CAPACITY_SCHEMA_VERSION = 1
 /** 连续成功多少次爬升一档（原为 10：从 1 爬回 4 要 30 次连续成功，实际永远爬不上来）。 */
 const SUCCESS_THRESHOLD = 3
 /**
@@ -47,7 +47,6 @@ export interface Snapshot {
   readonly configured_limit: number
   readonly effective_limit: number
   readonly inflight: number
-  readonly waiting: number
   readonly cooldown_until: number
   readonly success_streak: number
   readonly failure_streak: number
@@ -59,7 +58,6 @@ export interface Interface {
   readonly pressure: (lease: Lease, retryAt?: number) => Effect.Effect<void>
   readonly release: (lease: Lease, outcome: "success" | "failure") => Effect.Effect<void>
   readonly snapshot: (request: Pick<Request, "provider_id" | "model_id" | "capacity_key">) => Effect.Effect<Snapshot>
-  readonly waiting: (dispatchKey: string) => Effect.Effect<boolean>
 }
 
 export interface Reservation {
@@ -71,17 +69,15 @@ export interface Reservation {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelCapacity") {}
 
-export interface Waiter {
-  readonly project_directory: string
-  readonly execution_id: string
-}
-
-export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) => void = () => {}): Interface {
+export function makeModelCapacity(databasePath: string): Interface {
+  const activeLeaseIDs = new Set<string>()
   const acquire = (request: Request) =>
     Effect.sync(() => {
       const database = open(databasePath)
       try {
-        return transaction(database, () => acquireLease(database, request))
+        const acquired = transaction(database, () => acquireLease(database, request, activeLeaseIDs))
+        if (acquired.acquired) activeLeaseIDs.add(acquired.lease.id)
+        return acquired
       } finally {
         database.close()
       }
@@ -91,11 +87,12 @@ export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) =
     Effect.sync(() => {
       const database = open(databasePath)
       try {
-        return (
+        const renewed =
           database
             .statement("UPDATE model_capacity_lease SET heartbeat_at = ?, expires_at = ? WHERE id = ? AND owner_id = ?")
             .run(Date.now(), Date.now() + LEASE_MS, lease.id, lease.owner_id).changes > 0
-        )
+        if (!renewed) activeLeaseIDs.delete(lease.id)
+        return renewed
       } finally {
         database.close()
       }
@@ -126,34 +123,14 @@ export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) =
     })
 
   const release = (lease: Lease, outcome: "success" | "failure") =>
-    Effect.gen(function* () {
-      const waiters = yield* Effect.sync(() => {
-        const database = open(databasePath)
-        try {
-          return transaction(database, () => releaseLease(database, lease, outcome))
-        } finally {
-          database.close()
-        }
-      })
-      yield* Effect.forEach(
-        waiters,
-        (waiter) =>
-          Effect.try({
-            try: () => {
-              wake(waiter)
-            },
-            catch: (cause) => cause,
-          }).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("model capacity waiter wake failed", {
-                cause,
-                project: waiter.project_directory,
-                execution: waiter.execution_id,
-              }),
-            ),
-          ),
-        { discard: true },
-      )
+    Effect.sync(() => {
+      activeLeaseIDs.delete(lease.id)
+      const database = open(databasePath)
+      try {
+        transaction(database, () => releaseLease(database, lease, outcome))
+      } finally {
+        database.close()
+      }
     })
 
   const snapshot = (request: Pick<Request, "provider_id" | "model_id" | "capacity_key">) =>
@@ -173,19 +150,17 @@ export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) =
             success_streak: number
             failure_streak: number
           }>(key)
-        const counts = database
-          .statement(
-            "SELECT " +
-              "(SELECT COUNT(*) FROM model_capacity_lease WHERE capacity_key = ? AND expires_at > ?) AS inflight, " +
-              "(SELECT COUNT(*) FROM model_capacity_waiter WHERE capacity_key = ?) AS waiting",
-          )
-          .get<{ inflight: number; waiting: number }>(key, Date.now(), key)
+        const inflight =
+          database
+            .statement(
+              "SELECT COUNT(*) AS count FROM model_capacity_lease WHERE capacity_key = ? AND expires_at > ?",
+            )
+            .get<{ count: number }>(key, Date.now())?.count ?? 0
         return {
           key,
           configured_limit: state?.configured_limit ?? DEFAULT_LIMIT,
           effective_limit: state?.effective_limit ?? DEFAULT_LIMIT,
-          inflight: counts?.inflight ?? 0,
-          waiting: counts?.waiting ?? 0,
+          inflight,
           cooldown_until: state?.cooldown_until ?? 0,
           success_streak: state?.success_streak ?? 0,
           failure_streak: state?.failure_streak ?? 0,
@@ -195,50 +170,44 @@ export function makeModelCapacity(databasePath: string, wake: (waiter: Waiter) =
       }
     })
 
-  const waiting = (dispatchKey: string) =>
-    Effect.sync(() => {
-      const database = open(databasePath)
-      try {
-        return (
-          database
-            .statement("SELECT 1 AS waiting FROM model_capacity_waiter WHERE dispatch_key = ?")
-            .get<{ waiting: number }>(dispatchKey)?.waiting === 1
-        )
-      } finally {
-        database.close()
-      }
-    })
-
-  return { acquire, heartbeat, pressure, release, snapshot, waiting }
+  return { acquire, heartbeat, pressure, release, snapshot }
 }
 
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const global = yield* Global.Service
-    return Service.of(
-      makeModelCapacity(path.join(global.state, "model-capacity.sqlite"), (waiter) => {
-        const execution = getCoordinatorExecution(waiter.project_directory, waiter.execution_id)
-        if (execution) enqueueCoordinatorWake(execution, "model_capacity_released")
-      }),
-    )
+    return Service.of(makeModelCapacity(path.join(global.state, "model-capacity.sqlite")))
   }),
 )
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node] })
 
-function acquireLease(database: CoordinatorDatabase, request: Request): Acquisition {
+function acquireLease(
+  database: CoordinatorDatabase,
+  request: Request,
+  activeLeaseIDs: ReadonlySet<string>,
+): Acquisition {
   const now = Date.now()
   const key = capacityKey(request)
   const configured = normalizeLimit(request.configured_limit)
+  // A reservation is acquired before TaskTool creates the child session. MCP/provider startup can block the
+  // Effect scheduler longer than the durable TTL, so a later dispatch from this manager must not reap a live
+  // process-local reservation. A crashed process has no active set and its expired rows remain reclaimable.
+  activeLeaseIDs.forEach((id) =>
+    database
+      .statement("UPDATE model_capacity_lease SET heartbeat_at = ?, expires_at = ? WHERE id = ? AND owner_id = ?")
+      .run(now, now + LEASE_MS, id, processOwner),
+  )
   database.statement("DELETE FROM model_capacity_lease WHERE expires_at <= ?").run(now)
   database
     .statement(
       "INSERT INTO model_capacity_state " +
         "(key, provider_id, model_id, scope_id, configured_limit, effective_limit, cooldown_until, success_streak, failure_streak, updated_at) " +
         "VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?) ON CONFLICT(key) DO UPDATE SET " +
-        "configured_limit = MIN(model_capacity_state.configured_limit, excluded.configured_limit), " +
-        "effective_limit = MIN(model_capacity_state.effective_limit, excluded.configured_limit), " +
+        "configured_limit = excluded.configured_limit, " +
+        "effective_limit = CASE WHEN model_capacity_state.effective_limit = model_capacity_state.configured_limit " +
+        "THEN excluded.configured_limit ELSE MIN(model_capacity_state.effective_limit, excluded.configured_limit) END, " +
         "updated_at = excluded.updated_at",
     )
     .run(key, request.provider_id, request.model_id, request.capacity_key ?? "default", configured, configured, now)
@@ -259,35 +228,15 @@ function acquireLease(database: CoordinatorDatabase, request: Request): Acquisit
   const state = database
     .statement("SELECT effective_limit, cooldown_until FROM model_capacity_state WHERE key = ?")
     .get<{ effective_limit: number; cooldown_until: number }>(key)!
-  database
-    .statement(
-      "INSERT INTO model_capacity_waiter " +
-        "(dispatch_key, capacity_key, project_directory, execution_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
-        "ON CONFLICT(dispatch_key) DO UPDATE SET updated_at = excluded.updated_at",
-    )
-    .run(request.dispatch_key, key, path.resolve(request.project_directory), request.execution_id, now, now)
   if (existing) return { acquired: false, effective_limit: state.effective_limit, retry_at: now + 1_000 }
   if (state.cooldown_until > now) {
     return { acquired: false, effective_limit: state.effective_limit, retry_at: state.cooldown_until }
   }
-  const waiters = database
-    .statement("SELECT dispatch_key, project_directory FROM model_capacity_waiter WHERE capacity_key = ?")
-    .all<{ dispatch_key: string; project_directory: string }>(key)
-  waiters
-    .filter((waiter) => !dispatchIssued(waiter.project_directory, waiter.dispatch_key))
-    .forEach((waiter) =>
-      database.statement("DELETE FROM model_capacity_waiter WHERE dispatch_key = ?").run(waiter.dispatch_key),
-    )
-  const oldest = database
-    .statement(
-      "SELECT dispatch_key FROM model_capacity_waiter WHERE capacity_key = ? ORDER BY created_at, dispatch_key LIMIT 1",
-    )
-    .get<{ dispatch_key: string }>(key)
   const inflight =
     database
       .statement("SELECT COUNT(*) AS count FROM model_capacity_lease WHERE capacity_key = ? AND expires_at > ?")
       .get<{ count: number }>(key, now)?.count ?? 0
-  if (oldest?.dispatch_key !== request.dispatch_key || inflight >= state.effective_limit) {
+  if (inflight >= state.effective_limit) {
     return { acquired: false, effective_limit: state.effective_limit, retry_at: now + 1_000 }
   }
   const id = `cap_${ulid().toLowerCase()}`
@@ -308,7 +257,6 @@ function acquireLease(database: CoordinatorDatabase, request: Request): Acquisit
       now,
       now + LEASE_MS,
     )
-  database.statement("DELETE FROM model_capacity_waiter WHERE dispatch_key = ?").run(request.dispatch_key)
   return {
     acquired: true,
     effective_limit: state.effective_limit,
@@ -320,7 +268,7 @@ function releaseLease(database: CoordinatorDatabase, lease: Lease, outcome: "suc
   const active = database
     .statement("SELECT capacity_key FROM model_capacity_lease WHERE id = ? AND owner_id = ?")
     .get<{ capacity_key: string }>(lease.id, lease.owner_id)
-  if (!active) return []
+  if (!active) return
   database.statement("DELETE FROM model_capacity_lease WHERE id = ? AND owner_id = ?").run(lease.id, lease.owner_id)
   if (outcome === "failure") {
     database
@@ -343,32 +291,12 @@ function releaseLease(database: CoordinatorDatabase, lease: Lease, outcome: "suc
         active.capacity_key,
       )
   }
-  const waiters = database
-    .statement(
-      "SELECT dispatch_key, project_directory, execution_id FROM model_capacity_waiter WHERE capacity_key = ? " +
-        "ORDER BY created_at, dispatch_key LIMIT 16",
-    )
-    .all<{ dispatch_key: string; project_directory: string; execution_id: string }>(active.capacity_key)
-  const stale = waiters.filter((waiter) => !dispatchIssued(waiter.project_directory, waiter.dispatch_key))
-  stale.forEach((waiter) =>
-    database.statement("DELETE FROM model_capacity_waiter WHERE dispatch_key = ?").run(waiter.dispatch_key),
-  )
-  return waiters.filter((waiter) => !stale.includes(waiter))
 }
 
 function capacityKey(request: Pick<Request, "provider_id" | "model_id" | "capacity_key">) {
   return createHash("sha256")
     .update(`${request.provider_id}\0${request.model_id}\0${request.capacity_key ?? "default"}`)
     .digest("hex")
-}
-
-function dispatchIssued(projectDirectory: string, dispatchKey: string) {
-  if (!fs.existsSync(path.join(projectDirectory, ".stodex", "local", "coordinator.sqlite"))) return false
-  try {
-    return coordinatorDispatchIsIssued(projectDirectory, dispatchKey)
-  } catch {
-    return false
-  }
 }
 
 function normalizeLimit(value?: number) {
@@ -395,17 +323,6 @@ function open(databasePath: string) {
       failure_streak INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS model_capacity_waiter (
-      dispatch_key TEXT PRIMARY KEY,
-      capacity_key TEXT NOT NULL,
-      project_directory TEXT NOT NULL,
-      execution_id TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL,
-      FOREIGN KEY(capacity_key) REFERENCES model_capacity_state(key) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS model_capacity_waiter_fifo
-      ON model_capacity_waiter(capacity_key, created_at, dispatch_key);
     CREATE TABLE IF NOT EXISTS model_capacity_lease (
       id TEXT PRIMARY KEY,
       capacity_key TEXT NOT NULL,
@@ -421,6 +338,14 @@ function open(databasePath: string) {
     CREATE INDEX IF NOT EXISTS model_capacity_lease_active
       ON model_capacity_lease(capacity_key, expires_at);
   `)
+  const version =
+    database.statement("PRAGMA user_version").get<{ user_version: number }>()?.user_version ?? 0
+  if (version < MODEL_CAPACITY_SCHEMA_VERSION) {
+    transaction(database, () => {
+      database.statement("DROP TABLE IF EXISTS model_capacity_waiter").run()
+      database.exec(`PRAGMA user_version = ${MODEL_CAPACITY_SCHEMA_VERSION}`)
+    })
+  }
   return database
 }
 

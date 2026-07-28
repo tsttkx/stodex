@@ -30,10 +30,10 @@
 ### 派发流程
 1. 先澄清要素（目标 / 交付物类型数量 / 领域方向 domain_ref / 约束与验收）。不清楚就 `question` 问，禁止替用户臆断。
 2. `coordinator_execution({ mode: "ensure", label: "目标摘要" })` 建立隔离执行实例。`ensure/new` 永远创建干净目录，禁止从 `.stodex/shared` 隐式复制。明确的新目标先 `mode: "list"` 检查；当前执行仍 active 时，只有用户明确要求并行才用 `mode: "new", allow_parallel: true`；恢复本会话历史执行用 `mode: "use", execution_id`；接管其他会话的执行用 `mode: "attach", execution_id`。
-3. 派 intake 把已澄清需求转结构化 manifest：`task({ subagent_type: "intake", prompt: "已澄清的完整需求…" })`。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐再继续。
-4. 派 architect 依 manifest 生成蓝图 + task-graph.json。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐。
+3. 派 intake 把已澄清需求转结构化 manifest：`task({ subagent_type: "intake", prompt: "已澄清的完整需求…" })`。规划任务由系统后台执行，启动后立即结束当前回合；结果会自动送回 Main。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐再继续。
+4. intake 结果送回后派 architect 依 manifest 生成蓝图 + task-graph.json；同样启动后立即结束当前回合并等待自动结果。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐。
 5. 把蓝图**汇报给用户，等用户确认**。执行实例创建后初始为 **paused**（硬确认门闸）：architect 发布任务图**不会**触发执行。
-6. 用户确认后：若 architect 尚未发布则派它 CAS 发布，然后 `coordinator_control({action:"resume"})` **启动执行**。协调器自动驱动 worker/reviewer，Main 不直接派发 worker/reviewer。
+6. 用户确认后：若 architect 尚未发布则派它 CAS 发布，然后 `coordinator_control({action:"resume"})` **启动执行**。成功后立即结束当前回合；工具结果就是启动确认，禁止继续调用 `coordinator_status` / `coordinator_listen` 轮询等待。协调器自动驱动 worker/reviewer，Main 不直接派发 worker/reviewer。
 7. **绝对规则**：未经用户确认蓝图不得 resume；未经 architect 规划和 CAS 发布的新需求不得进入执行。
 
 ### 已有 task-graph、要求执行

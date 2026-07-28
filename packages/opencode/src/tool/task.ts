@@ -37,7 +37,6 @@ import {
   unbindCoordinatorSession,
   startCoordinatorJob,
   setCoordinatorSessionScope,
-  submitCoordinatorReviewDecision,
   type DispatchRole,
 } from "./coordinator-state"
 
@@ -113,31 +112,6 @@ function coordinatorErrorText(error: unknown): string {
   }
 }
 
-function coordinatorCapsuleToolRules(
-  execution: ReturnType<typeof getCoordinatorExecution> | null,
-  role: DispatchRole | undefined,
-  prompt: string,
-) {
-  if (execution?.context_protocol !== "capsule_v1" || !role || role === "architect") return []
-  const profile =
-    /<!--coordinator-tool-profile:([^>]+)-->/.exec(prompt)?.[1] ??
-    (role === "reviewer" ? "review_light" : "worker_code")
-  const factual = profile.includes("factual")
-  const verification = profile.startsWith("verification")
-  const fullReview = profile.startsWith("review_full")
-  const worker = role === "worker"
-  const allow = (permission: string) => ({ permission, pattern: "*", action: "allow" as const })
-  return [
-    { permission: "*", pattern: "*", action: "deny" as const },
-    allow("coordinator_capsule"),
-    ...(worker || fullReview ? [allow("coordinator_context_fetch")] : []),
-    ...(worker && !verification ? [allow("apply_patch")] : []),
-    ...(worker || fullReview ? [allow("bash")] : []),
-    ...(fullReview ? [allow("coordinator_review_verdict")] : []),
-    ...(factual ? [allow("webfetch"), allow("websearch")] : []),
-  ]
-}
-
 function renderOutput(input: {
   sessionID: SessionID
   state: "running" | "completed" | "error"
@@ -173,10 +147,12 @@ export const TaskTool = Tool.define(
     ) {
       const cfg = yield* config.get()
       const instance = yield* InstanceState.context
-      const runInBackground = params.background === true
       const programmatic = ctx.extra?.coordinatorProgrammatic === true
       const capacity = ctx.extra?.coordinatorCapacity as ModelCapacity.Reservation | undefined
       const dispatchKey = /^<!--dispatch:([^>\s]+)-->/.exec(params.prompt)?.[1]
+      const pipelinePlanning =
+        !programmatic && (params.subagent_type === "intake" || params.subagent_type === "architect")
+      const runInBackground = params.background === true || pipelinePlanning
       const dispatchRole: DispatchRole | undefined =
         params.subagent_type === "worker" || params.subagent_type === "reviewer" || params.subagent_type === "architect"
           ? params.subagent_type
@@ -186,7 +162,7 @@ export const TaskTool = Tool.define(
           new Error("Coordinator dispatches may only be claimed by the programmatic Dispatcher"),
         )
       }
-      if (runInBackground && !flags.experimentalBackgroundSubagents && !programmatic) {
+      if (params.background === true && !flags.experimentalBackgroundSubagents && !programmatic) {
         return yield* Effect.fail(
           new Error("Background subagents require OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true"),
         )
@@ -265,7 +241,6 @@ export const TaskTool = Tool.define(
           action: "deny" as const,
         })) ?? []),
       ]
-      const coordinatorToolRules = coordinatorCapsuleToolRules(inheritedExecution, dispatchRole, params.prompt)
       const nextSession =
         session ??
         (yield* sessions.create({
@@ -281,7 +256,6 @@ export const TaskTool = Tool.define(
                     rule.permission === deny.permission && rule.pattern === deny.pattern && rule.action === deny.action,
                 ),
             ),
-            ...coordinatorToolRules,
           ],
         }))
 
@@ -350,6 +324,7 @@ export const TaskTool = Tool.define(
         sessionId: nextSession.id,
         model,
         ...(runInBackground ? { background: true } : {}),
+        ...(pipelinePlanning ? { sessionTurnBoundary: true } : {}),
         ...(execution ? { coordinator_execution: execution.id } : {}),
         ...(dispatchKey && dispatch?.ok
           ? {
@@ -369,6 +344,9 @@ export const TaskTool = Tool.define(
       const ownership =
         dispatchKey && dispatch?.ok && execution
           ? yield* Effect.gen(function* () {
+              const activeJobIDs = new Set(
+                (yield* background.list()).filter((job) => job.status === "running").map((job) => job.id),
+              )
               const registered = yield* Effect.try({
                 try: () =>
                   registerCoordinatorJob({
@@ -379,6 +357,7 @@ export const TaskTool = Tool.define(
                     role: dispatch.role,
                     artifact_revision: dispatch.artifact_revision,
                     provider_id: model.providerID,
+                    active_job_ids: activeJobIDs,
                   }),
                 catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
               }).pipe(
@@ -424,11 +403,6 @@ export const TaskTool = Tool.define(
             ].join("\n")
           : params.prompt
         const parts = yield* ops.resolvePromptParts(prompt)
-        const lightReview =
-          execution?.context_protocol === "capsule_v1" &&
-          dispatch?.ok === true &&
-          dispatch.role === "reviewer" &&
-          params.prompt.includes("<!--coordinator-review-mode:light-->")
         if (dispatchKey && execution) ContextProfile.enable(nextSession.id)
         const result = yield* ops.prompt({
           messageID: MessageID.ascending(),
@@ -440,54 +414,7 @@ export const TaskTool = Tool.define(
           variant: next.model ? undefined : variant,
           agent: next.name,
           parts,
-          ...(lightReview
-            ? {
-                format: {
-                  type: "json_schema" as const,
-                  schema: {
-                    type: "object",
-                    properties: {
-                      verdict: {
-                        type: "string",
-                        enum: ["pass", "fail", "invalid_spec", "insufficient_context"],
-                      },
-                      reasons: { type: "array", items: { type: "string" } },
-                      report: { type: "string" },
-                    },
-                    required: ["verdict", "reasons", "report"],
-                    additionalProperties: false,
-                  },
-                  retryCount: 0,
-                },
-              }
-            : {}),
         })
-        const structured =
-          lightReview && result.info.role === "assistant" && result.info.structured
-            ? (result.info.structured as Record<string, unknown>)
-            : undefined
-        const verdict = structured?.verdict
-        const reasons = structured?.reasons
-        const report = structured?.report
-        if (lightReview) {
-          if (
-            (verdict !== "pass" &&
-              verdict !== "fail" &&
-              verdict !== "invalid_spec" &&
-              verdict !== "insufficient_context") ||
-            !Array.isArray(reasons) ||
-            !reasons.every((reason) => typeof reason === "string") ||
-            typeof report !== "string"
-          ) {
-            throw new Error("Light reviewer returned invalid structured output")
-          }
-          submitCoordinatorReviewDecision({
-            project_directory: instance.directory,
-            session_id: nextSession.id,
-            verdict,
-            reasons,
-          })
-        }
         // 采集执行证据：从**运行时记录的工具调用**里提取命令原文、退出码、时间戳。
         // 这是门禁的信任根——代理无法伪造一条它没发起过的调用；而它自己写的 evidence.md
         // 只是说明材料。失败不得影响任务本身（证据是附属产物）。
@@ -522,13 +449,13 @@ export const TaskTool = Tool.define(
         }
         // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
         // 会导致后台 job 完成通知"只有标题没有内容"。
-        return lightReview && typeof report === "string"
-          ? report
-          : (result.parts
-              .filter((item) => item.type === "text")
-              .map((item) => item.text)
-              .filter((text) => text?.trim())
-              .at(-1) ?? "")
+        return (
+          result.parts
+            .filter((item) => item.type === "text")
+            .map((item) => item.text)
+            .filter((text) => text?.trim())
+            .at(-1) ?? ""
+        )
       })
 
       const trackedRun =
@@ -746,15 +673,22 @@ export const TaskTool = Tool.define(
 
       if (dispatchKey && execution) {
         const pressureSignals = new Set<number>()
+        let capacityLeaseActive = capacity !== undefined
         yield* Effect.gen(function* () {
           while (true) {
             yield* Effect.sleep(2_000)
-            if (capacity && !(yield* capacity.heartbeat())) {
-              yield* background.cancel(info.id)
-              return
+            if (capacityLeaseActive && capacity && !(yield* capacity.heartbeat())) {
+              capacityLeaseActive = false
+              // Capacity is an admission throttle, not execution ownership. Cancelling a live worker here creates
+              // a retry storm precisely when the scheduler or provider is slow enough to miss a lease heartbeat.
+              yield* Effect.logWarning("coordinator job lost model capacity lease; continuing live job", {
+                execution: execution.id,
+                dispatch: dispatchKey,
+                job: info.id,
+              })
             }
             const retry = yield* sessionStatus.get(nextSession.id)
-            if (capacity && isCapacityPressure(retry) && !pressureSignals.has(retry.next)) {
+            if (capacityLeaseActive && capacity && isCapacityPressure(retry) && !pressureSignals.has(retry.next)) {
               pressureSignals.add(retry.next)
               yield* capacity.pressure(retry.next)
             }

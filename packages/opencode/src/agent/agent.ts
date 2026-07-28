@@ -57,7 +57,6 @@ const WORKER_SIDE_DENIES = {
   coordinator_operations: "deny",
   coordinator_listen: "deny",
   coordinator_review_verdict: "deny",
-  coordinator_context_fetch: "deny",
 } as const
 
 const REVIEWER_SIDE_PERMISSIONS = {

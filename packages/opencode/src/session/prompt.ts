@@ -1080,6 +1080,19 @@ const layer = Layer.effect(
       throw new Error("Impossible")
     })
 
+    const hasSessionTurnBoundary = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID) {
+      const match = yield* sessions
+        .findMessage(sessionID, (message) => message.info.id === messageID)
+        .pipe(Effect.orDie)
+      if (Option.isNone(match)) return false
+      return match.value.parts.some(
+        (part) =>
+          part.type === "tool" &&
+          part.state.status === "completed" &&
+          part.state.metadata?.sessionTurnBoundary === true,
+      )
+    })
+
     const runLoop: (sessionID: SessionID) => Effect.Effect<SessionV1.WithParts> = Effect.fn("SessionPrompt.run")(
       function* (sessionID: SessionID) {
         const ctx = yield* InstanceState.context
@@ -1323,6 +1336,14 @@ const layer = Layer.effect(
               handle.message.structured = structured
               handle.message.finish = handle.message.finish ?? "stop"
               yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+
+            if (yield* hasSessionTurnBoundary(sessionID, handle.message.id)) {
+              const latestUser = yield* sessions
+                .findMessage(sessionID, (message) => message.info.role === "user")
+                .pipe(Effect.orDie)
+              if (Option.isSome(latestUser) && latestUser.value.info.id > lastUser.id) return "continue" as const
               return "break" as const
             }
 

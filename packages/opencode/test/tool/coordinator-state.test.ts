@@ -59,7 +59,7 @@ import {
 } from "../../src/tool/coordinator-state"
 import { coordinatorMigrations } from "../../src/tool/coordinator-migrations"
 import { openCoordinatorDatabase } from "../../src/tool/coordinator-database.bun"
-import { drainCoordinatorOutbox } from "../../src/tool/coordinator-outbox"
+import { drainCoordinatorMainOutbox, drainCoordinatorOutbox } from "../../src/tool/coordinator-outbox"
 import { tmpdir } from "../fixture/fixture"
 import fs from "fs"
 import path from "path"
@@ -864,6 +864,8 @@ describe("coordinator task state", () => {
     database.query("UPDATE coordinator_job SET lease_expires_at = 0 WHERE id = 'epoch-job'").run()
     database.close()
 
+    expect(orphanStaleCoordinatorJobs(execution, new Set(["epoch-job"]))).toBe(0)
+    expect(listCoordinatorJobs(execution)[0]?.status).toBe("claimed")
     expect(orphanStaleCoordinatorJobs(execution)).toBe(1)
     expect(finishCoordinatorJob(execution, "epoch-job", "completed", "late", ownership.owner_epoch)).toBe(false)
     expect(listCoordinatorJobs(execution)[0]?.status).toBe("orphaned")
@@ -1245,15 +1247,53 @@ describe("coordinator task state", () => {
     }
     const background = { cancel: () => Effect.succeed(undefined) }
 
-    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-a", notifier))
+    await Effect.runPromise(drainCoordinatorMainOutbox(execution, background, notifier, "notifier-a"))
     const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
     database.query("UPDATE coordinator_outbox SET next_attempt_at = 0 WHERE execution_id = ?").run(execution.id)
     database.close()
-    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-b", notifier))
-    await Effect.runPromise(drainCoordinatorOutbox(execution, background, "notifier-c", notifier))
+    await Effect.runPromise(drainCoordinatorMainOutbox(execution, background, notifier, "notifier-b"))
+    await Effect.runPromise(drainCoordinatorMainOutbox(execution, background, notifier, "notifier-c"))
 
     expect(deliveries).toEqual([`${execution.id}:completed`, `${execution.id}:completed`])
     expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+  })
+
+  test("drains inline actions without waiting for Main notifications", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "independent-notification-lane",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lanes", outputs: [] }] }
+    const runtime = readTaskRuntime(execution, graph)
+    writeTaskRuntime(execution, runtime, undefined, {
+      outbox: [
+        { kind: "cancel_job", job_id: "job-to-cancel" },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:blocked`,
+          message_id: "msg_slow_notification",
+          session_id: execution.root_session_id,
+          status: "blocked",
+          text: "blocked",
+        },
+      ],
+    })
+    const cancelled: string[] = []
+
+    await Effect.runPromise(
+      drainCoordinatorOutbox(execution, {
+        cancel: (id) =>
+          Effect.sync(() => {
+            cancelled.push(id)
+            return undefined
+          }),
+      }),
+    )
+
+    expect(cancelled).toEqual(["job-to-cancel"])
+    expect(listCoordinatorOutbox(execution).map((record) => record.kind)).toEqual(["notify_main"])
   })
 
   test("redelivers a wake revision without allowing a stale owner to acknowledge it", async () => {

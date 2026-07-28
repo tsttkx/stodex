@@ -57,6 +57,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
+import { createCoordinatorExecution, writeTaskGraph } from "../../src/tool/coordinator-state"
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -808,6 +809,89 @@ it.instance("loop continues when finish is tool-calls", () =>
       expect(result.info.finish).toBe("stop")
     }
   }),
+)
+
+it.instance("successful coordinator resume ends the Main turn after the tool result", () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Coordinator resume boundary",
+      agent: "main",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    const execution = createCoordinatorExecution({
+      project_directory: dir,
+      session_id: session.id,
+      mode: "ensure",
+      start_paused: true,
+    })
+    writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Start", outputs: [] }] })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "main",
+      noReply: true,
+      parts: [{ type: "text", text: "start the approved execution" }],
+    })
+    yield* llm.tool("coordinator_control", { action: "resume" })
+
+    const result = yield* prompt.loop({ sessionID: session.id })
+    expect(yield* llm.calls).toBe(1)
+    expect(completedTool(result.parts)?.state.metadata).toMatchObject({
+      status: "active",
+      sessionTurnBoundary: true,
+    })
+  }),
+  30_000,
+)
+
+it.instance("pipeline planning keeps Main interactive while intake is still running", () =>
+  Effect.gen(function* () {
+    const test = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const background = yield* BackgroundJob.Service
+    const status = yield* SessionStatus.Service
+    const session = yield* sessions.create({
+      title: "Background pipeline planning",
+      agent: "main",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "main",
+      noReply: true,
+      parts: [{ type: "text", text: "structure this request" }],
+    })
+    yield* test.llm.tool("task", {
+      description: "structure requirements",
+      prompt: "write the manifest",
+      subagent_type: "intake",
+    })
+    yield* test.llm.hang
+
+    const result = yield* prompt.loop({ sessionID: session.id })
+    const task = completedTool(result.parts)
+    expect(task?.state.metadata).toMatchObject({
+      background: true,
+      sessionTurnBoundary: true,
+    })
+    expect((yield* status.get(session.id)).type).toBe("idle")
+
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "main",
+      noReply: true,
+      parts: [{ type: "text", text: "Main remains interactive" }],
+    })
+    const childID = task?.state.metadata?.sessionId
+    expect(typeof childID).toBe("string")
+    if (typeof childID !== "string") return
+    expect((yield* background.get(childID))?.status).toBe("running")
+    yield* background.cancel(childID)
+  }),
+  30_000,
 )
 
 it.instance("glob tool keeps instance context during prompt runs", () =>

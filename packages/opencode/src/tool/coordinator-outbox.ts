@@ -14,15 +14,34 @@ import {
 import type { CoordinatorMainNotifier } from "./coordinator-main-notifier"
 
 const INLINE_KINDS = ["cancel_job", "publish_file", "cleanup_scratch", "sync_manifest"] as const
+const MAIN_NOTIFICATION_KINDS = ["notify_main"] as const
 
 export function drainCoordinatorOutbox(
   execution: CoordinatorExecution,
   background: Pick<BackgroundJob.Interface, "cancel">,
   ownerID = `inline-${process.pid}`,
+) {
+  return drainCoordinatorOutboxKinds(execution, background, ownerID, INLINE_KINDS)
+}
+
+export function drainCoordinatorMainOutbox(
+  execution: CoordinatorExecution,
+  background: Pick<BackgroundJob.Interface, "cancel">,
+  notifier: CoordinatorMainNotifier.Interface,
+  ownerID = `notifier-${process.pid}`,
+) {
+  return drainCoordinatorOutboxKinds(execution, background, ownerID, MAIN_NOTIFICATION_KINDS, notifier)
+}
+
+function drainCoordinatorOutboxKinds(
+  execution: CoordinatorExecution,
+  background: Pick<BackgroundJob.Interface, "cancel">,
+  ownerID: string,
+  kinds: ReadonlyArray<CoordinatorOutboxInput["kind"]>,
   notifier?: CoordinatorMainNotifier.Interface,
 ) {
   return Effect.gen(function* () {
-    for (const record of claimCoordinatorOutbox(execution, ownerID, 30_000, notifier ? undefined : INLINE_KINDS)) {
+    for (const record of claimCoordinatorOutbox(execution, ownerID, 30_000, kinds)) {
       yield* executeOutbox(execution, background, record.payload, notifier).pipe(
         Effect.tap(() => Effect.sync(() => completeCoordinatorOutbox(execution, record, ownerID))),
         Effect.tapCause((cause) =>
@@ -57,7 +76,7 @@ function executeOutbox(
     return Effect.sync(() => publishFile(execution, payload))
   }
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
-  return notifier.notify(payload)
+  return notifier.notify(payload).pipe(Effect.timeout("5 seconds"))
 }
 
 function syncExecutionManifest(execution: CoordinatorExecution) {

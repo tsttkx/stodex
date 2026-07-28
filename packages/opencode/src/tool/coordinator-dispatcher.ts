@@ -7,6 +7,7 @@ import { MessageID, SessionID } from "@/session/schema"
 import {
   coordinatorConcurrencySlotAvailable,
   coordinatorControlSessionIDs,
+  coordinatorDispatchIsIssued,
   setCoordinatorDispatchCapacityWaiting,
   type CoordinatorDispatchAction,
   type CoordinatorExecution,
@@ -44,6 +45,7 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
   execution: CoordinatorExecution,
   action: CoordinatorDispatchAction,
 ) {
+  if (!coordinatorDispatchIsIssued(execution.project_directory, action.dispatch_key)) return
   const parents = yield* Effect.forEach(coordinatorControlSessionIDs(execution), (sessionID) =>
     deps.sessions.get(SessionID.make(sessionID)).pipe(Effect.catch(() => Effect.succeed(undefined))),
   )
@@ -107,8 +109,15 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
     release: (outcome) => deps.capacity.release(acquired.lease, outcome),
   }
 
-  yield* task
-    .execute(
+  yield* Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      while (yield* reservation.heartbeat()) yield* Effect.sleep(2_000)
+      yield* Effect.logWarning("coordinator capacity lease lost during dispatch startup", {
+        execution: execution.id,
+        dispatch: action.dispatch_key,
+      })
+    }).pipe(Effect.forkScoped)
+    yield* task.execute(
       {
         description: action.description,
         prompt: action.prompt,
@@ -137,7 +146,10 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
         },
       },
     )
-    .pipe(Effect.tapCause(() => reservation.release("failure")))
+  }).pipe(
+    Effect.scoped,
+    Effect.tapCause(() => reservation.release("failure")),
+  )
 })
 
 const layer = Layer.effect(

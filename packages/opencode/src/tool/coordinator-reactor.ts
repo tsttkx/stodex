@@ -25,7 +25,7 @@ import {
   type CoordinatorExecution,
 } from "./coordinator-state"
 import { createHash } from "crypto"
-import { drainCoordinatorOutbox } from "./coordinator-outbox"
+import { drainCoordinatorMainOutbox, drainCoordinatorOutbox } from "./coordinator-outbox"
 import { knownCoordinatorProjects, signalCoordinatorProject, subscribeCoordinatorProjects } from "./coordinator-signal"
 import { CoordinatorTickEngine } from "./coordinator-tick-engine"
 import { CoordinatorMainNotifier } from "./coordinator-main-notifier"
@@ -62,17 +62,38 @@ const layer = Layer.effect(
     const reportedDeadLetters = new Set<string>()
     const tickFailures = new Map<string, number>()
     const dispatchFailures = new Map<string, DispatchFailure>()
+    const notifying = new Set<string>()
     const ownerID = `reactor-${process.pid}-${ulid().toLowerCase()}`
     const off = subscribeCoordinatorProjects((project) => pending.add(project))
     yield* Effect.addFinalizer(() => Effect.sync(off))
+
+    const scheduleMainNotifications = Effect.fnUntraced(function* (
+      execution: CoordinatorExecution,
+      background: Pick<BackgroundJob.Interface, "cancel">,
+    ) {
+      if (notifying.has(execution.id)) return
+      notifying.add(execution.id)
+      yield* drainCoordinatorMainOutbox(execution, background, notifier, `${ownerID}:notify:${execution.id}`).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            notifying.delete(execution.id)
+          }),
+        ),
+        Effect.forkScoped,
+      )
+    })
 
     const processExecution = Effect.fn("CoordinatorReactor.processExecution")(function* (
       execution: CoordinatorExecution,
       runTick = true,
     ) {
       const background = yield* BackgroundJob.Service
-      orphanStaleCoordinatorJobs(execution)
-      yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+      orphanStaleCoordinatorJobs(
+        execution,
+        new Set((yield* background.list()).filter((job) => job.status === "running").map((job) => job.id)),
+      )
+      yield* drainCoordinatorOutbox(execution, background, ownerID)
+      yield* scheduleMainNotifications(execution, background)
       // paused/终态只做 outbox 维护；active 正常调度；pausing/cancelling 走 quiesce tick + 收敛转换
       if (execution.status === "paused" || execution.status === "cancelled" || execution.status === "completed") return
       if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
@@ -115,7 +136,8 @@ const layer = Layer.effect(
           Effect.tap(() => Effect.sync(() => tickFailures.delete(execution.id))),
         )
       }
-      yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+      yield* drainCoordinatorOutbox(execution, background, ownerID)
+      yield* scheduleMainNotifications(execution, background)
       yield* Effect.forEach(
         listCoordinatorDeadLetters(execution).filter((record) => !reportedDeadLetters.has(record.id)),
         (record) => {
@@ -132,8 +154,9 @@ const layer = Layer.effect(
       )
       if (execution.status === "pausing" || execution.status === "cancelling") {
         if (finalizeCoordinatorControl(execution).transitioned) {
-          yield* drainCoordinatorOutbox(execution, background, ownerID, notifier)
+          yield* drainCoordinatorOutbox(execution, background, ownerID)
         }
+        yield* scheduleMainNotifications(execution, background)
         return
       }
       if (execution.status !== "active") return
@@ -187,6 +210,7 @@ const layer = Layer.effect(
           ),
         { concurrency: 4, discard: true },
       )
+      yield* scheduleMainNotifications(execution, background)
     })
 
     // 状态变更信号（UI 数据通路）：每处理完一个执行实例就发一个轻量事件，
