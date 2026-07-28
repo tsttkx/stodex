@@ -60,13 +60,6 @@ export interface Interface {
   readonly snapshot: (request: Pick<Request, "provider_id" | "model_id" | "capacity_key">) => Effect.Effect<Snapshot>
 }
 
-export interface Reservation {
-  readonly lease: Lease
-  readonly heartbeat: () => Effect.Effect<boolean>
-  readonly pressure: (retryAt?: number) => Effect.Effect<void>
-  readonly release: (outcome: "success" | "failure") => Effect.Effect<void>
-}
-
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelCapacity") {}
 
 export function makeModelCapacity(databasePath: string): Interface {
@@ -191,9 +184,8 @@ function acquireLease(
   const now = Date.now()
   const key = capacityKey(request)
   const configured = normalizeLimit(request.configured_limit)
-  // A reservation is acquired before TaskTool creates the child session. MCP/provider startup can block the
-  // Effect scheduler longer than the durable TTL, so a later dispatch from this manager must not reap a live
-  // process-local reservation. A crashed process has no active set and its expired rows remain reclaimable.
+  // Provider startup can block the Effect scheduler longer than the durable TTL. Refresh every process-local
+  // reservation before reaping so another turn in this process cannot delete a still-live stream lease.
   activeLeaseIDs.forEach((id) =>
     database
       .statement("UPDATE model_capacity_lease SET heartbeat_at = ?, expires_at = ? WHERE id = ? AND owner_id = ?")

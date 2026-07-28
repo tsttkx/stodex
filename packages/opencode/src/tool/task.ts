@@ -15,7 +15,6 @@ import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ContextProfile } from "@/session/context-profile"
 import { SessionStatus } from "@/session/status"
-import type { ModelCapacity } from "./model-capacity"
 import { Database } from "@opencode-ai/core/database/database"
 import { InstanceState } from "@/effect/instance-state"
 import { harvestToolExecutions, persistToolExecutions } from "./coordinator-evidence"
@@ -148,7 +147,6 @@ export const TaskTool = Tool.define(
       const cfg = yield* config.get()
       const instance = yield* InstanceState.context
       const programmatic = ctx.extra?.coordinatorProgrammatic === true
-      const capacity = ctx.extra?.coordinatorCapacity as ModelCapacity.Reservation | undefined
       const dispatchKey = /^<!--dispatch:([^>\s]+)-->/.exec(params.prompt)?.[1]
       const pipelinePlanning =
         !programmatic && (params.subagent_type === "intake" || params.subagent_type === "architect")
@@ -549,13 +547,6 @@ export const TaskTool = Tool.define(
               ),
             )
           : runTask()
-      const capacityRun = capacity
-        ? trackedRun.pipe(
-            Effect.tap(() => capacity.release("success")),
-            Effect.tapCause(() => capacity.release("failure")),
-          )
-        : trackedRun
-
       const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (
         state: "completed" | "error",
         text: string,
@@ -596,7 +587,7 @@ export const TaskTool = Tool.define(
         )
       })
 
-      if (yield* background.extend({ id: nextSession.id, run: capacityRun })) {
+      if (yield* background.extend({ id: nextSession.id, run: trackedRun })) {
         return {
           title: params.description,
           metadata: {
@@ -635,13 +626,9 @@ export const TaskTool = Tool.define(
                 }),
                 notify(nextSession.id),
               ]),
-          run: capacityRun.pipe(
+          run: trackedRun.pipe(
             Effect.ensuring(runInBackground ? sessionStatus.set(nextSession.id, { type: "idle" }) : Effect.void),
-            Effect.onInterrupt(() =>
-              Effect.all([ops.cancel(nextSession.id), capacity ? capacity.release("failure") : Effect.void], {
-                discard: true,
-              }),
-            ),
+            Effect.onInterrupt(() => ops.cancel(nextSession.id)),
           ),
         })
         .pipe(
@@ -672,26 +659,9 @@ export const TaskTool = Tool.define(
         )
 
       if (dispatchKey && execution) {
-        const pressureSignals = new Set<number>()
-        let capacityLeaseActive = capacity !== undefined
         yield* Effect.gen(function* () {
           while (true) {
             yield* Effect.sleep(2_000)
-            if (capacityLeaseActive && capacity && !(yield* capacity.heartbeat())) {
-              capacityLeaseActive = false
-              // Capacity is an admission throttle, not execution ownership. Cancelling a live worker here creates
-              // a retry storm precisely when the scheduler or provider is slow enough to miss a lease heartbeat.
-              yield* Effect.logWarning("coordinator job lost model capacity lease; continuing live job", {
-                execution: execution.id,
-                dispatch: dispatchKey,
-                job: info.id,
-              })
-            }
-            const retry = yield* sessionStatus.get(nextSession.id)
-            if (capacityLeaseActive && capacity && isCapacityPressure(retry) && !pressureSignals.has(retry.next)) {
-              pressureSignals.add(retry.next)
-              yield* capacity.pressure(retry.next)
-            }
             const heartbeat = heartbeatCoordinatorJob(execution, info.id, ownership?.owner_epoch)
             if (!heartbeat.active) return
             if (!heartbeat.cancel_requested) continue
@@ -774,16 +744,3 @@ export const TaskTool = Tool.define(
     }
   }),
 )
-
-function isCapacityPressure(
-  status: SessionStatus.Info,
-): status is Extract<SessionStatus.Info, { readonly type: "retry" }> {
-  if (status.type !== "retry") return false
-  const message = status.message.toLowerCase()
-  return (
-    message.includes("rate limit") ||
-    message.includes("too many requests") ||
-    message.includes("overloaded") ||
-    message.includes("concurrency")
-  )
-}

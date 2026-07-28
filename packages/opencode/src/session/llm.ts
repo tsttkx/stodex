@@ -4,9 +4,10 @@ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Provider } from "@/provider/provider"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Exit, Fiber, Layer } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type Tool } from "ai"
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { LLMEvent } from "@opencode-ai/llm"
 import { LLMClient } from "@opencode-ai/llm/route"
 import type { LLMClientService } from "@opencode-ai/llm/route"
@@ -14,7 +15,7 @@ import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
 import { Config } from "@/config/config"
 import type { Agent } from "@/agent/agent"
-import type { MessageV2 } from "./message-v2"
+import { MessageV2 } from "./message-v2"
 import { Plugin } from "@/plugin"
 import { Permission } from "@/permission"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -29,6 +30,10 @@ import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { LLMAISDK } from "./llm/ai-sdk"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
+import { ModelCapacity } from "@/tool/model-capacity"
+import { SessionRetry } from "./retry"
+import { InstanceRef } from "@/effect/instance-ref"
+import { ulid } from "ulid"
 
 export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
 
@@ -70,6 +75,7 @@ const live: Layer.Layer<
   | EventV2Bridge.Service
   | LLMClientService
   | RuntimeFlags.Service
+  | ModelCapacity.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -81,6 +87,7 @@ const live: Layer.Layer<
     const events = yield* EventV2Bridge.Service
     const llmClient = yield* LLMClient.Service
     const flags = yield* RuntimeFlags.Service
+    const capacity = yield* ModelCapacity.Service
 
     const run = Effect.fn("LLM.run")(function* (input: StreamRequest) {
       yield* Effect.logInfo("stream", {
@@ -112,10 +119,155 @@ const live: Layer.Layer<
         isWorkflow,
       })
 
+      const bridge = yield* EffectBridge.make()
+      const configured =
+        input.model.options["coordinatorConcurrency"] ??
+        item.options?.["coordinatorConcurrency"] ??
+        process.env.OPENCODE_COORDINATOR_MODEL_CONCURRENCY
+      const parsed = typeof configured === "number" ? configured : Number.parseInt(String(configured ?? "4"), 10)
+      const instance = yield* InstanceRef
+      const acquireCapacity = Effect.fn("LLM.acquireCapacity")(function* () {
+        const request = {
+          provider_id: input.model.providerID,
+          model_id: input.model.id,
+          capacity_key: String(
+            input.model.options["coordinatorCapacityKey"] ?? item.options?.["coordinatorCapacityKey"] ?? "default",
+          ),
+          configured_limit: Number.isFinite(parsed) ? Math.max(1, Math.min(64, parsed)) : 4,
+          project_directory: instance?.directory ?? "",
+          execution_id: input.parentSessionID ?? input.sessionID,
+          dispatch_key: `turn_${ulid().toLowerCase()}`,
+        }
+        let waiting = false
+        while (true) {
+          if (input.abort.aborted) {
+            return yield* Effect.fail(input.abort.reason ?? new DOMException("The operation was aborted", "AbortError"))
+          }
+          const result = yield* capacity.acquire(request)
+          if (result.acquired) {
+            if (waiting) {
+              yield* Effect.logInfo("llm acquired model capacity", {
+                providerID: input.model.providerID,
+                modelID: input.model.id,
+                "session.id": input.sessionID,
+              })
+            }
+            return result
+          }
+          if (!waiting) {
+            waiting = true
+            yield* Effect.logInfo("llm waiting for model capacity", {
+              providerID: input.model.providerID,
+              modelID: input.model.id,
+              "session.id": input.sessionID,
+              effectiveLimit: result.effective_limit,
+            })
+          }
+          yield* Effect.sleep(Math.max(25, Math.min(250, result.retry_at - Date.now())))
+        }
+      })
+      const capacityPressure = (lease: ModelCapacity.Lease, error: unknown) => {
+        const retry = SessionRetry.retryable(
+          MessageV2.fromError(error, { providerID: input.model.providerID, aborted: input.abort.aborted }),
+          input.model.providerID,
+        )
+        if (!retry) return Effect.void
+        const message = retry.message.toLowerCase()
+        if (
+          !message.includes("rate limit") &&
+          !message.includes("too many requests") &&
+          !message.includes("overloaded") &&
+          !message.includes("concurrency")
+        )
+          return Effect.void
+        return capacity.pressure(lease)
+      }
+      const heartbeatCapacity = (lease: ModelCapacity.Lease) =>
+        Effect.gen(function* () {
+          yield* Effect.sleep(2_000)
+          while (yield* capacity.heartbeat(lease)) yield* Effect.sleep(2_000)
+          yield* Effect.logWarning("llm model capacity lease expired during a live provider turn", {
+            providerID: input.model.providerID,
+            modelID: input.model.id,
+            "session.id": input.sessionID,
+          })
+        })
+      const gateNativeProviderStream = (source: Stream.Stream<LLMEvent, unknown>) =>
+        Stream.scoped(
+          Stream.unwrap(
+            Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                const acquired = yield* restore(acquireCapacity())
+                yield* Effect.addFinalizer((exit) =>
+                  capacity.release(acquired.lease, Exit.isSuccess(exit) ? "success" : "failure"),
+                )
+                yield* heartbeatCapacity(acquired.lease).pipe(Effect.forkScoped)
+                return source.pipe(Stream.tapError((error) => capacityPressure(acquired.lease, error)))
+              }),
+            ),
+          ),
+        )
+      const capacityMiddleware = {
+        specificationVersion: "v3",
+        async wrapStream({ doStream }) {
+          const acquired = await bridge.promise(acquireCapacity())
+          const heartbeat = bridge.fork(heartbeatCapacity(acquired.lease))
+          let providerFailure: { readonly error: unknown } | undefined
+          let finalization: Promise<void> | undefined
+          const finalize = (outcome: "success" | "failure", failure?: { readonly error: unknown }) => {
+            if (finalization) return finalization
+            finalization = bridge.promise(
+              Effect.gen(function* () {
+                yield* Fiber.interrupt(heartbeat)
+                yield* (failure ? capacityPressure(acquired.lease, failure.error) : Effect.void).pipe(
+                  Effect.ensuring(capacity.release(acquired.lease, outcome)),
+                )
+              }).pipe(Effect.uninterruptible),
+            )
+            return finalization
+          }
+          const result = await Promise.resolve()
+            .then(() => doStream())
+            .catch(async (error) => {
+              await finalize("failure", { error })
+              throw error
+            })
+          const reader = result.stream.getReader()
+          return {
+            ...result,
+            stream: new ReadableStream<LanguageModelV3StreamPart>({
+              async pull(controller) {
+                await reader.read().then(
+                  async (part) => {
+                    if (part.done) {
+                      await finalize(providerFailure ? "failure" : "success", providerFailure)
+                      controller.close()
+                      return
+                    }
+                    if (part.value.type === "error" && !providerFailure) {
+                      providerFailure = { error: part.value.error }
+                    }
+                    controller.enqueue(part.value)
+                  },
+                  async (error) => {
+                    await finalize("failure", { error })
+                    controller.error(error)
+                  },
+                )
+              },
+              async cancel(reason) {
+                const canceled = reader.cancel(reason)
+                await finalize("failure", providerFailure)
+                await canceled
+              },
+            }),
+          }
+        },
+      } satisfies LanguageModelMiddleware
+
       // Wire up toolExecutor for DWS workflow models so that tool calls
       // from the workflow service are executed via opencode's tool system
       // and results sent back over the WebSocket.
-      const bridge = yield* EffectBridge.make()
       if (language instanceof GitLabWorkflowLanguageModel) {
         const workflowModel = language as GitLabWorkflowLanguageModel & {
           sessionID?: string
@@ -239,6 +391,7 @@ const live: Layer.Layer<
           providerOptions: prepared.params.options,
           headers: prepared.headers,
           abort: input.abort,
+          wrapProviderStream: gateNativeProviderStream,
         })
         if (native.type === "supported") {
           yield* Effect.logInfo("llm runtime selected", {
@@ -339,6 +492,7 @@ const live: Layer.Layer<
                   return args.params
                 },
               },
+              capacityMiddleware,
             ],
           }),
           experimental_telemetry: {
@@ -398,6 +552,7 @@ export const node = LayerNode.make({
     EventV2Bridge.node,
     llmClient,
     RuntimeFlags.node,
+    ModelCapacity.node,
   ],
 })
 

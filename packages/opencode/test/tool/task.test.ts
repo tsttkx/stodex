@@ -77,7 +77,6 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import fs from "fs"
 import path from "path"
 import { createHash } from "crypto"
-import { makeModelCapacity } from "../../src/tool/model-capacity"
 import { openCoordinatorDatabase } from "../../src/tool/coordinator-database.bun"
 
 let teardownSequence = 0
@@ -4044,8 +4043,6 @@ describe("tool.task", () => {
         registry,
         sessions,
         prompts: stubOps({ text: "worker completed" }),
-        capacity: makeModelCapacity(path.join(test.directory, "model-capacity.sqlite")),
-        capacitySettings: () => Effect.succeed({ limit: 1, key: "test" }),
         subagentModel: () => Effect.succeed(undefined),
       }
 
@@ -4079,15 +4076,12 @@ describe("tool.task", () => {
       writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Defect", outputs: [] }] })
       yield* runCoordinatorTick(execution, {}, jobs, "prompt-defect-engine-test")
       const action = listCoordinatorDispatchActions(execution)[0]!
-      const capacity = makeModelCapacity(path.join(test.directory, "prompt-defect-capacity.sqlite"))
 
       yield* dispatchCoordinatorAction(
         {
           registry,
           sessions,
           prompts: { ...stubOps(), prompt: () => Effect.die(new Error("prompt defect")) },
-          capacity,
-          capacitySettings: () => Effect.succeed({ limit: 1, key: "prompt-defect-test" }),
           subagentModel: () => Effect.succeed(undefined),
         },
         execution,
@@ -4102,7 +4096,6 @@ describe("tool.task", () => {
         error: expect.stringContaining("prompt defect"),
       })
       expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.dispatch_recovery_count).toBe(0)
-      yield* waitCapacityIdle(capacity, "prompt-defect-test")
     }),
   )
 
@@ -4121,13 +4114,10 @@ describe("tool.task", () => {
       writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Duplicate", outputs: [] }] })
       yield* runCoordinatorTick(execution, {}, jobs, "duplicate-capacity-test")
       const action = listCoordinatorDispatchActions(execution)[0]!
-      const capacity = makeModelCapacity(path.join(test.directory, "duplicate-model-capacity.sqlite"))
       const dependencies = {
         registry,
         sessions,
         prompts: { ...stubOps(), prompt: () => Effect.never },
-        capacity,
-        capacitySettings: () => Effect.succeed({ limit: 1, key: "duplicate-test" }),
         subagentModel: () => Effect.succeed(undefined),
       }
 
@@ -4137,195 +4127,9 @@ describe("tool.task", () => {
 
       expect(listCoordinatorJobs(execution)).toHaveLength(1)
       expect((yield* jobs.get(original.id))?.status).toBe("running")
-      expect(
-        yield* capacity.snapshot({
-          provider_id: ref.providerID,
-          model_id: ref.modelID,
-          capacity_key: "duplicate-test",
-        }),
-      ).toMatchObject({ inflight: 1 })
       yield* jobs.cancel(original.id)
       yield* jobs.wait({ id: original.id, timeout: 1_000 })
-      yield* waitCapacityIdle(capacity, "duplicate-test")
     }),
-  )
-
-  background.instance("keeps a live coordinator job running when its capacity heartbeat is lost", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const jobs = yield* BackgroundJob.Service
-      const registry = yield* ToolRegistry.Service
-      const sessions = yield* Session.Service
-      const { chat } = yield* seed("Lost capacity heartbeat")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-      })
-      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Slow startup", outputs: [] }] })
-      yield* runCoordinatorTick(execution, {}, jobs, "lost-capacity-heartbeat-test")
-      const manager = makeModelCapacity(path.join(test.directory, "lost-capacity-heartbeat.sqlite"))
-
-      yield* dispatchCoordinatorAction(
-        {
-          registry,
-          sessions,
-          prompts: { ...stubOps(), prompt: () => Effect.never },
-          capacity: { ...manager, heartbeat: () => Effect.succeed(false) },
-          capacitySettings: () => Effect.succeed({ limit: 1, key: "lost-heartbeat-test" }),
-          subagentModel: () => Effect.succeed(undefined),
-        },
-        execution,
-        listCoordinatorDispatchActions(execution)[0]!,
-      )
-      const job = listCoordinatorJobs(execution)[0]!
-      yield* Effect.sleep(2_250)
-
-      expect((yield* jobs.get(job.id))?.status).toBe("running")
-      expect(listCoordinatorJobs(execution)[0]).toMatchObject({ id: job.id, status: "running" })
-      yield* jobs.cancel(job.id)
-      yield* jobs.wait({ id: job.id, timeout: 1_000 })
-      yield* waitCapacityIdle(manager, "lost-heartbeat-test")
-    }),
-    30_000,
-  )
-
-  background.instance("does not create a second job while a serial model lease is occupied", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const jobs = yield* BackgroundJob.Service
-      const registry = yield* ToolRegistry.Service
-      const sessions = yield* Session.Service
-      const { chat } = yield* seed("Serial model dispatcher")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-      })
-      writeTaskGraph(execution, {
-        tasks: [
-          { id: "t-001", type: "lesson", title: "First", outputs: [] },
-          { id: "t-002", type: "lesson", title: "Second", outputs: [] },
-        ],
-      })
-      yield* runCoordinatorTick(execution, {}, jobs, "serial-dispatcher-test")
-      const actions = listCoordinatorDispatchActions(execution)
-      const capacity = makeModelCapacity(path.join(test.directory, "serial-model-capacity.sqlite"))
-      const dependencies = {
-        registry,
-        sessions,
-        prompts: { ...stubOps(), prompt: () => Effect.never },
-        capacity,
-        capacitySettings: () => Effect.succeed({ limit: 1, key: "serial-test" }),
-        subagentModel: () => Effect.succeed(undefined),
-      }
-
-      yield* dispatchCoordinatorAction(dependencies, execution, actions[0]!)
-      yield* dispatchCoordinatorAction(dependencies, execution, actions[1]!)
-      const first = listCoordinatorJobs(execution)[0]!
-      expect((yield* jobs.list()).filter((job) => job.status === "running")).toHaveLength(1)
-      expect(listCoordinatorJobs(execution)).toHaveLength(1)
-      expect(listCoordinatorDispatchActions(execution).find((action) => action.task_id === "t-002")).toMatchObject({
-        waiting_capacity: true,
-      })
-      expect(
-        yield* capacity.snapshot({ provider_id: ref.providerID, model_id: ref.modelID, capacity_key: "serial-test" }),
-      ).toMatchObject({
-        inflight: 1,
-        effective_limit: 1,
-      })
-
-      yield* jobs.cancel(first.id)
-      yield* jobs.wait({ id: first.id, timeout: 1_000 })
-      yield* Effect.gen(function* () {
-        while (
-          (yield* capacity.snapshot({
-            provider_id: ref.providerID,
-            model_id: ref.modelID,
-            capacity_key: "serial-test",
-          })).inflight > 0
-        ) {
-          yield* Effect.sleep(25)
-        }
-      }).pipe(Effect.timeout("2 seconds"))
-      yield* dispatchCoordinatorAction(dependencies, execution, actions[1]!)
-      expect(listCoordinatorJobs(execution)).toHaveLength(2)
-      expect((yield* jobs.list()).filter((job) => job.status === "running")).toHaveLength(1)
-      const second = listCoordinatorJobs(execution).find((job) => job.id !== first.id)!
-      yield* jobs.cancel(second.id)
-      yield* jobs.wait({ id: second.id, timeout: 1_000 })
-      yield* waitCapacityIdle(capacity, "serial-test")
-    }),
-    30_000,
-  )
-
-  background.instance(
-    "reduces model capacity on provider retry without consuming task retries",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const jobs = yield* BackgroundJob.Service
-        const registry = yield* ToolRegistry.Service
-        const sessions = yield* Session.Service
-        const statuses = yield* SessionStatus.Service
-        const { chat } = yield* seed("Adaptive model dispatcher")
-        const execution = createCoordinatorExecution({
-          project_directory: test.directory,
-          session_id: chat.id,
-          mode: "ensure",
-        })
-        writeTaskGraph(execution, {
-          tasks: [
-            { id: "t-001", type: "lesson", title: "First", outputs: [] },
-            { id: "t-002", type: "lesson", title: "Second", outputs: [] },
-          ],
-        })
-        yield* runCoordinatorTick(execution, {}, jobs, "adaptive-dispatcher-test")
-        const actions = listCoordinatorDispatchActions(execution)
-        const capacity = makeModelCapacity(path.join(test.directory, "adaptive-model-capacity.sqlite"))
-        const dependencies = {
-          registry,
-          sessions,
-          prompts: { ...stubOps(), prompt: () => Effect.never },
-          capacity,
-          capacitySettings: () => Effect.succeed({ limit: 4, key: "adaptive-test" }),
-          subagentModel: () => Effect.succeed(undefined),
-        }
-        yield* dispatchCoordinatorAction(dependencies, execution, actions[0]!)
-        yield* dispatchCoordinatorAction(dependencies, execution, actions[1]!)
-        const active = listCoordinatorJobs(execution)
-        expect(active).toHaveLength(2)
-
-        yield* statuses.set(SessionID.make(active[0]!.id), {
-          type: "retry",
-          attempt: 1,
-          message: "Too Many Requests",
-          next: Date.now() + 5_000,
-        })
-        const capacitySnapshot = () =>
-          capacity.snapshot({
-            provider_id: ref.providerID,
-            model_id: ref.modelID,
-            capacity_key: "adaptive-test",
-          })
-        // 等容量被压低（AIMD 乘性降级：4 → 2；旧行为是一次限流直接砸到 1）
-        yield* Effect.gen(function* () {
-          while ((yield* capacitySnapshot()).effective_limit >= 4) {
-            yield* Effect.sleep(25)
-          }
-        }).pipe(Effect.timeout("4 seconds"))
-        expect((yield* capacitySnapshot()).effective_limit).toBe(2)
-
-        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!)
-        expect(runtime.tasks["t-001"]?.retry_count).toBe(0)
-        expect(runtime.tasks["t-002"]?.retry_count).toBe(0)
-        expect(listCoordinatorJobs(execution).every((job) => job.status === "running")).toBe(true)
-        yield* Effect.forEach(active, (job) => jobs.cancel(job.id), { discard: true })
-        yield* Effect.forEach(active, (job) => jobs.wait({ id: job.id, timeout: 1_000 }), { discard: true })
-        yield* waitCapacityIdle(capacity, "adaptive-test")
-      }),
-    // 真实起两个后台 job 再等限流收敛，慢机器上 5s 默认预算不够（时序敏感，非功能问题）
-    30_000,
   )
 
   background.instance("keeps blocked executions active and emits one durable Main notification", () =>
@@ -4892,17 +4696,3 @@ describe("tool.task", () => {
     }),
   )
 })
-
-function waitCapacityIdle(capacity: ReturnType<typeof makeModelCapacity>, capacityKey: string) {
-  return Effect.gen(function* () {
-    while (
-      (yield* capacity.snapshot({
-        provider_id: ref.providerID,
-        model_id: ref.modelID,
-        capacity_key: capacityKey,
-      })).inflight > 0
-    ) {
-      yield* Effect.sleep(25)
-    }
-  }).pipe(Effect.timeout("2 seconds"))
-}

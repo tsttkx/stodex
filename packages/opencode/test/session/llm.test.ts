@@ -13,6 +13,7 @@ import { LLMClient, RequestExecutor } from "@opencode-ai/llm/route"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { ModelsDev } from "@opencode-ai/core/models-dev"
+import { Global } from "@opencode-ai/core/global"
 
 import { testEffect } from "../lib/effect"
 import type { Agent } from "../../src/agent/agent"
@@ -27,6 +28,8 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
+import { makeModelCapacity } from "@/tool/model-capacity"
+import { EffectBridge } from "@/effect/bridge"
 
 type ConfigModel = NonNullable<NonNullable<ConfigV1.Info["provider"]>[string]["models"]>[string]
 
@@ -698,6 +701,49 @@ function createChatStream(text: string) {
   })
 }
 
+function createChatToolStream(name: string) {
+  const payload =
+    [
+      `data: ${JSON.stringify({
+        id: "chatcmpl-tool",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant" } }],
+      })}`,
+      `data: ${JSON.stringify({
+        id: "chatcmpl-tool",
+        object: "chat.completion.chunk",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call-capacity-child",
+                  type: "function",
+                  function: { name, arguments: "{}" },
+                },
+              ],
+            },
+          },
+        ],
+      })}`,
+      `data: ${JSON.stringify({
+        id: "chatcmpl-tool",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      })}`,
+      "data: [DONE]",
+    ].join("\n\n") + "\n\n"
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload))
+      controller.close()
+    },
+  })
+}
+
 const MODELS_FIXTURE = JSON.parse(
   await Bun.file(path.join(import.meta.dir, "../tool/fixtures/models-api.json")).text(),
 ) as Record<string, ModelsDev.Provider>
@@ -963,6 +1009,233 @@ describe("session.llm.stream", () => {
         provider: {
           [alibabaQwenFixture.providerID]: {
             options: { apiKey: "test-key", baseURL: `${state.server!.url.origin}/v1` },
+          },
+        },
+      }),
+    },
+  )
+
+  it.instance(
+    "admits provider turns from separate sessions up to the shared model limit",
+    () =>
+      Effect.gen(function* () {
+        const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
+        const firstRequest = waitStreamingRequest("/chat/completions")
+        const secondRequest = waitStreamingRequest("/chat/completions")
+        const thirdRequest = waitRequest(
+          "/chat/completions",
+          new Response(createChatStream("third"), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        )
+        const providerID = ProviderV2.ID.make(alibabaQwenFixture.providerID)
+        const resolved = yield* Provider.use.getModel(providerID, ModelV2.ID.make(fixture.model.id))
+        const agent = {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        } satisfies Agent.Info
+        const input = (suffix: string): LLM.StreamInput => {
+          const sessionID = SessionID.make(`session-capacity-${suffix}`)
+          return {
+            user: {
+              id: MessageID.make(`msg_user-capacity-${suffix}`),
+              sessionID,
+              role: "user",
+              time: { created: Date.now() },
+              agent: agent.name,
+              model: { providerID, modelID: resolved.id },
+            },
+            sessionID,
+            model: resolved,
+            agent,
+            system: ["You are a helpful assistant."],
+            messages: [{ role: "user", content: suffix }],
+            tools: {},
+          }
+        }
+
+        const first = yield* drain(input("first")).pipe(Effect.exit, Effect.forkScoped)
+        const second = yield* drain(input("second")).pipe(Effect.exit, Effect.forkScoped)
+        yield* Effect.promise(() => Promise.all([firstRequest.request, secondRequest.request]))
+
+        const third = yield* drain(input("third")).pipe(Effect.exit, Effect.forkScoped)
+        const early = yield* Effect.promise(() =>
+          Promise.race([
+            thirdRequest.then(() => "started" as const),
+            new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 100)),
+          ]),
+        )
+        expect(early).toBe("waiting")
+
+        yield* Fiber.interrupt(first)
+        yield* Effect.promise(() => Promise.race([thirdRequest, timeout(1_000)]))
+        expect(Exit.isSuccess(yield* Fiber.join(third))).toBe(true)
+
+        yield* Fiber.interrupt(second)
+      }),
+    {
+      config: () => ({
+        enabled_providers: [alibabaQwenFixture.providerID],
+        provider: {
+          [alibabaQwenFixture.providerID]: {
+            options: {
+              apiKey: "test-key",
+              baseURL: `${state.server!.url.origin}/v1`,
+              coordinatorConcurrency: 2,
+            },
+          },
+        },
+      }),
+    },
+  )
+
+  it.instance(
+    "reduces shared model capacity when a provider turn is rate limited",
+    () =>
+      Effect.gen(function* () {
+        const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
+        const request = waitRequest(
+          "/chat/completions",
+          new Response(JSON.stringify({ error: { message: "Too Many Requests" } }), {
+            status: 429,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+        const providerID = ProviderV2.ID.make(alibabaQwenFixture.providerID)
+        const resolved = yield* Provider.use.getModel(providerID, ModelV2.ID.make(fixture.model.id))
+        const sessionID = SessionID.make("session-capacity-pressure")
+        const agent = {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        } satisfies Agent.Info
+
+        const result = yield* drain({
+          user: {
+            id: MessageID.make("msg_user-capacity-pressure"),
+            sessionID,
+            role: "user",
+            time: { created: Date.now() },
+            agent: agent.name,
+            model: { providerID, modelID: resolved.id },
+          },
+          sessionID,
+          model: resolved,
+          agent,
+          system: ["You are a helpful assistant."],
+          messages: [{ role: "user", content: "pressure" }],
+          tools: {},
+        }).pipe(Effect.exit)
+        yield* Effect.promise(() => request)
+
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(
+          yield* makeModelCapacity(path.join(Global.Path.state, "model-capacity.sqlite")).snapshot({
+            provider_id: providerID,
+            model_id: resolved.id,
+            capacity_key: "llm-pressure-test",
+          }),
+        ).toMatchObject({ inflight: 0, configured_limit: 4, effective_limit: 2, failure_streak: 1 })
+      }),
+    {
+      config: () => ({
+        enabled_providers: [alibabaQwenFixture.providerID],
+        provider: {
+          [alibabaQwenFixture.providerID]: {
+            options: {
+              apiKey: "test-key",
+              baseURL: `${state.server!.url.origin}/v1`,
+              coordinatorConcurrency: 4,
+              coordinatorCapacityKey: "llm-pressure-test",
+            },
+          },
+        },
+      }),
+    },
+  )
+
+  it.instance(
+    "releases provider capacity before waiting for tool execution",
+    () =>
+      Effect.gen(function* () {
+        const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
+        const parentRequest = waitRequest(
+          "/chat/completions",
+          new Response(createChatToolStream("run_child"), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        )
+        const childRequest = waitRequest(
+          "/chat/completions",
+          new Response(createChatStream("child completed"), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        )
+        const providerID = ProviderV2.ID.make(alibabaQwenFixture.providerID)
+        const resolved = yield* Provider.use.getModel(providerID, ModelV2.ID.make(fixture.model.id))
+        const agent = {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        } satisfies Agent.Info
+        const input = (suffix: string): LLM.StreamInput => {
+          const sessionID = SessionID.make(`session-capacity-tool-${suffix}`)
+          return {
+            user: {
+              id: MessageID.make(`msg_user-capacity-tool-${suffix}`),
+              sessionID,
+              role: "user",
+              time: { created: Date.now() },
+              agent: agent.name,
+              model: { providerID, modelID: resolved.id },
+            },
+            sessionID,
+            model: resolved,
+            agent,
+            system: ["You are a helpful assistant."],
+            messages: [{ role: "user", content: suffix }],
+            tools: {},
+          }
+        }
+        const bridge = yield* EffectBridge.make()
+        let childCompleted = false
+
+        yield* drain({
+          ...input("parent"),
+          tools: {
+            run_child: tool({
+              description: "Run a child model turn",
+              inputSchema: z.object({}),
+              execute: async () => {
+                await bridge.promise(drain(input("child")))
+                childCompleted = true
+                return { output: "done" }
+              },
+            }),
+          },
+        }).pipe(Effect.timeout("5 seconds"))
+
+        yield* Effect.promise(() => Promise.all([parentRequest, childRequest]))
+        expect(childCompleted).toBe(true)
+      }),
+    {
+      config: () => ({
+        enabled_providers: [alibabaQwenFixture.providerID],
+        provider: {
+          [alibabaQwenFixture.providerID]: {
+            options: {
+              apiKey: "test-key",
+              baseURL: `${state.server!.url.origin}/v1`,
+              coordinatorConcurrency: 1,
+              coordinatorCapacityKey: "llm-tool-child-test",
+            },
           },
         },
       }),
