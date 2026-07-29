@@ -4,6 +4,7 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Cause, Effect, Exit, Layer } from "effect"
 import type * as Scope from "effect/Scope"
 import os from "os"
+import fs from "fs"
 import path from "path"
 import { Config } from "@/config/config"
 import { Shell } from "@opencode-ai/core/shell"
@@ -21,6 +22,7 @@ import { testEffect } from "../lib/effect"
 import { Tool } from "@/tool/tool"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceStore } from "@/project/instance-store"
+import { createCoordinatorExecution, setCoordinatorSessionScope } from "../../src/tool/coordinator-state"
 
 const shellLayer = Layer.mergeAll(
   LayerNode.compile(
@@ -192,6 +194,38 @@ describe("tool.shell", () => {
         expect(result.metadata.output).toContain("test")
       }),
     ),
+  )
+
+  it.live("uses coordinator session workdir only as the implicit cwd", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const workdir = path.join(tmp, "pygame-engine")
+      fs.mkdirSync(workdir, { recursive: true })
+      const execution = createCoordinatorExecution({
+        project_directory: tmp,
+        session_id: ctx.sessionID,
+        mode: "ensure",
+      })
+      setCoordinatorSessionScope({
+        execution,
+        session_id: ctx.sessionID,
+        role: "worker",
+        task_id: "t-001",
+        dispatch_key: `${execution.id}/t-001#1`,
+        workdir: "pygame-engine",
+        spec_hash: "spec",
+      })
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const implicit = yield* run({ command: "echo workdir" })
+          expect(path.resolve(implicit.metadata.cwd)).toBe(path.resolve(workdir))
+          const explicit = yield* run({ command: "echo root", workdir: "." })
+          expect(path.resolve(explicit.metadata.cwd)).toBe(path.resolve(tmp))
+        }),
+      )
+    }),
+    15_000,
   )
 
   it.live("falls back from terminal-only configured shell", () =>

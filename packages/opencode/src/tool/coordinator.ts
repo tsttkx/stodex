@@ -12,16 +12,20 @@ import {
 import {
   hasSuccessfulExecution,
   readToolExecutions,
+  unexpectedProjectWrites,
   verificationCoversOutputs,
   SHELL_TOOLS,
   WEB_TOOLS,
+  type ToolExecutionIdentity,
 } from "./coordinator-evidence"
 import {
   commitTaskArtifact,
   attachCoordinatorExecution,
   clearPhaseDispatch,
   coordinatorReactorLeaseOwner,
+  coordinatorSessionJob,
   createCoordinatorExecution,
+  effectiveTaskWorkdir,
   estimateTaskGraphCost,
   finishCoordinatorJob,
   getCoordinatorExecution,
@@ -64,6 +68,7 @@ import {
   taskArtifactRevision,
   taskPublicStatus,
   taskGraphPath,
+  taskGraphHash,
   useCoordinatorExecution,
   validateTaskGraph,
   writeTaskRuntime,
@@ -633,6 +638,31 @@ export const CoordinatorStatusTool = Tool.define(
  */
 type ScheduledTask = TaskGraphTask & { runtime: TaskRuntime }
 
+const SHELL_WORKDIR_CONTRACT =
+  "Shell 未显式传 workdir 时使用任务工作目录；显式传相对 workdir 时始终以项目根目录解析。"
+
+function jobEvidenceIdentity(
+  execution: CoordinatorExecution,
+  dispatchKey: string,
+  jobID: string,
+  specHash?: string,
+): ToolExecutionIdentity {
+  return {
+    executionID: execution.id,
+    dispatchKey,
+    jobID,
+    ...(specHash ? { specHash } : {}),
+  }
+}
+
+function workerEvidenceIdentity(task: ScheduledTask, execution: CoordinatorExecution) {
+  const jobID = task.runtime.artifact_job_id
+  if (!jobID) return
+  const job = coordinatorSessionJob(execution.project_directory, jobID)
+  if (!job || job.execution_id !== execution.id || job.task_id !== task.id || job.role !== "worker") return
+  return jobEvidenceIdentity(execution, job.dispatch_key, jobID, task.runtime.artifact_spec_hash)
+}
+
 /** 派发在途宽限期：凭据存在但注册表查无 job 且未超期 → 视为 scheduler 正在执行派发，不重发。 */
 const DISPATCH_GRACE_MS = 300_000
 
@@ -913,6 +943,7 @@ function buildWorkerPrompt(
       stage === "verification"
         ? "产物已经存在。本轮只运行验证并形成运行时证据，禁止修改项目文件。"
         : "直接完成任务并用 apply_patch 一次提交尽可能多的文件改动。",
+      SHELL_WORKDIR_CONTRACT,
       "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
       task.runtime.clarification ? `人工补充：${task.runtime.clarification}` : "",
       `验证证据目录：${path.join(taskArtifactDir(executionDir, task), "evidence")}`,
@@ -939,7 +970,9 @@ function buildWorkerPrompt(
   lines.push("")
   lines.push("### 项目路径契约（权威）")
   lines.push(`- 唯一项目根目录：${worktree}`)
-  lines.push("- outputs、命令 cwd 和相对路径全部以该目录为基准；不得改用旧执行或其他子目录中的同名文件。")
+  lines.push(`- Shell 默认工作目录：${path.resolve(worktree, effectiveTaskWorkdir(task))}`)
+  lines.push(`- ${SHELL_WORKDIR_CONTRACT}`)
+  lines.push("- outputs 始终相对项目根；不得在工作目录外另写一份同名产物。")
   lines.push("")
   if (task.description) {
     lines.push("### 说明")
@@ -1050,6 +1083,7 @@ function buildReviewPrompt(
       tier === "light"
         ? "这是轻审查。优先只根据 TaskContextCapsule 核对；证据不足时提交 insufficient_context，系统会无损升级 full。"
         : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
+      SHELL_WORKDIR_CONTRACT,
       "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
       "human_judgment 任务满足当前规格时仍可 pass；是否等待人工批准由 approval_mode 单独决定。",
       `Worker 摘要：${workerResultRef.slice(0, 1200)}`,
@@ -1065,6 +1099,7 @@ function buildReviewPrompt(
   const lines: string[] = []
   lines.push(`## 审查：${task.title}`)
   lines.push(`验证方式：${gate.label}（${mode}）`)
+  lines.push(SHELL_WORKDIR_CONTRACT)
   // 分级审查：light 免独立重跑（速度收益的主要来源），full 强制取证且系统会核验运行记录（G3）。
   // gates_only 只会以"升格为 light"的形态到达这里（工具记录缺失时），按 light 措辞。
   lines.push(
@@ -1286,6 +1321,7 @@ function checkWorkerEvidence(
   outputText: string,
   worktree: string,
   executionDir: string,
+  identity: ToolExecutionIdentity,
 ): EvidenceGateResult {
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   const gate = getModeGate(mode)
@@ -1298,7 +1334,7 @@ function checkWorkerEvidence(
   } catch {
     /* 目录不存在 */
   }
-  const toolExecutions = readToolExecutions(executionDir, task.id, "worker")
+  const toolExecutions = readToolExecutions(executionDir, task.id, "worker", identity)
   let trustedModeEvidence = false
   if (mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace") {
     const coverage = verificationCoversOutputs(toolExecutions, {
@@ -1407,6 +1443,7 @@ function checkReviewReport(
   worktree: string,
   execution: CoordinatorExecution,
   verdict: "PASS" | "FAIL",
+  identity: ToolExecutionIdentity,
 ): ReviewGateResult {
   const artifact = verifyArtifactManifest(task, execution, worktree)
   if (!artifact.ok) return { ok: false, reason: artifact.reason }
@@ -1418,7 +1455,7 @@ function checkReviewReport(
   // reviewer 改了交付文件照样作废，light 不是免检通道。
   const mode: VerificationMode = task.verification_mode ?? "human_judgment"
   if (verdict === "PASS" && effectiveReviewMode(task) === "full") {
-    const probes = readToolExecutions(execution.directory, task.id, "reviewer")
+    const probes = readToolExecutions(execution.directory, task.id, "reviewer", identity)
     const needsShellProbe =
       mode === "executable_check" || mode === "reproducible_process" || mode === "behavioral_trace"
     const needsWebProbe = mode === "factual_verification"
@@ -1470,8 +1507,10 @@ function inspectionIdentity(task: ScheduledTask, execution: CoordinatorExecution
   const attempt = readCoordinatorAttempt(execution, task.id, revision)
   if (attempt?.status !== "committed" || !attempt.manifest_sha256) return null
   const specHash = taskSpecHash(task)
+  const evidenceIdentity = workerEvidenceIdentity(task, execution)
+  if (!evidenceIdentity) return null
   const verificationHash = createHash("sha256")
-    .update(JSON.stringify(readToolExecutions(execution.directory, task.id, "worker")))
+    .update(JSON.stringify(readToolExecutions(execution.directory, task.id, "worker", evidenceIdentity)))
     .digest("hex")
   const policyVersion = `${INSPECTION_POLICY_VERSION}:${effectiveReviewMode(task)}`
   return {
@@ -1714,7 +1753,7 @@ export function runCoordinatorTick(
               output: `导入失败：${params.import_from} 中没有 tasks 数组或为空。`,
             }
           }
-          writeTaskGraph(execution, imported)
+          writeTaskGraph(execution, imported, "user")
           importNote = `已从 ${params.import_from} 导入任务图到规范路径。`
         } catch (e) {
           return {
@@ -1899,6 +1938,8 @@ export function runCoordinatorTick(
           subagent_type: role,
           prompt: resolved,
           description,
+          workdir: effectiveTaskWorkdir(task),
+          spec_hash: taskSpecHash(task),
         })
       }
 
@@ -1928,7 +1969,12 @@ export function runCoordinatorTick(
         escalations.push({ task_id: task.id, title: task.title, detail: full, code })
       }
 
-      const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean) => {
+      const ingestWorker = (
+        task: ScheduledTask,
+        text: string,
+        jobFailed: boolean,
+        identity: ToolExecutionIdentity,
+      ) => {
         transitions++
         // 恢复连击数在消化到真实结果时清零，但 transient 分支必须用**清零前**的值判上限——
         // 曾在清零之后才读它（恒为 0），「3 次换凭据重派」的上限从未生效：
@@ -2104,9 +2150,46 @@ export function runCoordinatorTick(
             return
           }
         }
+        // Gate A3：本 job 的结构化工具记录只能写声明 outputs。前序发现的异常路径会持续
+        // 记账到真正删除为止，避免返工时不再触碰重复文件就把遗留副本漏过去。
+        const workerRecords = readToolExecutions(executionDir, task.id, "worker", identity)
+        const writes = unexpectedProjectWrites(workerRecords, {
+          projectDirectory: worktree,
+          outputs: task.outputs ?? [],
+          priorWrites: task.runtime.unexpected_write_paths,
+        })
+        if (!writes.ok) {
+          task.runtime.unexpected_write_paths = writes.unexpected
+          recordTaskFailure(task, "未声明写入", `outputs 之外仍存在：${writes.unexpected.join("、")}`)
+          if (retryCount >= budget) {
+            blockTask(
+              task,
+              "production_failed",
+              `Worker 在 outputs 之外留下项目文件（${writes.unexpected.join("、")}），重试预算耗尽，需人工介入。`,
+            )
+            return
+          }
+          task.runtime.retry_count = retryCount + 1
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_rework",
+            () =>
+              [
+                `## 清理未声明产物：${task.title}`,
+                `以下路径不属于本任务 outputs，必须删除或把正确产物合并回声明路径：${writes.unexpected.join("、")}`,
+                "不要复制两份同名产物；完成后只允许声明 outputs 留在项目中。",
+                failureGuidance(task),
+                buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
+              ].join("\n\n"),
+            `清理未声明产物: ${task.title}（第 ${retryCount + 1}/${budget} 次）`,
+          )
+          return
+        }
+        task.runtime.unexpected_write_paths = undefined
         // Gate B0/B: 产物落盘 + 证据门禁（磁盘是唯一事实源）。
         // 证据返工同样吃重试预算：门禁摩擦不允许无限循环（真实事故：措辞踩不中信号词，attempt 无限重派）
-        const evidence = checkWorkerEvidence(task, text, worktree, executionDir)
+        const evidence = checkWorkerEvidence(task, text, worktree, executionDir, identity)
         if (!evidence.ok) {
           recordTaskFailure(task, "证据门禁", evidence.reason ?? "证据不达标")
           if (retryCount >= budget) {
@@ -2152,7 +2235,7 @@ export function runCoordinatorTick(
         // ③ 任务出过任何质量失败即永久升格 full（recordTaskFailure 置位，不可逆）。
         const reviewTier = effectiveReviewMode(task)
         if (reviewTier === "gates_only") {
-          const records = readToolExecutions(executionDir, task.id, "worker")
+          const records = workerRecords
           const declaredVerifiers = task.constraints?.verifiers ?? []
           const coverage = verificationCoversOutputs(records, {
             worktree,
@@ -2160,7 +2243,9 @@ export function runCoordinatorTick(
             verifiers: declaredVerifiers,
           })
           const gatesEligible =
-            execution.context_protocol === "legacy" ? records.length > 0 : declaredVerifiers.length > 0 && coverage.ok
+            execution.context_protocol === "legacy"
+              ? records.length > 0
+              : declaredVerifiers.length > 0 && coverage.ok && coverage.via === "declared_verifier"
           if (gatesEligible) {
             setTaskGatesOnlyCompleted(task.runtime)
             const artifactRevision = taskArtifactRevision(task.runtime)
@@ -2186,10 +2271,12 @@ export function runCoordinatorTick(
                 ? "no_tool_records"
                 : declaredVerifiers.length === 0
                   ? "no_declared_verifier"
-                  : (coverage.reason ?? "verification_does_not_cover_outputs"),
+                  : coverage.via !== "declared_verifier"
+                    ? "declared_verifier_not_run"
+                    : (coverage.reason ?? "verification_does_not_cover_outputs"),
           })
           ingestNotes.push(
-            `${task.id}: gates_only 资格不足（${records.length === 0 ? "无运行时工具记录" : declaredVerifiers.length === 0 ? "未声明 constraints.verifiers" : (coverage.reason ?? "验证未覆盖产物")}），本次按 light 派审`,
+            `${task.id}: gates_only 资格不足（${records.length === 0 ? "无运行时工具记录" : declaredVerifiers.length === 0 ? "未声明 constraints.verifiers" : coverage.via !== "declared_verifier" ? "未运行已声明 verifier" : (coverage.reason ?? "验证未覆盖产物")}），本次按 light 派审`,
           )
         }
         dispatchAction(
@@ -2293,7 +2380,16 @@ export function runCoordinatorTick(
               : null
             : parseReviewVerdict(reportText)
         // Gate C: 审查报告合格性门禁（无明确结论 / 缺领域必含项 = 无效审查，重审上限 2 次）
-        const review = verdict ? checkReviewReport(task, reportText, worktree, execution, verdict) : { ok: true }
+        const review = verdict
+          ? checkReviewReport(
+              task,
+              reportText,
+              worktree,
+              execution,
+              verdict,
+              jobEvidenceIdentity(execution, dispatchKey, jobID, taskSpecHash(task)),
+            )
+          : { ok: true }
         if ((!invalidSpec && !insufficientContext && verdict === null) || !review.ok) {
           const invalidCount = task.runtime.review_invalid_count
           const protocolReason =
@@ -2575,7 +2671,14 @@ export function runCoordinatorTick(
             status: failed ? "failed" : "completed",
             key: d.key,
           })
-          if (role === "worker") ingestWorker(task, text, failed)
+          if (role === "worker") {
+            ingestWorker(
+              task,
+              text,
+              failed,
+              jobEvidenceIdentity(execution, d.key, finished.id, task.runtime.artifact_spec_hash),
+            )
+          }
           else if (failed) ingestReviewerFailure(task, text)
           else ingestReviewer(task, text, d.key, finished.id)
           continue
@@ -2818,6 +2921,8 @@ export function runCoordinatorTick(
                 "FAIL 时请在报告里列出问题与建议的修复任务。",
               ].join("\n"),
               description: `里程碑审查: Phase ${phase.name}`,
+              workdir: ".",
+              spec_hash: execution.graph_hash ?? taskGraphHash(graph),
             })
           }
           if (anyRunning) break

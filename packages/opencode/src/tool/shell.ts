@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import os from "os"
-import { createWriteStream } from "node:fs"
+import { createWriteStream, existsSync } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import { containsPath, type InstanceContext } from "../project/instance-context"
@@ -15,6 +15,7 @@ import { Config } from "@/config/config"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellID } from "./shell/id"
+import { coordinatorSessionScope } from "./coordinator-state"
 
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
@@ -599,6 +600,7 @@ export const ShellTool = Tool.define(
         metadata: {
           output: last || preview(output),
           exit: code,
+          cwd: input.cwd,
           truncated: cut,
           ...(cut && file ? { outputPath: file } : {}),
         },
@@ -621,9 +623,14 @@ export const ShellTool = Tool.define(
           execute: (params: Parameters, ctx: Tool.Context) =>
             Effect.gen(function* () {
               const instanceCtx = yield* InstanceState.context
+              const scope = existsSync(path.join(instanceCtx.directory, ".stodex", "local", "coordinator.sqlite"))
+                ? coordinatorSessionScope(instanceCtx.directory, ctx.sessionID)
+                : null
               const cwd = params.workdir
                 ? yield* resolvePath(params.workdir, instanceCtx.directory, shell)
-                : instanceCtx.directory
+                : scope && (scope.role === "worker" || scope.role === "reviewer")
+                  ? path.resolve(instanceCtx.directory, scope.workdir)
+                  : instanceCtx.directory
               assertCoordinatorShellAccess(instanceCtx.directory, ctx.sessionID, params.command, cwd)
               if (params.timeout !== undefined && params.timeout < 0) {
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)

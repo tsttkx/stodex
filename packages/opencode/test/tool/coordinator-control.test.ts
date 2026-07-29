@@ -276,6 +276,7 @@ describe("coordinator execution control", () => {
           subagent_type: "worker",
           prompt: "produce",
           description: "produce t-001",
+          workdir: ".",
         },
       ],
     })
@@ -547,6 +548,45 @@ describe("coordinator execution control", () => {
       "user",
     )
     expect(readTaskRuntime(execution, withDep.graph).tasks["t-001"]?.state.kind).toBe("waiting")
+  })
+
+  test("workdir changes demote review_ready tasks to waiting", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-workdir-demote",
+      mode: "ensure",
+    })
+    const task = {
+      id: "t-001",
+      type: "lesson",
+      title: "Deliverable",
+      outputs: ["first/result.md"],
+      constraints: { workdir: "first" },
+    }
+    const graph = { tasks: [task] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    issueTaskDispatch(execution.id, task.id, runtime.tasks[task.id]!, "worker")
+    observeTaskDispatch(runtime.tasks[task.id]!, "prod-job", Date.now())
+    commitTaskArtifact(runtime.tasks[task.id]!, "prod-job")
+    writeTaskRuntime(execution, runtime)
+
+    const revised = publishTaskGraph(
+      execution,
+      {
+        tasks: [
+          {
+            ...task,
+            outputs: ["second/result.md"],
+            constraints: { workdir: "second" },
+          },
+        ],
+      },
+      execution.graph_revision,
+      "user",
+    )
+    expect(readTaskRuntime(execution, revised.graph).tasks[task.id]?.state.kind).toBe("waiting")
   })
 
   test("cancel_execution supersedes dispatches, requests job cancellation, and is terminal", async () => {

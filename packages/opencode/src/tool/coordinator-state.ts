@@ -72,6 +72,8 @@ export interface TaskGraphTask {
   outputs?: string[]
   constraints?: {
     retry_budget?: number
+    /** Worker/Reviewer 的默认工作目录，相对 execution 项目根；省略等价于 "."。 */
+    workdir?: string
     /**
      * 本任务/仓库的验证器命令前缀（如 ["bun test", "pytest"]）。执行证据门禁认它为"覆盖变更集"：
      * `bun test` 通过时不会打印产物文件名，纯文本匹配会误判为未覆盖。
@@ -216,6 +218,8 @@ export interface TaskRuntime {
   review_escalated?: boolean
   /** capsule 轻审查证据不足后，同一产物只允许无损升级一次 full 审查。 */
   review_context_escalated?: boolean
+  /** 前序 worker 写到 outputs 之外且仍需清理的项目路径；不参与状态迁移。 */
+  unexpected_write_paths?: string[]
 }
 
 export type PhaseState =
@@ -272,6 +276,9 @@ export type ClaimDispatchResult =
       execution_directory: string
       task_id: string
       role: DispatchRole
+      dispatch_key: string
+      workdir: string
+      spec_hash?: string
       artifact_revision?: string
     }
   | { ok: false; reason: string }
@@ -459,6 +466,8 @@ export interface CoordinatorDispatchAction {
   subagent_type: string
   prompt: string
   description: string
+  workdir: string
+  spec_hash?: string
   waiting_capacity?: boolean
 }
 
@@ -467,6 +476,9 @@ export interface CoordinatorSessionScope {
   execution_id: string
   role: string
   task_id?: string
+  dispatch_key?: string
+  workdir: string
+  spec_hash?: string
   artifact_revision?: string
 }
 
@@ -1468,21 +1480,29 @@ export function setCoordinatorSessionScope(input: {
   session_id: string
   role: string
   task_id?: string
+  dispatch_key?: string
+  workdir?: string
+  spec_hash?: string
   artifact_revision?: string
 }) {
   withDatabase(input.execution.project_directory, (database) =>
     database
       .statement(
         "INSERT INTO coordinator_session_scope " +
-          "(session_id, execution_id, role, task_id, artifact_revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "(session_id, execution_id, role, task_id, dispatch_key, workdir, spec_hash, artifact_revision, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT(session_id) DO UPDATE SET execution_id = excluded.execution_id, role = excluded.role, " +
-          "task_id = excluded.task_id, artifact_revision = excluded.artifact_revision, updated_at = excluded.updated_at",
+          "task_id = excluded.task_id, dispatch_key = excluded.dispatch_key, workdir = excluded.workdir, " +
+          "spec_hash = excluded.spec_hash, artifact_revision = excluded.artifact_revision, updated_at = excluded.updated_at",
       )
       .run(
         input.session_id,
         input.execution.id,
         input.role,
         input.task_id ?? null,
+        input.dispatch_key ?? null,
+        input.workdir ?? ".",
+        input.spec_hash ?? null,
         input.artifact_revision ?? null,
         Date.now(),
       ),
@@ -1494,13 +1514,17 @@ export function coordinatorSessionScope(projectDir: string, sessionID: string): 
   return withDatabase(project, (database) => {
     const row = database
       .statement(
-        "SELECT session_id, execution_id, role, task_id, artifact_revision FROM coordinator_session_scope WHERE session_id = ?",
+        "SELECT session_id, execution_id, role, task_id, dispatch_key, workdir, spec_hash, artifact_revision " +
+          "FROM coordinator_session_scope WHERE session_id = ?",
       )
       .get<{
         session_id: string
         execution_id: string
         role: string
         task_id: string | null
+        dispatch_key: string | null
+        workdir: string
+        spec_hash: string | null
         artifact_revision: string | null
       }>(sessionID)
     if (!row) return null
@@ -1509,6 +1533,9 @@ export function coordinatorSessionScope(projectDir: string, sessionID: string): 
       execution_id: row.execution_id,
       role: row.role,
       ...(row.task_id ? { task_id: row.task_id } : {}),
+      ...(row.dispatch_key ? { dispatch_key: row.dispatch_key } : {}),
+      workdir: row.workdir,
+      ...(row.spec_hash ? { spec_hash: row.spec_hash } : {}),
       ...(row.artifact_revision ? { artifact_revision: row.artifact_revision } : {}),
     }
   })
@@ -2234,14 +2261,29 @@ export function listCoordinatorDispatchActions(execution: CoordinatorExecution):
     database
       .statement(
         "SELECT a.action, d.subject_id AS task_id, a.dispatch_key, a.subagent_type, a.prompt, a.description, " +
-          "a.waiting_capacity " +
+          "a.workdir, a.spec_hash, a.waiting_capacity " +
           "FROM coordinator_dispatch_action a JOIN coordinator_dispatch d ON d.key = a.dispatch_key " +
           "JOIN coordinator_execution e ON e.id = d.execution_id " +
           "WHERE d.execution_id = ? AND d.state = 'issued' " +
           "AND e.status = 'active' AND d.control_epoch = e.control_epoch ORDER BY a.created_at",
       )
-      .all<Omit<CoordinatorDispatchAction, "waiting_capacity"> & { waiting_capacity: number }>(execution.id)
-      .map((action) => ({ ...action, waiting_capacity: action.waiting_capacity === 1 })),
+      .all<
+        Omit<CoordinatorDispatchAction, "spec_hash" | "waiting_capacity"> & {
+          spec_hash: string | null
+          waiting_capacity: number
+        }
+      >(execution.id)
+      .map((action) => ({
+        action: action.action,
+        task_id: action.task_id,
+        dispatch_key: action.dispatch_key,
+        subagent_type: action.subagent_type,
+        prompt: action.prompt,
+        description: action.description,
+        workdir: action.workdir,
+        ...(action.spec_hash ? { spec_hash: action.spec_hash } : {}),
+        waiting_capacity: action.waiting_capacity === 1,
+      })),
   )
 }
 
@@ -2315,9 +2357,13 @@ export function readTaskGraphSnapshot(execution: CoordinatorExecution): Coordina
   }
 }
 
-export function writeTaskGraph(execution: CoordinatorExecution, graph: TaskGraph): void {
+export function writeTaskGraph(
+  execution: CoordinatorExecution,
+  graph: TaskGraph,
+  source: "system" | "user" = "system",
+): void {
   const current = readTaskGraphSnapshot(execution)
-  publishTaskGraph(execution, graph, current?.revision ?? 0)
+  publishTaskGraph(execution, graph, current?.revision ?? 0, source)
 }
 
 export function publishTaskGraph(
@@ -2326,7 +2372,10 @@ export function publishTaskGraph(
   expectedRevision: number,
   source: "system" | "user" = "system",
 ): CoordinatorTaskGraphSnapshot {
-  const errors = validateTaskGraph(graph, execution.project_directory)
+  const errors =
+    source === "user"
+      ? validateTaskGraphForPublish(graph, execution.project_directory)
+      : validateTaskGraph(graph, execution.project_directory)
   if (errors.length > 0) throw new Error(`Task graph is invalid: ${errors.join("; ")}`)
   const data = canonicalJson(graph)
   const graphHash = createHash("sha256").update(data).digest("hex")
@@ -2361,7 +2410,8 @@ export function publishTaskGraph(
         if (current && runtime) {
           const previous = new Map((JSON.parse(current.data) as TaskGraph).tasks.map((task) => [task.id, task]))
           const guarded: string[] = []
-          const demoted: string[] = []
+          const dependencyDemoted: string[] = []
+          const workdirDemoted: string[] = []
           const repairedSpecs: Array<{ task_id: string; revalidate: boolean; blocked_code?: TaskBlockCode }> = []
           for (const task of graph.tasks) {
             const before = previous.get(task.id)
@@ -2413,14 +2463,24 @@ export function publishTaskGraph(
               state === "review_ready" &&
               canonicalJson(before.dependencies ?? []) !== canonicalJson(task.dependencies ?? [])
             ) {
-              demoted.push(task.id)
+              dependencyDemoted.push(task.id)
+            }
+            if (state === "review_ready" && effectiveTaskWorkdir(before) !== effectiveTaskWorkdir(task)) {
+              workdirDemoted.push(task.id)
             }
           }
           if (guarded.length > 0) throw new Error(`蓝图发布被拒绝：\n${guarded.join("\n")}`)
-          if (demoted.length > 0) {
-            for (const taskID of demoted) setTaskWaiting(runtime.tasks[taskID]!)
+          for (const taskID of new Set([...dependencyDemoted, ...workdirDemoted])) {
+            setTaskWaiting(runtime.tasks[taskID]!)
+          }
+          if (dependencyDemoted.length > 0) {
             persistMutation(database, execution, {
-              events: [{ type: "spec_dependency_rework", tasks: demoted, revision: actual + 1 }],
+              events: [{ type: "spec_dependency_rework", tasks: dependencyDemoted, revision: actual + 1 }],
+            })
+          }
+          if (workdirDemoted.length > 0) {
+            persistMutation(database, execution, {
+              events: [{ type: "spec_workdir_rework", tasks: workdirDemoted, revision: actual + 1 }],
             })
           }
           if (repairedSpecs.length > 0) {
@@ -2554,13 +2614,9 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
       return reason ? [`任务 ${id}: 非法 outputs 路径「${out}」——${reason}`] : []
     })
   })
-  const promptPathIssues = projectDirectory
-    ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory))
-    : []
   return [
     ...danglingDependencies,
     ...outputIssues,
-    ...promptPathIssues,
     ...taskIDs
       .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
@@ -2604,33 +2660,103 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
   ]
 }
 
-function validatePromptPaths(task: TaskGraphTask, projectDirectory: string): string[] {
-  if (!task.prompt) return []
+/**
+ * 新图/新 revision 的严格发布校验。存量图和 tick 继续走 validateTaskGraph，避免新契约
+ * 让已落库、仍在执行的旧图突然停止调度。
+ */
+export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?: string): string[] {
+  const workdirIssues = graph.tasks.flatMap((task) => {
+    const id = (task as { id?: unknown }).id
+    const raw = (task.constraints as { workdir?: unknown } | undefined)?.workdir
+    const reason = unsafeWorkdirPath(raw)
+    if (reason) return [`任务 ${id}: 非法 constraints.workdir「${String(raw)}」——${reason}`]
+    const workdir = effectiveTaskWorkdir(task)
+    return (task.outputs ?? []).flatMap((output) =>
+      typeof output === "string" && unsafeOutputPath(output) === undefined && !outputWithinWorkdir(output, workdir)
+        ? [`任务 ${id}: outputs「${output}」不在 workdir「${workdir}」内`]
+        : [],
+    )
+  })
+  const verifierIssues = graph.tasks.flatMap((task) => {
+    if (task.verification_mode !== "executable_check") return []
+    const verifiers = (task.constraints as { verifiers?: unknown } | undefined)?.verifiers
+    if (!Array.isArray(verifiers) || verifiers.length === 0) {
+      return [`任务 ${task.id}: executable_check 必须声明非空 constraints.verifiers`]
+    }
+    if (verifiers.some((verifier) => typeof verifier !== "string" || verifier.trim() === "")) {
+      return [`任务 ${task.id}: constraints.verifiers 必须全部是非空字符串`]
+    }
+    return []
+  })
+  const promptPathIssues = projectDirectory
+    ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory, effectiveTaskWorkdir(task)))
+    : []
+  return [...validateTaskGraph(graph, projectDirectory), ...workdirIssues, ...verifierIssues, ...promptPathIssues]
+}
+
+/** 规范化后的任务工作目录；兼容旧图时省略字段等价于项目根，但不回写任务图。 */
+export function effectiveTaskWorkdir(task: Pick<TaskGraphTask, "constraints">): string {
+  const value = task.constraints?.workdir
+  if (typeof value !== "string") return "."
+  const raw = value.trim()
+  if (!raw || raw === ".") return "."
+  const normalized = raw.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/\/+$/, "")
+  return normalized || "."
+}
+
+function validatePromptPaths(task: TaskGraphTask, projectDirectory: string, workdir: string): string[] {
+  const texts = [task.description, task.prompt, ...(task.constraints?.verifiers ?? [])].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  )
+  if (texts.length === 0) return []
   const issues: string[] = []
   const project = canonicalAbsolutePath(projectDirectory)
-  const roots = task.prompt.matchAll(
-    /(?:直接操作|项目根目录|项目根|工作目录)\s*(?:是|为|[:：])?\s*[`"'（(]*((?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+)/g,
-  )
-  for (const match of roots) {
-    const claimed = match[1]
-    if (claimed && canonicalAbsolutePath(claimed) !== project) {
-      issues.push(
-        `任务 ${task.id}: prompt 声明的项目根「${claimed}」与 execution 项目根「${projectDirectory}」不一致；outputs 始终相对 execution 项目根`,
-      )
-    }
-  }
-
-  const absolutePaths = task.prompt.match(/(?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+/g) ?? []
-  for (const output of task.outputs ?? []) {
-    const suffix = output.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase()
-    if (!suffix) continue
-    const expected = canonicalAbsolutePath(resolveProjectPath(projectDirectory, output))
-    for (const absolute of absolutePaths) {
-      const candidate = canonicalAbsolutePath(absolute)
-      if (candidate !== expected && candidate.endsWith(`/${suffix}`)) {
+  const expectedWorkdir = canonicalAbsolutePath(resolveProjectPath(projectDirectory, workdir))
+  for (const text of texts) {
+    const roots = text.matchAll(
+      /(?:直接操作|项目根目录|项目根)\s*(?:是|为|[:：])?\s*[`"'（(]*((?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+)/g,
+    )
+    for (const match of roots) {
+      const claimed = match[1]
+      if (claimed && canonicalAbsolutePath(claimed) !== project) {
         issues.push(
-          `任务 ${task.id}: prompt 中产物路径「${absolute}」与 outputs「${output}」解析结果「${resolveProjectPath(projectDirectory, output)}」不一致`,
+          `任务 ${task.id}: 文本声明的项目根「${claimed}」与 execution 项目根「${projectDirectory}」不一致；outputs 始终相对 execution 项目根`,
         )
+      }
+    }
+    const workdirs = text.matchAll(
+      /(?:工作目录)\s*(?:是|为|[:：])?\s*[`"'（(]*((?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+)/g,
+    )
+    for (const match of workdirs) {
+      const claimed = match[1]
+      if (claimed && canonicalAbsolutePath(claimed) !== expectedWorkdir) {
+        issues.push(`任务 ${task.id}: 文本声明的工作目录「${claimed}」与 workdir「${workdir}」不一致`)
+      }
+    }
+    const changes = text.matchAll(/(?:^|[;&|\r\n])\s*cd\s+(?:\/d\s+)?["']?([^&|;\r\n"']+)/gi)
+    for (const match of changes) {
+      const claimed = match[1]?.trim().replace(/[。.，,]+$/, "")
+      if (!claimed || /[$`*?]/.test(claimed)) continue
+      const resolved = canonicalAbsolutePath(
+        /^[A-Za-z]:[\\/]|^\//.test(claimed) ? claimed : resolveProjectPath(expectedWorkdir, claimed),
+      )
+      if (resolved !== expectedWorkdir) {
+        issues.push(`任务 ${task.id}: cd「${claimed}」会离开 workdir「${workdir}」；请用 constraints.workdir 声明工作目录`)
+      }
+    }
+
+    const absolutePaths = text.match(/(?:[A-Za-z]:[\\/]|\/)[^\s，。；;`"'）)]+/g) ?? []
+    for (const output of task.outputs ?? []) {
+      const suffix = output.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase()
+      if (!suffix) continue
+      const expected = canonicalAbsolutePath(resolveProjectPath(projectDirectory, output))
+      for (const absolute of absolutePaths) {
+        const candidate = canonicalAbsolutePath(absolute)
+        if (candidate !== expected && candidate.endsWith(`/${suffix}`)) {
+          issues.push(
+            `任务 ${task.id}: 文本中产物路径「${absolute}」与 outputs「${output}」解析结果「${resolveProjectPath(projectDirectory, output)}」不一致`,
+          )
+        }
       }
     }
   }
@@ -3026,6 +3152,20 @@ export function claimCoordinatorDispatch(
     if ((dispatch.state === "claimed" || dispatch.state === "started") && dispatch.job_id !== jobID) {
       return { ok: false, reason: `dispatch ${key} was already claimed by another job` }
     }
+    const storedAction = database
+      .statement("SELECT workdir, spec_hash FROM coordinator_dispatch_action WHERE dispatch_key = ?")
+      .get<{ workdir: string; spec_hash: string | null }>(key)
+    // v11 之前已落库的在途 dispatch 没有 action 快照。发布栅栏禁止修改在途任务规格，
+    // 因此只在这个遗留分支从当前受保护图补兼容值；v11 新派发始终读取不可变 action 行。
+    const graphTask = taskEntry ? graph.tasks.find((task) => task.id === taskEntry[0]) : undefined
+    const action =
+      storedAction ??
+      ({
+        workdir: graphTask ? effectiveTaskWorkdir(graphTask) : ".",
+        spec_hash: graphTask ? taskSpecHash(graphTask) : null,
+      } satisfies { workdir: string; spec_hash: string | null })
+    const workdirError = unsafeWorkdirPath(action.workdir)
+    if (workdirError) return { ok: false, reason: `dispatch ${key} has invalid workdir: ${workdirError}` }
     if (taskEntry) claimTask(taskEntry[1], jobID)
     if (phaseEntry) claimPhase(phaseEntry[1], jobID)
     return {
@@ -3034,6 +3174,9 @@ export function claimCoordinatorDispatch(
       execution_directory: execution.directory,
       task_id: taskEntry?.[0] ?? `phase-${phaseEntry?.[0]}`,
       role: dispatch.role,
+      dispatch_key: key,
+      workdir: effectiveTaskWorkdir({ constraints: { workdir: action.workdir } }),
+      ...(action.spec_hash ? { spec_hash: action.spec_hash } : {}),
       ...(taskEntry?.[1].artifact_revision ? { artifact_revision: taskEntry[1].artifact_revision } : {}),
     }
   })
@@ -4039,11 +4182,21 @@ function persistMutation(
     database
       .statement(
         "INSERT INTO coordinator_dispatch_action " +
-          "(dispatch_key, action, subagent_type, prompt, description, created_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "(dispatch_key, action, subagent_type, prompt, description, workdir, spec_hash, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT(dispatch_key) DO UPDATE SET action = excluded.action, subagent_type = excluded.subagent_type, " +
           "prompt = excluded.prompt, description = excluded.description",
       )
-      .run(action.dispatch_key, action.action, action.subagent_type, action.prompt, action.description, Date.now())
+      .run(
+        action.dispatch_key,
+        action.action,
+        action.subagent_type,
+        action.prompt,
+        action.description,
+        action.workdir,
+        action.spec_hash ?? null,
+        Date.now(),
+      )
   })
   mutation?.events?.forEach((event) => {
     const id = `evt_${ulid().toLowerCase()}`
@@ -4102,6 +4255,33 @@ function writeJson(filePath: string, value: unknown) {
   const temporary = `${filePath}.${process.pid}.${ulid().toLowerCase()}.tmp`
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
   fs.renameSync(temporary, filePath)
+}
+
+function unsafeWorkdirPath(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || raw.trim() === "") return "必须是非空字符串；省略字段表示项目根"
+  const normalized = raw.trim().replaceAll("\\", "/")
+  if (normalized === ".") return undefined
+  if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return "必须是相对项目根的路径"
+  const segments = normalized.split("/").filter((segment) => segment !== "" && segment !== ".")
+  if (segments.length === 0) return "路径为空"
+  if (segments.includes("..")) return "不能包含 .. （禁止逃出项目根）"
+  if (segments[0]?.toLowerCase() === ".stodex") return "不能指向 .stodex"
+  return undefined
+}
+
+function outputWithinWorkdir(output: string, workdir: string) {
+  if (workdir === ".") return true
+  const outputSegments = output
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".")
+    .map((segment) => segment.toLowerCase())
+  const workdirSegments = workdir
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".")
+    .map((segment) => segment.toLowerCase())
+  return workdirSegments.every((segment, index) => outputSegments[index] === segment)
 }
 
 function writeJsonOnce(filePath: string, value: unknown) {

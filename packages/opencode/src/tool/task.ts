@@ -17,6 +17,8 @@ import { ContextProfile } from "@/session/context-profile"
 import { SessionStatus } from "@/session/status"
 import { Database } from "@opencode-ai/core/database/database"
 import { InstanceState } from "@/effect/instance-state"
+import fs from "fs"
+import path from "path"
 import { harvestToolExecutions, persistToolExecutions } from "./coordinator-evidence"
 import {
   bindCoordinatorSession,
@@ -295,6 +297,45 @@ export const TaskTool = Tool.define(
         yield* sessions.remove(nextSession.id)
         return yield* Effect.fail(new Error("Coordinator execution disappeared during dispatch claim"))
       }
+      if (dispatch?.ok) {
+        const workdir = path.resolve(instance.directory, dispatch.workdir)
+        const relative = path.relative(path.resolve(instance.directory), workdir)
+        if (relative.startsWith("..") || path.isAbsolute(relative)) {
+          releaseCoordinatorDispatch(instance.directory, dispatchKey!, nextSession.id)
+          yield* sessions.remove(nextSession.id)
+          return yield* Effect.fail(new Error(`Coordinator dispatch ${dispatchKey} has a workdir outside the project`))
+        }
+        const ready = yield* Effect.try({
+          try: () => {
+            const projectReal = fs.realpathSync(instance.directory)
+            let existing = workdir
+            while (!fs.existsSync(existing)) existing = path.dirname(existing)
+            const existingReal = fs.realpathSync(existing)
+            const existingRelative = path.relative(projectReal, existingReal)
+            if (existingRelative.startsWith("..") || path.isAbsolute(existingRelative)) {
+              throw new Error(`${existing} resolves outside the project`)
+            }
+            fs.mkdirSync(workdir, { recursive: true })
+            if (!fs.statSync(workdir).isDirectory()) throw new Error(`${workdir} is not a directory`)
+            const workdirReal = fs.realpathSync(workdir)
+            const realRelative = path.relative(projectReal, workdirReal)
+            if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+              throw new Error(`${workdir} resolves outside the project`)
+            }
+          },
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(
+          Effect.as(undefined),
+          Effect.catch((error) => Effect.succeed(error)),
+        )
+        if (ready) {
+          releaseCoordinatorDispatch(instance.directory, dispatchKey!, nextSession.id)
+          yield* sessions.remove(nextSession.id)
+          return yield* Effect.fail(
+            new Error(`Coordinator dispatch ${dispatchKey} could not prepare workdir: ${ready.message}`),
+          )
+        }
+      }
       if (dispatch?.ok && dispatch.role === "reviewer") {
         const attempt = dispatch.artifact_revision
           ? readCoordinatorAttempt(execution!, dispatch.task_id, dispatch.artifact_revision)
@@ -314,6 +355,13 @@ export const TaskTool = Tool.define(
           session_id: nextSession.id,
           role: params.subagent_type,
           ...(dispatch?.ok ? { task_id: dispatch.task_id } : {}),
+          ...(dispatch?.ok
+            ? {
+                dispatch_key: dispatch.dispatch_key,
+                workdir: dispatch.workdir,
+                ...(dispatch.spec_hash ? { spec_hash: dispatch.spec_hash } : {}),
+              }
+            : {}),
           ...(dispatch?.ok && dispatch.artifact_revision ? { artifact_revision: dispatch.artifact_revision } : {}),
         })
       }
@@ -425,10 +473,16 @@ export const TaskTool = Tool.define(
               role: dispatch.role,
               executionID: execution.id,
               dispatchKey: dispatchKey!,
+              jobID: nextSession.id,
               sessionID: nextSession.id,
+              ...(dispatch.spec_hash ? { specHash: dispatch.spec_hash } : {}),
+              workdir: dispatch.workdir,
               // prompt() 只保证返回最终消息；验证命令常发生在前面的工具轮次。
               // 采集完整子会话，否则 worker 真跑过命令也会被持久化成 executions: []。
-              executions: harvestToolExecutions(transcript.flatMap((message) => message.parts) as never),
+              executions: harvestToolExecutions(transcript.flatMap((message) => message.parts) as never, {
+                projectDirectory: instance.directory,
+                defaultWorkdir: path.resolve(instance.directory, dispatch.workdir),
+              }),
             })
           } catch (cause) {
             // 证据落盘失败不影响 worker 会话结果，但**必须留痕**：B1 门禁只接受运行时事实，

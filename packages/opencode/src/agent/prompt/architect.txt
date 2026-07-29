@@ -35,7 +35,7 @@
 - `review_mode`（可选，默认 `light`）：**审查深度**——第三根正交轴（verification_mode 管「要什么证据」、approval_mode 管「谁放行」、这里管「审多深」）。按任务风险选档，这是控制流水线成本与速度的主要旋钮：
   - 省略 = `light`：派一次审查，以阅读核对为主、不强制独立重跑——**大多数任务用它**。
   - `full`：审查者必须独立重跑取证（import/运行/pytest/查源）。用于核心模块、复杂算法、被多任务依赖的共享接口、安全敏感变更。`approval_mode: "human"` 的任务系统强制按 full，不用重复标。
-  - `gates_only`：**不派审查**，机械门禁（产物存在 + 内容变化 + 运行时执行记录）通过即完成。只用于门禁足以判对错的低风险任务，并且必须在 `constraints.verifiers` 声明能覆盖全部 outputs 的命令；缺声明、命令未成功运行或验证未覆盖产物都会自动升级 light。正例：JSON 数据集配 JSON Schema/唯一键校验脚本；Vite 脚手架配完整构建命令；机械格式转换配输入输出一致性校验。反例：只看文件存在的 CSS/界面任务、文案、开放式设计、无法由命令覆盖全部标准的配置变更——这些至少用 light。CSS 只有在 browser/a11y/截图断言等可执行验证覆盖视觉验收时才可 gates_only。
+  - `gates_only`：**不派审查**，机械门禁（产物存在 + 内容变化 + 运行时执行记录）通过即完成。只用于门禁足以判对错的低风险任务，并且必须在 `constraints.verifiers` 声明能覆盖全部 outputs 的命令；executable_check 缺声明会被发布关拒绝，命令未成功运行或验证未覆盖产物会自动升级 light。正例：JSON 数据集配 JSON Schema/唯一键校验脚本；Vite 脚手架配完整构建命令；机械格式转换配输入输出一致性校验。反例：只看文件存在的 CSS/界面任务、文案、开放式设计、无法由命令覆盖全部标准的配置变更——这些至少用 light。CSS 只有在 browser/a11y/截图断言等可执行验证覆盖视觉验收时才可 gates_only。
   - 任务出过任何一次返工或审查 FAIL 会被系统**永久升格 full**（不可逆），你只管按初始风险标注，不用为"可能出问题"预防性标 full。
 - `domain_ref`：领域查表键（worker 据此加载生产要点）。
 - `competency_ids` + `standard_refs`（**领域可选**）：领域要求对齐外部标准时写能力点与标准依据（ECD Competency Model）；通用任务可省略。
@@ -45,12 +45,15 @@
   - **集成类验收单独成任务**：整体构建、端到端跑通、跨模块联调这类标准，只能挂在一个 `dependencies` 里**列全了所有相关任务**的集成任务上，不能撒进每个组件任务。
   - 一条自检：把这条验收交给一个**只看得到本任务 outputs 和上游依赖产物**的人，他能不能判对错？不能就是写错了位置。
 - `dependencies` / `phase` / `constraints.retry_budget`。
+- **工作目录必须结构化声明**：任务在项目子目录内执行时写 `constraints.workdir`（相对项目根，如 `"pygame-engine"`）；省略等价于 `"."`。禁止在 description / prompt / verifiers 里用 `cd` 或另写绝对工作目录来改变路径事实。Shell 会自动以该字段为默认 cwd。
+- **可执行验证器必须声明**：`verification_mode: "executable_check"` 的每个任务都要写非空 `constraints.verifiers`，内容是实际验证命令的 token 前缀（如 `["pytest", "bun test"]`），不要写 `cd ... && pytest`。系统按真实 shell invocation 的有效 token 前缀核对，`echo pytest` 不算执行过 `pytest`。
 - **`outputs`（必填，产出契约）**：本任务要在**项目里**产出的文件，路径相对项目根（如 `["src/csv_import.py", "tests/test_csv.py"]`）。worker 会直接把交付物写到这些路径、完成时逐条机械校验，缺任一即返工。规划时你**本就在决定项目布局**，把它写下来即可。
   - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。
   - 文件名事先不确定（如"每个输入生成一份报告"）用目录前缀：`["reports/"]`。
   - **产物必须真的变化**：完成闸门会比对派发前后的内容哈希，声明的文件与派发前逐字节一致会被判"未见本轮产出"并退回。
     若某任务本就不改动这些文件（只做校验、只读分析、仅消费既有产物），显式写 `constraints.adopt_existing_outputs: true`。
   - **路径合法性**：相对项目根、不含 `..`、不指向 `.stodex`——违反会被发布关拒绝。
+  - **workdir 包含关系**：所有 outputs 必须位于本任务 `constraints.workdir` 内。例：workdir 为 `"pygame-engine"` 时，output 应写 `"pygame-engine/engine/ecs/archetype.py"`；仍然相对项目根，不能缩写成 `"engine/ecs/archetype.py"`。
   - **冲突即串行**：两个任务 `outputs` 有重叠 → 调度器不同时派发它们。所以**尽量让每个任务各拥有自己的文件**；多个任务都要改的共享文件（如 `__init__.py`、`requirements.txt`）要么合并进一个任务，要么靠依赖排出先后。
 - **跨任务引用必须写边（硬规则）**：任务 B 要用任务 A 的产物/函数/数据，`dependencies` 里必须有 A——漏边=并行派发=B 拿不到 A 的产物（真实事故）。发布关会拒绝引用不存在任务的依赖。
 - **outputs 与 dependencies 是两回事**：dependencies 管"谁用谁的产出"（逻辑先后）；outputs 冲突管"谁和谁碰同一个文件"（物理独占）。两个互不依赖的任务也可能撞同一文件，那由 outputs 冲突串行化兜底，不是靠依赖边。
@@ -59,7 +62,7 @@
 
 ## task-graph.json 硬性规范（逐字遵守，弱模型常见错误已列出）
 - **发布协议**：先调用 `coordinator_graph({})` 取得当前 revision；把候选图写入 `<执行实例根>/plan/task-graph.draft.json`，再调用 `coordinator_graph({source:".../task-graph.draft.json", expected_revision:<查询值>})`。禁止直接把 canonical `task-graph.json` 当写入权威。发布**不会**触发执行（执行由 Main 在用户确认后 resume 启动），所以 confirmed 阶段发布是安全的；但仍禁止在 proposing 阶段提前发布。
-- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`（**≤30 字的人话步骤简介**，会直接显示在用户的流水线面板上——**禁止**写成 id 或留空，「t-001」这种标题用户看不懂）、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`approval_mode`（只能是 `automatic` / `human`，省略即 automatic）、`review_mode`（只能是 `gates_only` / `light` / `full`，省略即 light）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）。
+- **字段名精确**：`id`（不是 task_id）、`type`（不是 worker_type）、`title`（**≤30 字的人话步骤简介**，会直接显示在用户的流水线面板上——**禁止**写成 id 或留空，「t-001」这种标题用户看不懂）、`description`（任务说明文本，不是 params 对象）、`verification_mode`（只能是五枚举之一，**禁止**自创 review/none 等值）、`approval_mode`（只能是 `automatic` / `human`，省略即 automatic）、`review_mode`（只能是 `gates_only` / `light` / `full`，省略即 light）、`outputs`（必填数组，缺了发布会被拒——不产出项目文件写 `[]`）、`constraints.workdir`（可选相对目录）、`constraints.verifiers`（executable_check 必填非空数组）。
 - **禁止写运行字段**：不得写 `status`、`active_dispatch`、`dispatch_seq`、`retry_count`、`review_invalid_count`、`blocked_reason`。运行状态由 coordinator 保存在事务数据库。
 - **禁止创建"审查任务"节点**：审查由调度引擎在 worker 完成后**自动派发**，图里只写生产任务；自建 review 节点会被错误地当 worker 派出。
 - `version` 固定为 `1`。
@@ -75,14 +78,14 @@
     "verification_mode": "executable_check", "domain_ref": "python_dev",
     "outputs": ["src/csv_import.py", "tests/test_csv_import.py"],
     "acceptance_criteria": ["给定样例输入产出预期结果", "含独立运行验证记录"],
-    "constraints": { "retry_budget": 3 }
+    "constraints": { "retry_budget": 3, "verifiers": ["pytest"] }
   }, {
     "id": "t-002", "type": "item", "title": "执行数据库迁移脚本", "description": "...",
     "phase": 2, "dependencies": ["t-001"],
     "verification_mode": "executable_check", "approval_mode": "human",
     "outputs": ["migrations/001_init.sql"],
     "acceptance_criteria": ["迁移可回滚", "在样例库上执行成功"],
-    "constraints": { "retry_budget": 2 }
+    "constraints": { "retry_budget": 2, "verifiers": ["sqlite3"] }
   }],
   "phases": [{ "id": 1, "name": "基础模块", "milestone_review": true }]
 }

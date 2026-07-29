@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 10
+export const COORDINATOR_SCHEMA_VERSION = 11
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -478,6 +478,17 @@ export const coordinatorMigrations = [
       );
       CREATE INDEX coordinator_inspection_cache_lookup
         ON coordinator_inspection_cache(execution_id, task_id, spec_hash, artifact_hash);
+    `,
+  },
+  {
+    version: 11,
+    id: "coordinator-workdir-v11",
+    sql: `
+      ALTER TABLE coordinator_dispatch_action ADD COLUMN workdir TEXT NOT NULL DEFAULT '.';
+      ALTER TABLE coordinator_dispatch_action ADD COLUMN spec_hash TEXT;
+      ALTER TABLE coordinator_session_scope ADD COLUMN dispatch_key TEXT;
+      ALTER TABLE coordinator_session_scope ADD COLUMN workdir TEXT NOT NULL DEFAULT '.';
+      ALTER TABLE coordinator_session_scope ADD COLUMN spec_hash TEXT;
     `,
   },
 ] as const

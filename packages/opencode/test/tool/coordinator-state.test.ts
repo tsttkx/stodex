@@ -9,6 +9,7 @@ import {
   setTaskBlocked,
   commitTaskArtifact,
   completeCoordinatorWake,
+  coordinatorSessionScope,
   CoordinatorLeaseConflictError,
   createCoordinatorExecution,
   enqueueCoordinatorWake,
@@ -51,6 +52,7 @@ import {
   stripLegacyRuntime,
   taskSpecHash,
   validateTaskGraph,
+  validateTaskGraphForPublish,
   writeTaskGraph,
   writeTaskRuntime,
   writeCoordinatorInspectionCache,
@@ -682,6 +684,12 @@ describe("coordinator task state", () => {
       id: string
     }>
     const jobColumns = upgraded.query("PRAGMA table_info(coordinator_job)").all() as Array<{ name: string }>
+    const actionColumns = upgraded.query("PRAGMA table_info(coordinator_dispatch_action)").all() as Array<{
+      name: string
+    }>
+    const scopeColumns = upgraded.query("PRAGMA table_info(coordinator_session_scope)").all() as Array<{
+      name: string
+    }>
     upgraded.close()
 
     expect(execution.graph_revision).toBe(0)
@@ -694,9 +702,14 @@ describe("coordinator task state", () => {
       { version: 8, id: "coordinator-manifest-sync-v8" },
       { version: 9, id: "coordinator-review-verdict-v9" },
       { version: 10, id: "coordinator-context-v10" },
+      { version: 11, id: "coordinator-workdir-v11" },
     ])
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
+    )
+    expect(actionColumns.map((column) => column.name)).toEqual(expect.arrayContaining(["workdir", "spec_hash"]))
+    expect(scopeColumns.map((column) => column.name)).toEqual(
+      expect.arrayContaining(["dispatch_key", "workdir", "spec_hash"]),
     )
   })
 
@@ -814,7 +827,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 10")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 11")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
@@ -1341,20 +1354,26 @@ test("outputs is a required publish contract: missing rejected, empty allowed, u
 
 test("prompt paths agree with the execution project root and participate in the task specification hash", () => {
   const base = { id: "t-001", type: "code", title: "Styles", outputs: ["src/assets/styles.css"] }
-  expect(validateTaskGraph({ tasks: [{ ...base, prompt: "直接操作 D:\\ts1\\movie-rec。" }] }, "D:\\ts1")).toEqual([
+  expect(validateTaskGraphForPublish({ tasks: [{ ...base, prompt: "直接操作 D:\\ts1\\movie-rec。" }] }, "D:\\ts1")).toEqual([
     expect.stringContaining("与 execution 项目根"),
   ])
   expect(
-    validateTaskGraph({ tasks: [{ ...base, prompt: "创建 D:\\ts1\\movie-rec\\src\\assets\\styles.css" }] }, "D:\\ts1"),
-  ).toEqual([expect.stringContaining("与 outputs")])
-  expect(validateTaskGraph({ tasks: [{ ...base, prompt: "项目根目录为 /srv/movie-rec" }] }, "/srv/app")).toEqual([
-    expect.stringContaining("与 execution 项目根"),
-  ])
-  expect(
-    validateTaskGraph({ tasks: [{ ...base, prompt: "创建 /srv/movie-rec/src/assets/styles.css" }] }, "/srv/app"),
+    validateTaskGraphForPublish(
+      { tasks: [{ ...base, prompt: "创建 D:\\ts1\\movie-rec\\src\\assets\\styles.css" }] },
+      "D:\\ts1",
+    ),
   ).toEqual([expect.stringContaining("与 outputs")])
   expect(
-    validateTaskGraph(
+    validateTaskGraphForPublish({ tasks: [{ ...base, prompt: "项目根目录为 /srv/movie-rec" }] }, "/srv/app"),
+  ).toEqual([expect.stringContaining("与 execution 项目根")])
+  expect(
+    validateTaskGraphForPublish(
+      { tasks: [{ ...base, prompt: "创建 /srv/movie-rec/src/assets/styles.css" }] },
+      "/srv/app",
+    ),
+  ).toEqual([expect.stringContaining("与 outputs")])
+  expect(
+    validateTaskGraphForPublish(
       { tasks: [{ ...base, prompt: "直接操作 D:\\ts1，创建 D:\\ts1\\src\\assets\\styles.css" }] },
       "D:\\ts1",
     ),
@@ -1362,4 +1381,109 @@ test("prompt paths agree with the execution project root and participate in the 
   expect(taskSpecHash({ ...base, prompt: "创建 styles.css" })).not.toBe(
     taskSpecHash({ ...base, prompt: "创建 styles/main.css" }),
   )
+})
+
+test("strict publication binds outputs and executable verifiers to a structured workdir", () => {
+  const legacy = {
+    id: "t-001",
+    type: "code",
+    title: "Engine",
+    verification_mode: "executable_check" as const,
+    description: "cd D:\\ts2\\pygame-engine && pytest",
+    outputs: ["engine/ecs/archetype.py"],
+  }
+  expect(validateTaskGraph({ tasks: [legacy] }, "D:\\ts2")).toEqual([])
+  expect(validateTaskGraphForPublish({ tasks: [legacy] }, "D:\\ts2")).toEqual([
+    expect.stringContaining("executable_check 必须声明非空 constraints.verifiers"),
+    expect.stringContaining("请用 constraints.workdir"),
+  ])
+
+  const corrected = {
+    ...legacy,
+    description: "实现 ECS archetype",
+    constraints: { workdir: "pygame-engine", verifiers: ["pytest"] },
+    outputs: ["pygame-engine/engine/ecs/archetype.py"],
+  }
+  expect(validateTaskGraphForPublish({ tasks: [corrected] }, "D:\\ts2")).toEqual([])
+  expect(
+    validateTaskGraphForPublish(
+      { tasks: [{ ...corrected, outputs: ["pygame-engine-copy/engine/ecs/archetype.py"] }] },
+      "D:\\ts2",
+    ),
+  ).toEqual([expect.stringContaining("不在 workdir")])
+  expect(
+    validateTaskGraphForPublish(
+      { tasks: [{ ...corrected, constraints: { ...corrected.constraints, workdir: "../pygame-engine" } }] },
+      "D:\\ts2",
+    ),
+  ).toEqual([expect.stringContaining("不能包含 ..")])
+  const malformed = {
+    ...corrected,
+    constraints: { ...corrected.constraints, workdir: 1 as unknown as string },
+  }
+  expect(validateTaskGraph({ tasks: [malformed] }, "D:\\ts2")).toEqual([])
+  expect(validateTaskGraphForPublish({ tasks: [malformed] }, "D:\\ts2")).toEqual([
+    expect.stringContaining("必须是非空字符串"),
+  ])
+  expect(taskSpecHash(corrected)).not.toBe(
+    taskSpecHash({ ...corrected, constraints: { ...corrected.constraints, workdir: "pygame-engine-v2" } }),
+  )
+})
+
+test("dispatch and session scope keep the issued workdir/spec snapshot", async () => {
+  await using directory = await tmpdir()
+  const execution = createCoordinatorExecution({
+    project_directory: directory.path,
+    session_id: "workdir-snapshot",
+    mode: "ensure",
+  })
+  const task = {
+    id: "t-001",
+    type: "code",
+    title: "Engine",
+    outputs: ["pygame-engine/src/mod.ts"],
+    constraints: { workdir: "pygame-engine", verifiers: ["bun test"] },
+  }
+  const graph: TaskGraph = { tasks: [task] }
+  writeTaskGraph(execution, graph)
+  const runtime = readTaskRuntime(execution, graph)
+  const dispatch = issueTaskDispatch(execution.id, task.id, runtime.tasks[task.id]!, "worker")
+  writeTaskRuntime(execution, runtime, undefined, {
+    dispatch_actions: [
+      {
+        action: "dispatch_worker",
+        task_id: task.id,
+        dispatch_key: dispatch,
+        subagent_type: "worker",
+        prompt: "produce",
+        description: "produce engine",
+        workdir: "pygame-engine",
+        spec_hash: taskSpecHash(task),
+      },
+    ],
+  })
+  writeTaskGraph(execution, {
+    tasks: [{ ...task, constraints: { ...task.constraints, workdir: "pygame-engine-next" } }],
+  })
+  const claimed = claimCoordinatorDispatch(directory.path, dispatch, "worker", "snapshot-job")
+  expect(claimed).toMatchObject({
+    ok: true,
+    dispatch_key: dispatch,
+    workdir: "pygame-engine",
+    spec_hash: taskSpecHash(task),
+  })
+  setCoordinatorSessionScope({
+    execution,
+    session_id: "snapshot-job",
+    role: "worker",
+    task_id: task.id,
+    dispatch_key: dispatch,
+    workdir: claimed.ok ? claimed.workdir : ".",
+    ...(claimed.ok && claimed.spec_hash ? { spec_hash: claimed.spec_hash } : {}),
+  })
+  expect(coordinatorSessionScope(directory.path, "snapshot-job")).toMatchObject({
+    dispatch_key: dispatch,
+    workdir: "pygame-engine",
+    spec_hash: taskSpecHash(task),
+  })
 })

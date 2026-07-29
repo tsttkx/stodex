@@ -5,6 +5,10 @@ import { tmpdir } from "../fixture/fixture"
 import {
   harvestToolExecutions,
   hasSuccessfulExecution,
+  commandMatchesVerifier,
+  persistToolExecutions,
+  readToolExecutions,
+  unexpectedProjectWrites,
   verificationCoversOutputs,
   SHELL_TOOLS,
   WEB_TOOLS,
@@ -84,6 +88,103 @@ describe("coordinator evidence harvesting", () => {
     ).toMatchObject({ ok: true, via: "declared_verifier" })
   })
 
+  test("验证器按有效 token 前缀匹配，拒绝 echo 冒充并接受常见 runner", async () => {
+    await using dir = await tmpdir()
+    expect(commandMatchesVerifier("echo pytest", "pytest")).toBe(false)
+    expect(commandMatchesVerifier("pytest -q", "pytest")).toBe(true)
+    expect(commandMatchesVerifier("python -m pytest -q", "pytest")).toBe(true)
+    expect(commandMatchesVerifier("npx vitest run", "vitest")).toBe(true)
+    expect(commandMatchesVerifier("cmd /c pytest -q", "pytest")).toBe(true)
+    expect(
+      verificationCoversOutputs(harvestToolExecutions([shellPart("echo pytest", 0)]), {
+        worktree: dir.path,
+        outputs: ["src/mod.py"],
+        verifiers: ["pytest"],
+      }),
+    ).toMatchObject({ ok: false })
+    expect(
+      verificationCoversOutputs(harvestToolExecutions([shellPart("python src/mod.py", 0)]), {
+        worktree: dir.path,
+        outputs: ["src/mod.py"],
+        verifiers: ["pytest"],
+      }),
+    ).toMatchObject({ ok: true, via: "command_references_output" })
+  })
+
+  test("记录项目内写路径并拦截 workdir 外的重复产物", async () => {
+    await using dir = await tmpdir()
+    const expected = path.join(dir.path, "pygame-engine", "engine", "ecs", "archetype.py")
+    const duplicate = path.join(dir.path, "engine", "ecs", "archetype.py")
+    fs.mkdirSync(path.dirname(expected), { recursive: true })
+    fs.mkdirSync(path.dirname(duplicate), { recursive: true })
+    fs.writeFileSync(expected, "expected", "utf-8")
+    fs.writeFileSync(duplicate, "duplicate", "utf-8")
+    const executions = harvestToolExecutions(
+      [
+        {
+          type: "tool",
+          tool: "write",
+          state: {
+            status: "completed",
+            input: { filePath: expected },
+            output: "ok",
+            metadata: {},
+            time: { start: 1, end: 2 },
+          },
+        },
+        {
+          type: "tool",
+          tool: "write",
+          state: {
+            status: "completed",
+            input: { filePath: duplicate },
+            output: "ok",
+            metadata: {},
+            time: { start: 3, end: 4 },
+          },
+        },
+      ],
+      { projectDirectory: dir.path, defaultWorkdir: path.join(dir.path, "pygame-engine") },
+    )
+    expect(executions.flatMap((execution) => execution.writes ?? [])).toEqual([
+      "pygame-engine/engine/ecs/archetype.py",
+      "engine/ecs/archetype.py",
+    ])
+    expect(
+      unexpectedProjectWrites(executions, {
+        projectDirectory: dir.path,
+        outputs: ["pygame-engine/engine/ecs/archetype.py"],
+      }),
+    ).toEqual({ ok: false, unexpected: ["engine/ecs/archetype.py"] })
+  })
+
+  test("证据按 job 隔离并严格核对 dispatch 身份", async () => {
+    await using dir = await tmpdir()
+    const identity = {
+      executionID: "exe-1",
+      dispatchKey: "exe-1/t-001#2",
+      jobID: "job-2",
+      specHash: "spec-2",
+    }
+    persistToolExecutions({
+      executionDir: dir.path,
+      taskID: "t-001",
+      role: "worker",
+      executionID: identity.executionID,
+      dispatchKey: identity.dispatchKey,
+      jobID: identity.jobID,
+      sessionID: identity.jobID,
+      specHash: identity.specHash,
+      workdir: ".",
+      executions: harvestToolExecutions([shellPart("pytest -q", 0)]),
+    })
+    expect(readToolExecutions(dir.path, "t-001", "worker", identity)).toHaveLength(1)
+    expect(readToolExecutions(dir.path, "t-001", "worker", { ...identity, dispatchKey: "exe-1/t-001#1" })).toEqual(
+      [],
+    )
+    expect(readToolExecutions(dir.path, "t-001", "worker", { ...identity, jobID: "job-1" })).toEqual([])
+  })
+
   test("产物写完之后跑过东西即算覆盖（判据④，比对时间戳而非文本）", async () => {
     await using dir = await tmpdir()
     fs.mkdirSync(path.join(dir.path, "src"), { recursive: true })
@@ -96,6 +197,13 @@ describe("coordinator evidence harvesting", () => {
       ok: true,
       via: "ran_after_outputs_changed",
     })
+    expect(
+      verificationCoversOutputs(after, {
+        worktree: dir.path,
+        outputs: ["src/mod.ts"],
+        verifiers: ["pytest"],
+      }),
+    ).toMatchObject({ ok: true, via: "ran_after_outputs_changed" })
 
     // 执行发生在产物修改之前：不算覆盖（验证的是旧版本）
     const before = harvestToolExecutions([
@@ -118,6 +226,8 @@ describe("coordinator evidence harvesting", () => {
   test("outputs 为空的任务：有成功执行即可（不产出项目文件≠不需要执行验证）", async () => {
     await using dir = await tmpdir()
     const executions = harvestToolExecutions([shellPart("curl -sf https://healthz", 0, "ok")])
-    expect(verificationCoversOutputs(executions, { worktree: dir.path, outputs: [] })).toMatchObject({ ok: true })
+    expect(
+      verificationCoversOutputs(executions, { worktree: dir.path, outputs: [], verifiers: ["pytest"] }),
+    ).toMatchObject({ ok: true, via: "successful_execution" })
   })
 })

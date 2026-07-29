@@ -40,6 +40,8 @@ import {
   resumeCoordinatorExecution,
   setTaskCompleted,
   taskGraphHash,
+  taskSpecHash,
+  type CoordinatorExecution,
   type TaskGraph,
   listCoordinatorDispatchActions,
   listCoordinatorJobs,
@@ -67,6 +69,7 @@ import {
   writeTaskGraph,
   writeTaskRuntime,
 } from "../../src/tool/coordinator-state"
+import { persistToolExecutions, toolCallsPath, type ToolExecution } from "../../src/tool/coordinator-evidence"
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -206,27 +209,45 @@ function reply(input: SessionPrompt.PromptInput, text: string): SessionV1.WithPa
   }
 }
 
-function writeWorkerToolEvidence(executionDir: string, taskID = "t-001") {
-  const directory = path.join(executionDir, "artifacts", taskID, "tool-calls")
-  fs.mkdirSync(directory, { recursive: true })
-  fs.writeFileSync(
-    path.join(directory, "worker.json"),
-    JSON.stringify({
-      schema_version: 1,
-      executions: [
-        {
-          tool: "bash",
-          ok: true,
-          command: "pytest src/mod.py -q",
-          exitCode: 0,
-          startedAt: Date.now(),
-          endedAt: Date.now(),
-          outputExcerpt: "1 passed",
-        },
-      ],
-    }),
-    "utf-8",
-  )
+function writeWorkerToolEvidence(
+  execution: CoordinatorExecution,
+  dispatchKey: string,
+  jobID: string,
+  taskID = "t-001",
+  record: ToolExecution = {
+    tool: "bash",
+    ok: true,
+    command: "pytest src/mod.py -q",
+    exitCode: 0,
+    startedAt: Date.now(),
+    endedAt: Date.now(),
+    outputExcerpt: "1 passed",
+  },
+) {
+  writeToolEvidence(execution, "worker", dispatchKey, jobID, taskID, record)
+}
+
+function writeToolEvidence(
+  execution: CoordinatorExecution,
+  role: "worker" | "reviewer",
+  dispatchKey: string,
+  jobID: string,
+  taskID: string,
+  record: ToolExecution,
+) {
+  const task = readTaskGraph(execution)!.tasks.find((item) => item.id === taskID)!
+  persistToolExecutions({
+    executionDir: execution.directory,
+    taskID,
+    role,
+    executionID: execution.id,
+    dispatchKey,
+    jobID,
+    sessionID: jobID,
+    specHash: taskSpecHash(task),
+    workdir: task.constraints?.workdir ?? ".",
+    executions: [record],
+  })
 }
 
 describe("tool.task", () => {
@@ -1111,6 +1132,60 @@ describe("tool.task", () => {
     }),
   )
 
+  it.instance("rejects a linked workdir before creating paths outside the project", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { chat, assistant } = yield* seed()
+      const outside = path.join(path.dirname(test.directory), `${path.basename(test.directory)}-outside`)
+      fs.mkdirSync(outside, { recursive: true })
+      fs.symlinkSync(outside, path.join(test.directory, "linked"), process.platform === "win32" ? "junction" : "dir")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const graph = {
+        tasks: [
+          {
+            id: "t-001",
+            type: "lesson",
+            title: "Lesson",
+            outputs: ["linked/nested/result.txt"],
+            constraints: { workdir: "linked/nested" },
+          },
+        ],
+      }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+      writeTaskRuntime(execution, runtime)
+      const task = yield* TaskTool
+      const result = yield* (yield* task.init())
+        .execute(
+          {
+            description: `[${dispatch}] produce lesson`,
+            prompt: `<!--dispatch:${dispatch}-->\nproduce the lesson`,
+            subagent_type: "worker",
+            background: true,
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { coordinatorProgrammatic: true, promptOps: stubOps() },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(fs.existsSync(path.join(outside, "nested"))).toBe(false)
+      fs.rmSync(outside, { recursive: true, force: true })
+    }),
+  )
+
   background.instance("persists verification tools from the complete child transcript", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -1177,7 +1252,7 @@ describe("tool.task", () => {
       yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
 
       const evidence = JSON.parse(
-        fs.readFileSync(path.join(execution.directory, "artifacts", "t-001", "tool-calls", "worker.json"), "utf-8"),
+        fs.readFileSync(toolCallsPath(execution.directory, "t-001", "worker", result.metadata.sessionId), "utf-8"),
       ) as { executions: Array<{ command?: string; ok: boolean }> }
       expect(evidence.executions).toEqual([expect.objectContaining({ command: "bun test verify.ts", ok: true })])
     }),
@@ -1451,7 +1526,7 @@ describe("tool.task", () => {
         const attempt = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "独立运行输出：f()=1", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -1709,7 +1784,7 @@ describe("tool.task", () => {
       const attempt = path.join(execution.directory, "artifacts", "t-001")
       fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
       fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
-      writeWorkerToolEvidence(execution.directory)
+      writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
       yield* jobs.start({
         id: "w-job",
         type: "task",
@@ -1796,7 +1871,7 @@ describe("tool.task", () => {
         const attempt = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -1900,7 +1975,7 @@ describe("tool.task", () => {
       const artifact = path.join(execution.directory, "artifacts", "t-001")
       fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
       fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
-      writeWorkerToolEvidence(execution.directory)
+      writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
       yield* jobs.start({
         id: "w-job",
         type: "task",
@@ -1990,6 +2065,7 @@ describe("tool.task", () => {
         })
         yield* tickDef.execute({}, ctx)
         const workerAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
+        expect(workerAction.prompt).toContain("显式传相对 workdir 时始终以项目根目录解析")
         expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
         expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
         fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
@@ -1997,25 +2073,7 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
-        fs.mkdirSync(path.join(artifact, "tool-calls"), { recursive: true })
-        fs.writeFileSync(
-          path.join(artifact, "tool-calls", "worker.json"),
-          JSON.stringify({
-            schema_version: 1,
-            executions: [
-              {
-                tool: "bash",
-                ok: true,
-                command: "pytest src/mod.py -q",
-                exitCode: 0,
-                startedAt: Date.now(),
-                endedAt: Date.now(),
-                outputExcerpt: "1 passed",
-              },
-            ],
-          }),
-          "utf-8",
-        )
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -2040,8 +2098,8 @@ describe("tool.task", () => {
   )
 
   background.instance(
-    // capsule 协议还要求声明验证器：只有工具记录但未声明完整 verifier 也不能免审。
-    "review tiering: capsule gates_only without a declared verifier auto-upgrades to light",
+    // Gate B0 可由产物命令回退通过，但 gates_only 必须真的运行已声明 verifier，否则降级 light。
+    "review tiering: capsule gates_only with a verifier mismatch auto-upgrades to light",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -2072,8 +2130,9 @@ describe("tool.task", () => {
               type: "code",
               title: "脚手架",
               outputs: ["src/mod.py"],
-              verification_mode: "human_judgment" as const,
+              verification_mode: "executable_check" as const,
               review_mode: "gates_only" as const,
+              constraints: { verifiers: ["pytest"] },
             },
           ],
         })
@@ -2086,7 +2145,15 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job", "t-001", {
+          tool: "bash",
+          ok: true,
+          command: "python src/mod.py",
+          exitCode: 0,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          outputExcerpt: "f()=1",
+        })
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -2104,10 +2171,12 @@ describe("tool.task", () => {
 
         const after = readTaskRuntime(execution, readTaskGraph(execution)!)
         expect(after.tasks["t-001"]!.state.kind).toBe("reviewer_issued")
+        expect(after.tasks["t-001"]!.retry_count).toBe(0)
         const review = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
         expect(review).toBeDefined()
         expect(review.prompt).toContain("<!--coordinator-review-mode:light-->")
         expect(review.prompt).toContain("coordinator_review_verdict")
+        expect(review.prompt).toContain("显式传相对 workdir 时始终以项目根目录解析")
       }),
   )
 
@@ -2158,7 +2227,7 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-1")
         yield* jobs.start({
           id: "w-1",
           type: "task",
@@ -2202,7 +2271,7 @@ describe("tool.task", () => {
         expect(claimCoordinatorDispatch(test.directory, rework.dispatch_key, "worker", "w-2").ok).toBe(true)
         expect(confirmCoordinatorDispatch(test.directory, rework.dispatch_key, "w-2")).toBe(true)
         fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f(x=0):\n    return 1 + x\n", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, rework.dispatch_key, "w-2")
         yield* jobs.start({
           id: "w-2",
           type: "task",
@@ -2268,7 +2337,7 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -2285,26 +2354,16 @@ describe("tool.task", () => {
         yield* tickDef.execute({}, ctx)
 
         // reviewer 有工具记录但没有任何成功的命令执行（full 档会因此退回重审）
-        fs.mkdirSync(path.join(artifact, "tool-calls"), { recursive: true })
-        fs.writeFileSync(
-          path.join(artifact, "tool-calls", "reviewer.json"),
-          JSON.stringify({
-            schema_version: 1,
-            executions: [
-              {
-                tool: "bash",
-                ok: false,
-                command: "pytest src/mod.py -q",
-                exitCode: 1,
-                startedAt: Date.now(),
-                endedAt: Date.now(),
-                outputExcerpt: "collection error",
-              },
-            ],
-          }),
-          "utf-8",
-        )
         const review = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
+        writeToolEvidence(execution, "reviewer", review.dispatch_key, "r-job", "t-001", {
+          tool: "bash",
+          ok: false,
+          command: "pytest src/mod.py -q",
+          exitCode: 1,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          outputExcerpt: "collection error",
+        })
         expect(claimCoordinatorDispatch(test.directory, review.dispatch_key, "reviewer", "r-job").ok).toBe(true)
         expect(confirmCoordinatorDispatch(test.directory, review.dispatch_key, "r-job")).toBe(true)
         yield* jobs.start({
@@ -2371,7 +2430,7 @@ describe("tool.task", () => {
         const artifact = path.join(execution.directory, "artifacts", "t-001")
         fs.mkdirSync(path.join(artifact, "evidence"), { recursive: true })
         fs.writeFileSync(path.join(artifact, "evidence", "evidence.md"), "运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution.directory)
+        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
         yield* jobs.start({
           id: "w-job",
           type: "task",
@@ -2387,26 +2446,16 @@ describe("tool.task", () => {
         yield* jobs.wait({ id: "w-job", timeout: 1_000 })
         yield* tickDef.execute({}, ctx)
 
-        fs.mkdirSync(path.join(artifact, "tool-calls"), { recursive: true })
-        fs.writeFileSync(
-          path.join(artifact, "tool-calls", "reviewer.json"),
-          JSON.stringify({
-            schema_version: 1,
-            executions: [
-              {
-                tool: "bash",
-                ok: false,
-                command: "pytest src/mod.py -q",
-                exitCode: 1,
-                startedAt: Date.now(),
-                endedAt: Date.now(),
-                outputExcerpt: "collection error",
-              },
-            ],
-          }),
-          "utf-8",
-        )
         const review = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
+        writeToolEvidence(execution, "reviewer", review.dispatch_key, "r-job", "t-001", {
+          tool: "bash",
+          ok: false,
+          command: "pytest src/mod.py -q",
+          exitCode: 1,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          outputExcerpt: "collection error",
+        })
         expect(review.prompt).toContain("审查档位：full")
         expect(claimCoordinatorDispatch(test.directory, review.dispatch_key, "reviewer", "r-job").ok).toBe(true)
         expect(confirmCoordinatorDispatch(test.directory, review.dispatch_key, "r-job")).toBe(true)
@@ -2808,26 +2857,16 @@ describe("tool.task", () => {
         "utf-8",
       )
       // 但运行时记录显示：唯一那条命令是伪造的（echo 而非真验证），且发生在产物写入之前
-      fs.mkdirSync(path.join(attempt, "tool-calls"), { recursive: true })
       const staleTime = Date.now() - 600_000
-      fs.writeFileSync(
-        path.join(attempt, "tool-calls", "worker.json"),
-        JSON.stringify({
-          schema_version: 1,
-          executions: [
-            {
-              tool: "bash",
-              ok: true,
-              command: 'echo "verified"',
-              exitCode: 0,
-              startedAt: staleTime,
-              endedAt: staleTime,
-              outputExcerpt: "verified",
-            },
-          ],
-        }),
-        "utf-8",
-      )
+      writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job", "t-001", {
+        tool: "bash",
+        ok: true,
+        command: 'echo "verified"',
+        exitCode: 0,
+        startedAt: staleTime,
+        endedAt: staleTime,
+        outputExcerpt: "verified",
+      })
       yield* jobs.start({
         id: "w-job",
         type: "task",
@@ -2856,24 +2895,7 @@ describe("tool.task", () => {
       expect(claimCoordinatorDispatch(test.directory, retryAction.dispatch_key, "worker", "w-job2").ok).toBe(true)
       expect(confirmCoordinatorDispatch(test.directory, retryAction.dispatch_key, "w-job2")).toBe(true)
       fs.rmSync(path.join(attempt, "evidence", "evidence.md"))
-      fs.writeFileSync(
-        path.join(attempt, "tool-calls", "worker.json"),
-        JSON.stringify({
-          schema_version: 1,
-          executions: [
-            {
-              tool: "bash",
-              ok: true,
-              command: "pytest src/mod.py -q",
-              exitCode: 0,
-              startedAt: Date.now(),
-              endedAt: Date.now(),
-              outputExcerpt: "1 passed",
-            },
-          ],
-        }),
-        "utf-8",
-      )
+      writeWorkerToolEvidence(execution, retryAction.dispatch_key, "w-job2")
       yield* jobs.start({
         id: "w-job2",
         type: "task",
@@ -4399,7 +4421,16 @@ describe("tool.task", () => {
       expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "capsule-worker").ok).toBe(
         true,
       )
+      const workerOwnership = registerCoordinatorJob({
+        execution,
+        id: "capsule-worker",
+        dispatch_key: workerAction.dispatch_key,
+        task_id: "t-001",
+        role: "worker",
+        artifact_revision: "current",
+      })
       expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "capsule-worker")).toBe(true)
+      startCoordinatorJob(execution, "capsule-worker", workerOwnership.owner_epoch)
       const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
       fs.mkdirSync(evidence, { recursive: true })
       fs.writeFileSync(path.join(evidence, "evidence.md"), "人工核对完成", "utf-8")
@@ -4416,6 +4447,19 @@ describe("tool.task", () => {
         run: Effect.succeed("完成"),
       })
       yield* jobs.wait({ id: "capsule-worker", timeout: 1_000 })
+      persistToolExecutions({
+        executionDir: execution.directory,
+        taskID: "t-001",
+        role: "worker",
+        executionID: execution.id,
+        dispatchKey: workerAction.dispatch_key,
+        jobID: "capsule-worker",
+        sessionID: "capsule-worker",
+        specHash: taskSpecHash(readTaskGraph(execution)!.tasks[0]!),
+        workdir: ".",
+        executions: [],
+      })
+      finishCoordinatorJob(execution, "capsule-worker", "completed", "完成", workerOwnership.owner_epoch)
       yield* tickDef.execute({}, ctx)
 
       const reviewAction = listCoordinatorDispatchActions(execution).find(

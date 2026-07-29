@@ -2,7 +2,13 @@ import { Token } from "@/util/token"
 import { createHash } from "crypto"
 import fs from "fs"
 import path from "path"
-import type { CoordinatorExecution, TaskGraphTask, TaskRuntime } from "./coordinator-state"
+import {
+  coordinatorSessionJob,
+  effectiveTaskWorkdir,
+  type CoordinatorExecution,
+  type TaskGraphTask,
+  type TaskRuntime,
+} from "./coordinator-state"
 import { readToolExecutions, type ToolExecution } from "./coordinator-evidence"
 
 export const CAPSULE_VERSION = "capsule-v1"
@@ -15,6 +21,10 @@ export interface TaskContextCapsule {
   task_id: string
   spec_hash: string
   project_root: string
+  path_placeholders: {
+    "<project_root>": string
+    "<execution_root>": string
+  }
   task: {
     title: string
     type: string
@@ -25,6 +35,7 @@ export interface TaskContextCapsule {
     review_mode?: TaskGraphTask["review_mode"]
     acceptance_criteria: string[]
     outputs: string[]
+    workdir: string
     verifiers: string[]
   }
   artifact_revision?: string
@@ -38,7 +49,10 @@ export interface TaskContextCapsule {
   allowed_paths: string[]
   upstream_contracts: Array<{ task_id: string; title: string; outputs: string[]; handoff?: string }>
   downstream_contracts: Array<{ task_id: string; title: string; outputs: string[] }>
-  verification: ToolExecution[]
+  verification: Array<
+    Pick<ToolExecution, "tool" | "ok" | "startedAt" | "endedAt" | "outputExcerpt"> &
+      Partial<Pick<ToolExecution, "command" | "exitCode">>
+  >
   previous_failures: NonNullable<TaskRuntime["failure_history"]>
   estimated_tokens: number
   truncated: boolean
@@ -82,6 +96,7 @@ export function buildTaskContextCapsule(input: {
     ...(input.task.review_mode ? { review_mode: input.task.review_mode } : {}),
     acceptance_criteria: (input.task.acceptance_criteria ?? []).slice(0, 12).map((item) => item.slice(0, 300)),
     outputs: (input.task.outputs ?? []).slice(0, 32).map((item) => item.slice(0, 300)),
+    workdir: effectiveTaskWorkdir(input.task),
     verifiers: (input.task.constraints?.verifiers ?? []).slice(0, 8).map((item) => item.slice(0, 200)),
   }
   const anchors = [
@@ -103,12 +118,41 @@ export function buildTaskContextCapsule(input: {
     .filter((item) => fs.existsSync(path.join(input.execution.project_directory, item)))
     .filter((item) => fs.statSync(path.join(input.execution.project_directory, item)).isFile())
     .slice(0, 32)
-  const verification =
-    input.role === "reviewer"
-      ? readToolExecutions(input.execution.directory, input.task.id, "worker")
-          .slice(-6)
-          .map((record) => ({ ...record, outputExcerpt: record.outputExcerpt.slice(0, 400) }))
+  const workerJob = input.runtime.artifact_job_id
+    ? coordinatorSessionJob(input.execution.project_directory, input.runtime.artifact_job_id)
+    : null
+  const records =
+    input.role === "reviewer" &&
+    workerJob?.execution_id === input.execution.id &&
+    workerJob.task_id === input.task.id &&
+    workerJob.role === "worker"
+      ? readToolExecutions(input.execution.directory, input.task.id, "worker", {
+          executionID: input.execution.id,
+          dispatchKey: workerJob.dispatch_key,
+          jobID: workerJob.id,
+          ...(input.runtime.artifact_spec_hash ? { specHash: input.runtime.artifact_spec_hash } : {}),
+        })
       : []
+  const redact = (value: string) =>
+    redactKnownRoots(value, [
+      [input.execution.directory, "<execution_root>"],
+      [input.execution.project_directory, "<project_root>"],
+    ])
+  let verificationTruncated = records.length > 6
+  const verification = records.slice(-6).map((record) => {
+    const command = record.command ? redact(record.command) : undefined
+    const outputExcerpt = redact(record.outputExcerpt)
+    verificationTruncated ||= (command?.length ?? 0) > 500 || outputExcerpt.length > 400
+    return {
+      tool: record.tool,
+      ok: record.ok,
+      ...(command ? { command: command.slice(0, 500) } : {}),
+      ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}),
+      startedAt: record.startedAt,
+      endedAt: record.endedAt,
+      outputExcerpt: outputExcerpt.slice(0, 400),
+    }
+  })
   const previousFailures = (input.runtime.failure_history ?? [])
     .slice(-3)
     .map((failure) => ({ ...failure, detail: failure.detail.slice(0, 300) }))
@@ -128,6 +172,7 @@ export function buildTaskContextCapsule(input: {
     }),
   )
   let truncated =
+    verificationTruncated ||
     allowed.length < candidates.length ||
     dependencies.length > upstream.length ||
     (input.role === "reviewer" &&
@@ -172,6 +217,10 @@ export function buildTaskContextCapsule(input: {
     task_id: input.task.id,
     spec_hash: input.spec_hash,
     project_root: input.execution.project_directory,
+    path_placeholders: {
+      "<project_root>": "执行命令前替换为本 capsule 的 project_root",
+      "<execution_root>": "执行命令前替换为 dispatch 声明的当前执行实例产物根目录",
+    },
     task,
     ...(input.runtime.artifact_revision ? { artifact_revision: input.runtime.artifact_revision } : {}),
     files,
@@ -254,6 +303,23 @@ export function buildTaskContextCapsule(input: {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify(capsule, null, 2), "utf-8")
   return capsule
+}
+
+function redactKnownRoots(value: string, roots: ReadonlyArray<readonly [string, string]>) {
+  return roots
+    .map(([root, replacement]) => ({ root: path.resolve(root), replacement }))
+    .sort((left, right) => right.root.length - left.root.length)
+    .reduce((text, item) => {
+      const variants = new Set([item.root, item.root.replaceAll("\\", "/"), item.root.replaceAll("/", "\\")])
+      return [...variants].reduce(
+        (current, variant) =>
+          current.replace(
+            new RegExp(variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), process.platform === "win32" ? "gi" : "g"),
+            item.replacement,
+          ),
+        text,
+      )
+    }, value)
 }
 
 export function readTaskContextCapsule(execution: CoordinatorExecution, taskID: string, role: "worker" | "reviewer") {
