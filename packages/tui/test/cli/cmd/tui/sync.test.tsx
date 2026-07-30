@@ -40,6 +40,21 @@ describe("tui sync", () => {
     }
   })
 
+  test("refresh scopes worktree root sessions without an empty path query", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/kv.json`, "{}")
+    const root = "/tmp/project-root"
+    const { app, session } = await mount(undefined, tmp.path, { worktree: root, directory: root })
+
+    try {
+      expect(session.at(-1)?.searchParams.get("scope")).toBeNull()
+      expect(session.at(-1)?.searchParams.get("path")).toBeNull()
+      expect(session.at(-1)?.searchParams.get("directory")).toBe(root)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
   test("vcs branch updates only apply for the active workspace", async () => {
     await using tmp = await tmpdir()
     await Bun.write(`${tmp.path}/kv.json`, "{}")

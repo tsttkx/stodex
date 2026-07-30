@@ -966,19 +966,19 @@ function listByProject(
   if (input.workspaceID) {
     conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
   }
-  if (input.path !== undefined) {
-    if (input.path) {
-      const conds = [
-        eq(SessionTable.path, input.path),
-        like(SessionTable.path, sql.param(`${input.path}/%`, SessionTable.path)),
-      ]
+  if (input.path === "") {
+    if (input.directory) conditions.push(eq(SessionTable.directory, input.directory))
+  } else if (input.path !== undefined) {
+    const conds = [
+      eq(SessionTable.path, input.path),
+      like(SessionTable.path, sql.param(`${input.path}/%`, SessionTable.path)),
+    ]
 
-      conditions.push(
-        input.directory
-          ? or(...conds, and(isNull(SessionTable.path), eq(SessionTable.directory, input.directory))!)!
-          : or(...conds)!,
-      )
-    }
+    conditions.push(
+      input.directory
+        ? or(...conds, and(isNull(SessionTable.path), eq(SessionTable.directory, input.directory))!)!
+        : or(...conds)!,
+    )
   } else if (input.scope !== "project") {
     if (input.directory) {
       conditions.push(eq(SessionTable.directory, input.directory))

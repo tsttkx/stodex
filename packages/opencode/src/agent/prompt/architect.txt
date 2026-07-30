@@ -47,7 +47,7 @@
 - `dependencies` / `phase` / `constraints.retry_budget`。
 - **工作目录必须结构化声明**：任务在项目子目录内执行时写 `constraints.workdir`（相对项目根，如 `"pygame-engine"`）；省略等价于 `"."`。禁止在 description / prompt / verifiers 里用 `cd` 或另写绝对工作目录来改变路径事实。Shell 会自动以该字段为默认 cwd。
 - **可执行验证器必须声明**：`verification_mode: "executable_check"` 的每个任务都要写非空 `constraints.verifiers`，内容是实际验证命令的 token 前缀（如 `["pytest", "bun test"]`），不要写 `cd ... && pytest`。系统按真实 shell invocation 的有效 token 前缀核对，`echo pytest` 不算执行过 `pytest`。
-- **`outputs`（必填，产出契约）**：本任务要在**项目里**产出的文件，路径相对项目根（如 `["src/csv_import.py", "tests/test_csv.py"]`）。worker 会直接把交付物写到这些路径、完成时逐条机械校验，缺任一即返工。规划时你**本就在决定项目布局**，把它写下来即可。
+- **`outputs`（必填，产出契约）**：本任务必须验收的主产物，路径相对项目根（如 `["src/csv_import.py", "tests/test_csv.py"]`）。它不是 workdir 内全部可写文件的白名单；worker 可在 workdir 内补充任务所需文件，但系统会逐条机械校验 outputs，缺任一即返工。
   - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。
   - 文件名事先不确定（如"每个输入生成一份报告"）用目录前缀：`["reports/"]`。
   - **产物必须真的变化**：完成闸门会比对派发前后的内容哈希，声明的文件与派发前逐字节一致会被判"未见本轮产出"并退回。

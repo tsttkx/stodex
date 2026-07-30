@@ -881,6 +881,29 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "filters an empty root path by the routed directory",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const currentDir = path.join(test.directory, "current")
+        const siblingDir = path.join(test.directory, "sibling")
+        yield* Effect.promise(() => mkdir(currentDir, { recursive: true }))
+        yield* Effect.promise(() => mkdir(siblingDir, { recursive: true }))
+
+        const current = yield* createSession({ title: "current-root" }).pipe(provideInstanceEffect(currentDir))
+        const sibling = yield* createSession({ title: "sibling-root" }).pipe(provideInstanceEffect(siblingDir))
+        const query = new URLSearchParams({ directory: currentDir, path: "", roots: "true" })
+        const listed = yield* requestJson<Session.Info[]>(`${SessionPaths.list}?${query}`, {
+          headers: { "x-opencode-directory": test.directory },
+        })
+        const ids = listed.map((item) => item.id)
+        expect(ids).toContain(current.id)
+        expect(ids).not.toContain(sibling.id)
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "lists sessions created through an equivalent directory hint",
     () =>
       Effect.gen(function* () {

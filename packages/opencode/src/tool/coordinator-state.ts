@@ -218,7 +218,7 @@ export interface TaskRuntime {
   review_escalated?: boolean
   /** capsule 轻审查证据不足后，同一产物只允许无损升级一次 full 审查。 */
   review_context_escalated?: boolean
-  /** 前序 worker 写到 outputs 之外且仍需清理的项目路径；不参与状态迁移。 */
+  /** 前序 worker 写到任务 workdir 之外且仍需清理的项目路径；不参与状态迁移。 */
   unexpected_write_paths?: string[]
 }
 

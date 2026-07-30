@@ -972,7 +972,9 @@ function buildWorkerPrompt(
   lines.push(`- 唯一项目根目录：${worktree}`)
   lines.push(`- Shell 默认工作目录：${path.resolve(worktree, effectiveTaskWorkdir(task))}`)
   lines.push(`- ${SHELL_WORKDIR_CONTRACT}`)
-  lines.push("- outputs 始终相对项目根；不得在工作目录外另写一份同名产物。")
+  lines.push(
+    "- outputs 始终相对项目根，是必须验收的主产物，不是工作目录内全部可写文件的白名单；所有项目写入必须留在任务工作目录内。",
+  )
   lines.push("")
   if (task.description) {
     lines.push("### 说明")
@@ -2150,22 +2152,22 @@ export function runCoordinatorTick(
             return
           }
         }
-        // Gate A3：本 job 的结构化工具记录只能写声明 outputs。前序发现的异常路径会持续
-        // 记账到真正删除为止，避免返工时不再触碰重复文件就把遗留副本漏过去。
+        // Gate A3：outputs 是验收契约，不是完整写入白名单。附带文件可以写入任务 workdir；
+        // workdir 外的错位产物持续记账到删除，避免返工时不再触碰就把遗留副本漏过去。
         const workerRecords = readToolExecutions(executionDir, task.id, "worker", identity)
         const writes = unexpectedProjectWrites(workerRecords, {
           projectDirectory: worktree,
-          outputs: task.outputs ?? [],
+          workdir: effectiveTaskWorkdir(task),
           priorWrites: task.runtime.unexpected_write_paths,
         })
         if (!writes.ok) {
           task.runtime.unexpected_write_paths = writes.unexpected
-          recordTaskFailure(task, "未声明写入", `outputs 之外仍存在：${writes.unexpected.join("、")}`)
+          recordTaskFailure(task, "工作目录外写入", `workdir 之外仍存在：${writes.unexpected.join("、")}`)
           if (retryCount >= budget) {
             blockTask(
               task,
               "production_failed",
-              `Worker 在 outputs 之外留下项目文件（${writes.unexpected.join("、")}），重试预算耗尽，需人工介入。`,
+              `Worker 在任务 workdir 之外留下项目文件（${writes.unexpected.join("、")}），重试预算耗尽，需人工介入。`,
             )
             return
           }
@@ -2176,13 +2178,13 @@ export function runCoordinatorTick(
             "dispatch_rework",
             () =>
               [
-                `## 清理未声明产物：${task.title}`,
-                `以下路径不属于本任务 outputs，必须删除或把正确产物合并回声明路径：${writes.unexpected.join("、")}`,
-                "不要复制两份同名产物；完成后只允许声明 outputs 留在项目中。",
+                `## 清理错位产物：${task.title}`,
+                `以下路径位于任务 workdir 之外，必须删除或移动到正确工作目录：${writes.unexpected.join("、")}`,
+                "outputs 是必须验收的主产物；workdir 内允许任务所需的辅助文件，不要在 workdir 外留下重复产物。",
                 failureGuidance(task),
                 buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
               ].join("\n\n"),
-            `清理未声明产物: ${task.title}（第 ${retryCount + 1}/${budget} 次）`,
+            `清理错位产物: ${task.title}（第 ${retryCount + 1}/${budget} 次）`,
           )
           return
         }

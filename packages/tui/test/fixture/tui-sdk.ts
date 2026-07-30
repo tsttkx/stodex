@@ -61,7 +61,11 @@ export function createEventSource() {
 
 export type FetchHandler = (url: URL) => Response | Promise<Response> | undefined
 
-export function createFetch(override?: FetchHandler, events?: ReturnType<typeof createEventSource>) {
+export function createFetch(
+  override?: FetchHandler,
+  events?: ReturnType<typeof createEventSource>,
+  paths = { worktree, directory },
+) {
   const session = [] as URL[]
   const fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
@@ -86,20 +90,24 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/config/providers") return json({ providers: {}, default: {} })
     if (url.pathname === "/experimental/console") return json({ consoleManagedProviders: [], switchableOrgCount: 0 })
     if (url.pathname === "/experimental/capabilities") return json({ backgroundSubagents: false })
-    if (url.pathname === "/path") return json({ home: "", state: "", config: "", worktree, directory })
-    if (url.pathname === "/api/location") return json({ directory, project: { id: "proj_test", directory: worktree } })
+    if (url.pathname === "/path") return json({ home: "", state: "", config: "", ...paths })
+    if (url.pathname === "/api/location")
+      return json({ directory: paths.directory, project: { id: "proj_test", directory: paths.worktree } })
     if (
       ["/api/agent", "/api/model", "/api/provider", "/api/integration", "/api/command", "/api/skill"].includes(
         url.pathname,
       )
     )
       return json({
-        location: { directory, project: { id: "proj_test", directory: worktree } },
+        location: { directory: paths.directory, project: { id: "proj_test", directory: paths.worktree } },
         data: [],
       })
     if (url.pathname === "/project/current") return json({ id: "proj_test" })
     if (url.pathname === "/api/reference")
-      return json({ location: { directory, project: { id: "proj_test", directory } }, data: [] })
+      return json({
+        location: { directory: paths.directory, project: { id: "proj_test", directory: paths.directory } },
+        data: [],
+      })
     if (url.pathname === "/provider") return json({ all: [], default: {}, connected: [] })
     if (url.pathname === "/session") return json([])
     if (url.pathname === "/vcs") return json({ branch: "main" })

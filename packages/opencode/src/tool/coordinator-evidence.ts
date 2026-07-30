@@ -383,9 +383,9 @@ export function verificationCoversOutputs(
 
 export function unexpectedProjectWrites(
   executions: readonly ToolExecution[],
-  options: { projectDirectory: string; outputs: readonly string[]; priorWrites?: readonly string[] },
+  options: { projectDirectory: string; workdir: string; priorWrites?: readonly string[] },
 ) {
-  const outputs = options.outputs.map((output) => ({ path: normalize(output), directory: /[\\/]$/.test(output) }))
+  const workdir = path.resolve(options.projectDirectory, options.workdir)
   const unexpected = [
     ...new Set(
       executions
@@ -395,20 +395,18 @@ export function unexpectedProjectWrites(
         .filter(Boolean)
         .filter((written) => fs.existsSync(path.join(options.projectDirectory, written)))
         .filter((written) => {
-          if (
-            outputs.some(
-              (output) => written === output.path || (output.directory && written.startsWith(`${output.path}/`)),
-            )
-          ) {
-            return false
-          }
+          const absolute = path.resolve(options.projectDirectory, written)
+          const relative = path.relative(workdir, absolute)
+          if (!relative || (!relative.startsWith("..") && !path.isAbsolute(relative))) return false
           let directory = false
           try {
-            directory = fs.statSync(path.join(options.projectDirectory, written)).isDirectory()
+            directory = fs.statSync(absolute).isDirectory()
           } catch {
             return false
           }
-          return !directory || !outputs.some((output) => output.path.startsWith(`${written}/`))
+          if (!directory) return true
+          const descendant = path.relative(absolute, workdir)
+          return descendant.startsWith("..") || path.isAbsolute(descendant)
         }),
     ),
   ]

@@ -114,13 +114,26 @@ describe("coordinator evidence harvesting", () => {
   test("记录项目内写路径并拦截 workdir 外的重复产物", async () => {
     await using dir = await tmpdir()
     const expected = path.join(dir.path, "pygame-engine", "engine", "ecs", "archetype.py")
+    const sidecar = path.join(dir.path, "pygame-engine", "requirements.txt")
     const duplicate = path.join(dir.path, "engine", "ecs", "archetype.py")
     fs.mkdirSync(path.dirname(expected), { recursive: true })
     fs.mkdirSync(path.dirname(duplicate), { recursive: true })
     fs.writeFileSync(expected, "expected", "utf-8")
+    fs.writeFileSync(sidecar, "dependency", "utf-8")
     fs.writeFileSync(duplicate, "duplicate", "utf-8")
     const executions = harvestToolExecutions(
       [
+        {
+          type: "tool",
+          tool: "write",
+          state: {
+            status: "completed",
+            input: { filePath: sidecar },
+            output: "ok",
+            metadata: {},
+            time: { start: 3, end: 4 },
+          },
+        },
         {
           type: "tool",
           tool: "write",
@@ -140,20 +153,22 @@ describe("coordinator evidence harvesting", () => {
             input: { filePath: duplicate },
             output: "ok",
             metadata: {},
-            time: { start: 3, end: 4 },
+            time: { start: 5, end: 6 },
           },
         },
       ],
       { projectDirectory: dir.path, defaultWorkdir: path.join(dir.path, "pygame-engine") },
     )
     expect(executions.flatMap((execution) => execution.writes ?? [])).toEqual([
+      "pygame-engine/requirements.txt",
       "pygame-engine/engine/ecs/archetype.py",
       "engine/ecs/archetype.py",
     ])
     expect(
       unexpectedProjectWrites(executions, {
         projectDirectory: dir.path,
-        outputs: ["pygame-engine/engine/ecs/archetype.py"],
+        workdir: "pygame-engine",
+        priorWrites: ["pygame-engine/requirements.txt"],
       }),
     ).toEqual({ ok: false, unexpected: ["engine/ecs/archetype.py"] })
   })

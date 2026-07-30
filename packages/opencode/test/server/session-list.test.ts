@@ -185,6 +185,40 @@ describe("session.list", () => {
   )
 
   it.instance(
+    "filters an empty root path by directory across global projects",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const currentDir = path.join(test.directory, "current")
+        const siblingDir = path.join(test.directory, "sibling")
+        yield* Effect.promise(() => mkdir(currentDir, { recursive: true }))
+        yield* Effect.promise(() => mkdir(siblingDir, { recursive: true }))
+
+        const current = yield* withSession({ title: "current-root" }).pipe(provideInstance(currentDir))
+        const legacy = yield* withSession({ title: "legacy-root" }).pipe(provideInstance(currentDir))
+        const sibling = yield* withSession({ title: "sibling-root" }).pipe(provideInstance(siblingDir))
+
+        const { db } = yield* Database.Service
+        yield* db
+          .update(SessionTable)
+          .set({ path: "current" })
+          .where(eq(SessionTable.id, legacy.id))
+          .run()
+          .pipe(Effect.orDie)
+
+        const ids = (
+          yield* SessionNs.Service.use((session) => session.list({ directory: currentDir, path: "" })).pipe(
+            provideInstance(currentDir),
+          )
+        ).map((session) => session.id)
+        expect(ids).toContain(current.id)
+        expect(ids).toContain(legacy.id)
+        expect(ids).not.toContain(sibling.id)
+      }),
+    { git: false },
+  )
+
+  it.instance(
     "falls back to directory when filtering legacy sessions without path",
     () =>
       Effect.gen(function* () {
