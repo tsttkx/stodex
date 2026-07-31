@@ -86,6 +86,13 @@ function pastedFilepath(value: string, platform: string) {
 
 export type PromptRef = {
   focused: boolean
+  /**
+   * `/` 或 `@` 补全弹层是否展开。弹层是 position:absolute 的浮层，会从输入区一路
+   * 向上覆盖（高度上限就是 anchor.y），钉在输入区上方的流水线面板正好在这条路径上。
+   * 让面板据此临时让位，比给浮层留白更可靠——留白量取决于面板展开与否，算不准。
+   * 可选：插件替换的 prompt 可不实现（面板不再让位，仅可能被浮层盖住）。
+   */
+  autocompleteVisible?: boolean
   current: PromptInfo
   set(prompt: PromptInfo): void
   reset(): void
@@ -594,6 +601,9 @@ export function Prompt(props: PromptProps) {
   const ref: PromptRef = {
     get focused() {
       return input.focused
+    },
+    get autocompleteVisible() {
+      return !!auto()?.visible
     },
     get current() {
       return store.prompt

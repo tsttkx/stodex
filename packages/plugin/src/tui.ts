@@ -200,6 +200,7 @@ export type TuiPromptInfo = {
 
 export type TuiPromptRef = {
   focused: boolean
+  autocompleteVisible?: boolean
   current: TuiPromptInfo
   set(prompt: TuiPromptInfo): void
   reset(): void

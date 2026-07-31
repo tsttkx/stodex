@@ -77,6 +77,8 @@ import { nextThinkingMode, reasoningSummary, useThinkingMode, type ThinkingMode 
 import { getScrollAcceleration } from "../../util/scroll"
 import { collapseToolOutput } from "../../util/collapse-tool-output"
 import { truncateDiff } from "../../util/diff"
+import { parseCoordinatorNotification } from "../../util/coordinator-notification"
+import { formatToolInput, summarizeShellCommand, toolLabel } from "../../util/tool-label"
 import { usePluginRuntime } from "../../plugin/runtime"
 import { DialogRetryAction } from "../../component/dialog-retry-action"
 import { getRevertDiffFiles } from "../../util/revert-diff"
@@ -408,7 +410,10 @@ export function Session() {
         const parts = sync.data.part[message.id]
         if (!parts || !Array.isArray(parts)) return false
 
-        return parts.some((part) => part && part.type === "text" && !part.synthetic && !part.ignored)
+        return (
+          parts.some((part) => part && part.type === "text" && !part.synthetic && !part.ignored) ||
+          parseCoordinatorNotification(parts) !== undefined
+        )
       })
       .sort((a, b) => a.y - b.y)
 
@@ -1291,7 +1296,7 @@ export function Session() {
                   <box paddingTop={1} flexShrink={0}>
                     {/* 橘黄：走主题的 warning 槽位（默认映射到 ANSI yellow），不硬编码色值——
                         换主题时跟着走，不会在浅色主题上变成看不清的一坨 */}
-                    <Spinner color={theme.warning}>工作中… (esc 中断)</Spinner>
+                    <Spinner color={theme.warning}>Working… (esc to interrupt)</Spinner>
                   </box>
                 </Show>
                 {/* 常驻流水线面板：输入区上方、工作指示之下；只在主界面显示——
@@ -1364,6 +1369,7 @@ function UserMessage(props: {
       .filter(Boolean)
     return texts.join("\n\n")
   })
+  const coordinatorNotification = createMemo(() => parseCoordinatorNotification(props.parts))
   const files = createMemo(() => props.parts.flatMap((x) => (x.type === "file" ? [x] : [])))
   const [expanded, setExpanded] = createSignal(false)
   // CC 式长消息缩略：超长用户消息（典型是 worker 会话里的整墙派发提示词）只展示开头。
@@ -1389,6 +1395,16 @@ function UserMessage(props: {
 
   return (
     <>
+      <Show when={coordinatorNotification()}>
+        {(notification) => (
+          <CoordinatorNotificationMessage
+            id={props.message.id}
+            index={props.index}
+            status={notification().status}
+            summary={notification().summary}
+          />
+        )}
+      </Show>
       <Show when={text()}>
         {/* Claude Code 式用户消息：`❯ `(U+276F) 前缀 + 弱化前景，无边条 */}
         <box
@@ -1463,6 +1479,45 @@ function UserMessage(props: {
         />
       </Show>
     </>
+  )
+}
+
+function CoordinatorNotificationMessage(props: {
+  id: string
+  index: number
+  status: "completed" | "blocked" | "failed" | "paused" | "cancelled"
+  summary: string
+}) {
+  const { theme } = useTheme()
+  const label = () => {
+    if (props.status === "completed") return "Pipeline completed"
+    if (props.status === "blocked") return "Pipeline needs attention"
+    if (props.status === "failed") return "Pipeline failed"
+    if (props.status === "paused") return "Pipeline paused"
+    return "Pipeline cancelled"
+  }
+  const color = () => {
+    if (props.status === "completed") return theme.success
+    if (props.status === "failed") return theme.error
+    if (props.status === "blocked" || props.status === "paused") return theme.warning
+    return theme.textMuted
+  }
+
+  return (
+    <box
+      id={props.id}
+      ref={(el: BoxRenderable) => alwaysSeparate.add(el)}
+      flexDirection="row"
+      marginTop={props.index === 0 ? 0 : 1}
+      flexShrink={0}
+    >
+      <text flexShrink={0} fg={color()}>
+        {"● "}
+      </text>
+      <text flexGrow={1} fg={theme.textMuted} wrapMode="word">
+        <span style={{ fg: color() }}>{label()}</span> · {props.summary}
+      </text>
+    </box>
   )
 }
 
@@ -1803,18 +1858,19 @@ function GenericTool(props: ToolProps) {
     if (expanded() || !collapsed().overflow) return output()
     return collapsed().output
   })
+  const label = createMemo(() => toolLabel(props.tool, props.input, props.metadata))
 
   return (
     <Show
       when={props.output && ctx.showGenericToolOutput()}
       fallback={
-        <InlineTool icon="●" pending="Writing command..." complete={true} part={props.part}>
-          {props.tool} {input(props.input)}
+        <InlineTool icon="●" pending="Running tool..." complete={true} part={props.part}>
+          {label()}
         </InlineTool>
       }
     >
       <BlockTool
-        title={`# ${props.tool} ${input(props.input)}`}
+        title={`# ${label()}`}
         part={props.part}
         onClick={collapsed().overflow ? () => setExpanded((prev) => !prev) : undefined}
       >
@@ -2057,11 +2113,13 @@ function Shell(props: ToolProps) {
   // 命令本体同样默认缩略（真实反馈：多行内联脚本整墙铺出）——折叠时只显示首行 + …
   const command = createMemo(() => stringValue(props.input.command) ?? "")
   const commandLines = createMemo(() => command().split("\n"))
+  const commandSummary = createMemo(() => summarizeShellCommand(command()))
   const commandDisplay = createMemo(() => {
-    if (expanded() || commandLines().length <= 1) return command()
-    return `${commandLines()[0]} …`
+    if (expanded()) return command()
+    return commandSummary()
   })
-  const anyOverflow = createMemo(() => collapsed().overflow || commandLines().length > 1)
+  const commandOverflow = createMemo(() => commandSummary() !== command())
+  const anyOverflow = createMemo(() => collapsed().overflow || commandOverflow())
   const hiddenCount = createMemo(() => {
     const cmdHidden = commandLines().length > 1 ? commandLines().length - 1 : 0
     const outHidden = Math.max(0, output().split("\n").length - maxLines)
@@ -2110,8 +2168,14 @@ function Shell(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool icon="$" pending="Writing command..." complete={stringValue(props.input.command)} part={props.part}>
-          {stringValue(props.input.command)}
+        <InlineTool
+          icon="$"
+          pending="Preparing command..."
+          complete={stringValue(props.input.command)}
+          part={props.part}
+          onClick={commandOverflow() ? () => setExpanded((prev) => !prev) : undefined}
+        >
+          Shell · {commandDisplay()}
         </InlineTool>
       </Match>
     </Switch>
@@ -2214,7 +2278,7 @@ function Read(props: ToolProps) {
         spinner={isRunning()}
         part={props.part}
       >
-        Read {pathFormatter.format(stringValue(props.input.filePath))} {input(props.input, ["filePath"])}
+        Read {pathFormatter.format(stringValue(props.input.filePath))} {formatToolInput(props.input, ["filePath"])}
       </InlineTool>
       <For each={loaded()}>
         {(filepath) => (
@@ -2400,7 +2464,7 @@ function Execute(props: ToolProps) {
   const content = createMemo(() => {
     const lines = ["execute"]
     for (const call of calls()) {
-      const args = input(call.input ?? {})
+      const args = formatToolInput(call.input ?? {})
       lines.push(`↳ ${call.tool}${args ? ` ${args}` : ""}${call.status === "error" ? " (failed)" : ""}`)
     }
     return lines.join("\n")
@@ -2491,7 +2555,8 @@ function Edit(props: ToolProps) {
       </Match>
       <Match when={true}>
         <InlineTool icon="←" pending="Preparing edit..." complete={stringValue(props.input.filePath)} part={props.part}>
-          Edit {pathFormatter.format(stringValue(props.input.filePath))} {input({ replaceAll: props.input.replaceAll })}
+          Edit {pathFormatter.format(stringValue(props.input.filePath))}{" "}
+          {formatToolInput({ replaceAll: props.input.replaceAll })}
         </InlineTool>
       </Match>
     </Switch>
@@ -2681,15 +2746,6 @@ function Diagnostics(props: { diagnostics: unknown; filePath: string }) {
       </box>
     </Show>
   )
-}
-
-function input(input: Record<string, unknown>, omit?: string[]): string {
-  const primitives = Object.entries(input).filter(([key, value]) => {
-    if (omit?.includes(key)) return false
-    return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-  })
-  if (primitives.length === 0) return ""
-  return `[${primitives.map(([key, value]) => `${key}=${value}`).join(", ")}]`
 }
 
 function stringValue(value: unknown) {

@@ -165,6 +165,8 @@ describe("coordinator task state", () => {
         { id: "t-001", type: "lesson", title: "B", outputs: [] },
       ],
     }
+    expect(validateTaskGraph({} as TaskGraph)).toEqual(["任务图 tasks 必须是非空数组"])
+    expect(validateTaskGraph({ tasks: [null] } as unknown as TaskGraph)).toEqual(["任务 #1: 必须是 JSON 对象"])
     expect(validateTaskGraph(duplicate)).toEqual(["重复任务 ID: t-001"])
     expect(validateTaskGraph({ tasks: [{ id: "../escape", type: "lesson", title: "Unsafe", outputs: [] }] })).toEqual([
       "非法任务 ID: ../escape（必须是安全的跨平台 ASCII 路径段）",
@@ -177,6 +179,50 @@ describe("coordinator task state", () => {
         ],
       }),
     ).toEqual(["任务 ID 路径冲突: t-a（跨平台按大小写不敏感处理）"])
+    const genericAgentGraph = {
+      tasks: [
+        {
+          id: "w001",
+          agent_type: "general",
+          inputs: [],
+          title: "Generate workbook",
+          outputs: ["deliverables/course.xlsx"],
+        },
+        {
+          id: "r001",
+          agent_type: "reviewer",
+          inputs: ["w001"],
+          title: "Review workbook",
+          outputs: [],
+        },
+      ],
+    } as unknown as TaskGraph
+    expect(validateTaskGraphForPublish(genericAgentGraph)).toEqual([
+      "任务 w001: 缺少非空 type；agent_type 是 Agent 调度字段，不能代替任务产物类型",
+      "任务 w001: 不支持字段 agent_type；general/explore 等角色只用于 task.subagent_type，不属于任务图",
+      "任务 w001: 不支持字段 inputs；任务依赖必须写 dependencies",
+      "任务 r001: 缺少非空 type；agent_type 是 Agent 调度字段，不能代替任务产物类型",
+      "任务 r001: 禁止在任务图中创建 reviewer 节点；审查由 coordinator 自动派发",
+      "任务 r001: 不支持字段 inputs；任务依赖必须写 dependencies",
+    ])
+    expect(
+      validateTaskGraphForPublish({
+        tasks: [{ id: "t-001", type: "document", title: "Generate workbook", outputs: [] }],
+      }),
+    ).toEqual([])
+    expect(
+      validateTaskGraph({
+        tasks: [
+          {
+            id: "t-001",
+            type: "document",
+            title: "Generate workbook",
+            outputs: [],
+            dependencies: [null] as unknown as string[],
+          },
+        ],
+      }),
+    ).toEqual(["任务 t-001: dependencies 只能包含非空任务 ID 或带非空 task_id 的对象"])
 
     // approval_mode 非法值必须在发布关拦下：入库后 tick 归一化会改变图内容，
     // 与发布哈希失配会让调度器永久停摆（verification_mode 曾出过这个真实事故）

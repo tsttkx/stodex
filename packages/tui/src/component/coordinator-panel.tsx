@@ -1,7 +1,9 @@
-import { For, Show, createMemo } from "solid-js"
+import { For, Show, createMemo, createSignal } from "solid-js"
+import { useRenderer } from "@opentui/solid"
 import type { CoordinatorTaskSnapshot } from "@opencode-ai/sdk/v2"
 import { useTheme } from "../context/theme"
 import { useCoordinator } from "../context/coordinator"
+import { usePromptRef } from "../context/prompt"
 import { blockedAnnotation } from "./coordinator-panel-state"
 
 /**
@@ -12,9 +14,10 @@ import { blockedAnnotation } from "./coordinator-panel-state"
  * - 任务按计划顺序（id 序）排，不按状态重排——看得出「走到哪一步」
  * - 完成的画 ✓ 留在列表里，不自动消失（自动消失的是 subagent 条，不是这里）
  * - 行内容是任务的简略介绍（标题），不再打印 id
- * - 超过 MAX_ROWS 时折叠**已完成的前缀**为一行「✓ 前 N 项已完成」，再放不下折叠尾部
+ * - 收起态只留标题行；展开后给**全量**任务，超出视口的用滚轮浏览。
+ *   曾经在这里做「折叠已完成前缀 + … N more」的窗口裁剪：那是没有滚动能力时的替代品，
+ *   与滚动视口叠加只会让展开后仍然看不全（用户实测：展开等于没展开）。
  */
-const MAX_ROWS = 6
 
 const STATUS_GLYPH: Record<string, string> = {
   blocked: "⊘",
@@ -28,51 +31,40 @@ const STATUS_GLYPH: Record<string, string> = {
 
 const EXECUTION_LABEL: Record<string, string> = {
   active: "",
-  pausing: "暂停中",
-  paused: "已暂停",
-  cancelling: "取消中",
-  cancelled: "已取消",
-  completed: "已完成",
+  pausing: "pausing",
+  paused: "paused",
+  cancelling: "cancelling",
+  cancelled: "cancelled",
+  completed: "completed",
 }
+
+/** 展开后任务列表的视口行数；内容给全量，超出部分由 scrollbox 滚轮承接（不显示滚动条）。 */
+const EXPANDED_VIEWPORT_ROWS = 6
 
 export function CoordinatorPanel() {
   const { theme } = useTheme()
   const coordinator = useCoordinator()
+  const renderer = useRenderer()
+  const promptRef = usePromptRef()
+  // 展开后列表进 scrollbox（滚轮可滚、滚动条隐藏）；收起态只留标题行。
+  const [expanded, setExpanded] = createSignal(false)
+  // `/`、`@` 补全弹层从输入区一路向上浮，会盖住本面板。弹层开着时整块让位，
+  // 关闭后恢复原来的展开状态——不清 expanded，用户不用重新点开。
+  const shown = createMemo(() => expanded() && !promptRef.current?.autocompleteVisible)
+  const [hover, setHover] = createSignal(false)
+  // 拖选文本时 mouseUp 不当作点击——否则复制标题会误触折叠（沿用 InlineTool 的做法）
+  const toggle = () => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    setExpanded((value) => !value)
+  }
 
   const snapshot = createMemo(() => coordinator.snapshot())
   // 不排序：服务端按 graph.tasks 数组下发，那就是权威计划序（客户端 localeCompare
   // 会把 t-10 排到 t-2 前面，还销毁 DAG 计划顺序——审查工作流实锤）
   const tasks = createMemo(() => snapshot()?.tasks ?? [])
   const count = (status: string) => tasks().filter((task) => task.status === status).length
-
-  const isDone = (status: string) => status === "completed" || status === "cancelled"
-
-  /**
-   * 窗口策略：未终态任务（running/awaiting/blocked/…）优先永不被挤掉——DAG 并行下
-   * 完成任务夹在中间是常态，按位置折叠会把「等待你批准」挤进不可见（审查工作流实锤）。
-   * 剩余空间给**最近完成**的任务留 ✓ 行，更早的折叠成汇总行（完成与取消分开计数，不谎报）。
-   */
-  const collapsed = createMemo(() => {
-    const all = tasks()
-    if (all.length <= MAX_ROWS) return undefined
-    const active = all.filter((task) => !isDone(task.status))
-    const done = all.filter((task) => isDone(task.status))
-    const activeVisible = new Set(active.slice(0, MAX_ROWS).map((task) => task.id))
-    const doneBudget = Math.max(0, MAX_ROWS - activeVisible.size)
-    const doneVisible = new Set(done.slice(done.length - doneBudget).map((task) => task.id))
-    const hiddenDone = done.slice(0, done.length - doneBudget)
-    return {
-      rows: all.filter((task) => activeVisible.has(task.id) || doneVisible.has(task.id)),
-      doneHidden: hiddenDone.filter((task) => task.status === "completed").length,
-      cancelledHidden: hiddenDone.filter((task) => task.status === "cancelled").length,
-      tail: active.length - activeVisible.size,
-    }
-  })
-
-  const view = createMemo(() => {
-    const packed = collapsed()
-    return packed ?? { rows: tasks(), doneHidden: 0, cancelledHidden: 0, tail: 0 }
-  })
+  // 视口取「任务数」与上限的较小值：写死 6 行时，任务不足 6 个会在列表下方留出空白行。
+  const viewportRows = createMemo(() => Math.min(tasks().length || 1, EXPANDED_VIEWPORT_ROWS))
 
   const statusColor = (status: string) => {
     if (status === "blocked") return theme.error
@@ -106,9 +98,15 @@ export function CoordinatorPanel() {
     <Show when={needed()}>
       {(execution) => (
         <box flexShrink={0} paddingTop={1}>
-          <text fg={theme.textMuted}>
-            <span style={{ fg: execution().status === "active" ? theme.success : theme.warning }}>◆</span> 流水线{" "}
-            {count("completed")}/{tasks().length}
+          <text
+            fg={theme.textMuted}
+            onMouseOver={() => setHover(true)}
+            onMouseOut={() => setHover(false)}
+            onMouseUp={toggle}
+          >
+            <span style={{ fg: execution().status === "active" ? theme.success : theme.warning }}>◆</span>{" "}
+            <span style={{ fg: hover() ? theme.text : theme.textMuted }}>Pipeline</span> {count("completed")}/
+            {tasks().length}
             <span style={{ fg: theme.warning }}>
               {EXECUTION_LABEL[execution().status] ? ` ${EXECUTION_LABEL[execution().status]}` : ""}
             </span>
@@ -125,42 +123,39 @@ export function CoordinatorPanel() {
               ""
             )}
           </text>
-          <box paddingLeft={2}>
-            <Show when={view().doneHidden + view().cancelledHidden > 0}>
-              <box>
-                <text fg={theme.textMuted} wrapMode="none">
-                  ✓ 已完成 {view().doneHidden} 项
-                  {view().cancelledHidden > 0 ? ` · × 取消 ${view().cancelledHidden} 项` : ""}
-                </text>
-              </box>
-            </Show>
-            <For each={view().rows}>
-              {(task) => (
-                <box flexDirection="row" gap={1}>
-                  <text flexShrink={0} fg={statusColor(task.status)}>
-                    {STATUS_GLYPH[task.status] ?? "?"}
-                  </text>
-                  {/* wrapMode=none：长标题换行会撑破面板限高、挤压聊天区（审查工作流实锤），
+          <Show when={shown()}>
+            <scrollbox
+              paddingLeft={2}
+              flexShrink={0}
+              maxHeight={viewportRows()}
+              verticalScrollbarOptions={{ visible: false }}
+              onMouseUp={toggle}
+            >
+              <For each={tasks()}>
+                {(task) => (
+                  <box flexDirection="row" gap={1}>
+                    <text flexShrink={0} fg={statusColor(task.status)}>
+                      {STATUS_GLYPH[task.status] ?? "?"}
+                    </text>
+                    {/* wrapMode=none：长标题换行会撑破面板限高、挤压聊天区（审查工作流实锤），
                       超宽由布局裁掉，行高恒为 1 */}
-                  <text
-                    flexGrow={1}
-                    wrapMode="none"
-                    fg={task.status === "completed" || task.status === "cancelled" ? theme.textMuted : theme.text}
-                  >
-                    {task.title}
-                    <For each={annotations(task)}>
-                      {(item) => <span style={{ fg: item.warn ? theme.warning : theme.textMuted }}> {item.text}</span>}
-                    </For>
-                  </text>
-                </box>
-              )}
-            </For>
-            <Show when={view().tail > 0}>
-              <box>
-                <text fg={theme.textMuted}>… 其余 {view().tail} 项</text>
-              </box>
-            </Show>
-          </box>
+                    <text
+                      flexGrow={1}
+                      wrapMode="none"
+                      fg={task.status === "completed" || task.status === "cancelled" ? theme.textMuted : theme.text}
+                    >
+                      {task.title}
+                      <For each={annotations(task)}>
+                        {(item) => (
+                          <span style={{ fg: item.warn ? theme.warning : theme.textMuted }}> {item.text}</span>
+                        )}
+                      </For>
+                    </text>
+                  </box>
+                )}
+              </For>
+            </scrollbox>
+          </Show>
         </box>
       )}
     </Show>

@@ -2577,6 +2577,26 @@ export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGrap
 }
 
 export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): string[] {
+  const rawGraph = graph as unknown
+  if (!rawGraph || typeof rawGraph !== "object" || Array.isArray(rawGraph)) {
+    return ["任务图必须是 JSON 对象"]
+  }
+  const rawTasks = (rawGraph as { tasks?: unknown }).tasks
+  if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
+    return ["任务图 tasks 必须是非空数组"]
+  }
+  const invalidTaskObjects = rawTasks.flatMap((task, index) =>
+    task && typeof task === "object" && !Array.isArray(task) ? [] : [`任务 #${index + 1}: 必须是 JSON 对象`],
+  )
+  if (invalidTaskObjects.length > 0) return invalidTaskObjects
+  const rawPhases = (rawGraph as { phases?: unknown }).phases
+  if (rawPhases !== undefined && !Array.isArray(rawPhases)) return ["任务图 phases 必须是数组"]
+  if (
+    Array.isArray(rawPhases) &&
+    rawPhases.some((phase) => !phase || typeof phase !== "object" || Array.isArray(phase))
+  ) {
+    return ["任务图 phases 的每一项都必须是 JSON 对象"]
+  }
   const taskIDs = graph.tasks.map((task) => (task as { id?: unknown }).id)
   const phaseIDs = (graph.phases ?? []).map((phase) => (phase as { id?: unknown }).id)
   const duplicateTasks = [...new Set(taskIDs.filter((taskID, index) => taskIDs.indexOf(taskID) !== index))]
@@ -2593,9 +2613,97 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
   )
   const duplicatePhases = [...new Set(phaseIDs.filter((phaseID, index) => phaseIDs.indexOf(phaseID) !== index))]
   const knownTaskIDs = new Set(taskIDs.filter((taskID): taskID is string => typeof taskID === "string"))
+  const taskContractIssues = graph.tasks.flatMap((task, index) => {
+    const raw = task as TaskGraphTask & { agent_type?: unknown; inputs?: unknown }
+    const id = typeof raw.id === "string" && raw.id ? raw.id : `#${index + 1}`
+    const issues: string[] = []
+    if (typeof raw.type !== "string" || raw.type.trim() === "") {
+      issues.push(
+        raw.agent_type === undefined
+          ? `任务 ${id}: 缺少非空 type（产物类型）`
+          : `任务 ${id}: 缺少非空 type；agent_type 是 Agent 调度字段，不能代替任务产物类型`,
+      )
+    }
+    if (raw.agent_type !== undefined) {
+      issues.push(
+        raw.agent_type === "reviewer"
+          ? `任务 ${id}: 禁止在任务图中创建 reviewer 节点；审查由 coordinator 自动派发`
+          : `任务 ${id}: 不支持字段 agent_type；general/explore 等角色只用于 task.subagent_type，不属于任务图`,
+      )
+    }
+    if (typeof raw.title !== "string" || raw.title.trim() === "") {
+      issues.push(`任务 ${id}: 缺少非空 title`)
+    }
+    if (raw.inputs !== undefined) {
+      issues.push(`任务 ${id}: 不支持字段 inputs；任务依赖必须写 dependencies`)
+    }
+    if (raw.dependencies !== undefined && !Array.isArray(raw.dependencies)) {
+      issues.push(`任务 ${id}: dependencies 必须是任务 ID 数组`)
+    }
+    if (
+      Array.isArray(raw.dependencies) &&
+      raw.dependencies.some(
+        (dependency) =>
+          (typeof dependency !== "string" || dependency.trim() === "") &&
+          (!dependency ||
+            typeof dependency !== "object" ||
+            Array.isArray(dependency) ||
+            typeof dependency.task_id !== "string" ||
+            dependency.task_id.trim() === ""),
+      )
+    ) {
+      issues.push(`任务 ${id}: dependencies 只能包含非空任务 ID 或带非空 task_id 的对象`)
+    }
+    if (raw.description !== undefined && typeof raw.description !== "string") {
+      issues.push(`任务 ${id}: description 必须是字符串`)
+    }
+    if (raw.prompt !== undefined && typeof raw.prompt !== "string") {
+      issues.push(`任务 ${id}: prompt 必须是字符串`)
+    }
+    if (raw.domain_ref !== undefined && typeof raw.domain_ref !== "string") {
+      issues.push(`任务 ${id}: domain_ref 必须是字符串`)
+    }
+    if (
+      raw.acceptance_criteria !== undefined &&
+      (!Array.isArray(raw.acceptance_criteria) ||
+        raw.acceptance_criteria.some((criterion) => typeof criterion !== "string" || criterion.trim() === ""))
+    ) {
+      issues.push(`任务 ${id}: acceptance_criteria 必须是非空字符串数组`)
+    }
+    const constraints = (raw as { constraints?: unknown }).constraints
+    if (
+      constraints !== undefined &&
+      (!constraints || typeof constraints !== "object" || Array.isArray(constraints))
+    ) {
+      issues.push(`任务 ${id}: constraints 必须是 JSON 对象`)
+    }
+    if (constraints && typeof constraints === "object" && !Array.isArray(constraints)) {
+      const value = constraints as Record<string, unknown>
+      if (
+        value.retry_budget !== undefined &&
+        (typeof value.retry_budget !== "number" || !Number.isSafeInteger(value.retry_budget) || value.retry_budget < 0)
+      ) {
+        issues.push(`任务 ${id}: constraints.retry_budget 必须是非负安全整数`)
+      }
+      if (value.workdir !== undefined && (typeof value.workdir !== "string" || value.workdir.trim() === "")) {
+        issues.push(`任务 ${id}: constraints.workdir 必须是非空字符串`)
+      }
+      if (
+        value.verifiers !== undefined &&
+        (!Array.isArray(value.verifiers) ||
+          value.verifiers.some((verifier) => typeof verifier !== "string" || verifier.trim() === ""))
+      ) {
+        issues.push(`任务 ${id}: constraints.verifiers 必须是非空字符串数组`)
+      }
+      if (value.adopt_existing_outputs !== undefined && typeof value.adopt_existing_outputs !== "boolean") {
+        issues.push(`任务 ${id}: constraints.adopt_existing_outputs 必须是布尔值`)
+      }
+    }
+    return issues
+  })
   // 悬空依赖在发布时即拒绝：引用不存在的任务 ID 只会在运行时表现为永久停滞（真实事故类别：漏边/错边）
   const danglingDependencies = graph.tasks.flatMap((task) =>
-    (task.dependencies ?? [])
+    (Array.isArray(task.dependencies) ? task.dependencies : [])
       .map((dep) => (typeof dep === "string" ? dep : dep?.task_id))
       .filter((dep): dep is string => typeof dep === "string" && !knownTaskIDs.has(dep))
       .map((dep) => `任务 ${(task as { id?: unknown }).id} 依赖不存在的任务: ${dep}`),
@@ -2615,6 +2723,7 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
     })
   })
   return [
+    ...taskContractIssues,
     ...danglingDependencies,
     ...outputIssues,
     ...taskIDs
@@ -2665,6 +2774,8 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
  * 让已落库、仍在执行的旧图突然停止调度。
  */
 export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?: string): string[] {
+  const graphIssues = validateTaskGraph(graph, projectDirectory)
+  if (graphIssues.length > 0) return graphIssues
   const workdirIssues = graph.tasks.flatMap((task) => {
     const id = (task as { id?: unknown }).id
     const raw = (task.constraints as { workdir?: unknown } | undefined)?.workdir
@@ -2691,7 +2802,7 @@ export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?:
   const promptPathIssues = projectDirectory
     ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory, effectiveTaskWorkdir(task)))
     : []
-  return [...validateTaskGraph(graph, projectDirectory), ...workdirIssues, ...verifierIssues, ...promptPathIssues]
+  return [...workdirIssues, ...verifierIssues, ...promptPathIssues]
 }
 
 /** 规范化后的任务工作目录；兼容旧图时省略字段等价于项目根，但不回写任务图。 */

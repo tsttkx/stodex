@@ -2,15 +2,28 @@ import { describe, expect, test } from "bun:test"
 import { blockedAnnotation } from "../../src/component/coordinator-panel-state"
 
 describe("coordinator panel state", () => {
-  test("keeps the pipeline panel strictly read-only", async () => {
+  // 只读约束针对**控制动作**（批准/重试/澄清/取消），不针对纯视图交互：
+  // 展开、收起、hover 高亮不改变任何执行状态，只决定本地显示多少行。
+  test("keeps the pipeline panel free of control actions", async () => {
     const source = await Bun.file(new URL("../../src/component/coordinator-panel.tsx", import.meta.url)).text()
 
-    expect(source).not.toContain("onMouse")
-    expect(source).not.toContain("onClick")
     expect(source).not.toContain("DialogPrompt")
     expect(source).not.toContain("DialogConfirm")
     expect(source).not.toContain("DialogAlert")
     expect(source).not.toContain("coordinator.control")
+    expect(source).not.toContain("blockedAction")
+  })
+
+  test("keeps the expand affordance on the title with a hidden scrollbar", async () => {
+    const source = await Bun.file(new URL("../../src/component/coordinator-panel.tsx", import.meta.url)).text()
+
+    // 标题行是唯一展开入口；不额外渲染「可展开」提示文字
+    expect(source).toContain("onMouseOver")
+    expect(source).toContain("onMouseUp")
+    // 展开区滚轮可滚，但不显示滚动条
+    expect(source).toContain("verticalScrollbarOptions={{ visible: false }}")
+    // 拖选文本不应触发折叠
+    expect(source).toContain("getSelectedText()")
   })
 
   test("labels invalid specs as an Architect responsibility", () => {
