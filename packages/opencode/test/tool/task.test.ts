@@ -4222,6 +4222,116 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("waits for an issued milestone dispatch before reporting or completing the execution", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("Milestone completion fence")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, {
+        tasks: [{ id: "t-001", type: "lesson", title: "Delivered", outputs: [], status: "completed", phase: 1 }],
+        phases: [{ id: 1, name: "Delivery", milestone_review: true }],
+      })
+
+      const issued = yield* runCoordinatorTick(execution, {}, jobs, "milestone-finalize-test")
+      const action = listCoordinatorDispatchActions(execution).find((item) => item.subagent_type === "architect")!
+      const graph = readTaskGraph(execution)!
+      const runtime = readTaskRuntime(execution, graph)
+      const phase = runtime.phases["1"]!
+
+      expect(action).toBeDefined()
+      expect(phase.state.kind).toBe("architect_issued")
+      expect(issued.metadata.stalled).toBe(false)
+      expect(execution.status).toBe("active")
+      expect(listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")).toHaveLength(0)
+
+      const statusTool = yield* CoordinatorStatusTool
+      const status = yield* (yield* statusTool.init()).execute(
+        {},
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+      expect(status.output).not.toContain("✅ 可以收工")
+      expect(status.output).toContain("⛔ 不得宣布完成")
+      expect(status.output).toContain("里程碑审查在途")
+
+      if (phase.state.kind !== "architect_issued") throw new Error("milestone dispatch was not issued")
+      phase.state.issued_at = Date.now() - 300_001
+      writeTaskRuntime(execution, runtime)
+
+      const queued = yield* runCoordinatorTick(execution, {}, jobs, "milestone-finalize-test")
+      expect(queued.metadata.stalled).toBe(false)
+      expect(execution.status).toBe("active")
+      expect(listCoordinatorDispatchActions(execution).map((item) => item.dispatch_key)).toContain(action.dispatch_key)
+
+      expect(claimCoordinatorDispatch(test.directory, action.dispatch_key, "architect", "a-job").ok).toBe(true)
+      const ownership = registerCoordinatorJob({
+        execution,
+        id: "a-job",
+        dispatch_key: action.dispatch_key,
+        task_id: "phase-1",
+        role: "architect",
+        provider_id: "test",
+      })
+      expect(confirmCoordinatorDispatch(test.directory, action.dispatch_key, "a-job")).toBe(true)
+      startCoordinatorJob(execution, "a-job", ownership.owner_epoch)
+
+      const running = yield* runCoordinatorTick(execution, {}, jobs, "milestone-finalize-test")
+      expect(running.metadata.stalled).toBe(false)
+      expect(execution.status).toBe("active")
+
+      finishCoordinatorJob(execution, "a-job", "completed", "审查结论：PASS", ownership.owner_epoch)
+      const completed = yield* runCoordinatorTick(execution, {}, jobs, "milestone-finalize-test")
+      const completedRuntime = readTaskRuntime(execution, readTaskGraph(execution)!)
+      const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+
+      expect(completed.output).toContain("所有任务已完成")
+      expect(completedRuntime.phases["1"]?.state.kind).toBe("satisfied")
+      expect(getCoordinatorExecution(test.directory, execution.id)?.status).toBe("completed")
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.payload).toMatchObject({ status: "completed", session_id: chat.id })
+    }),
+  )
+
+  background.instance("keeps an unissued milestone advisory when its existing review budget is exhausted", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Milestone advisory budget")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const graph: TaskGraph = {
+        tasks: [{ id: "t-001", type: "lesson", title: "Delivered", outputs: [], status: "completed", phase: 1 }],
+        phases: [{ id: 1, name: "Delivery", milestone_review: true }],
+      }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      runtime.phases["1"]!.review_count = 2
+      writeTaskRuntime(execution, runtime)
+
+      const result = yield* runCoordinatorTick(execution, {}, jobs, "milestone-advisory-test")
+
+      expect(result.output).toContain("所有任务已完成")
+      expect(listCoordinatorDispatchActions(execution).some((item) => item.subagent_type === "architect")).toBe(false)
+      expect(getCoordinatorExecution(test.directory, execution.id)?.status).toBe("completed")
+    }),
+  )
+
   background.instance("capsule context does not restrict worker execution tools", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

@@ -591,6 +591,13 @@ export const CoordinatorStatusTool = Tool.define(
             const status = taskPublicStatus(task.runtime)
             return status !== "completed" && status !== "cancelled"
           })
+          const phaseInFlightCount =
+            graph && runtime
+              ? (graph.phases ?? []).filter((phase) => {
+                  const phaseRuntime = runtime.phases[String(phase.id)]
+                  return phaseRuntime && phaseDispatch(phaseRuntime) !== undefined
+                }).length
+              : 0
           lines.push("")
           if (execution.status === "cancelled") {
             lines.push("## 🚫 执行已取消（终态）：不是完成。向用户说明已按要求终止，产物目录仅供查阅。")
@@ -600,7 +607,7 @@ export const CoordinatorStatusTool = Tool.define(
             )
           } else if (execution.status === "cancelling") {
             lines.push("## 🚫 执行取消中：等 Reactor 终止全部在途 job 后进入 cancelled。")
-          } else if (unfinished.length === 0 && runningJobsCount === 0) {
+          } else if (unfinished.length === 0 && runningJobsCount === 0 && phaseInFlightCount === 0) {
             lines.push("## ✅ 可以收工：任务图无未完成项，且无运行中的后台任务。")
           } else {
             lines.push("## ⛔ 不得宣布完成")
@@ -610,6 +617,7 @@ export const CoordinatorStatusTool = Tool.define(
               )
             }
             if (runningJobsCount > 0) lines.push(`- 仍有 ${runningJobsCount} 个后台任务在运行`)
+            if (phaseInFlightCount > 0) lines.push(`- 仍有 ${phaseInFlightCount} 个里程碑审查在途`)
             lines.push("Reactor 会自动续跑；需要观察时调用 coordinator_status，或向用户如实汇报「仍在进行中」。")
           }
 
@@ -2943,9 +2951,16 @@ export function runCoordinatorTick(
       const pendingCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "pending").length
       const runningCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
       const blockedCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "blocked").length
-      const inFlightCount = tasks.filter((task) => taskDispatch(task.runtime) !== undefined).length
+      const phaseInFlightCount = (graph.phases ?? []).filter((phase) => {
+        const phaseRuntime = runtime.phases[String(phase.id)]
+        return phaseRuntime && phaseDispatch(phaseRuntime) !== undefined
+      }).length
+      const inFlightCount =
+        tasks.filter((task) => taskDispatch(task.runtime) !== undefined).length + phaseInFlightCount
+      // Reactor 不再对 completed execution 做对账；已签发的里程碑必须先退出在途态，否则会永久冻结。
+      const canFinalize = allSucceeded && phaseInFlightCount === 0
       const canProgress = actions.length > 0 || inFlightCount > 0
-      const stalled = !canProgress && !allSucceeded
+      const stalled = !canProgress && !canFinalize
 
       // description prefix is diagnostic only. The prompt sentinel is claimed atomically by task,
       // then copied into structured job metadata for reconciliation.
@@ -3021,7 +3036,7 @@ export function runCoordinatorTick(
           ].join("\n"),
         })
       }
-      if (allSucceeded && mode === "active") {
+      if (canFinalize && mode === "active") {
         outbox.push({
           kind: "notify_main",
           notification_id: `${execution.id}:completed`,
@@ -3160,7 +3175,7 @@ export function runCoordinatorTick(
         events,
         outbox,
         dispatch_actions: actions,
-        ...(allSucceeded && mode === "active" ? { execution_status: "completed" as const } : {}),
+        ...(canFinalize && mode === "active" ? { execution_status: "completed" as const } : {}),
       })
       // 投影回写以本轮起始 revision 做 CAS：tick 期间用户发布过新蓝图 → 放弃回写（只是幂等规范化），
       // 用户发布已产生 wake，Reactor 会带新图重新对账。绝不允许旧图以"最新 revision+1"覆盖用户变更。
@@ -3177,7 +3192,7 @@ export function runCoordinatorTick(
         execution.status = getCoordinatorExecution(worktree, execution.id)?.status ?? execution.status
       }
       yield* drainCoordinatorOutbox(execution, background)
-      if (allSucceeded && mode === "active") execution.status = "completed"
+      if (canFinalize && mode === "active") execution.status = "completed"
 
       const lines: string[] = []
       if (importNote) lines.push(importNote, "")
@@ -3273,7 +3288,7 @@ export function runCoordinatorTick(
         const clarificationTasks = blockedTasks.filter(
           (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code !== "invalid_spec",
         )
-        if (blockedTasks.length === 0 && allSucceeded) {
+        if (blockedTasks.length === 0 && canFinalize) {
           lines.push("## 所有任务已完成")
         } else {
           lines.push("## ⛔ 停止调度 —— 返回 Main Agent（需要用户介入）")
