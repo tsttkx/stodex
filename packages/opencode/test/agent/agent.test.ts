@@ -106,6 +106,25 @@ it.instance("main has full tools and can orchestrate, but never launches worker/
   }),
 )
 
+it.instance("planning agents preserve absolute deliverables and fail closed on ambiguous nesting", () =>
+  Effect.gen(function* () {
+    const main = yield* load((svc) => svc.get("main"))
+    const intake = yield* load((svc) => svc.get("intake"))
+    const architect = yield* load((svc) => svc.get("architect"))
+
+    expect(main?.prompt).toContain("先澄清物理路径，再派 Intake")
+    expect(main?.prompt).toContain("D:/ts3/tetris/board.py")
+    expect(main?.prompt).toContain("不得再把交付目录拼成 `D:/ts3/tetris/tetris/board.py`")
+    expect(main?.prompt).toContain("D:/ts3/tetris/tests/")
+    expect(intake?.prompt).toContain("Manifest 只接受已澄清的绝对物理路径")
+    expect(intake?.prompt).toContain("不得机械放到 execution 根")
+    expect(intake?.prompt).toContain("只有用户明确要求“项目/仓库目录内再建同名包”")
+    expect(intake?.prompt).toContain("必须写入 `open_questions` 并以 `status: blocked` 返回")
+    expect(architect?.prompt).toContain("`constraints.workdir` 只控制执行 cwd")
+    expect(architect?.prompt).toContain("蓝图必须显式展示路径合同")
+  }),
+)
+
 it.instance("reviewer alone can submit a coordinator verdict", () =>
   Effect.gen(function* () {
     const worker = yield* load((svc) => svc.get("worker"))

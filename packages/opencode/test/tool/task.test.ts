@@ -602,15 +602,17 @@ describe("tool.task", () => {
 
   noBackground.instance("pipeline planning tasks never hold the Main turn", () =>
     Effect.gen(function* () {
+      const test = yield* TestInstance
       const jobs = yield* BackgroundJob.Service
       const { chat, assistant } = yield* seed()
       const tool = yield* TaskTool
       const def = yield* tool.init()
+      let promptTemplate = ""
 
       const result = yield* def.execute(
         {
           description: "structure requirements",
-          prompt: "write the planning manifest",
+          prompt: "工作目录 D:/ts3/tetris，交付到 tetris/ 包，明确文件为 tetris/board.py；write the planning manifest",
           subagent_type: "intake",
         },
         {
@@ -621,6 +623,10 @@ describe("tool.task", () => {
           extra: {
             promptOps: {
               ...stubOps(),
+              resolvePromptParts: (template) => {
+                promptTemplate = template
+                return Effect.succeed([{ type: "text" as const, text: template }])
+              },
               prompt: () => Effect.never,
             } satisfies TaskPromptOps,
           },
@@ -633,6 +639,12 @@ describe("tool.task", () => {
       expect(result.metadata.background).toBe(true)
       expect(result.metadata.sessionTurnBoundary).toBe(true)
       expect(result.output).toContain(`state="running"`)
+      expect(promptTemplate).toContain(`execution 项目根目录：${test.directory}`)
+      expect(promptTemplate).toContain("Manifest deliverables 必须使用已澄清的绝对物理路径")
+      expect(promptTemplate).toContain("任务图 outputs 一律只相对上述 execution 项目根解析一次")
+      expect(promptTemplate).toContain("任务 workdir 与命令启动目录不得重新解释 outputs")
+      expect(promptTemplate).toContain("必须返回 blocked / open_questions")
+      expect(promptTemplate).toContain("明确文件为 tetris/board.py")
       expect((yield* jobs.get(result.metadata.sessionId))?.status).toBe("running")
 
       yield* jobs.cancel(result.metadata.sessionId)

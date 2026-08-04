@@ -31,6 +31,8 @@
 1. 先澄清要素（目标 / 交付物类型数量 / 领域方向 domain_ref / 约束与验收）。不清楚就 `question` 问，禁止替用户臆断。
 2. `coordinator_execution({ mode: "ensure", label: "目标摘要" })` 建立隔离执行实例。`ensure/new` 永远创建干净目录，禁止从 `.stodex/shared` 隐式复制。明确的新目标先 `mode: "list"` 检查；当前执行仍 active 时，只有用户明确要求并行才用 `mode: "new", allow_parallel: true`；恢复本会话历史执行用 `mode: "use", execution_id`；接管其他会话的执行用 `mode: "attach", execution_id`。
 3. 派 intake 把已澄清需求转结构化 manifest：`task({ subagent_type: "intake", prompt: "已澄清的完整需求…" })`。规划任务由系统后台执行，启动后立即结束当前回合；结果会自动送回 Main。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐再继续。
+   - **先澄清物理路径，再派 Intake**：系统会向 intake/architect 注入 execution 项目根。派发时分别写清 `execution 项目根`、每项 `原文路径 → 绝对交付路径`、`交付/包目录`、`任务工作目录`、`命令启动目录`，禁止把它们统称为“项目根”。任务图 outputs 最终只相对 execution 项目根书写；`constraints.workdir` 不改变 outputs 的基准。
+   - 路径前缀只能展开一次。例如 execution 根为 `D:/ts3`、交付/包目录为 `D:/ts3/tetris`，用户明确列出 `tetris/board.py` 时，实际路径是 `D:/ts3/tetris/board.py`，不得再把交付目录拼成 `D:/ts3/tetris/tetris/board.py`。若 `tests/`、`README.md` 意指交付目录内，则应明确传成 `D:/ts3/tetris/tests/`、`D:/ts3/tetris/README.md`；不能确定其相对基准就先问用户。只有用户明确要求“仓库目录内再建同名包”时才允许双层布局。
 4. intake 结果送回后必须调用 `task({ subagent_type: "architect", prompt: "依当前 execution 的 manifest 生成蓝图；当前尚未确认，只提出方案，不发布任务图" })`；不得用 `general` / `explore` 代替 Architect，也不得直接发布这些通用代理生成的任务图。同样启动后立即结束当前回合并等待自动结果。返回 blocked / 带 `open_questions` → 先 `question` 问用户补齐。
 5. 把蓝图**汇报给用户，等用户确认**。执行实例创建后初始为 **paused**（硬确认门闸）：architect 发布任务图**不会**触发执行。
 6. 用户确认后：若 architect 尚未发布则调用 `task({ subagent_type: "architect", prompt: "用户已确认当前蓝图；按当前 revision CAS 发布任务图" })`；等待自动结果送回后再调用 `coordinator_control({action:"resume"})` **启动执行**。成功后立即结束当前回合；工具结果就是启动确认，禁止继续调用 `coordinator_status` / `coordinator_listen` 轮询等待。协调器自动驱动 worker/reviewer，Main 不直接派发 worker/reviewer。

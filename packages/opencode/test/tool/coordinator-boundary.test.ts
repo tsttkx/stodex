@@ -66,6 +66,54 @@ describe("coordinator execution boundary", () => {
     ).toThrow("Shell access")
   })
 
+  test("keeps the planning manifest writable by Intake and read-only to Architect", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "root-session",
+      mode: "ensure",
+    })
+    bindCoordinatorSession(execution, "intake-session")
+    setCoordinatorSessionScope({ execution, session_id: "intake-session", role: "intake" })
+    bindCoordinatorSession(execution, "architect-session")
+    setCoordinatorSessionScope({ execution, session_id: "architect-session", role: "architect" })
+    const manifest = path.join(execution.directory, "plan", "manifest.json")
+    const draft = path.join(execution.directory, "plan", "task-graph.draft.json")
+
+    expect(() =>
+      assertCoordinatorPathAccess({
+        project_directory: directory.path,
+        session_id: "intake-session",
+        target: manifest,
+        access: "write",
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertCoordinatorPathAccess({
+        project_directory: directory.path,
+        session_id: "architect-session",
+        target: manifest,
+        access: "read",
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertCoordinatorPathAccess({
+        project_directory: directory.path,
+        session_id: "architect-session",
+        target: manifest,
+        access: "write",
+      }),
+    ).toThrow("may not modify")
+    expect(() =>
+      assertCoordinatorPathAccess({
+        project_directory: directory.path,
+        session_id: "architect-session",
+        target: draft,
+        access: "write",
+      }),
+    ).not.toThrow()
+  })
+
   test("opens worker and reviewer within their execution but isolates across executions", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

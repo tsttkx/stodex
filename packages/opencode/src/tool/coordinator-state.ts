@@ -2377,6 +2377,10 @@ export function publishTaskGraph(
       ? validateTaskGraphForPublish(graph, execution.project_directory)
       : validateTaskGraph(graph, execution.project_directory)
   if (errors.length > 0) throw new Error(`Task graph is invalid: ${errors.join("; ")}`)
+  if (source === "user") {
+    const manifestErrors = validateManifestOutputContract(execution, graph)
+    if (manifestErrors.length > 0) throw new Error(`Task graph is invalid: ${manifestErrors.join("; ")}`)
+  }
   const data = canonicalJson(graph)
   const graphHash = createHash("sha256").update(data).digest("hex")
   const requestedAt = Date.now()
@@ -2803,6 +2807,97 @@ export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?:
     ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory, effectiveTaskWorkdir(task)))
     : []
   return [...workdirIssues, ...verifierIssues, ...promptPathIssues]
+}
+
+function validateManifestOutputContract(execution: CoordinatorExecution, graph: TaskGraph): string[] {
+  const manifestPath = path.join(execution.directory, "plan", "manifest.json")
+  if (!fs.existsSync(manifestPath)) return []
+  const manifest = readPlanningManifest(manifestPath)
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    return ["plan/manifest.json 必须是 JSON 对象"]
+  }
+  const schemaVersion = (manifest as { schema_version?: unknown }).schema_version
+  if (schemaVersion === 1) return []
+  if (schemaVersion !== 2) {
+    return [
+      `plan/manifest.json 的 schema_version「${String(schemaVersion)}」不受支持（旧合同为 1，新路径合同必须为 2）`,
+    ]
+  }
+  const rawDeliverables = (manifest as { deliverables?: unknown }).deliverables
+  if (!Array.isArray(rawDeliverables) || rawDeliverables.length === 0) {
+    return ["schema_version 2 的 plan/manifest.json 必须声明非空 deliverables"]
+  }
+  const project = canonicalContractAbsolutePath(execution.project_directory)
+  if (!project) return [`execution 项目根不是绝对路径：${execution.project_directory}`]
+  const deliverableIssues = rawDeliverables.flatMap((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return [`Manifest deliverables #${index + 1} 必须是包含 path 的对象`]
+    }
+    const rawPath = (entry as { path?: unknown }).path
+    if (typeof rawPath !== "string" || rawPath.trim() === "") {
+      return [`Manifest deliverables #${index + 1} 的 path 必须是非空绝对路径`]
+    }
+    const absolute = canonicalContractAbsolutePath(rawPath)
+    if (!absolute) return [`Manifest deliverable「${rawPath}」必须是绝对路径`]
+    if (!canonicalPathContains(project, absolute)) {
+      return [`Manifest deliverable「${rawPath}」不在 execution 项目根「${execution.project_directory}」内`]
+    }
+    return []
+  })
+  if (deliverableIssues.length > 0) return deliverableIssues
+  const deliverables = rawDeliverables.map((entry) => {
+    const rawPath = (entry as { path: string }).path.trim()
+    return {
+      path: rawPath,
+      absolute: canonicalContractAbsolutePath(rawPath)!,
+      directory: /[\\/]$/.test(rawPath),
+    }
+  })
+  return graph.tasks.flatMap((task) =>
+    (task.outputs ?? []).flatMap((output) => {
+      const outputDirectory = /[\\/]$/.test(output.trim())
+      const absolute = canonicalContractAbsolutePath(
+        resolveProjectPath(execution.project_directory, output.replaceAll("\\", "/")),
+      )!
+      const matched = deliverables.some((deliverable) => {
+        if (!deliverable.directory) return !outputDirectory && absolute === deliverable.absolute
+        if (absolute === deliverable.absolute) return outputDirectory
+        return canonicalPathContains(deliverable.absolute, absolute)
+      })
+      if (matched) return []
+      const filePrefix = deliverables.find(
+        (deliverable) => !deliverable.directory && canonicalPathContains(deliverable.absolute, absolute),
+      )
+      if (filePrefix) {
+        return [
+          `任务 ${task.id}: outputs「${output}」位于 Manifest deliverable「${filePrefix.path}」之下，但该 deliverable 因缺少尾部 / 被识别为文件；若它是目录，请在 Manifest 路径末尾补 /`,
+        ]
+      }
+      return [`任务 ${task.id}: outputs「${output}」不在 Manifest deliverables 声明的路径范围内`]
+    }),
+  )
+}
+
+function readPlanningManifest(manifestPath: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(manifestPath, "utf-8"))
+  } catch {
+    throw new Error(`plan/manifest.json 存在但无法解析：${manifestPath}`)
+  }
+}
+
+function canonicalContractAbsolutePath(value: string) {
+  const raw = value.trim()
+  if (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\")) {
+    return path.win32.resolve(raw).replaceAll("\\", "/").toLowerCase()
+  }
+  if (raw.startsWith("/")) return path.posix.resolve(raw.replaceAll("\\", "/"))
+  return undefined
+}
+
+function canonicalPathContains(parent: string, target: string) {
+  if (parent === target) return true
+  return target.startsWith(parent.endsWith("/") ? parent : `${parent}/`)
 }
 
 /** 规范化后的任务工作目录；兼容旧图时省略字段等价于项目根，但不回写任务图。 */

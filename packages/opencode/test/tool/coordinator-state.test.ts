@@ -899,6 +899,138 @@ describe("coordinator task state", () => {
     expect(readTaskGraphSnapshot(execution)).toMatchObject({ revision: 1, graph_hash: first.graph_hash })
   })
 
+  test("binds every schema 2 task output to the planning manifest deliverables", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "manifest-path-contract",
+      mode: "ensure",
+    })
+    const absolute = (relative: string) => path.join(directory.path, relative).replaceAll("\\", "/")
+    const writeManifest = (judgePath: string) =>
+      fs.writeFileSync(
+        path.join(execution.directory, "plan", "manifest.json"),
+        JSON.stringify({
+          schema_version: 2,
+          deliverables: [
+            { path: judgePath, desc: "核心包" },
+            { path: absolute("minijudge/judge_cli.py"), desc: "命令行入口" },
+            { path: `${absolute("minijudge/tests")}/`, desc: "测试" },
+          ],
+        }),
+      )
+    writeManifest(`${absolute("minijudge/judge")}/`)
+    const valid: TaskGraph = {
+      tasks: [
+        {
+          id: "t-001",
+          type: "code",
+          title: "核心加载器",
+          outputs: ["minijudge/judge/problem_loader.py"],
+        },
+        { id: "t-002", type: "code", title: "命令行入口", outputs: ["minijudge/judge_cli.py"] },
+        { id: "t-003", type: "test", title: "核心测试", outputs: ["minijudge\\tests\\test_judge.py"] },
+      ],
+    }
+    expect(publishTaskGraph(execution, valid, 0, "user")).toMatchObject({ revision: 1 })
+
+    expect(() =>
+      publishTaskGraph(
+        execution,
+        {
+          tasks: [{ ...valid.tasks[0]!, outputs: ["judge/problem_loader.py"] }, valid.tasks[1]!, valid.tasks[2]!],
+        },
+        1,
+        "user",
+      ),
+    ).toThrow("outputs「judge/problem_loader.py」不在 Manifest deliverables")
+    writeManifest(absolute("minijudge/judge"))
+    expect(() => publishTaskGraph(execution, valid, 1, "user")).toThrow("因缺少尾部 / 被识别为文件")
+    writeManifest(`${absolute("minijudge/judge")}/`)
+    expect(() =>
+      publishTaskGraph(
+        execution,
+        {
+          tasks: [
+            valid.tasks[0]!,
+            valid.tasks[1]!,
+            { ...valid.tasks[2]!, outputs: ["minijudge-copy/tests/test_judge.py"] },
+          ],
+        },
+        1,
+        "user",
+      ),
+    ).toThrow("outputs「minijudge-copy/tests/test_judge.py」不在 Manifest deliverables")
+  })
+
+  test("distinguishes missing, legacy, malformed, and incomplete planning manifests", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "manifest-path-compatibility",
+      mode: "ensure",
+    })
+    const graph = (title: string): TaskGraph => ({
+      tasks: [{ id: "t-001", type: "code", title, outputs: ["legacy/output.py"] }],
+    })
+    const manifestPath = path.join(execution.directory, "plan", "manifest.json")
+
+    expect(publishTaskGraph(execution, graph("Missing manifest"), 0, "user")).toMatchObject({ revision: 1 })
+    fs.writeFileSync(manifestPath, "{")
+    expect(() => publishTaskGraph(execution, graph("Malformed manifest"), 1, "user")).toThrow(
+      "plan/manifest.json 存在但无法解析",
+    )
+    fs.writeFileSync(manifestPath, JSON.stringify({ schema_version: 1 }))
+    expect(publishTaskGraph(execution, graph("Legacy manifest"), 1, "user")).toMatchObject({ revision: 2 })
+    fs.writeFileSync(manifestPath, JSON.stringify({ schema_version: 2 }))
+    expect(() => publishTaskGraph(execution, graph("Incomplete manifest"), 2, "user")).toThrow(
+      "必须声明非空 deliverables",
+    )
+    fs.writeFileSync(manifestPath, JSON.stringify({ deliverables: [] }))
+    expect(() => publishTaskGraph(execution, graph("Missing schema"), 2, "user")).toThrow(
+      "schema_version「undefined」不受支持",
+    )
+  })
+
+  test("keeps an explicitly declared same-name package layout instead of flattening it", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "manifest-explicit-nested-layout",
+      mode: "ensure",
+    })
+    fs.writeFileSync(
+      path.join(execution.directory, "plan", "manifest.json"),
+      JSON.stringify({
+        schema_version: 2,
+        deliverables: [
+          {
+            path: path.join(directory.path, "tetris", "tetris", "board.py").replaceAll("\\", "/"),
+            desc: "用户明确声明的同名包文件",
+          },
+        ],
+      }),
+    )
+
+    expect(
+      publishTaskGraph(
+        execution,
+        {
+          tasks: [
+            {
+              id: "t-001",
+              type: "code",
+              title: "显式双层包",
+              outputs: ["tetris/tetris/board.py"],
+            },
+          ],
+        },
+        0,
+        "user",
+      ),
+    ).toMatchObject({ revision: 1 })
+  })
+
   test("fences an expired job owner and releases its project concurrency slot", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
@@ -1400,9 +1532,9 @@ test("outputs is a required publish contract: missing rejected, empty allowed, u
 
 test("prompt paths agree with the execution project root and participate in the task specification hash", () => {
   const base = { id: "t-001", type: "code", title: "Styles", outputs: ["src/assets/styles.css"] }
-  expect(validateTaskGraphForPublish({ tasks: [{ ...base, prompt: "直接操作 D:\\ts1\\movie-rec。" }] }, "D:\\ts1")).toEqual([
-    expect.stringContaining("与 execution 项目根"),
-  ])
+  expect(
+    validateTaskGraphForPublish({ tasks: [{ ...base, prompt: "直接操作 D:\\ts1\\movie-rec。" }] }, "D:\\ts1"),
+  ).toEqual([expect.stringContaining("与 execution 项目根")])
   expect(
     validateTaskGraphForPublish(
       { tasks: [{ ...base, prompt: "创建 D:\\ts1\\movie-rec\\src\\assets\\styles.css" }] },

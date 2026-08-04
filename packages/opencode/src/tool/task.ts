@@ -442,6 +442,13 @@ export const TaskTool = Tool.define(
         const prompt = execution
           ? [
               `<!--coordinator-execution:${execution.id}-->`,
+              ...(pipelinePlanning
+                ? [
+                    `execution 项目根目录：${execution.project_directory}`,
+                    "路径基准合同：Manifest deliverables 必须使用已澄清的绝对物理路径；任务图 outputs 一律只相对上述 execution 项目根解析一次，任务 workdir 与命令启动目录不得重新解释 outputs。",
+                    "若原始相对交付路径的基准、单层目录或同名双层目录无法唯一确定，必须返回 blocked / open_questions，禁止自行选择推荐布局。",
+                  ]
+                : []),
               `执行实例产物根目录：${execution.directory}`,
               "本任务的 plan、artifact 和 log 路径必须位于该目录内；不得读写其他执行实例目录。",
               "",

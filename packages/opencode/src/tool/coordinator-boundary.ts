@@ -25,9 +25,17 @@ export function assertCoordinatorPathAccess(input: {
   // 产物验证）。只保留跨执行隔离（上面已拦）与 symlink 防护 + 产物哈希审计兜底，不再限制到单个 attempt。
   if (scope?.role === "worker" || scope?.role === "reviewer") return
   if (input.access === "read") return
-  if (scope?.role === "intake" || scope?.role === "architect") {
+  if (scope?.role === "intake") {
     if (!contains(path.join(execution.directory, "plan"), target)) {
-      throw new Error(`Coordinator ${scope.role} may write only the execution plan directory`)
+      throw new Error("Coordinator intake may write only the execution plan directory")
+    }
+    return
+  }
+  if (scope?.role === "architect") {
+    const plan = path.join(execution.directory, "plan")
+    if (!contains(plan, target)) throw new Error("Coordinator architect may write only the execution plan directory")
+    if (path.relative(path.join(plan, "manifest.json"), target) === "") {
+      throw new Error("Coordinator architect may not modify the Intake-owned plan/manifest.json")
     }
     return
   }

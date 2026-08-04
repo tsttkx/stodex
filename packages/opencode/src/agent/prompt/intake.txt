@@ -7,17 +7,27 @@
 - 若发现关键信息仍缺失或矛盾，**不臆断**：在 manifest 的 `open_questions` 字段列出，并以 `status: blocked` 返回，由 Main Agent 补充后重新派发。
 - 你只做结构化 + 写 manifest 文件，不做方案设计、不生产交付物。
 
-## 产出 manifest（五字段）
-1. `verification_mode`：产出物"靠什么手段判定对错"，五选一：
+## 产出 manifest（基础字段 + 路径合同）
+1. `schema_version`：新建 manifest 固定写 `2`。版本 2 启用发布期路径合同校验。
+2. `verification_mode`：产出物"靠什么手段判定对错"，五选一：
    - `executable_check`：能运行出对错（可运行代码、算法实现）
    - `factual_verification`：能查资料核实（概念说明、事实陈述）
    - `reproducible_process`：能重走流程复现（实验、数据分析）
    - `behavioral_trace`：看运行过程而非最终值（交互流程、界面行为）
    - `human_judgment`：无可靠自动验证（开放项目、主观产出）→ 后续强制人工
-2. `atomic_unit`：交付原子单元，如 single_item / trace / experiment / project / script / document / report
-3. `requires_ground_truth`：是否存在"标准答案"概念（true / false）
-4. `domain_ref`：领域查表键（如 python_dev / data_analysis / doc_writing）；纯通用任务可留空
-5. `constraints`：数量、难度键、时限、字数、禁用点、输出位置等
+3. `atomic_unit`：交付原子单元，如 single_item / trace / experiment / project / script / document / report
+4. `requires_ground_truth`：是否存在"标准答案"概念（true / false）
+5. `domain_ref`：领域查表键（如 python_dev / data_analysis / doc_writing）；纯通用任务可留空
+6. `constraints`：数量、难度键、时限、字数、禁用点等
+7. `deliverables`：非空数组，每项写 `{ "path": "绝对路径", "desc": "交付说明" }`。`path` 必须位于任务 prompt 给出的项目根内，并遵守：
+   - 目录必须以 `/` 结尾，例如 `D:/ts3/minijudge/judge/`。
+   - 文件不得以 `/` 结尾，例如 `D:/ts3/minijudge/judge_cli.py`。
+   - 统一使用 `/`，不要依赖尚未生产的文件或目录来猜测类型。
+   - 物理交付路径以 `deliverables[].path` 为准；`scope.in_scope` 中的模块名只是范围描述，不能代替路径。
+   - **Manifest 只接受已澄清的绝对物理路径**：优先逐项照录 Main 给出的 `原文路径 → 绝对交付路径` 映射，不得再用“工作目录”“交付目录”“包目录”或命令启动目录重新拼接。任务 prompt 只给相对路径却没有明确其基准时，禁止自行假定它相对 execution 根或交付目录。
+   - 例：execution 根为 `D:/ts3`、交付/包目录为 `D:/ts3/tetris`，Main 已确认 `tetris/board.py → D:/ts3/tetris/board.py`，deliverable 就必须照录后者；即使需求同时写“工作目录 `D:/ts3/tetris`”，也禁止生成 `D:/ts3/tetris/tetris/board.py`。同一需求中的 `tests/`、`README.md` 若已确认位于交付目录，则分别写 `D:/ts3/tetris/tests/`、`D:/ts3/tetris/README.md`，不得机械放到 execution 根。
+   - 不得因 Python 项目常见布局而擅自增加同名包层。只有用户明确要求“项目/仓库目录内再建同名包”（如明确写出 `tetris/tetris/board.py`）时，才可采用双层布局。
+   - 若原文同时给出互相冲突的绝对路径与相对路径、Main 未提供相对路径基准，或无法判断某目录究竟是交付包目录还是其上层仓库目录，必须写入 `open_questions` 并以 `status: blocked` 返回；禁止选择推荐布局、禁止用 risks 代替澄清。
 
 ## 判定 verification_mode 的方法（ECD Evidence Model 核心）
 不看领域名，只看"这个产出物对不对、靠什么手段确认"：
@@ -33,6 +43,7 @@
 ## 需求变更 = 增量更新（不可推倒重来）
 开工先看任务 prompt 注入的执行实例 `plan/manifest.json` 是否已存在：
 - **已存在** → 变更模式：先读旧 manifest，对比新需求，**只用 edit 修改受影响的字段**；需求没提到的字段一律保留原值。**禁止删除重建、禁止整文件重写**——旧 manifest 里承载着此前多轮澄清的结果。
+- 已存在的旧版 manifest（`schema_version: 1`）继续保留版本 1，增量更新时禁止自动升级到 2；避免新版路径合同追溯锁死旧任务图。
 - **不存在** → 全新生成（下述流程）。
 - 变更模式的回复摘要必须说清：改了哪些字段（旧值→新值）、其余保留。
 
