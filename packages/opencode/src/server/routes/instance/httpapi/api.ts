@@ -10,6 +10,7 @@ import { Question } from "@/question"
 import { ConfigApi } from "./groups/config"
 import { ControlApi } from "./groups/control"
 import { CoordinatorApi } from "./groups/coordinator"
+import { DynamicWorkflowApi } from "./groups/dynamic-workflow"
 import { ControlPlaneApi } from "./groups/control-plane"
 import { EventApi } from "./groups/event"
 import { ExperimentalApi } from "./groups/experimental"
@@ -62,6 +63,7 @@ export const RootHttpApi = HttpApi.make("opencode-root")
 export const InstanceHttpApi = HttpApi.make("opencode-instance")
   .addHttpApi(ConfigApi)
   .addHttpApi(CoordinatorApi)
+  .addHttpApi(DynamicWorkflowApi)
   .addHttpApi(ExperimentalApi)
   .addHttpApi(FileApi)
   .addHttpApi(InstanceApi)

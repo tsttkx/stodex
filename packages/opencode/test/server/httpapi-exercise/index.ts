@@ -126,6 +126,10 @@ const scenarios: Scenario[] = [
     check(body.execution === undefined, "clean instance should report no coordinator execution")
     check(Array.isArray(body.tasks) && body.tasks.length === 0, "clean instance should report no coordinator tasks")
     check(Array.isArray(body.jobs) && body.jobs.length === 0, "clean instance should report no coordinator jobs")
+    check(
+      Array.isArray(body.executions) && body.executions.length === 0,
+      "clean instance should report no active coordinator executions",
+    )
   }),
   // 协调器控制：干净实例上任何动作都应明确拒绝（而不是 500 或静默成功）
   http.protected

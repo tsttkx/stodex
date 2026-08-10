@@ -31,12 +31,12 @@ export const PlanExitTool = Tool.define(
             sessionID: ctx.sessionID,
             questions: [
               {
-                question: `Plan at ${plan} is complete. Would you like to switch to the build agent and start implementing?`,
-                header: "Build Agent",
+                question: `Plan at ${plan} is complete. Would you like to exit plan mode and start implementing?`,
+                header: "Start Implementation",
                 custom: false,
                 options: [
-                  { label: "Yes", description: "Switch to build agent and start implementing the plan" },
-                  { label: "No", description: "Stay with plan agent to continue refining the plan" },
+                  { label: "Yes", description: "Exit plan mode and start implementing the plan" },
+                  { label: "No", description: "Continue refining the plan" },
                 ],
               },
             ],
@@ -55,7 +55,7 @@ export const PlanExitTool = Tool.define(
             sessionID: ctx.sessionID,
             role: "user",
             time: { created: Date.now() },
-            agent: "build",
+            agent: "general",
             model,
           }
           yield* session.updateMessage(msg)
@@ -69,8 +69,8 @@ export const PlanExitTool = Tool.define(
           } satisfies SessionV1.TextPart)
 
           return {
-            title: "Switching to build agent",
-            output: "User approved switching to build agent. Wait for further instructions.",
+            title: "Starting implementation",
+            output: "User approved the plan and requested implementation. Wait for further instructions.",
             metadata: {},
           }
         }).pipe(Effect.orDie),

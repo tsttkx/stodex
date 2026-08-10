@@ -159,3 +159,35 @@ const table = sqliteTable("session", {
 - Keep delivery vocabulary explicit. Prompts steer by default and promote at the next safe provider-turn boundary while the current drain requires continuation. An explicit `queue` input remains pending until the Session would otherwise become idle; promote one queued input at that boundary, then reevaluate continuation before promoting another. Promoting any new user input resets the selected agent's provider-turn allowance; a batch of steers resets it once.
 - Keep EventV2 replay owner claims separate from clustered Session execution ownership.
 - Keep the System Context algebra, registry, and built-ins in `src/system-context`; keep Context Source producers with their observed domains, and keep Session History selection plus Context Epoch persistence Session-owned.
+
+## CCB UI Migration
+
+- After every context compaction, reload this `AGENTS.md` before continuing work.
+- Never improvise, redesign, substitute, approximate, or infer CCB UI behavior. Locate and directly reuse the corresponding CCB implementation before editing; adaptations are limited to Stodex data boundaries and removing unsupported non-UI services.
+- Copy the interactive UI from `D:\ccb\claude-code-main` into Stodex by directly reusing the upstream UI and adapting only its data boundaries.
+- When CCB already contains an implementation, copying that proven code is always the first priority. Reuse its UI, interaction, state handling, scrolling, and test patterns directly; do not rewrite, simplify, or design an alternative merely to reduce the integration surface.
+- Never use a "minimal fix" or "minimal test" strategy as justification for reducing implementation or verification quality. Keep the investigation focused, but copy the complete relevant CCB behavior and performance boundaries, then cover the real interaction and adjacent regressions thoroughly.
+- Only add new UI behavior when CCB has no corresponding implementation and the behavior is Stodex-specific. Keep such additions outside the copied CCB implementation whenever possible.
+- Do not copy or add features Stodex does not use, including AWS integrations, voice/audio capture, and similar non-UI services or their dependencies.
+- Keep investigation narrowly scoped to the migration task. Do not perform broad or repeated research that slows down the session or the UI.
+- `@` completion is the CCB current-directory file/folder picker. It must never include agents.
+- `/agents` is the CCB-style subagent manager, not the legacy OpenCode primary-mode selector. Do not restore the `Select agent` search dialog or the `main`/`build` agent categories and prompts.
+- The `/agents` list starts with `Create new agent`, explains the empty custom-agent state, and then shows real built-in agents with their effective model and inheritance source.
+- Selecting any agent opens the CCB secondary menu with `Current model`, `Edit Model`, `View Definition`, and `Back`. Model changes must persist for that agent in the current-directory configuration.
+
+## Workflow UI And Permission Task
+
+- After every context compaction, reread this section and `C:\Users\PC\Downloads\workflow-ui-design-v2-permissions.md` completely before continuing.
+- Treat the existing Stodex coordinator pipeline/state machine as **Static Workflow**. Adapt its naming and UI to the workflow design, but do not change its current agent permissions, coordinator dispatch permissions, evidence gates, or role isolation; preserving pipeline throughput and reliability is mandatory.
+- Treat the existing model-generated JavaScript workflow engine as **Dynamic Workflow**.
+- Static Workflow and Dynamic Workflow share the workflow list/detail UI vocabulary, but remain distinct execution systems and orchestration sources.
+- Use `/workflow` as the only Workflow panel command. Do not restore separate `/pipeline` or `/workflows` UI commands.
+- Reuse `D:\ccb\claude-code-main\src\workflow\panel` (mirrored under `packages/tui/src-ccb/workflow/panel`) as the Workflow UI implementation source, adapting only the Static/Dynamic data boundary and the approved three-page hierarchy.
+- The third-level Agent page loads the real child-session transcript inside the Workflow panel; Enter opens it and Left/Esc returns to the Workflow detail without switching the host session.
+- Dynamic Workflow must not use the Static Workflow state-machine roles (`intake`, `architect`, `scheduler`, `worker`, `reviewer`); use ordinary roles such as `general`, `explore`, `plan`, or project-defined agents.
+- `/agents` must close from its first page with one `Esc`. Show `intake`, `architect`, `scheduler`, `worker`, and `reviewer` in a separate `Static Workflow agents` group; these entries are configurable there but remain unavailable to Dynamic Workflow execution.
+- `/workflow` shows active runs only: Dynamic runs must be `running`, while Static runs may be `running`, `paused`, or waiting for `permission`. Completed, failed, killed, and stopped history stays out of this panel.
+- Interactive Dynamic Workflow launch must publish a real `workflow.start` permission request to the TUI, including when the TUI uses a shared daemon. Never surface the internal `permission_required` JSON or approval hash as the user interaction.
+- Audit the design document's permission system before implementation. Produce an explicit permission precedence model that preserves Static Workflow behavior and prevents interactive permission modes from slowing or disabling its programmatic subagents.
+- Workflow JavaScript must not gain filesystem, shell, network, MCP, environment, or process access outside the Agent tool permission boundary. Treat this as an enforced security requirement, not a prompt convention.
+- The permission audit has been accepted by the user. Implement the approved design: keep Static Workflow permissions unchanged, and apply the reviewed launch authorization, deny-dominant capability intersection, session-scoped grants, isolated script execution, and finite run-budget rules to Dynamic Workflow.

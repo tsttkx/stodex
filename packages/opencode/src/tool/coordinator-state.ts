@@ -303,6 +303,7 @@ export interface CoordinatorExecution {
   status: CoordinatorExecutionStatus
   legacy: boolean
   graph_revision: number
+  last_resumed_revision: number
   graph_hash?: string
   control_epoch: number
   review_protocol: "text" | "structured"
@@ -571,6 +572,7 @@ export function createCoordinatorExecution(input: {
         status: input.start_paused ? "paused" : "active",
         legacy: false,
         graph_revision: 0,
+        last_resumed_revision: 0,
         control_epoch: 1,
         review_protocol: input.review_protocol ?? "text",
         context_protocol: input.context_protocol ?? "legacy",
@@ -636,6 +638,7 @@ export function importLegacyCoordinatorExecution(input: {
     status: input.start_paused ? "paused" : "active",
     legacy: true,
     graph_revision: 0,
+    last_resumed_revision: 0,
     control_epoch: 1,
     review_protocol: "text",
     context_protocol: "legacy",
@@ -718,14 +721,14 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       ? database
           .statement(
             "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
-              "e.graph_revision, e.graph_hash, e.control_epoch, e.review_protocol, e.context_protocol " +
+              "e.graph_revision, e.last_resumed_revision, e.graph_hash, e.control_epoch, e.review_protocol, e.context_protocol " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
           )
           .all<ExecutionRow>(sessionID)
       : database
           .statement(
-            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, " +
+            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
               "review_protocol, context_protocol " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
@@ -775,13 +778,21 @@ export interface CoordinatorControlResult {
   control_epoch: number
   revoked_dispatches: number
   inflight_jobs: number
+  resumed_revision?: number
   reason?: string
 }
 
 function readControlRow(database: CoordinatorDatabase, executionID: string) {
   return database
-    .statement("SELECT status, control_epoch FROM coordinator_execution WHERE id = ?")
-    .get<{ status: CoordinatorExecutionStatus; control_epoch: number }>(executionID)
+    .statement(
+      "SELECT status, control_epoch, graph_revision, last_resumed_revision FROM coordinator_execution WHERE id = ?",
+    )
+    .get<{
+      status: CoordinatorExecutionStatus
+      control_epoch: number
+      graph_revision: number
+      last_resumed_revision: number
+    }>(executionID)
 }
 
 function controlFailure(
@@ -919,7 +930,10 @@ export function pauseCoordinatorExecution(execution: CoordinatorExecution): Coor
   return result
 }
 
-export function resumeCoordinatorExecution(execution: CoordinatorExecution): CoordinatorControlResult {
+export function resumeCoordinatorExecution(
+  execution: CoordinatorExecution,
+  options: { allow_unchanged?: boolean; reason?: string } = {},
+): CoordinatorControlResult {
   const result = withDatabase(execution.project_directory, (database) =>
     transaction(database, (): CoordinatorControlResult => {
       const current = readControlRow(database, execution.id)
@@ -939,25 +953,55 @@ export function resumeCoordinatorExecution(execution: CoordinatorExecution): Coo
       if (current.status !== "paused") {
         return controlFailure(execution, `状态 ${current.status} 的执行不能恢复`, current)
       }
+      const reason = options.reason?.trim()
+      if (current.graph_revision <= current.last_resumed_revision && !options.allow_unchanged) {
+        return controlFailure(
+          execution,
+          `未发布新的任务图：当前 revision ${current.graph_revision}，上次恢复使用的也是 revision ${current.last_resumed_revision}。` +
+            "请先让 architect 用 coordinator_graph 发布需求变更，再 resume；确需按原图继续时显式传 allow_unchanged=true 并填写 reason。",
+          current,
+        )
+      }
+      if (current.graph_revision <= current.last_resumed_revision && !reason) {
+        return controlFailure(execution, "allow_unchanged=true 时必须填写非空 reason，说明为何确认按原任务图继续", current)
+      }
       const updated = database
         .statement(
-          "UPDATE coordinator_execution SET status = 'active', control_epoch = control_epoch + 1 " +
-            "WHERE id = ? AND status = 'paused'",
+          "UPDATE coordinator_execution SET status = 'active', control_epoch = control_epoch + 1, " +
+            "last_resumed_revision = graph_revision " +
+            "WHERE id = ? AND status = 'paused' AND graph_revision = ? AND last_resumed_revision = ?",
         )
-        .run(execution.id)
+        .run(execution.id, current.graph_revision, current.last_resumed_revision)
       if (updated.changes === 0) return controlFailure(execution, "恢复失败：执行状态被并发修改", current)
       const epoch = current.control_epoch + 1
       persistMutation(database, execution, {
-        events: [{ type: "control", action: "resume", status: "active", control_epoch: epoch }],
+        events: [
+          {
+            type: "control",
+            action: "resume",
+            status: "active",
+            control_epoch: epoch,
+            graph_revision: current.graph_revision,
+            ...(reason ? { reason: reason.slice(0, 500) } : {}),
+          },
+        ],
         outbox: [{ kind: "sync_manifest" }],
       })
       persistWake(database, execution.project_directory, execution.id, "control_resume", Date.now())
-      return { ok: true, status: "active", control_epoch: epoch, revoked_dispatches: 0, inflight_jobs: 0 }
+      return {
+        ok: true,
+        status: "active",
+        control_epoch: epoch,
+        revoked_dispatches: 0,
+        inflight_jobs: 0,
+        resumed_revision: current.graph_revision,
+      }
     }),
   )
   if (result.ok) {
     execution.status = result.status
     execution.control_epoch = result.control_epoch
+    if (result.resumed_revision !== undefined) execution.last_resumed_revision = result.resumed_revision
   }
   signalCoordinatorProject(execution.project_directory)
   return result
@@ -3931,6 +3975,7 @@ type ExecutionRow = {
   status: CoordinatorExecution["status"]
   legacy: number
   graph_revision: number
+  last_resumed_revision: number
   graph_hash: string | null
   control_epoch: number
   review_protocol: CoordinatorExecution["review_protocol"]
@@ -4027,7 +4072,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
   const row = database
     .statement(
       "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
-        "e.control_epoch, e.review_protocol, e.context_protocol " +
+        "e.last_resumed_revision, e.control_epoch, e.review_protocol, e.context_protocol " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
     )
@@ -4038,7 +4083,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
 function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
   const row = database
     .statement(
-      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, graph_hash, control_epoch, " +
+      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
         "review_protocol, context_protocol " +
         "FROM coordinator_execution WHERE id = ?",
     )
@@ -4057,6 +4102,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     status: row.status,
     legacy: row.legacy === 1,
     graph_revision: row.graph_revision,
+    last_resumed_revision: row.last_resumed_revision,
     ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
     control_epoch: row.control_epoch,
     review_protocol: row.review_protocol,

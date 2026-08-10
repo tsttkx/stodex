@@ -121,7 +121,7 @@ export const toolName = (clientName: string, name: string) => sanitize(clientNam
 export function prompts(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.prompts) return Promise.resolve([])
   return paginate(
-    (cursor) => client.listPrompts(cursor === undefined ? undefined : { cursor }, { timeout }),
+    (cursor) => client.listPrompts(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
     (result) => result.prompts,
   )
 }
@@ -129,7 +129,7 @@ export function prompts(client: Client, timeout?: number) {
 export function resources(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.resources) return Promise.resolve([])
   return paginate(
-    (cursor) => client.listResources(cursor === undefined ? undefined : { cursor }, { timeout }),
+    (cursor) => client.listResources(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
     (result) => result.resources,
   )
 }
@@ -137,7 +137,8 @@ export function resources(client: Client, timeout?: number) {
 export function resourceTemplates(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.resources) return Promise.resolve([])
   return paginate(
-    (cursor) => client.listResourceTemplates(cursor === undefined ? undefined : { cursor }, { timeout }),
+    (cursor) =>
+      client.listResourceTemplates(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
     (result) => result.resourceTemplates,
   )
 }

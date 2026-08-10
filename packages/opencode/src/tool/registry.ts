@@ -10,6 +10,7 @@ import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
 import { ReadTool } from "./read"
 import { TaskTool } from "./task"
+import { WorkflowTool } from "./workflow"
 import { Database } from "@opencode-ai/core/database/database"
 import { TodoWriteTool } from "./todo"
 import { WebFetchTool } from "./webfetch"
@@ -40,6 +41,7 @@ import { CoordinatorOperationsTool } from "./coordinator-operations"
 import { CoordinatorControlTool } from "./coordinator-control"
 import { CoordinatorReviewVerdictTool } from "./coordinator-review-verdict"
 import { CoordinatorContextFetchTool } from "./coordinator-context-fetch"
+import { CoordinatorPlanningTool } from "./coordinator-planning"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -107,6 +109,7 @@ const layer = Layer.effect(
 
     const invalid = yield* InvalidTool
     const task = yield* TaskTool
+    const workflow = yield* WorkflowTool
     const read = yield* ReadTool
     const question = yield* QuestionTool
     const todo = yield* TodoWriteTool
@@ -129,6 +132,7 @@ const layer = Layer.effect(
     const coordinatorControl = yield* CoordinatorControlTool
     const coordinatorReviewVerdict = yield* CoordinatorReviewVerdictTool
     const coordinatorContextFetch = yield* CoordinatorContextFetchTool
+    const coordinatorPlanning = yield* CoordinatorPlanningTool
     const skilltool = yield* SkillTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
@@ -231,6 +235,7 @@ const layer = Layer.effect(
           edit: Tool.init(edit),
           write: Tool.init(writetool),
           task: Tool.init(task),
+          workflow: Tool.init(workflow),
           fetch: Tool.init(webfetch),
           todo: Tool.init(todo),
           search: Tool.init(websearch),
@@ -245,6 +250,7 @@ const layer = Layer.effect(
           coordinatorControl: Tool.init(coordinatorControl),
           coordinatorReviewVerdict: Tool.init(coordinatorReviewVerdict),
           coordinatorContextFetch: Tool.init(coordinatorContextFetch),
+          coordinatorPlanning: Tool.init(coordinatorPlanning),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
@@ -263,6 +269,7 @@ const layer = Layer.effect(
             tool.edit,
             tool.write,
             tool.task,
+            tool.workflow,
             tool.fetch,
             tool.todo,
             tool.search,
@@ -276,6 +283,7 @@ const layer = Layer.effect(
             tool.coordinatorControl,
             tool.coordinatorReviewVerdict,
             tool.coordinatorContextFetch,
+            tool.coordinatorPlanning,
             ...(tool.execute ? [tool.execute] : []),
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),

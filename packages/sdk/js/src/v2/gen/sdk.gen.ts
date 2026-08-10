@@ -25,6 +25,7 @@ import type {
   ConfigUpdateErrors,
   ConfigUpdateResponses,
   CoordinatorControlPayload,
+  DynamicWorkflowControlPayload,
   EventSubscribeResponses,
   EventTuiCommandExecute,
   EventTuiPromptAppend,
@@ -43,6 +44,12 @@ import type {
   ExperimentalCoordinatorControlResponses,
   ExperimentalCoordinatorStateErrors,
   ExperimentalCoordinatorStateResponses,
+  ExperimentalDynamicWorkflowControlErrors,
+  ExperimentalDynamicWorkflowControlResponses,
+  ExperimentalDynamicWorkflowNamedErrors,
+  ExperimentalDynamicWorkflowNamedResponses,
+  ExperimentalDynamicWorkflowStateErrors,
+  ExperimentalDynamicWorkflowStateResponses,
   ExperimentalProjectCopyGenerateNameErrors,
   ExperimentalProjectCopyGenerateNameResponses,
   ExperimentalResourceListErrors,
@@ -666,7 +673,7 @@ export class Coordinator extends HeyApiClient {
   /**
    * Coordinator execution state
    *
-   * Read-only snapshot of the coordinator execution for this instance: execution status, per-task runtime states (including review tier escalation), and live jobs.
+   * Read-only snapshots of active coordinator executions for this instance, plus backward-compatible fields for the selected execution: execution status, per-task runtime states (including review tier escalation), and jobs.
    */
   public state<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -732,6 +739,115 @@ export class Coordinator extends HeyApiClient {
       ThrowOnError
     >({
       url: "/experimental/coordinator/control",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class DynamicWorkflow extends HeyApiClient {
+  /**
+   * Dynamic Workflow state
+   *
+   * CCB-compatible Dynamic Workflow runs, phases, and ordinary-agent progress.
+   */
+  public state<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ExperimentalDynamicWorkflowStateResponses,
+      ExperimentalDynamicWorkflowStateErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/dynamic-workflow/state",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Named Dynamic Workflows
+   */
+  public named<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ExperimentalDynamicWorkflowNamedResponses,
+      ExperimentalDynamicWorkflowNamedErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/dynamic-workflow/named",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Control a Dynamic Workflow
+   *
+   * Kill a dynamic run or one running ordinary agent. This does not control the coordinator pipeline.
+   */
+  public control<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      dynamicWorkflowControlPayload?: DynamicWorkflowControlPayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "dynamicWorkflowControlPayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ExperimentalDynamicWorkflowControlResponses,
+      ExperimentalDynamicWorkflowControlErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/dynamic-workflow/control",
       ...options,
       ...params,
       headers: {
@@ -1335,6 +1451,11 @@ export class Experimental extends HeyApiClient {
   private _coordinator?: Coordinator
   get coordinator(): Coordinator {
     return (this._coordinator ??= new Coordinator({ client: this.client }))
+  }
+
+  private _dynamicWorkflow?: DynamicWorkflow
+  get dynamicWorkflow(): DynamicWorkflow {
+    return (this._dynamicWorkflow ??= new DynamicWorkflow({ client: this.client }))
   }
 
   private _capabilities?: Capabilities

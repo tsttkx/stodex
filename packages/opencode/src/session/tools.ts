@@ -23,6 +23,14 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { isRecord } from "@/util/record"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import {
+  DynamicWorkflowPermissionRequiredError,
+  dynamicWorkflowApprovalMetadata,
+  dynamicWorkflowToolAllowed,
+  evaluateDynamicWorkflowToolPermission,
+  readDynamicWorkflowSessionPermission,
+} from "@/dynamic-workflow/permission"
 
 const MCP_RESOURCE_TOOLS = {
   list: "list_mcp_resources",
@@ -55,8 +63,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const mcp = yield* MCP.Service
   const truncate = yield* Truncate.Service
   const flags = yield* RuntimeFlags.Service
+  const dynamicWorkflow = readDynamicWorkflowSessionPermission(input.session.metadata)
 
-  const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
+  const context = (toolID: string, args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
     abort: options.abortSignal!,
     messageID: input.processor.message.id,
@@ -78,15 +87,55 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           },
         }
       }),
-    ask: (req) =>
-      permission
-        .ask({
-          ...req,
-          sessionID: input.session.id,
-          tool: { messageID: input.processor.message.id, callID: options.toolCallId },
-          ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
-        })
-        .pipe(Effect.orDie),
+    ask: (req) => {
+      if (!dynamicWorkflow) {
+        return permission
+          .ask({
+            ...req,
+            sessionID: input.session.id,
+            tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+            ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
+          })
+          .pipe(Effect.orDie)
+      }
+      if (!dynamicWorkflowToolAllowed(dynamicWorkflow, toolID)) {
+        return Effect.fail(new PermissionV1.DeniedError({
+          ruleset: [{ permission: toolID, pattern: "*", action: "deny" }],
+        })).pipe(Effect.orDie)
+      }
+      const action = evaluateDynamicWorkflowToolPermission({
+        permission: req.permission,
+        patterns: req.patterns,
+        agentPermission: input.agent.permission,
+        inheritedPermission: input.session.permission ?? [],
+      })
+      if (action === "deny") {
+        return Effect.fail(new PermissionV1.DeniedError({
+          ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []).filter(
+            (rule) => rule.action === "deny",
+          ),
+        })).pipe(Effect.orDie)
+      }
+      if (action === "allow") return Effect.void
+      if (!dynamicWorkflow.interactive) {
+        return Effect.fail(new DynamicWorkflowPermissionRequiredError({
+          workflowID: dynamicWorkflow.workflowID,
+          permission: req.permission,
+          patterns: [...req.patterns],
+          toolID,
+        })).pipe(Effect.orDie)
+      }
+      return permission.ask({
+        ...req,
+        metadata: {
+          ...req.metadata,
+          ...dynamicWorkflowApprovalMetadata(dynamicWorkflow, toolID),
+        },
+        sessionID: input.session.id,
+        tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+        ruleset: [{ permission: req.permission, pattern: "*", action: "ask" }],
+      }).pipe(Effect.orDie)
+    },
   })
 
   for (const item of yield* registry.tools({
@@ -102,7 +151,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, options) {
         return run.promise(
           Effect.gen(function* () {
-            const ctx = context(args, options)
+            const ctx = context(item.id, args, options)
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
@@ -156,7 +205,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         return run.promise(
           Effect.gen(function* () {
             const parsed = parseListMcpResourcesArgs(args)
-            const ctx = context(toRecord(args), opts)
+            const ctx = context(MCP_RESOURCE_TOOLS.list, toRecord(args), opts)
             const clients = yield* mcp.clients()
             const resourceServers = Object.entries(clients)
               .filter((entry) => !!entry[1].getServerCapabilities()?.resources)
@@ -239,7 +288,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         return run.promise(
           Effect.gen(function* () {
             const parsed = parseListMcpResourcesArgs(args)
-            const ctx = context(toRecord(args), opts)
+            const ctx = context(MCP_RESOURCE_TOOLS.listTemplates, toRecord(args), opts)
             const clients = yield* mcp.clients()
             const resourceServers = Object.entries(clients)
               .filter((entry) => !!entry[1].getServerCapabilities()?.resources)
@@ -326,7 +375,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         return run.promise(
           Effect.gen(function* () {
             const parsed = parseReadMcpResourceArgs(args)
-            const ctx = context(toRecord(args), opts)
+            const ctx = context(MCP_RESOURCE_TOOLS.read, toRecord(args), opts)
             const clients = yield* mcp.clients()
             const client = clients[parsed.server]
             if (!client) {
@@ -385,7 +434,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
-  if (flags.experimentalCodeMode) return tools
+  if (flags.experimentalCodeMode) return visibleDynamicWorkflowTools(tools, dynamicWorkflow)
 
   for (const [key, entry] of Object.entries(yield* mcp.tools())) {
     const item = McpCatalog.convertTool(entry.def, entry.client, entry.timeout)
@@ -398,7 +447,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     item.execute = (args, opts) =>
       run.promise(
         Effect.gen(function* () {
-          const ctx = context(args, opts)
+          const ctx = context(key, args, opts)
           yield* plugin.trigger(
             "tool.execute.before",
             { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
@@ -489,8 +538,18 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     tools[key] = item
   }
 
-  return tools
+  return visibleDynamicWorkflowTools(tools, dynamicWorkflow)
 })
+
+function visibleDynamicWorkflowTools<T>(
+  tools: Record<string, T>,
+  permission: ReturnType<typeof readDynamicWorkflowSessionPermission>,
+) {
+  if (!permission) return tools
+  return Object.fromEntries(
+    Object.entries(tools).filter(([toolID]) => dynamicWorkflowToolAllowed(permission, toolID)),
+  )
+}
 
 function toRecord(value: unknown) {
   if (isRecord(value)) return value

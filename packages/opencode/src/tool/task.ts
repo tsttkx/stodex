@@ -23,6 +23,7 @@ import { harvestToolExecutions, persistToolExecutions } from "./coordinator-evid
 import {
   bindCoordinatorSession,
   claimCoordinatorDispatch,
+  COORDINATOR_UNFINISHED_STATUSES,
   confirmCoordinatorDispatch,
   coordinatorSessionCanControl,
   createCoordinatorExecution,
@@ -73,6 +74,10 @@ const BaseParameterFields = {
   task_id: Schema.optional(Schema.String).annotate({
     description:
       "This should only be set if you mean to resume a previous task (you can pass a prior task_id and the task will continue the same subagent session as before instead of creating a fresh one)",
+  }),
+  execution_id: Schema.optional(Schema.String).annotate({
+    description:
+      "Required when starting a new Static Workflow coordinator task. Pass the exact execution_id returned by coordinator_execution. Other subagent types must not set this field.",
   }),
   command: Schema.optional(Schema.String).annotate({ description: "The command that triggered this task" }),
 }
@@ -152,17 +157,26 @@ export const TaskTool = Tool.define(
       const dispatchKey = /^<!--dispatch:([^>\s]+)-->/.exec(params.prompt)?.[1]
       const pipelinePlanning =
         !programmatic && (params.subagent_type === "intake" || params.subagent_type === "architect")
-      const runInBackground = params.background === true || pipelinePlanning
+      const pipelineController = !programmatic && params.subagent_type === "coordinator"
+      const runInBackground = params.background === true || pipelinePlanning || pipelineController
       const dispatchRole: DispatchRole | undefined =
         params.subagent_type === "worker" || params.subagent_type === "reviewer" || params.subagent_type === "architect"
           ? params.subagent_type
           : undefined
+      if (params.execution_id && !pipelineController) {
+        return yield* Effect.fail(new Error("execution_id is only valid for a Static Workflow coordinator task"))
+      }
       if (dispatchKey && !programmatic) {
         return yield* Effect.fail(
           new Error("Coordinator dispatches may only be claimed by the programmatic Dispatcher"),
         )
       }
-      if (params.background === true && !flags.experimentalBackgroundSubagents && !programmatic) {
+      if (
+        params.background === true &&
+        !flags.experimentalBackgroundSubagents &&
+        !programmatic &&
+        !pipelineController
+      ) {
         return yield* Effect.fail(
           new Error("Background subagents require OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true"),
         )
@@ -180,7 +194,8 @@ export const TaskTool = Tool.define(
         })
       }
 
-      const next = yield* agent.get(params.subagent_type)
+      const requestedAgent = yield* agent.get(params.subagent_type)
+      const next = requestedAgent ?? (ctx.extra?.dynamicWorkflow === true ? yield* agent.get("general") : undefined)
       if (!next) {
         return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
       }
@@ -193,6 +208,46 @@ export const TaskTool = Tool.define(
         return yield* Effect.fail(new Error("Coordinator dispatches must start a fresh task session"))
       }
 
+      const session = params.task_id
+        ? yield* sessions.get(SessionID.make(params.task_id)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+        : undefined
+      const resumedExecutionID =
+        pipelineController && session
+          ? (staticWorkflowExecutionID(session.metadata) ??
+            resolveCoordinatorExecution(instance.directory, session.id)?.id)
+          : undefined
+      if (
+        pipelineController &&
+        params.execution_id &&
+        resumedExecutionID &&
+        params.execution_id !== resumedExecutionID
+      ) {
+        return yield* Effect.fail(
+          new Error(
+            `Static Workflow coordinator session ${session?.id} belongs to execution ${resumedExecutionID}, not ${params.execution_id}`,
+          ),
+        )
+      }
+      const requestedExecutionID = pipelineController ? (params.execution_id ?? resumedExecutionID) : undefined
+      if (pipelineController && !requestedExecutionID) {
+        return yield* Effect.fail(
+          new Error(
+            "Starting or resuming a Static Workflow coordinator requires execution_id from the matching coordinator_execution tool result or a task_id already bound to that execution",
+          ),
+        )
+      }
+      const requestedExecution = requestedExecutionID
+        ? getCoordinatorExecution(instance.directory, requestedExecutionID)
+        : null
+      if (requestedExecutionID && !requestedExecution) {
+        return yield* Effect.fail(new Error(`Static Workflow execution ${requestedExecutionID} does not exist`))
+      }
+      if (requestedExecution && !coordinatorSessionCanControl(requestedExecution, ctx.sessionID)) {
+        return yield* Effect.fail(
+          new Error(`Session ${ctx.sessionID} cannot start coordinator for execution ${requestedExecution.id}`),
+        )
+      }
+
       const programmaticExecution =
         dispatchKey && ctx.extra?.coordinatorProgrammatic === true
           ? getCoordinatorExecution(instance.directory, dispatchKey.split("/")[0] ?? "")
@@ -201,18 +256,47 @@ export const TaskTool = Tool.define(
         return yield* Effect.fail(new Error("Coordinator programmatic dispatch requires an execution control session"))
       }
       const inheritedExecution =
-        programmaticExecution ??
-        resolveCoordinatorExecution(instance.directory, ctx.sessionID) ??
-        (["intake", "architect", "scheduler"].includes(params.subagent_type)
-          ? createCoordinatorExecution({
-              project_directory: instance.directory,
-              session_id: ctx.sessionID,
-              mode: "ensure",
-              start_paused: true,
-              review_protocol: "structured",
-              context_protocol: "capsule_v1",
-            })
-          : null)
+        ctx.extra?.dynamicWorkflow === true
+          ? null
+          : (programmaticExecution ??
+            requestedExecution ??
+            resolveCoordinatorExecution(instance.directory, ctx.sessionID) ??
+            (["intake", "architect", "scheduler"].includes(params.subagent_type)
+              ? createCoordinatorExecution({
+                  project_directory: instance.directory,
+                  session_id: ctx.sessionID,
+                  mode: "ensure",
+                  start_paused: true,
+                  review_protocol: "structured",
+                  context_protocol: "capsule_v1",
+                })
+              : null))
+      if (pipelineController && !inheritedExecution) {
+        return yield* Effect.fail(
+          new Error(
+            "Static Workflow coordinator task requires coordinator_execution to create and bind an execution first",
+          ),
+        )
+      }
+      const inheritedExecutionStatus = inheritedExecution
+        ? (getCoordinatorExecution(instance.directory, inheritedExecution.id)?.status ?? inheritedExecution.status)
+        : undefined
+      if (
+        pipelineController &&
+        inheritedExecution &&
+        inheritedExecutionStatus &&
+        !COORDINATOR_UNFINISHED_STATUSES.includes(inheritedExecutionStatus)
+      ) {
+        return yield* Effect.fail(
+          new Error(
+            "Static Workflow execution " +
+              inheritedExecution.id +
+              " is " +
+              inheritedExecutionStatus +
+              " and cannot launch a coordinator; create a new execution first",
+          ),
+        )
+      }
       if (dispatchKey && !inheritedExecution) {
         return yield* Effect.fail(new Error("Coordinator dispatch requires a bound execution session"))
       }
@@ -220,14 +304,17 @@ export const TaskTool = Tool.define(
         return yield* Effect.fail(new Error("Coordinator dispatch belongs to another execution"))
       }
 
-      const session = params.task_id
-        ? yield* sessions.get(SessionID.make(params.task_id)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
-        : undefined
       const parent = yield* sessions.get(ctx.sessionID)
-      const childPermission = deriveSubagentSessionPermission({
-        parentSessionPermission: parent.permission ?? [],
-        subagent: next,
-      })
+      const dynamicWorkflow = ctx.extra?.dynamicWorkflow === true
+      const childPermission = dynamicWorkflow
+        ? [...(parent.permission ?? [])]
+        : inheritedExecution &&
+            ["coordinator", "intake", "architect", "scheduler", "worker", "reviewer"].includes(next.name)
+          ? []
+          : deriveSubagentSessionPermission({
+              parentSessionPermission: parent.permission ?? [],
+              subagent: next,
+            })
       const childToolDenies = [
         ...(next.permission.some((rule) => rule.permission === "todowrite")
           ? []
@@ -241,12 +328,38 @@ export const TaskTool = Tool.define(
           action: "deny" as const,
         })) ?? []),
       ]
+      const dynamicWorkflowAllowedTools = Array.isArray(ctx.extra?.dynamicWorkflowAllowedTools)
+        ? ctx.extra.dynamicWorkflowAllowedTools.filter((tool): tool is string => typeof tool === "string")
+        : undefined
       const nextSession =
         session ??
         (yield* sessions.create({
           parentID: ctx.sessionID,
           title: params.description + ` (@${next.name} subagent)`,
           agent: next.name,
+          metadata: dynamicWorkflow
+            ? {
+                dynamicWorkflow: {
+                  workflowID:
+                    typeof ctx.extra?.dynamicWorkflowID === "string" ? ctx.extra.dynamicWorkflowID : "dynamic-workflow",
+                  hostSessionID:
+                    typeof ctx.extra?.dynamicWorkflowHostSessionID === "string"
+                      ? ctx.extra.dynamicWorkflowHostSessionID
+                      : ctx.sessionID,
+                  interactive: ctx.extra?.dynamicWorkflowInteractive === true,
+                  ...(dynamicWorkflowAllowedTools ? { allowedTools: dynamicWorkflowAllowedTools } : {}),
+                },
+              }
+            : inheritedExecution
+              ? {
+                  staticWorkflow: {
+                    executionID: inheritedExecution.id,
+                    hostSessionID: inheritedExecution.root_session_id,
+                    role: next.name,
+                    ...(pipelineController ? { status: "running" } : {}),
+                  },
+                }
+              : undefined,
           permission: [
             ...childPermission,
             ...childToolDenies.filter(
@@ -258,10 +371,25 @@ export const TaskTool = Tool.define(
             ),
           ],
         }))
+      if (pipelineController && session && inheritedExecution) {
+        yield* sessions.setMetadata({
+          sessionID: session.id,
+          metadata: {
+            ...(session.metadata ?? {}),
+            staticWorkflow: {
+              executionID: inheritedExecution.id,
+              hostSessionID: inheritedExecution.root_session_id,
+              role: next.name,
+              status: "running",
+            },
+          },
+        })
+      }
 
       const coordinatorModel = ctx.extra?.coordinatorModel as
         | { modelID: SessionV1.Assistant["modelID"]; providerID: SessionV1.Assistant["providerID"] }
         | undefined
+      const dynamicWorkflowModel = ctx.extra?.dynamicWorkflowModel as SessionV1.Assistant["modelID"] | undefined
       const msg = coordinatorModel
         ? undefined
         : yield* MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }).pipe(
@@ -275,6 +403,9 @@ export const TaskTool = Tool.define(
 
       const model =
         next.model ??
+        (dynamicWorkflowModel && msg?.info.role === "assistant"
+          ? { modelID: dynamicWorkflowModel, providerID: msg.info.providerID }
+          : undefined) ??
         coordinatorModel ??
         (msg?.info.role === "assistant" ? { modelID: msg.info.modelID, providerID: msg.info.providerID } : undefined)
       if (!model) return yield* Effect.fail(new Error("Coordinator dispatcher could not resolve a parent model"))
@@ -370,7 +501,7 @@ export const TaskTool = Tool.define(
         sessionId: nextSession.id,
         model,
         ...(runInBackground ? { background: true } : {}),
-        ...(pipelinePlanning ? { sessionTurnBoundary: true } : {}),
+        ...(pipelinePlanning || pipelineController ? { sessionTurnBoundary: true } : {}),
         ...(execution ? { coordinator_execution: execution.id } : {}),
         ...(dispatchKey && dispatch?.ok
           ? {
@@ -678,15 +809,16 @@ export const TaskTool = Tool.define(
           type: id,
           title: jobTitle,
           metadata,
-          onPromote: programmatic
-            ? Effect.void
-            : Effect.all([
-                ctx.metadata({
-                  title: params.description,
-                  metadata: { ...metadata, background: true, jobId: nextSession.id },
-                }),
-                notify(nextSession.id),
-              ]),
+          onPromote:
+            programmatic || pipelineController
+              ? Effect.void
+              : Effect.all([
+                  ctx.metadata({
+                    title: params.description,
+                    metadata: { ...metadata, background: true, jobId: nextSession.id },
+                  }),
+                  notify(nextSession.id),
+                ]),
           run: trackedRun.pipe(
             Effect.ensuring(runInBackground ? sessionStatus.set(nextSession.id, { type: "idle" }) : Effect.void),
             Effect.onInterrupt(() => ops.cancel(nextSession.id)),
@@ -750,7 +882,7 @@ export const TaskTool = Tool.define(
       }
 
       if (runInBackground) {
-        if (!programmatic) yield* notify(info.id)
+        if (!programmatic && !pipelineController) yield* notify(info.id)
         return backgroundResult()
       }
 
@@ -805,3 +937,11 @@ export const TaskTool = Tool.define(
     }
   }),
 )
+
+function staticWorkflowExecutionID(metadata: Session.Info["metadata"]) {
+  const workflow =
+    metadata?.staticWorkflow && typeof metadata.staticWorkflow === "object" && !Array.isArray(metadata.staticWorkflow)
+      ? (metadata.staticWorkflow as Record<string, unknown>)
+      : undefined
+  return typeof workflow?.executionID === "string" ? workflow.executionID : undefined
+}

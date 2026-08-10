@@ -6,10 +6,8 @@
 # Design notes:
 # - Deliberately does NOT use `bun run --cwd`: the process cwd stays wherever you invoked it,
 #   so the CLI picks up the project you are actually standing in.
-# - `--config` pins bun to packages/opencode/bunfig.toml. This does two things at once:
-#   restores its `preload = ["@opentui/solid/preload"]` (bun otherwise reads bunfig from cwd,
-#   and without that preload the TUI dies on `Cannot find module 'react/jsx-dev-runtime'`),
-#   and stops bun from reading the *target project's* bunfig.toml, whose preload would
+# - `--config` pins bun to packages/opencode/bunfig.toml so bun does not read the
+#   *target project's* bunfig.toml, whose preload would
 #   otherwise be executed inside the stodex process or crash startup if it doesn't resolve.
 #
 # Env overrides:

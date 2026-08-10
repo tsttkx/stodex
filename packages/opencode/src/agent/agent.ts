@@ -12,6 +12,8 @@ import { ProviderTransform } from "@/provider/transform"
 import PROMPT_GENERATE from "./generate.txt"
 import PROMPT_COMPACTION from "./prompt/compaction.txt"
 import PROMPT_EXPLORE from "./prompt/explore.txt"
+import PROMPT_GENERAL from "./prompt/general.txt"
+import PROMPT_PLAN from "./prompt/plan.txt"
 import PROMPT_SUMMARY from "./prompt/summary.txt"
 import PROMPT_TITLE from "./prompt/title.txt"
 import PROMPT_INTAKE from "./prompt/intake.txt"
@@ -19,7 +21,7 @@ import PROMPT_SCHEDULER from "./prompt/scheduler.txt"
 import PROMPT_ARCHITECT from "./prompt/architect.txt"
 import PROMPT_WORKER from "./prompt/worker.txt"
 import PROMPT_REVIEWER from "./prompt/reviewer.txt"
-import PROMPT_MAIN from "./prompt/main.txt"
+import PROMPT_COORDINATOR from "./prompt/coordinator.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
@@ -38,8 +40,7 @@ import { Reference } from "@opencode-ai/core/reference"
 import { Location } from "@opencode-ai/core/location"
 import { PluginV2 } from "@opencode-ai/core/plugin"
 
-/** Stodex 默认入口 agent：全工具智能体，小任务直接做、大任务展开多代理流水线。可被 config.default_agent 覆盖。 */
-export const DEFAULT_AGENT = "main"
+export const DEFAULT_AGENT = "general"
 
 /**
  * worker / reviewer 用不到的编排类工具。被 deny 的工具不会进入模型请求，
@@ -57,6 +58,7 @@ const WORKER_SIDE_DENIES = {
   coordinator_operations: "deny",
   coordinator_listen: "deny",
   coordinator_review_verdict: "deny",
+  coordinator_planning: "deny",
 } as const
 
 const REVIEWER_SIDE_PERMISSIONS = {
@@ -170,41 +172,10 @@ const layer = Layer.effect(
         const user = Permission.fromConfig(cfg.permission ?? {})
 
         const agents: Record<string, Info> = {
-          build: {
-            name: "build",
-            description:
-              "直接执行角色：亲手 read/write/edit/bash 完成小修、微调、单文件改动。不启动 Stodex 多代理流水线（那是 Main 的职责）。",
-            options: {},
-            permission: Permission.merge(
-              defaults,
-              Permission.fromConfig({
-                question: "allow",
-                plan_enter: "allow",
-                // Build 与 Main 工具集不重叠：Build 直接干活、不碰编排流水线；编排走 Main。
-                // 拿掉这些后切到 Build 就"演不了 Main"，只能直接改文件。
-                coordinator_execution: "deny",
-                coordinator_graph: "deny",
-                coordinator_status: "deny",
-                coordinator_tick: "deny",
-                coordinator_control: "deny",
-                coordinator_operations: "deny",
-                coordinator_listen: "deny",
-                task: {
-                  intake: "deny",
-                  architect: "deny",
-                  worker: "deny",
-                  reviewer: "deny",
-                  scheduler: "deny",
-                },
-              }),
-              user,
-            ),
-            mode: "primary",
-            native: true,
-          },
           plan: {
             name: "plan",
-            description: "Plan mode. Disallows all edit tools.",
+            description:
+              "Software architect agent for designing implementation plans. Use this when you need a step-by-step strategy, critical files, and architectural trade-offs.",
             options: {},
             permission: Permission.merge(
               defaults,
@@ -225,21 +196,29 @@ const layer = Layer.effect(
               }),
               user,
             ),
-            mode: "primary",
+            prompt: PROMPT_PLAN,
+            mode: "all",
             native: true,
           },
           general: {
             name: "general",
-            description: `General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.`,
+            description:
+              "General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks.",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
-                todowrite: "deny",
+                question: "allow",
+                plan_enter: "allow",
+                task: {
+                  worker: "deny",
+                  reviewer: "deny",
+                },
               }),
               user,
             ),
+            prompt: PROMPT_GENERAL,
             options: {},
-            mode: "subagent",
+            mode: "all",
             native: true,
           },
           explore: {
@@ -312,28 +291,29 @@ const layer = Layer.effect(
             prompt: PROMPT_SUMMARY,
           },
           // ── Stodex 交付角色 ──
-          main: {
-            name: "main",
-            description:
-              "Stodex 主代理：唯一交互入口，拥有完整工具。小任务亲手做（read/write/edit/bash），大任务或用户指定时启动多代理流水线（intake/architect + 协调器驱动 worker/reviewer）。",
+          coordinator: {
+            name: "coordinator",
+            description: "Static Workflow 后台规划控制器：串联 intake、architect 与确认事件，不生产交付物。",
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
-                // Main 全工具（继承 defaults 的 *: allow）：既能直接改文件跑命令，也能启动编排流水线。
-                question: "allow",
-                plan_enter: "allow",
-                // worker/reviewer 只由协调器派发，Main 不手动 task 它们（避免绕开证据链/沙箱）。
+                "*": "deny",
                 task: {
-                  worker: "deny",
-                  reviewer: "deny",
+                  intake: "allow",
+                  architect: "allow",
                 },
+                coordinator_status: "allow",
+                coordinator_control: "allow",
+                question: "allow",
+                coordinator_planning: "allow",
               }),
               user,
             ),
-            prompt: PROMPT_MAIN,
+            prompt: PROMPT_COORDINATOR,
             options: {},
-            mode: "primary",
+            mode: "subagent",
             native: true,
+            hidden: true,
           },
           intake: {
             name: "intake",
@@ -457,6 +437,7 @@ const layer = Layer.effect(
         }
 
         for (const [key, value] of Object.entries(cfg.agent ?? {})) {
+          if (key === "main" || key === "build") continue
           if (value.disable) {
             delete agents[key]
             continue
@@ -470,7 +451,7 @@ const layer = Layer.effect(
               options: {},
               native: false,
             }
-          if (value.model) item.model = Provider.parseModel(value.model)
+          if (value.model && value.model !== "inherit") item.model = Provider.parseModel(value.model)
           item.variant = value.variant ?? item.variant
           item.prompt = value.prompt ?? item.prompt
           item.description = value.description ?? item.description
@@ -502,17 +483,20 @@ const layer = Layer.effect(
         }
 
         const get = Effect.fnUntraced(function* (agent: string) {
-          return agents[agent]
+          // Existing transcripts can still contain the removed primary names.
+          return agents[agent === "main" || agent === "build" ? DEFAULT_AGENT : agent]
         })
 
         const list = Effect.fnUntraced(function* () {
           const cfg = yield* config.get()
+          const configuredDefault = cfg.default_agent === "main" || cfg.default_agent === "build"
+            ? DEFAULT_AGENT
+            : cfg.default_agent
           return pipe(
             agents,
             values(),
             sortBy(
-              // Stodex 默认入口是 main（全工具智能体：小任务直接做，大任务展开流水线）
-              [(x) => (cfg.default_agent ? x.name === cfg.default_agent : x.name === DEFAULT_AGENT), "desc"],
+              [(x) => (configuredDefault ? x.name === configuredDefault : x.name === DEFAULT_AGENT), "desc"],
               [(x) => x.name, "asc"],
             ),
           )
@@ -520,11 +504,14 @@ const layer = Layer.effect(
 
         const defaultInfo = Effect.fnUntraced(function* () {
           const c = yield* config.get()
-          if (c.default_agent) {
-            const agent = agents[c.default_agent]
-            if (!agent) throw new Error(`default agent "${c.default_agent}" not found`)
-            if (agent.mode === "subagent") throw new Error(`default agent "${c.default_agent}" is a subagent`)
-            if (agent.hidden === true) throw new Error(`default agent "${c.default_agent}" is hidden`)
+          const configuredDefault = c.default_agent === "main" || c.default_agent === "build"
+            ? DEFAULT_AGENT
+            : c.default_agent
+          if (configuredDefault) {
+            const agent = agents[configuredDefault]
+            if (!agent) throw new Error(`default agent "${configuredDefault}" not found`)
+            if (agent.mode === "subagent") throw new Error(`default agent "${configuredDefault}" is a subagent`)
+            if (agent.hidden === true) throw new Error(`default agent "${configuredDefault}" is hidden`)
             return agent
           }
           const preferred = agents[DEFAULT_AGENT]

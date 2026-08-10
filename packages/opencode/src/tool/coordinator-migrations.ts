@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 11
+export const COORDINATOR_SCHEMA_VERSION = 12
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -489,6 +489,15 @@ export const coordinatorMigrations = [
       ALTER TABLE coordinator_session_scope ADD COLUMN dispatch_key TEXT;
       ALTER TABLE coordinator_session_scope ADD COLUMN workdir TEXT NOT NULL DEFAULT '.';
       ALTER TABLE coordinator_session_scope ADD COLUMN spec_hash TEXT;
+    `,
+  },
+  {
+    version: 12,
+    id: "coordinator-resume-revision-v12",
+    sql: `
+      ALTER TABLE coordinator_execution ADD COLUMN last_resumed_revision INTEGER NOT NULL DEFAULT 0;
+      UPDATE coordinator_execution SET last_resumed_revision = graph_revision
+        WHERE graph_revision > 0 AND (status <> 'paused' OR control_epoch > 1);
     `,
   },
 ] as const

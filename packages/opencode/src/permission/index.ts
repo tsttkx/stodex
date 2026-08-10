@@ -6,6 +6,7 @@ import { Deferred, Effect, Layer, Context } from "effect"
 import os from "os"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { dynamicWorkflowApprovalScope } from "@/dynamic-workflow/permission"
 
 export const Event = PermissionV1.Event
 
@@ -23,6 +24,7 @@ interface PendingEntry {
 interface State {
   pending: Map<PermissionV1.ID, PendingEntry>
   approved: PermissionV1.Rule[]
+  sessionApproved: Map<string, PermissionV1.Rule[]>
 }
 
 export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
@@ -49,6 +51,7 @@ const layer = Layer.effect(
         const state = {
           pending: new Map<PermissionV1.ID, PendingEntry>(),
           approved: [],
+          sessionApproved: new Map<string, PermissionV1.Rule[]>(),
         }
 
         yield* Effect.addFinalizer(() =>
@@ -65,12 +68,22 @@ const layer = Layer.effect(
     )
 
     const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
-      const { approved, pending } = yield* InstanceState.get(state)
+      const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
       const { ruleset, ...request } = input
+      const approvalScope = dynamicWorkflowApprovalScope(request.metadata)
+      const approvals = approvalScope ? sessionApproved.get(approvalScope) ?? [] : approved
       let needsAsk = false
 
       for (const pattern of request.patterns) {
-        const rule = evaluate(request.permission, pattern, ruleset, approved)
+        const configured = evaluate(request.permission, pattern, ruleset)
+        const remembered = evaluate(request.permission, pattern, approvals)
+        const rule = approvalScope && configured.action === "deny"
+          ? configured
+          : approvalScope && remembered.action === "allow"
+            ? remembered
+            : approvalScope
+              ? configured
+              : evaluate(request.permission, pattern, ruleset, approved)
         yield* Effect.logInfo("evaluated", { permission: request.permission, pattern, action: rule })
         if (rule.action === "deny") {
           return yield* new PermissionV1.DeniedError({
@@ -107,7 +120,7 @@ const layer = Layer.effect(
     })
 
     const reply = Effect.fn("Permission.reply")(function* (input: PermissionV1.ReplyInput) {
-      const { approved, pending } = yield* InstanceState.get(state)
+      const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
       const existing = pending.get(input.requestID)
       if (!existing) return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
 
@@ -142,8 +155,13 @@ const layer = Layer.effect(
       yield* Deferred.succeed(existing.deferred, undefined)
       if (input.reply === "once") return
 
+      const approvalScope = dynamicWorkflowApprovalScope(existing.info.metadata)
+      const approvals = approvalScope
+        ? sessionApproved.get(approvalScope) ?? []
+        : approved
+      if (approvalScope && !sessionApproved.has(approvalScope)) sessionApproved.set(approvalScope, approvals)
       for (const pattern of existing.info.always) {
-        approved.push({
+        approvals.push({
           permission: existing.info.permission,
           pattern,
           action: "allow",
@@ -151,9 +169,10 @@ const layer = Layer.effect(
       }
 
       for (const [id, item] of pending.entries()) {
-        if (item.info.sessionID !== existing.info.sessionID) continue
+        const itemScope = dynamicWorkflowApprovalScope(item.info.metadata)
+        if (approvalScope ? itemScope !== approvalScope : item.info.sessionID !== existing.info.sessionID) continue
         const ok = item.info.patterns.every(
-          (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
+          (pattern) => evaluate(item.info.permission, pattern, approvals).action === "allow",
         )
         if (!ok) continue
         pending.delete(id)

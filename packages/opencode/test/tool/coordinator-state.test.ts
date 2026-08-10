@@ -730,6 +730,9 @@ describe("coordinator task state", () => {
       id: string
     }>
     const jobColumns = upgraded.query("PRAGMA table_info(coordinator_job)").all() as Array<{ name: string }>
+    const executionColumns = upgraded.query("PRAGMA table_info(coordinator_execution)").all() as Array<{
+      name: string
+    }>
     const actionColumns = upgraded.query("PRAGMA table_info(coordinator_dispatch_action)").all() as Array<{
       name: string
     }>
@@ -739,6 +742,7 @@ describe("coordinator task state", () => {
     upgraded.close()
 
     expect(execution.graph_revision).toBe(0)
+    expect(execution.last_resumed_revision).toBe(0)
     expect(versions).toEqual([
       { version: 3, id: "coordinator-baseline-v3" },
       { version: 4, id: "coordinator-reactor-v4" },
@@ -749,7 +753,9 @@ describe("coordinator task state", () => {
       { version: 9, id: "coordinator-review-verdict-v9" },
       { version: 10, id: "coordinator-context-v10" },
       { version: 11, id: "coordinator-workdir-v11" },
+      { version: 12, id: "coordinator-resume-revision-v12" },
     ])
+    expect(executionColumns.map((column) => column.name)).toContain("last_resumed_revision")
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
     )
@@ -757,6 +763,32 @@ describe("coordinator task state", () => {
     expect(scopeColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["dispatch_key", "workdir", "spec_hash"]),
     )
+  })
+
+  test("v12 migration marks running revisions as already resumed but preserves an initial paused gate", () => {
+    const database = new Database(":memory:")
+    database.exec(`
+      CREATE TABLE coordinator_execution (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        control_epoch INTEGER NOT NULL,
+        graph_revision INTEGER NOT NULL
+      );
+      INSERT INTO coordinator_execution VALUES ('active', 'active', 1, 4);
+      INSERT INTO coordinator_execution VALUES ('replanning', 'paused', 2, 3);
+      INSERT INTO coordinator_execution VALUES ('initial', 'paused', 1, 2);
+    `)
+    database.exec(coordinatorMigrations.find((migration) => migration.version === 12)!.sql)
+    const rows = database
+      .query("SELECT id, last_resumed_revision FROM coordinator_execution ORDER BY id")
+      .all() as Array<{ id: string; last_resumed_revision: number }>
+    database.close()
+
+    expect(rows).toEqual([
+      { id: "active", last_resumed_revision: 4 },
+      { id: "initial", last_resumed_revision: 0 },
+      { id: "replanning", last_resumed_revision: 3 },
+    ])
   })
 
   test("v10 migration preserves existing structured review decisions", () => {
@@ -873,7 +905,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 11")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 12")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {

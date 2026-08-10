@@ -17,6 +17,7 @@ import { Glob } from "@opencode-ai/core/util/glob"
 import { Discovery } from "./discovery"
 import { isRecord } from "@/util/record"
 import { escapeHtml } from "@/util/html"
+import ULTRACODE_PROMPT from "./ultracode.txt"
 
 const CLAUDE_EXTERNAL_DIR = ".claude"
 const AGENTS_EXTERNAL_DIR = ".agents"
@@ -33,6 +34,9 @@ const CUSTOMIZE_OPENCODE_SKILL_NAME = "customize-opencode"
 const CUSTOMIZE_OPENCODE_SKILL_DESCRIPTION =
   "Use ONLY when the user is editing or creating opencode's own configuration: opencode.json, opencode.jsonc, files under .opencode/, or files under ~/.config/opencode/. Also use when creating or fixing opencode agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring opencode itself."
 const CUSTOMIZE_OPENCODE_SKILL_BODY = SkillPlugin.CustomizeOpencodeContent
+const ULTRACODE_SKILL_NAME = "ultracode"
+const ULTRACODE_SKILL_DESCRIPTION =
+  "Enter Dynamic Workflow orchestration mode: script primitives, quality patterns, deterministic execution, and journal resume."
 
 export const Info = Schema.Struct({
   name: Schema.String,
@@ -280,6 +284,12 @@ const layer = Layer.effect(
           description: CUSTOMIZE_OPENCODE_SKILL_DESCRIPTION,
           location: "<built-in>",
           content: CUSTOMIZE_OPENCODE_SKILL_BODY,
+        }
+        s.skills[ULTRACODE_SKILL_NAME] = {
+          name: ULTRACODE_SKILL_NAME,
+          description: ULTRACODE_SKILL_DESCRIPTION,
+          location: "<built-in>",
+          content: ULTRACODE_PROMPT,
         }
         yield* loadSkills(s, yield* InstanceState.get(discovered), events)
         return s

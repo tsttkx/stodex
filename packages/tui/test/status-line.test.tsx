@@ -1,0 +1,124 @@
+import { expect, test } from "bun:test"
+import { PassThrough } from "node:stream"
+import { instances, renderSync, Text, ThemeProvider } from "@anthropic/ink"
+import React, { useState } from "react"
+import stripAnsi from "strip-ansi"
+import { StatusLine } from "../src-ink/app"
+import { AppStoreContext } from "../src-ink/state"
+import type { AppState, MessageBundle } from "../src-ink/state"
+import { createStore } from "../src-ink/store"
+
+test("StatusLine ignores parent input renders but updates from store changes", async () => {
+  let tokenReads = 0
+  const store = createStore({
+    sessionID: "session",
+    permissionMode: "default",
+    sessions: [
+      {
+        id: "session",
+        model: { providerID: "test", id: "model" },
+      },
+    ],
+    models: [
+      {
+        providerID: "test",
+        modelID: "model",
+        providerName: "Test provider",
+        model: { id: "model", providerID: "test", name: "Initial model", limit: { context: 128_000 } },
+      },
+    ],
+    agents: [],
+    messages: {
+      session: [
+        assistantMessage(42_000, () => {
+          tokenReads += 1
+        }),
+      ],
+    },
+  } as AppState)
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  const chunks: string[] = []
+  let updateParent: (value: string) => void = () => {}
+  stdout.on("data", (chunk) => chunks.push(chunk.toString()))
+
+  function Parent() {
+    const [value, setValue] = useState("")
+    updateParent = setValue
+    return (
+      <>
+        <Text>{value}</Text>
+        <StatusLine />
+      </>
+    )
+  }
+
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <AppStoreContext.Provider value={store}>
+        <Parent />
+      </AppStoreContext.Provider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  try {
+    await Bun.sleep(30)
+    const initialReads = tokenReads
+
+    updateParent("typing")
+    await Bun.sleep(30)
+    expect(tokenReads).toBe(initialReads)
+
+    store.setState((current) => ({
+      ...current,
+      messages: {
+        session: [
+          assistantMessage(64_000, () => {
+            tokenReads += 1
+          }),
+        ],
+      },
+    }))
+    await Bun.sleep(30)
+    expect(tokenReads).toBeGreaterThan(initialReads)
+    const redrawAt = chunks.length
+    instances.get(stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
+    await Bun.sleep(30)
+    expect(stripAnsi(chunks.slice(redrawAt).join(""))).toContain("64.0K")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+function assistantMessage(input: number, onRead: () => void) {
+  return {
+    info: {
+      id: `msg_${input}`,
+      sessionID: "session",
+      role: "assistant",
+      parentID: "user",
+      providerID: "test",
+      modelID: "model",
+      mode: "general",
+      agent: "general",
+      path: { cwd: "D:\\techCode", root: "D:\\techCode" },
+      cost: 0,
+      tokens: {
+        get input() {
+          onRead()
+          return input
+        },
+        output: 0,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+      time: { created: 1 },
+    },
+    parts: [],
+  } as MessageBundle
+}

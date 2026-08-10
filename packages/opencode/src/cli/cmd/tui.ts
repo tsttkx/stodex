@@ -25,18 +25,32 @@ function createWorkerFetch(client: RpcClient): typeof fetch {
   const fn = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init)
     const body = request.body ? await request.text() : undefined
-    const result = await client.call("fetch", {
+    const call = client.call("fetch", {
       url: request.url,
       method: request.method,
       headers: Object.fromEntries(request.headers.entries()),
       body,
     })
+    const timeout = resolveTuiRequestTimeout(request)
+    const result = timeout === undefined
+      ? await call
+      : await withTimeout(
+          call,
+          timeout,
+          `TUI request timed out: ${request.method} ${new URL(request.url).pathname}`,
+        )
     return new Response(result.body, {
       status: result.status,
       headers: result.headers,
     })
   }
   return fn as typeof fetch
+}
+
+export function resolveTuiRequestTimeout(request: Request) {
+  if (request.method !== "POST") return 60_000
+  if (/^\/session\/[^/]+\/(message|command)$/.test(new URL(request.url).pathname)) return undefined
+  return 60_000
 }
 
 function createEventSource(client: RpcClient): EventSource {
@@ -122,12 +136,12 @@ export const TuiThreadCommand = cmd({
       })
       .option("mini", {
         type: "boolean",
-        describe: "start the minimal interactive interface",
+        describe: "alias for the Ink interactive interface",
         default: false,
       })
       .option("full", {
         type: "boolean",
-        describe: "start the full-screen TUI (opentui renderer, default)",
+        describe: "start the full-screen Ink TUI (default)",
         default: false,
       })
       .option("replay", {
@@ -154,44 +168,7 @@ export const TuiThreadCommand = cmd({
     }
     const noReplay = args.replay === false || args.noReplay === true
 
-    // 默认仍是全屏 TUI。mini 默认化已回滚：plain mini（无 --demo/--prompt）启动存在白屏问题，
-    // 查清修复并验收后再翻转。显式 --mini 仍可用。
-    if (args.mini) {
-      const network = ["--port", "--hostname", "--mdns", "--no-mdns", "--mdns-domain", "--cors"].find((option) =>
-        process.argv.some((arg) => arg === option || arg.startsWith(option + "=")),
-      )
-      if (network) {
-        UI.error(`${network} cannot be used with --mini`)
-        process.exitCode = 1
-        return
-      }
-
-      const { runMini } = await import("./run")
-      await runMini({
-        directory: resolveThreadDirectory(args.project),
-        continue: args.continue,
-        session: args.session,
-        fork: args.fork,
-        model: args.model,
-        agent: args.agent,
-        prompt: args.prompt,
-        replay: noReplay ? false : undefined,
-        replayLimit: args.replayLimit,
-        demo: args.demo,
-      })
-      return
-    }
-
-    const unsupported = [
-      ["--no-replay", noReplay],
-      ["--replay-limit", args.replayLimit !== undefined],
-      ["--demo", args.demo !== undefined],
-    ].find((entry) => entry[1])?.[0]
-    if (unsupported) {
-      UI.error(`${unsupported} requires --mini`)
-      process.exitCode = 1
-      return
-    }
+    void noReplay
 
     const unguard = win32InstallCtrlCGuard()
     try {
@@ -214,6 +191,7 @@ export const TuiThreadCommand = cmd({
       }
       const cwd = Filesystem.resolve(process.cwd())
 
+      process.env.OPENCODE_CLIENT = "tui"
       const worker = new Worker(file)
       const client = Rpc.client<typeof rpc>(worker)
       const reload = () => {
@@ -272,7 +250,6 @@ export const TuiThreadCommand = cmd({
       try {
         const { Effect } = await import("effect")
         const { run } = await import("../tui/layer")
-        const { createLegacyTuiPluginHost } = await import("@/plugin/tui/runtime")
         await Effect.runPromise(
           run({
             url: transport.url,
@@ -282,7 +259,6 @@ export const TuiThreadCommand = cmd({
               return [tui, server]
             },
             config,
-            pluginHost: createLegacyTuiPluginHost(),
             directory: cwd,
             fetch: transport.fetch,
             headers: transport.headers,
@@ -309,4 +285,3 @@ export const TuiThreadCommand = cmd({
     process.exit(0)
   },
 })
-// scratch

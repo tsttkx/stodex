@@ -57,6 +57,7 @@ export const CoordinatorJobSnapshot = Schema.Struct({
   role: Schema.String,
   status: Schema.String,
   startedAt: Schema.optional(Schema.Number),
+  finishedAt: Schema.optional(Schema.Number),
 }).annotate({ identifier: "CoordinatorJobSnapshot" })
 
 export const CoordinatorExecutionSnapshot = Schema.Struct({
@@ -67,11 +68,20 @@ export const CoordinatorExecutionSnapshot = Schema.Struct({
   graphRevision: Schema.Number,
 }).annotate({ identifier: "CoordinatorExecutionSnapshot" })
 
+export const CoordinatorRunSnapshot = Schema.Struct({
+  execution: CoordinatorExecutionSnapshot,
+  tasks: Schema.Array(CoordinatorTaskSnapshot),
+  jobs: Schema.Array(CoordinatorJobSnapshot),
+}).annotate({ identifier: "CoordinatorRunSnapshot" })
+
 export const CoordinatorState = Schema.Struct({
-  // 无执行实例时省略字段（不是 null）：hey-api 对 anyOf-null 的折叠会把可空性从生成类型里吞掉
+  // 旧的单 execution 字段继续保留，供现有消费者读取当前绑定或显式指定的 execution。
+  // 无执行实例时省略字段（不是 null）：hey-api 对 anyOf-null 的折叠会把可空性从生成类型里吞掉。
   execution: Schema.optional(CoordinatorExecutionSnapshot),
   tasks: Schema.Array(CoordinatorTaskSnapshot),
   jobs: Schema.Array(CoordinatorJobSnapshot),
+  /** 当前查询范围内全部可见的活跃 Static Workflow，顺序与 execution 历史一致（最新优先）。 */
+  executions: Schema.Array(CoordinatorRunSnapshot),
 }).annotate({ identifier: "CoordinatorState" })
 
 export const CoordinatorControlPayload = Schema.Struct({
@@ -92,6 +102,8 @@ export const CoordinatorControlPayload = Schema.Struct({
   /** clarify_task 的用户答复，或 retry_task 的可选补充说明。 */
   clarification: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
+  /** resume 时显式允许继续同一任务图 revision；必须同时提供非空 reason。 */
+  allowUnchanged: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "CoordinatorControlPayload" })
 
 export const CoordinatorControlOutcome = Schema.Struct({
@@ -112,7 +124,7 @@ export const CoordinatorApi = HttpApi.make("coordinator").add(
           identifier: "experimental.coordinator.state",
           summary: "Coordinator execution state",
           description:
-            "Read-only snapshot of the coordinator execution for this instance: execution status, per-task runtime states (including review tier escalation), and live jobs.",
+            "Read-only snapshots of active coordinator executions for this instance, plus backward-compatible fields for the selected execution: execution status, per-task runtime states (including review tier escalation), and jobs.",
         }),
       ),
     )

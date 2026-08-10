@@ -4,6 +4,7 @@ import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "./cross-spawn-spawner"
 import { makeGlobalNode } from "./effect/app-node"
+import { decodeProcessOutput } from "./util/process-output"
 
 export class AppProcessError extends Schema.TaggedErrorClass<AppProcessError>()("AppProcessError", {
   command: Schema.String,
@@ -63,7 +64,7 @@ export const requireSuccess = (result: RunResult): Effect.Effect<RunResult, AppP
         new AppProcessError({
           command: result.command,
           exitCode: result.exitCode,
-          stderr: result.stderr.toString("utf8"),
+          stderr: decodeProcessOutput(result.stderr),
         }),
       )
 
@@ -76,7 +77,7 @@ export const requireExitIn =
           new AppProcessError({
             command: result.command,
             exitCode: result.exitCode,
-            stderr: result.stderr.toString("utf8"),
+            stderr: decodeProcessOutput(result.stderr),
           }),
         )
 
@@ -221,7 +222,7 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
           const stderrFiber = yield* Effect.forkScoped(
-            collectStream(handle.stderr, options?.maxErrorBytes).pipe(Effect.map((x) => x.buffer.toString("utf8"))),
+            collectStream(handle.stderr, options?.maxErrorBytes).pipe(Effect.map((x) => decodeProcessOutput(x.buffer))),
           )
           const source = options?.includeStderr === true ? handle.all : handle.stdout
           const lines = source.pipe(

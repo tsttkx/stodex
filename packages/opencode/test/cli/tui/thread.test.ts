@@ -4,10 +4,17 @@ import fs from "fs/promises"
 import path from "path"
 import yargs from "yargs"
 import { tmpdir } from "../../fixture/fixture"
-import { TuiThreadCommand, resolveThreadDirectory } from "../../../src/cli/cmd/tui"
+import { TuiThreadCommand, resolveThreadDirectory, resolveTuiRequestTimeout } from "../../../src/cli/cmd/tui"
 import { cliIt } from "../../lib/cli-process"
 
 describe("tui thread", () => {
+  test("does not time out long-running session execution requests", () => {
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/message", { method: "POST" }))).toBeUndefined()
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/command", { method: "POST" }))).toBeUndefined()
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/abort", { method: "POST" }))).toBe(60_000)
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session", { method: "GET" }))).toBe(60_000)
+  })
+
   test("loads the TUI integration lazily", async () => {
     const source = await Bun.file(new URL("../../../src/cli/cmd/tui.ts", import.meta.url)).text()
 

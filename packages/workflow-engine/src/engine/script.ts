@@ -1,0 +1,294 @@
+import { Script, createContext } from "node:vm"
+import type { WorkflowMeta } from "../types.js"
+import { WorkflowAbortedError } from "./errors.js"
+
+export class ScriptError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ScriptError"
+  }
+}
+
+export type WorkflowHooks = {
+  agent: (prompt: string, opts?: Record<string, unknown>) => Promise<unknown>
+  parallel: <T>(thunks: Array<() => Promise<T>>) => Promise<Array<T | null>>
+  pipeline: <T, R>(
+    items: readonly T[],
+    ...stages: Array<(prev: unknown, item: T, index: number) => Promise<unknown>>
+  ) => Promise<Array<R | null>>
+  phase: (title: string) => void
+  log: (message: string) => void
+  workflow: (nameOrRef: string | { scriptPath: string }, args?: unknown) => Promise<unknown>
+}
+
+const META_RE = /export\s+const\s+meta\s*=\s*/
+const SCRIPT_SYNC_TIMEOUT_MS = 1_000
+
+export function extractMeta(source: string): {
+  meta: WorkflowMeta | null
+  body: string
+} {
+  const match = META_RE.exec(source)
+  if (!match) return { meta: null, body: source }
+
+  let i = match.index + match[0].length
+  while (i < source.length && /\s/.test(source[i]!)) i++
+  if (source[i] !== "{") {
+    throw new ScriptError("meta must be an object literal `{ ... }`")
+  }
+
+  let depth = 0
+  const start = i
+  let inStr: string | null = null
+  for (; i < source.length; i++) {
+    const ch = source[i]!
+    if (inStr) {
+      if (ch === "\\") {
+        i++
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inStr = ch
+      continue
+    }
+    if (ch === "{") depth++
+    if (ch !== "}") continue
+    depth--
+    if (depth === 0) {
+      i++
+      break
+    }
+  }
+  if (depth !== 0) throw new ScriptError("meta literal braces are not closed")
+
+  const literal = source.slice(start, i)
+  const context = createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false },
+  })
+  let metaObj: unknown
+  try {
+    const serialized = new Script(
+      `JSON.stringify((${literal}), (key, value) => {
+        if (key && (value === undefined || typeof value === "function" || typeof value === "symbol" || typeof value === "bigint")) {
+          throw new Error("meta contains a non-literal value")
+        }
+        return value
+      })`,
+    ).runInContext(context, { timeout: 100 })
+    if (typeof serialized !== "string") throw new Error("meta is not serializable")
+    metaObj = JSON.parse(serialized)
+  } catch (error) {
+    throw new ScriptError(
+      `meta must be a plain literal (no variable/function calls/interpolation): ${errorMessage(error)}`,
+    )
+  }
+  const meta = validateMeta(metaObj)
+  const body = source.slice(0, match.index) + source.slice(i).replace(/^[ \t]*;[ \t]*\n/, "\n")
+  return { meta, body }
+}
+
+function validateMeta(value: unknown): WorkflowMeta {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ScriptError("meta must be an object")
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.name !== "string" || typeof record.description !== "string") {
+    throw new ScriptError("meta must include string name and description")
+  }
+  return record as WorkflowMeta
+}
+
+export type ParsedScript = {
+  meta: WorkflowMeta | null
+  execute: (hooks: WorkflowHooks, args: unknown, budget: unknown, signal?: AbortSignal) => Promise<unknown>
+}
+
+function assertScriptBody(body: string): void {
+  if (/^\s*import\b/m.test(body)) {
+    throw new ScriptError(
+      "workflow scripts are isolated function bodies, not ESM modules; import is not supported. " +
+        "agent / parallel / pipeline / phase / log / workflow / args / budget are injected — use them directly.",
+    )
+  }
+  if (/\bimport\s*\(/m.test(body)) {
+    throw new ScriptError(
+      "dynamic import(...) is forbidden in workflow scripts. External capabilities must be used through an Agent tool permission boundary.",
+    )
+  }
+  if (/^\s*export\b/m.test(body)) {
+    throw new ScriptError(
+      "workflow scripts allow only one export const meta = {...} (already extracted by the engine). " +
+        "Remove other export / export default statements; use top-level return for the result.",
+    )
+  }
+}
+
+export function parseScript(source: string): ParsedScript {
+  const { meta, body } = extractMeta(source)
+  assertScriptBody(body)
+  try {
+    new Script(userFunctionSource(body)).runInContext(
+      createContext(Object.create(null), {
+        codeGeneration: { strings: false, wasm: false },
+      }),
+      { timeout: 100 },
+    )
+  } catch (error) {
+    throw new ScriptError(`Script syntax error: ${errorMessage(error)}`)
+  }
+  return {
+    meta,
+    execute: (hooks, args, budget, signal) => executeIsolated(body, hooks, args, budget, signal),
+  }
+}
+
+type WorkerHook = "agent" | "phase" | "log" | "workflow"
+
+type WorkerRequest =
+  | { type: "hook"; id: number; hook: WorkerHook; args: unknown[] }
+  | { type: "notify"; hook: "phase" | "log"; args: unknown[] }
+  | { type: "done"; value: unknown }
+  | { type: "error"; name: string; message: string }
+
+function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budget: unknown, signal?: AbortSignal) {
+  return new Promise<unknown>((resolve, reject) => {
+    const worker = new Worker(workerURL(), { type: "module" })
+    let settled = false
+    const finish = (result: { value: unknown } | { error: unknown }) => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener("abort", abort)
+      void worker.terminate()
+      if ("error" in result) {
+        reject(result.error)
+        return
+      }
+      resolve(result.value)
+    }
+    const abort = () => finish({ error: new WorkflowAbortedError() })
+    if (!signal?.aborted) signal?.addEventListener("abort", abort, { once: true })
+
+    worker.onerror = (event) =>
+      finish({
+        error:
+          "error" in event && event.error
+            ? event.error
+            : new ScriptError(event.message || "Workflow script worker failed"),
+      })
+    worker.onmessage = (event: MessageEvent<WorkerRequest>) => {
+      const message = event.data
+      if (message.type === "done") {
+        finish({ value: message.value })
+        return
+      }
+      if (message.type === "error") {
+        const error = new ScriptError(message.message)
+        error.name = message.name
+        finish({ error })
+        return
+      }
+      if (message.type === "notify") {
+        if (message.hook === "phase") hooks.phase(String(message.args[0] ?? ""))
+        if (message.hook === "log") hooks.log(String(message.args[0] ?? ""))
+        return
+      }
+      void callHook(hooks, message.hook, message.args).then(
+        (value) => {
+          if (settled) return
+          worker.postMessage({
+            type: "hook_result",
+            id: message.id,
+            value,
+            budget: budgetSnapshot(budget),
+          })
+        },
+        (error) => {
+          if (settled) return
+          if (error instanceof WorkflowAbortedError) {
+            finish({ error })
+            return
+          }
+          worker.postMessage({
+            type: "hook_error",
+            id: message.id,
+            name: error instanceof Error ? error.name : "Error",
+            message: errorMessage(error),
+            budget: budgetSnapshot(budget),
+          })
+        },
+      )
+    }
+    worker.postMessage({
+      type: "execute",
+      body,
+      args: args === undefined ? undefined : JSON.stringify(args),
+      budget: budgetSnapshot(budget),
+      syncTimeoutMs: SCRIPT_SYNC_TIMEOUT_MS,
+    })
+  })
+}
+
+function callHook(hooks: WorkflowHooks, hook: WorkerHook, args: unknown[]) {
+  if (hook === "agent") {
+    const prompt = args[0]
+    const options = args[1]
+    if (typeof prompt !== "string") {
+      return Promise.reject(new ScriptError("agent() requires a string prompt"))
+    }
+    if (options !== undefined && (typeof options !== "object" || options === null || Array.isArray(options))) {
+      return Promise.reject(
+        new ScriptError(
+          "agent() options must be an object. Use agent(prompt, { agentType: 'general' }); agent(agentType, prompt) is not supported",
+        ),
+      )
+    }
+    return hooks.agent(prompt, options as Record<string, unknown> | undefined)
+  }
+  if (hook === "workflow") {
+    const reference = args[0]
+    if (typeof reference === "string") return hooks.workflow(reference, args[1])
+    if (
+      typeof reference === "object" &&
+      reference !== null &&
+      "scriptPath" in reference &&
+      typeof reference.scriptPath === "string"
+    ) {
+      return hooks.workflow({ scriptPath: reference.scriptPath }, args[1])
+    }
+    return Promise.reject(new ScriptError("workflow() requires a name or scriptPath"))
+  }
+  if (hook === "phase") hooks.phase(String(args[0] ?? ""))
+  if (hook === "log") hooks.log(String(args[0] ?? ""))
+  return Promise.resolve(undefined)
+}
+
+function budgetSnapshot(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return { total: null, spent: 0, remaining: null }
+  }
+  const spent = Reflect.get(value, "spent")
+  const remaining = Reflect.get(value, "remaining")
+  return {
+    total: typeof Reflect.get(value, "total") === "number" ? Reflect.get(value, "total") : null,
+    spent: typeof spent === "function" ? Number(Reflect.apply(spent, value, [])) : 0,
+    remaining: typeof remaining === "function" ? Number(Reflect.apply(remaining, value, [])) : null,
+  }
+}
+
+function workerURL() {
+  return new URL(import.meta.url.endsWith(".ts") ? "./script-worker.ts" : "./script-worker.js", import.meta.url)
+}
+
+export function userFunctionSource(body: string) {
+  return `(async function(agent, parallel, pipeline, phase, log, workflow, args, budget, Date, Math) {\n${body}\n})`
+}
+
+function errorMessage(error: unknown) {
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+    return error.message
+  }
+  return String(error)
+}

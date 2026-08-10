@@ -3,7 +3,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { BackgroundJob } from "@/background/job"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -17,7 +17,12 @@ import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
 
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
-import { CoordinatorStatusTool, CoordinatorTickTool, runCoordinatorTick } from "../../src/tool/coordinator"
+import {
+  CoordinatorExecutionTool,
+  CoordinatorStatusTool,
+  CoordinatorTickTool,
+  runCoordinatorTick,
+} from "../../src/tool/coordinator"
 import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
 import { CoordinatorContextFetchTool } from "../../src/tool/coordinator-context-fetch"
 import { CoordinatorReviewVerdictTool } from "../../src/tool/coordinator-review-verdict"
@@ -26,6 +31,7 @@ import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher
 import {
   approveCoordinatorTask,
   bindCoordinatorSession,
+  cancelCoordinatorExecution,
   cancelCoordinatorTask,
   claimCoordinatorDispatch,
   commitTaskArtifact,
@@ -72,6 +78,7 @@ import {
 import { persistToolExecutions, toolCallsPath, type ToolExecution } from "../../src/tool/coordinator-evidence"
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
+import { Permission } from "@/permission"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -1023,6 +1030,347 @@ describe("tool.task", () => {
       const waited = yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
       expect(waited.timedOut).toBe(false)
       expect(waited.info?.status).toBe("cancelled")
+    }),
+  )
+
+  it.instance("cancelling the parent run preserves Static Workflow jobs", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const runState = yield* SessionRunState.Service
+      const { chat } = yield* seed()
+      const job = yield* jobs.start({
+        type: "task",
+        metadata: {
+          parentSessionId: chat.id,
+          coordinator_execution: "exec-static",
+          coordinator_dispatch: "t-001#1",
+        },
+        run: Effect.never,
+      })
+
+      yield* runState.cancel(chat.id)
+
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      yield* jobs.cancel(job.id)
+    }),
+  )
+
+  it.instance("rejects a coordinator task bound to a terminal Static Workflow execution", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      expect(cancelCoordinatorExecution(execution).status).toBe("cancelled")
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const result = yield* def
+        .execute(
+          {
+            description: "coordinate Static Workflow",
+            prompt: "Continue the Static Workflow",
+            subagent_type: "coordinator",
+            execution_id: execution.id,
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps: stubOps() },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+        .pipe(Effect.exit)
+
+      expect(Exit.isFailure(result)).toBe(true)
+      expect((yield* jobs.list()).filter((job) => job.status === "running")).toHaveLength(0)
+    }),
+  )
+
+  it.instance("coordinator_execution creates state without hiding a task launch", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* CoordinatorExecutionTool
+      const result = yield* (yield* tool.init()).execute(
+        { mode: "new", label: "Visible Static Workflow" },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "general",
+          abort: new AbortController().signal,
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.metadata.created).toBe(true)
+      expect(result.output).toContain("下一步必须通过可见的 task")
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      expect(yield* jobs.list()).toHaveLength(0)
+    }),
+  )
+
+  it.instance("requires an explicit execution_id only for new Static Workflow coordinators", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "general",
+        abort: new AbortController().signal,
+        extra: { promptOps: stubOps() },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const missing = yield* def
+        .execute(
+          {
+            description: "missing execution binding",
+            prompt: "Coordinate this Static Workflow",
+            subagent_type: "coordinator",
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+      const ordinary = yield* def
+        .execute(
+          {
+            description: "invalid execution binding",
+            prompt: "Explore the project",
+            subagent_type: "explore",
+            execution_id: execution.id,
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+      const missingExecution = yield* def
+        .execute(
+          {
+            description: "unknown execution binding",
+            prompt: "Coordinate this Static Workflow",
+            subagent_type: "coordinator",
+            execution_id: "exe_missing",
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+      const other = yield* sessions.create({ title: "Other host session" })
+      const foreign = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: other.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      const unauthorized = yield* def
+        .execute(
+          {
+            description: "foreign execution binding",
+            prompt: "Coordinate this Static Workflow",
+            subagent_type: "coordinator",
+            execution_id: foreign.id,
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+      const unbound = yield* sessions.create({ parentID: chat.id, title: "Ordinary child session" })
+      const unboundResume = yield* def
+        .execute(
+          {
+            description: "unbound coordinator resume",
+            prompt: "Coordinate this Static Workflow",
+            subagent_type: "coordinator",
+            task_id: unbound.id,
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+
+      expect(Exit.isFailure(missing)).toBe(true)
+      if (Exit.isFailure(missing)) expect(Cause.pretty(missing.cause)).toContain("requires execution_id")
+      expect(Exit.isFailure(ordinary)).toBe(true)
+      if (Exit.isFailure(ordinary)) expect(Cause.pretty(ordinary.cause)).toContain("only valid")
+      expect(Exit.isFailure(missingExecution)).toBe(true)
+      if (Exit.isFailure(missingExecution)) expect(Cause.pretty(missingExecution.cause)).toContain("does not exist")
+      expect(Exit.isFailure(unauthorized)).toBe(true)
+      if (Exit.isFailure(unauthorized)) expect(Cause.pretty(unauthorized.cause)).toContain("cannot start coordinator")
+      expect(Exit.isFailure(unboundResume)).toBe(true)
+      if (Exit.isFailure(unboundResume)) expect(Cause.pretty(unboundResume.cause)).toContain("requires execution_id")
+      expect((yield* sessions.children(chat.id)).map((child) => child.id)).toEqual([unbound.id])
+      expect(yield* jobs.list()).toHaveLength(0)
+    }),
+  )
+
+  background.instance("launches two explicitly bound Static Workflow coordinators in parallel", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const first = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        label: "CSP-S preliminary",
+        start_paused: true,
+      })
+      const second = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "new",
+        label: "CSP-S final",
+        allow_parallel: true,
+        start_paused: true,
+      })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = { ...stubOps(), prompt: () => Effect.never } satisfies TaskPromptOps
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "general",
+        abort: new AbortController().signal,
+        extra: { promptOps },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const firstResult = yield* def.execute(
+        {
+          description: "plan CSP-S preliminary",
+          prompt: "Generate the CSP-S preliminary contest",
+          subagent_type: "coordinator",
+          execution_id: first.id,
+        },
+        ctx,
+      )
+      const secondResult = yield* def.execute(
+        {
+          description: "plan CSP-S final",
+          prompt: "Generate the CSP-S final contest",
+          subagent_type: "coordinator",
+          execution_id: second.id,
+        },
+        ctx,
+      )
+      const children = yield* sessions.children(chat.id)
+
+      expect(firstResult.metadata.coordinator_execution).toBe(first.id)
+      expect(secondResult.metadata.coordinator_execution).toBe(second.id)
+      expect(firstResult.metadata.sessionId).not.toBe(secondResult.metadata.sessionId)
+      expect(
+        (yield* jobs.list())
+          .filter((job) => job.status === "running")
+          .map((job) => job.metadata?.coordinator_execution)
+          .sort(),
+      ).toEqual([first.id, second.id].sort())
+      expect(children).toHaveLength(2)
+      expect((yield* sessions.get(firstResult.metadata.sessionId)).metadata).toMatchObject({
+        staticWorkflow: { executionID: first.id, hostSessionID: chat.id, role: "coordinator", status: "running" },
+      })
+      expect((yield* sessions.get(secondResult.metadata.sessionId)).metadata).toMatchObject({
+        staticWorkflow: { executionID: second.id, hostSessionID: chat.id, role: "coordinator", status: "running" },
+      })
+
+      yield* Effect.all([jobs.cancel(firstResult.metadata.sessionId), jobs.cancel(secondResult.metadata.sessionId)], {
+        discard: true,
+      })
+    }),
+  )
+
+  background.instance("resumes the original coordinator after the host binds another execution", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const first = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = { ...stubOps(), prompt: () => Effect.never } satisfies TaskPromptOps
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "general",
+        abort: new AbortController().signal,
+        extra: { promptOps },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const launched = yield* def.execute(
+        {
+          description: "plan first Static Workflow",
+          prompt: "Plan the first workflow",
+          subagent_type: "coordinator",
+          execution_id: first.id,
+        },
+        ctx,
+      )
+      const second = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "new",
+        allow_parallel: true,
+        start_paused: true,
+      })
+      const resumed = yield* def.execute(
+        {
+          description: "continue first Static Workflow",
+          prompt: "Continue planning the first workflow",
+          subagent_type: "coordinator",
+          task_id: launched.metadata.sessionId,
+        },
+        ctx,
+      )
+      const mismatched = yield* def
+        .execute(
+          {
+            description: "misroute first Static Workflow",
+            prompt: "Continue planning the first workflow",
+            subagent_type: "coordinator",
+            task_id: launched.metadata.sessionId,
+            execution_id: second.id,
+          },
+          ctx,
+        )
+        .pipe(Effect.exit)
+
+      expect(resumed.metadata.sessionId).toBe(launched.metadata.sessionId)
+      expect(resumed.metadata.coordinator_execution).toBe(first.id)
+      expect(Exit.isFailure(mismatched)).toBe(true)
+      if (Exit.isFailure(mismatched))
+        expect(Cause.pretty(mismatched.cause)).toContain(`belongs to execution ${first.id}`)
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
+      expect((yield* jobs.get(launched.metadata.sessionId))?.status).toBe("running")
+      yield* jobs.cancel(launched.metadata.sessionId)
     }),
   )
 
@@ -4352,6 +4700,10 @@ describe("tool.task", () => {
       const agents = yield* Agent.Service
       const registry = yield* ToolRegistry.Service
       const { chat, assistant } = yield* seed("Capsule worker tools")
+      yield* sessions.setPermission({
+        sessionID: chat.id,
+        permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+      })
       const execution = createCoordinatorExecution({
         project_directory: test.directory,
         session_id: chat.id,
@@ -4398,15 +4750,11 @@ describe("tool.task", () => {
       const tools = yield* registry.tools({ ...ref, agent: worker, permission: child.permission })
       const ids = tools.map((tool) => tool.id)
 
+      expect(Permission.disabled(ids, Permission.merge(worker.permission, child.permission ?? []))).not.toContain(
+        "bash",
+      )
       expect(ids).toEqual(
-        expect.arrayContaining([
-          "read",
-          "edit",
-          "write",
-          "bash",
-          "webfetch",
-          "coordinator_context_fetch",
-        ]),
+        expect.arrayContaining(["read", "edit", "write", "bash", "webfetch", "coordinator_context_fetch"]),
       )
       const fetch = yield* CoordinatorContextFetchTool
       const fetchDef = yield* fetch.init()
@@ -4427,239 +4775,253 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance("review verdict normalizes a JSON-encoded reasons array", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const { chat } = yield* seed("JSON-encoded review reasons")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-        review_protocol: "structured",
-      })
-      const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Review", outputs: [] }] }
-      writeTaskGraph(execution, graph)
-      const runtime = readTaskRuntime(execution, graph)
-      const task = runtime.tasks["t-001"]!
-      issueTaskDispatch(execution.id, "t-001", task, "worker")
-      observeTaskDispatch(task, "worker-job", Date.now())
-      commitTaskArtifact(task, "worker-job")
-      const dispatchKey = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
-      writeTaskRuntime(execution, runtime)
-      const jobID = SessionID.make("ses_review-json-reasons")
-      expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
-      const ownership = registerCoordinatorJob({
-        execution,
-        id: jobID,
-        dispatch_key: dispatchKey,
-        task_id: "t-001",
-        role: "reviewer",
-        artifact_revision: "current",
-      })
-      expect(confirmCoordinatorDispatch(test.directory, dispatchKey, jobID)).toBe(true)
-      startCoordinatorJob(execution, jobID, ownership.owner_epoch)
-      bindCoordinatorSession(execution, jobID)
-      setCoordinatorSessionScope({
-        execution,
-        session_id: jobID,
-        role: "reviewer",
-        task_id: "t-001",
-        artifact_revision: "current",
-      })
+  background.instance(
+    "review verdict normalizes a JSON-encoded reasons array",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { chat } = yield* seed("JSON-encoded review reasons")
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+          review_protocol: "structured",
+        })
+        const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Review", outputs: [] }] }
+        writeTaskGraph(execution, graph)
+        const runtime = readTaskRuntime(execution, graph)
+        const task = runtime.tasks["t-001"]!
+        issueTaskDispatch(execution.id, "t-001", task, "worker")
+        observeTaskDispatch(task, "worker-job", Date.now())
+        commitTaskArtifact(task, "worker-job")
+        const dispatchKey = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
+        writeTaskRuntime(execution, runtime)
+        const jobID = SessionID.make("ses_review-json-reasons")
+        expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: jobID,
+          dispatch_key: dispatchKey,
+          task_id: "t-001",
+          role: "reviewer",
+          artifact_revision: "current",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, dispatchKey, jobID)).toBe(true)
+        startCoordinatorJob(execution, jobID, ownership.owner_epoch)
+        bindCoordinatorSession(execution, jobID)
+        setCoordinatorSessionScope({
+          execution,
+          session_id: jobID,
+          role: "reviewer",
+          task_id: "t-001",
+          artifact_revision: "current",
+        })
 
-      const verdict = yield* CoordinatorReviewVerdictTool
-      const result = yield* (yield* verdict.init()).execute(
-        { verdict: "pass", reasons: '["all acceptance criteria passed"]' },
-        {
-          sessionID: jobID,
-          messageID: MessageID.ascending(),
-          agent: "reviewer",
-          abort: new AbortController().signal,
-          messages: [],
-          metadata: () => Effect.void,
-          ask: () => Effect.void,
-        },
-      )
+        const verdict = yield* CoordinatorReviewVerdictTool
+        const result = yield* (yield* verdict.init()).execute(
+          { verdict: "pass", reasons: '["all acceptance criteria passed"]' },
+          {
+            sessionID: jobID,
+            messageID: MessageID.ascending(),
+            agent: "reviewer",
+            abort: new AbortController().signal,
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
 
-      expect(result.metadata.verdict).toBe("pass")
-      expect(readCoordinatorReviewDecision(execution, jobID)?.reasons).toEqual(["all acceptance criteria passed"])
-    }),
+        expect(result.metadata.verdict).toBe("pass")
+        expect(readCoordinatorReviewDecision(execution, jobID)?.reasons).toEqual(["all acceptance criteria passed"])
+      }),
     30_000,
   )
 
-  background.instance("capsule light review uses the durable verdict path without restricting tools", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const jobs = yield* BackgroundJob.Service
-      const sessions = yield* Session.Service
-      const { chat, assistant } = yield* seed("Capsule light review")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-        review_protocol: "structured",
-        context_protocol: "capsule_v1",
-      })
-      const ctx = {
-        sessionID: chat.id,
-        messageID: assistant.id,
-        agent: "main",
-        abort: new AbortController().signal,
-        extra: {},
-        messages: [],
-        metadata: () => Effect.void,
-        ask: () => Effect.void,
-      }
-      const tick = yield* CoordinatorTickTool
-      const tickDef = yield* tick.init()
-      writeTaskGraph(execution, {
-        tasks: [
+  background.instance(
+    "capsule light review uses the durable verdict path without restricting tools",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed("Capsule light review")
+        yield* sessions.setPermission({
+          sessionID: chat.id,
+          permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+        })
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+          review_protocol: "structured",
+          context_protocol: "capsule_v1",
+        })
+        const ctx = {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          extra: {},
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const tick = yield* CoordinatorTickTool
+        const tickDef = yield* tick.init()
+        writeTaskGraph(execution, {
+          tasks: [
+            {
+              id: "t-001",
+              type: "analysis",
+              title: "Bounded review",
+              outputs: [],
+              verification_mode: "human_judgment" as const,
+              acceptance_criteria: ["Summary is internally consistent"],
+            },
+            {
+              id: "t-002",
+              type: "analysis",
+              title: "Keep execution active",
+              outputs: [],
+              dependencies: ["t-001"],
+            },
+          ],
+        })
+        const held = readTaskRuntime(execution, readTaskGraph(execution)!)
+        setTaskBlocked(held.tasks["t-002"]!, "held for cache recovery test")
+        writeTaskRuntime(execution, held)
+
+        yield* tickDef.execute({}, ctx)
+        const workerAction = listCoordinatorDispatchActions(execution).find(
+          (action) => action.subagent_type === "worker",
+        )!
+        expect(workerAction.prompt).toContain("TaskContextCapsule")
+        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "capsule-worker").ok).toBe(
+          true,
+        )
+        const workerOwnership = registerCoordinatorJob({
+          execution,
+          id: "capsule-worker",
+          dispatch_key: workerAction.dispatch_key,
+          task_id: "t-001",
+          role: "worker",
+          artifact_revision: "current",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "capsule-worker")).toBe(true)
+        startCoordinatorJob(execution, "capsule-worker", workerOwnership.owner_epoch)
+        const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
+        fs.mkdirSync(evidence, { recursive: true })
+        fs.writeFileSync(path.join(evidence, "evidence.md"), "人工核对完成", "utf-8")
+        yield* jobs.start({
+          id: "capsule-worker",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: workerAction.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed("完成"),
+        })
+        yield* jobs.wait({ id: "capsule-worker", timeout: 1_000 })
+        persistToolExecutions({
+          executionDir: execution.directory,
+          taskID: "t-001",
+          role: "worker",
+          executionID: execution.id,
+          dispatchKey: workerAction.dispatch_key,
+          jobID: "capsule-worker",
+          sessionID: "capsule-worker",
+          specHash: taskSpecHash(readTaskGraph(execution)!.tasks[0]!),
+          workdir: ".",
+          executions: [],
+        })
+        finishCoordinatorJob(execution, "capsule-worker", "completed", "完成", workerOwnership.owner_epoch)
+        yield* tickDef.execute({}, ctx)
+
+        const reviewAction = listCoordinatorDispatchActions(execution).find(
+          (action) => action.subagent_type === "reviewer",
+        )!
+        expect(reviewAction.prompt).toContain("<!--coordinator-review-mode:light-->")
+        expect(reviewAction.prompt).toContain("coordinator_review_verdict")
+        let calls = 0
+        const task = yield* TaskTool
+        const result = yield* (yield* task.init()).execute(
           {
-            id: "t-001",
-            type: "analysis",
-            title: "Bounded review",
-            outputs: [],
-            verification_mode: "human_judgment" as const,
-            acceptance_criteria: ["Summary is internally consistent"],
+            description: "structured light review",
+            prompt: reviewAction.prompt,
+            subagent_type: "reviewer",
+            background: true,
           },
           {
-            id: "t-002",
-            type: "analysis",
-            title: "Keep execution active",
-            outputs: [],
-            dependencies: ["t-001"],
+            ...ctx,
+            extra: {
+              coordinatorProgrammatic: true,
+              promptOps: {
+                cancel: () => Effect.void,
+                resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+                prompt: (input) =>
+                  Effect.sync(() => {
+                    calls++
+                    expect(input.format).toBeUndefined()
+                    submitCoordinatorReviewDecision({
+                      project_directory: test.directory,
+                      session_id: input.sessionID,
+                      verdict: "pass",
+                      reasons: ["all criteria covered"],
+                    })
+                    return reply(input, "review passed")
+                  }),
+              } satisfies TaskPromptOps,
+            },
           },
-        ],
-      })
-      const held = readTaskRuntime(execution, readTaskGraph(execution)!)
-      setTaskBlocked(held.tasks["t-002"]!, "held for cache recovery test")
-      writeTaskRuntime(execution, held)
+        )
+        yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
 
-      yield* tickDef.execute({}, ctx)
-      const workerAction = listCoordinatorDispatchActions(execution).find(
-        (action) => action.subagent_type === "worker",
-      )!
-      expect(workerAction.prompt).toContain("TaskContextCapsule")
-      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "capsule-worker").ok).toBe(
-        true,
-      )
-      const workerOwnership = registerCoordinatorJob({
-        execution,
-        id: "capsule-worker",
-        dispatch_key: workerAction.dispatch_key,
-        task_id: "t-001",
-        role: "worker",
-        artifact_revision: "current",
-      })
-      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "capsule-worker")).toBe(true)
-      startCoordinatorJob(execution, "capsule-worker", workerOwnership.owner_epoch)
-      const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
-      fs.mkdirSync(evidence, { recursive: true })
-      fs.writeFileSync(path.join(evidence, "evidence.md"), "人工核对完成", "utf-8")
-      yield* jobs.start({
-        id: "capsule-worker",
-        type: "task",
-        metadata: {
-          coordinator_execution: execution.id,
-          coordinator_dispatch: workerAction.dispatch_key,
-          coordinator_task: "t-001",
-          coordinator_role: "worker",
-          coordinator_artifact_revision: "current",
-        },
-        run: Effect.succeed("完成"),
-      })
-      yield* jobs.wait({ id: "capsule-worker", timeout: 1_000 })
-      persistToolExecutions({
-        executionDir: execution.directory,
-        taskID: "t-001",
-        role: "worker",
-        executionID: execution.id,
-        dispatchKey: workerAction.dispatch_key,
-        jobID: "capsule-worker",
-        sessionID: "capsule-worker",
-        specHash: taskSpecHash(readTaskGraph(execution)!.tasks[0]!),
-        workdir: ".",
-        executions: [],
-      })
-      finishCoordinatorJob(execution, "capsule-worker", "completed", "完成", workerOwnership.owner_epoch)
-      yield* tickDef.execute({}, ctx)
-
-      const reviewAction = listCoordinatorDispatchActions(execution).find(
-        (action) => action.subagent_type === "reviewer",
-      )!
-      expect(reviewAction.prompt).toContain("<!--coordinator-review-mode:light-->")
-      expect(reviewAction.prompt).toContain("coordinator_review_verdict")
-      let calls = 0
-      const task = yield* TaskTool
-      const result = yield* (yield* task.init()).execute(
-        {
-          description: "structured light review",
-          prompt: reviewAction.prompt,
-          subagent_type: "reviewer",
-          background: true,
-        },
-        {
-          ...ctx,
-          extra: {
-            coordinatorProgrammatic: true,
-            promptOps: {
-              cancel: () => Effect.void,
-              resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
-              prompt: (input) =>
-                Effect.sync(() => {
-                  calls++
-                  expect(input.format).toBeUndefined()
-                  submitCoordinatorReviewDecision({
-                    project_directory: test.directory,
-                    session_id: input.sessionID,
-                    verdict: "pass",
-                    reasons: ["all criteria covered"],
-                  })
-                  return reply(input, "review passed")
-                }),
-            } satisfies TaskPromptOps,
-          },
-        },
-      )
-      yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
-
-      expect(calls).toBe(1)
-      const reviewerSession = yield* sessions.get(result.metadata.sessionId)
-      const reviewer = yield* (yield* Agent.Service).get("reviewer")
-      const reviewerTools = yield* (yield* ToolRegistry.Service).tools({
-        ...ref,
-        agent: reviewer,
-        permission: reviewerSession.permission,
-      })
-      expect(reviewerTools.map((tool) => tool.id)).toEqual(
-        expect.arrayContaining([
-          "read",
-          "edit",
-          "write",
-          "bash",
-          "coordinator_context_fetch",
-          "coordinator_review_verdict",
-        ]),
-      )
-      expect(reviewerSession.permission?.some((rule) => rule.permission === "*" && rule.action === "deny")).toBe(
-        false,
-      )
-      expect(readCoordinatorReviewDecision(execution, result.metadata.sessionId)).toMatchObject({
-        verdict: "pass",
-        reasons: ["all criteria covered"],
-      })
-      yield* tickDef.execute({}, ctx)
-      const completed = readTaskRuntime(execution, readTaskGraph(execution)!)
-      expect(completed.tasks["t-001"]?.state.kind).toBe("completed")
-      const dispatchSequence = completed.tasks["t-001"]!.dispatch_seq
-      completed.tasks["t-001"]!.state = { kind: "review_ready" }
-      writeTaskRuntime(execution, completed)
-      yield* tickDef.execute({}, ctx)
-      const cached = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
-      expect(cached.state.kind).toBe("completed")
-      expect(cached.dispatch_seq).toBe(dispatchSequence)
-      expect(readCoordinatorEvents(execution).some((event) => event.type === "inspection_cache_hit")).toBe(true)
-    }),
+        expect(calls).toBe(1)
+        const reviewerSession = yield* sessions.get(result.metadata.sessionId)
+        const reviewer = yield* (yield* Agent.Service).get("reviewer")
+        const reviewerTools = yield* (yield* ToolRegistry.Service).tools({
+          ...ref,
+          agent: reviewer,
+          permission: reviewerSession.permission,
+        })
+        expect(
+          Permission.disabled(
+            reviewerTools.map((tool) => tool.id),
+            Permission.merge(reviewer.permission, reviewerSession.permission ?? []),
+          ),
+        ).not.toContain("bash")
+        expect(reviewerTools.map((tool) => tool.id)).toEqual(
+          expect.arrayContaining([
+            "read",
+            "edit",
+            "write",
+            "bash",
+            "coordinator_context_fetch",
+            "coordinator_review_verdict",
+          ]),
+        )
+        expect(reviewerSession.permission?.some((rule) => rule.permission === "*" && rule.action === "deny")).toBe(
+          false,
+        )
+        expect(readCoordinatorReviewDecision(execution, result.metadata.sessionId)).toMatchObject({
+          verdict: "pass",
+          reasons: ["all criteria covered"],
+        })
+        yield* tickDef.execute({}, ctx)
+        const completed = readTaskRuntime(execution, readTaskGraph(execution)!)
+        expect(completed.tasks["t-001"]?.state.kind).toBe("completed")
+        const dispatchSequence = completed.tasks["t-001"]!.dispatch_seq
+        completed.tasks["t-001"]!.state = { kind: "review_ready" }
+        writeTaskRuntime(execution, completed)
+        yield* tickDef.execute({}, ctx)
+        const cached = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(cached.state.kind).toBe("completed")
+        expect(cached.dispatch_seq).toBe(dispatchSequence)
+        expect(readCoordinatorEvents(execution).some((event) => event.type === "inspection_cache_hit")).toBe(true)
+      }),
     30_000,
   )
 

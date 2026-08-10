@@ -1,44 +1,99 @@
-Create and maintain a structured task list for the current coding session. Tracks progress, organizes multi-step work, and surfaces status to the user.
+Use this tool to create and manage a structured task list for your current coding session. This helps you track progress, organize complex tasks, demonstrate thoroughness, and show the user the overall progress of their request.
 
-## When to use
-Use proactively when:
-- The task requires 3+ distinct steps or actions (not just 3 tool calls for a single conceptual step)
-- The work is non-trivial and benefits from planning
-- The user provides multiple tasks (numbered or comma-separated) or explicitly asks for a todo list
-- New instructions arrive - capture them as todos
-- You start a task - mark it `in_progress` (only one at a time) before working
-- You finish a task - mark it `completed` and add any follow-ups discovered during the work
+## When to Use This Tool
 
-## When NOT to use
-Skip when:
-- The work is a single, straightforward task (or <3 trivial steps)
-- The request is purely informational or conversational
-- Tracking adds no organizational value
+Use this tool proactively in these scenarios:
 
-## States
-- `pending` - not started
-- `in_progress` - actively working (exactly ONE at a time)
-- `completed` - finished successfully
-- `cancelled` - no longer needed
+1. Complex multi-step tasks - when a task requires 3 or more distinct steps or actions
+2. Non-trivial work - when careful planning or multiple operations are required
+3. The user explicitly requests a todo list
+4. The user provides multiple tasks in a numbered or comma-separated list
+5. New instructions arrive - immediately capture the new requirements as todos
+6. You start working on a task - mark it `in_progress` before beginning
+7. You complete a task - mark it `completed` immediately and add follow-up work discovered during implementation
 
-## Rules
-- Update status in real time; don't batch completions
-- Mark `completed` only after the required work is actually done, including any required verification. Never based on intent.
-- Keep exactly one `in_progress` while work remains
-- If blocked or partial, keep it `in_progress` and add a follow-up todo describing the blocker
-- Preserve user-provided commands verbatim (flags, args, order)
-- Items should be specific and actionable; break large work into smaller steps
+## When NOT to Use This Tool
 
-## Examples
+Skip using this tool when:
 
-Use it:
-- "Add a dark mode toggle and run the tests" -> multi-step feature + explicit verification
-- "Rename getCwd -> getCurrentWorkingDirectory across the repo" -> grep reveals 15 occurrences in 8 files
-- "Implement registration, catalog, cart, checkout" -> multiple complex features
+1. There is only a single, straightforward task
+2. The task is trivial and tracking provides no organizational benefit
+3. The task can be completed in fewer than 3 trivial steps
+4. The request is purely conversational or informational
 
-Skip it:
-- "How do I print Hello World in Python?" -> informational
-- "Add a comment to calculateTotal" -> single edit
-- "Run npm install and tell me what happened" -> one command
+Do not create a todo list for one trivial task. In that case, do the work directly.
 
-When in doubt, use it.
+## Examples of When to Use the Todo List
+
+<example>
+User: Add a dark mode toggle to the settings. Run the tests and build when you are done.
+Assistant creates todos for the UI control, state management, component styling, tests, and build verification, marks the first item in progress, and begins work.
+
+Reason: this is a multi-step feature and the user explicitly requires verification.
+</example>
+
+<example>
+User: Rename getCwd to getCurrentWorkingDirectory across the project.
+Assistant first searches for usages. After finding many occurrences across several files, it creates a todo list that covers the affected areas and verification.
+
+Reason: the search establishes that the change has multiple independently trackable steps.
+</example>
+
+<example>
+User: Implement registration, a product catalog, a shopping cart, and checkout.
+Assistant creates a task list that breaks each feature into concrete work based on the existing architecture, then starts the first item.
+
+Reason: the user supplied multiple complex features and progress must remain visible across the full implementation.
+</example>
+
+## Examples of When NOT to Use the Todo List
+
+<example>
+User: How do I print Hello World in Python?
+Assistant answers directly without creating a todo list.
+</example>
+
+<example>
+User: Add a comment to calculateTotal explaining what it does.
+Assistant makes the single edit directly without creating a todo list.
+</example>
+
+<example>
+User: Run npm install and tell me what happens.
+Assistant runs the command and reports the result without creating a todo list.
+</example>
+
+## Task States and Management
+
+Use these states:
+
+- `pending`: not started
+- `in_progress`: currently working on the task
+- `completed`: fully finished and verified where required
+- `cancelled`: no longer relevant
+
+Rules:
+
+- Update task status in real time as you work.
+- Mark tasks complete immediately after finishing; do not batch completions.
+- Keep exactly one task `in_progress` while work remains.
+- Complete the current task before starting the next one.
+- Remove or cancel tasks that are no longer relevant.
+- Preserve user-provided commands verbatim, including flags, arguments, and order.
+- Use specific, actionable task descriptions and break large work into manageable steps.
+
+## Task Completion Requirements
+
+Only mark a task `completed` when it has been fully accomplished. Never mark it complete based on intent.
+
+Do not mark a task complete when:
+
+- Tests are failing
+- The implementation is partial
+- Errors or blockers remain unresolved
+- Required files or dependencies could not be found
+- Required verification has not run successfully
+
+If work is blocked or partial, keep the current task `in_progress` and add a follow-up todo that states what must be resolved.
+
+When in doubt on a genuinely multi-step task, use this tool. Keep the list focused on work the user needs to understand rather than individual tool calls.

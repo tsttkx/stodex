@@ -900,7 +900,7 @@ export const githubRun = Effect.fn("Cli.github.run")(function* (args: { event?: 
               providerID,
               modelID,
             },
-            // agent is omitted - server will use default_agent from config or fall back to "build"
+            // Agent is omitted so the server uses default_agent or general.
             parts: [
               {
                 id: PartID.ascending(),

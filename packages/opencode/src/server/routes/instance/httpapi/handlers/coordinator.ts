@@ -27,8 +27,10 @@ import { InstanceHttpApi } from "../api"
 import type { CoordinatorState } from "../groups/coordinator"
 
 type Snapshot = Schema.Schema.Type<typeof CoordinatorState>
+type RunSnapshot = Snapshot["executions"][number]
 
-const EMPTY: Snapshot = { tasks: [], jobs: [] }
+const EMPTY: Snapshot = { tasks: [], jobs: [], executions: [] }
+const ACTIVE_PANEL_STATUSES: readonly CoordinatorExecution["status"][] = ["active", "pausing", "paused"]
 
 /**
  * 按终端显示宽度截断（CJK 计 2 列）。码点迭代——按 UTF-16 码元 slice 会劈开代理对，
@@ -64,9 +66,20 @@ function displayTitle(task: { id: string; title?: string; label?: string; descri
  * coordinator-state 的 withDatabase 会按需建库建目录，没有 coordinator.sqlite 的
  * 项目（绝大多数）必须在触库前短路返回空，否则 TUI 打开任何项目都会撒一个 .stodex。
  */
-function readCoordinatorSnapshot(directory: string, sessionID?: string, executionID?: string): Snapshot {
+export function readCoordinatorSnapshot(directory: string, sessionID?: string, executionID?: string): Snapshot {
+  if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return EMPTY
   const execution = resolveTarget(directory, sessionID, executionID)
-  if (!execution) return EMPTY
+  const executions = activeExecutions(directory, sessionID, executionID).map(readExecutionSnapshot)
+  const selected = execution
+    ? (executions.find((item) => item.execution.id === execution.id) ?? readExecutionSnapshot(execution))
+    : undefined
+  return {
+    ...(selected ?? { tasks: [], jobs: [] }),
+    executions,
+  }
+}
+
+function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
   const executionSnapshot = {
     id: execution.id,
     status: execution.status,
@@ -111,19 +124,28 @@ function readCoordinatorSnapshot(directory: string, sessionID?: string, executio
         },
       ]
     })
-    const jobs = listCoordinatorJobs(execution)
-      .filter((job) => job.status === "claimed" || job.status === "running")
-      .map((job) => ({
-        id: job.id,
-        taskID: job.task_id,
-        role: job.role,
-        status: job.status,
-        ...(job.started_at === undefined ? {} : { startedAt: job.started_at }),
-      }))
+    const jobs = listCoordinatorJobs(execution).map((job) => ({
+      id: job.id,
+      taskID: job.task_id,
+      role: job.role,
+      status: job.status,
+      ...(job.started_at === undefined ? {} : { startedAt: job.started_at }),
+      ...(job.finished_at === undefined ? {} : { finishedAt: job.finished_at }),
+    }))
     return { execution: executionSnapshot, tasks, jobs }
   } catch {
     return { execution: executionSnapshot, tasks: [], jobs: [] }
   }
+}
+
+function activeExecutions(directory: string, sessionID?: string, executionID?: string): CoordinatorExecution[] {
+  if (executionID) {
+    const execution = getCoordinatorExecution(directory, executionID)
+    return execution && ACTIVE_PANEL_STATUSES.includes(execution.status) ? [execution] : []
+  }
+  return listCoordinatorExecutions(directory, sessionID).filter((execution) =>
+    ACTIVE_PANEL_STATUSES.includes(execution.status),
+  )
 }
 
 function latestExecution(directory: string): CoordinatorExecution | null {
@@ -153,7 +175,7 @@ type ControlOutcome = { ok: boolean; status?: string; reason?: string }
  */
 function runControl(
   execution: CoordinatorExecution,
-  input: { action: string; taskID?: string; clarification?: string; reason?: string },
+  input: { action: string; taskID?: string; clarification?: string; reason?: string; allowUnchanged?: boolean },
 ): ControlOutcome {
   const taskAction = (result: { ok: boolean; state?: string; reason?: string }): ControlOutcome => ({
     ok: result.ok,
@@ -178,7 +200,10 @@ function runControl(
       return { ok: result.ok, status: result.status, ...(result.reason ? { reason: result.reason } : {}) }
     }
     case "resume": {
-      const result = resumeCoordinatorExecution(execution)
+      const result = resumeCoordinatorExecution(execution, {
+        allow_unchanged: input.allowUnchanged,
+        reason: input.reason,
+      })
       return { ok: result.ok, status: result.status, ...(result.reason ? { reason: result.reason } : {}) }
     }
     case "cancel_execution": {

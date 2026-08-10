@@ -124,7 +124,7 @@ export const CoordinatorExecutionTool = Tool.define(
   "coordinator_execution",
   Effect.succeed({
     description:
-      "Create or resolve the isolated coordinator execution bound to this session. Call before intake, architect, or scheduler.",
+      "Static Workflow creation entry point. It only creates or resolves an isolated execution and never launches hidden background work. After each new execution, the host must make a visible task call with subagent_type=coordinator and the exact execution_id. Use this—not the Dynamic JavaScript workflow tool—when the user explicitly requests Static Workflow.",
     parameters: ExecutionParams,
     execute: (params: Schema.Schema.Type<typeof ExecutionParams>, ctx: Tool.Context<ExecutionMetadata>) =>
       Effect.gen(function* () {
@@ -226,6 +226,7 @@ export const CoordinatorExecutionTool = Tool.define(
               ? [
                   "执行初始为 paused（硬确认门闸）：规划与蓝图发布都不会触发执行，" +
                     '用户确认蓝图后用 coordinator_control({action:"resume"}) 启动调度。',
+                  `下一步必须通过可见的 task({ subagent_type: "coordinator", execution_id: "${execution.id}", ... }) 工具调用，为该 execution 单独启动 coordinator。不得把多个 execution 合并给一个 coordinator，也不得绕过 task 工具隐藏启动。`,
                 ]
               : []),
           ].join("\n"),
@@ -334,7 +335,8 @@ export const CoordinatorListenTool = Tool.define(
 
     return {
       description: [
-        "Wake-up call: waits until any in-flight dispatch (tracked by dispatch keys in task-graph.json) finishes, then tells you to call coordinator_tick.",
+        "Diagnostic-only blocking wait for Static Workflow. Normal Static Workflow execution is background-owned: after coordinator_control resume, yield control to the user and use /workflow for progress instead of waiting or polling.",
+        "When explicitly needed for diagnosis, waits until any in-flight dispatch (tracked by dispatch keys in task-graph.json) finishes, then tells you to call coordinator_tick.",
         "Results are NOT carried here — coordinator_tick reads them directly from the job registry by dispatch key.",
         "Timing out just means tasks are still running; call listen again. Never treat a timeout as failure.",
       ].join(" "),
@@ -646,8 +648,7 @@ export const CoordinatorStatusTool = Tool.define(
  */
 type ScheduledTask = TaskGraphTask & { runtime: TaskRuntime }
 
-const SHELL_WORKDIR_CONTRACT =
-  "Shell 未显式传 workdir 时使用任务工作目录；显式传相对 workdir 时始终以项目根目录解析。"
+const SHELL_WORKDIR_CONTRACT = "Shell 未显式传 workdir 时使用任务工作目录；显式传相对 workdir 时始终以项目根目录解析。"
 
 function jobEvidenceIdentity(
   execution: CoordinatorExecution,
@@ -1979,12 +1980,7 @@ export function runCoordinatorTick(
         escalations.push({ task_id: task.id, title: task.title, detail: full, code })
       }
 
-      const ingestWorker = (
-        task: ScheduledTask,
-        text: string,
-        jobFailed: boolean,
-        identity: ToolExecutionIdentity,
-      ) => {
+      const ingestWorker = (task: ScheduledTask, text: string, jobFailed: boolean, identity: ToolExecutionIdentity) => {
         transitions++
         // 恢复连击数在消化到真实结果时清零，但 transient 分支必须用**清零前**的值判上限——
         // 曾在清零之后才读它（恒为 0），「3 次换凭据重派」的上限从未生效：
@@ -2688,8 +2684,7 @@ export function runCoordinatorTick(
               failed,
               jobEvidenceIdentity(execution, d.key, finished.id, task.runtime.artifact_spec_hash),
             )
-          }
-          else if (failed) ingestReviewerFailure(task, text)
+          } else if (failed) ingestReviewerFailure(task, text)
           else ingestReviewer(task, text, d.key, finished.id)
           continue
         }
@@ -2955,8 +2950,7 @@ export function runCoordinatorTick(
         const phaseRuntime = runtime.phases[String(phase.id)]
         return phaseRuntime && phaseDispatch(phaseRuntime) !== undefined
       }).length
-      const inFlightCount =
-        tasks.filter((task) => taskDispatch(task.runtime) !== undefined).length + phaseInFlightCount
+      const inFlightCount = tasks.filter((task) => taskDispatch(task.runtime) !== undefined).length + phaseInFlightCount
       // Reactor 不再对 completed execution 做对账；已签发的里程碑必须先退出在途态，否则会永久冻结。
       const canFinalize = allSucceeded && phaseInFlightCount === 0
       const canProgress = actions.length > 0 || inFlightCount > 0
@@ -3299,7 +3293,7 @@ export function runCoordinatorTick(
               // 与 main.txt / scheduler.txt 对齐：scheduler 是只读顾问、禁止调 coordinator_tick，
               // 解冻动作由 Main 自己做（此前这里让"重新派发 scheduler 传 resume"，三处文本互相矛盾）。
               "**不要把它们当作 task 派发，也不要让用户去面板点击澄清**。Main 必须在本回合用 question 向用户逐项询问，拿到答复后直接调用 " +
-                "coordinator_control({action:\"clarify_task\", task_id, clarification}) 解冻（Reactor 会接续调度）。",
+                'coordinator_control({action:"clarify_task", task_id, clarification}) 解冻（Reactor 会接续调度）。',
             )
             for (const task of clarificationTasks) {
               lines.push(`\n#### ${task.id} — ${task.title}`)

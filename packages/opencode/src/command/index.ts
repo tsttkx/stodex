@@ -1,5 +1,10 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import path from "path"
+import {
+  WORKFLOW_COMPAT_DIR_NAME,
+  WORKFLOW_DIR_NAME,
+  listNamedWorkflows,
+} from "@opencode-ai/workflow-engine/named"
 import { InstanceState } from "@/effect/instance-state"
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
@@ -24,7 +29,7 @@ export const Info = Schema.Struct({
   description: Schema.optional(Schema.String),
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Schema.String),
-  source: Schema.optional(Schema.Literals(["command", "mcp", "skill"])),
+  source: Schema.optional(Schema.Literals(["command", "mcp", "skill", "workflow"])),
   // Some command templates are lazy promises from MCP prompt resolution.
   template: Schema.Unknown,
   subtask: Schema.optional(Schema.Boolean),
@@ -148,6 +153,26 @@ const layer = Layer.effect(
             ].join("\n")
           },
           hints: [],
+        }
+      }
+
+      const workflowNames = [
+        ...(yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_DIR_NAME)))),
+        ...(yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_COMPAT_DIR_NAME)))),
+      ]
+      for (const name of [...new Set(workflowNames)]) {
+        if (commands[name]) continue
+        const template = [
+          `Run the named Dynamic Workflow "${name}" now by calling the workflow tool with name="${name}".`,
+          "If the arguments contain resumeFromRunId=<run-id>, pass that value as resumeFromRunId. Pass any remaining user input through args.",
+          "$ARGUMENTS",
+        ].join("\n\n")
+        commands[name] = {
+          name,
+          description: `Run Dynamic Workflow: ${name}`,
+          source: "workflow",
+          template,
+          hints: hints(template),
         }
       }
 

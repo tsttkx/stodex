@@ -40,7 +40,12 @@ const ControlParams = Schema.Struct({
     description: "Required by cancel_task, retry_task and approve_task.",
   }),
   reason: Schema.optional(Schema.String).annotate({
-    description: "Optional user-facing reason recorded in the execution event log.",
+    description:
+      "Optional user-facing reason recorded in the execution event log. Required when resume sets allow_unchanged=true.",
+  }),
+  allow_unchanged: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Resume only: explicitly continue the same graph revision. Requires a non-empty reason; otherwise resume requires a newly published revision.",
   }),
 })
 
@@ -88,7 +93,8 @@ function renderControlResult(action: string, result: CoordinatorControlResult): 
     ].join("\n")
   }
   if (action === "resume") {
-    return `执行已恢复（active，epoch ${result.control_epoch}）：Reactor 将按当前任务图继续调度，旧派发凭据已全部失效。`
+    const revision = result.resumed_revision === undefined ? "" : `，任务图 revision ${result.resumed_revision}`
+    return `执行已恢复（active，epoch ${result.control_epoch}${revision}）：Reactor 将按当前任务图继续调度，旧派发凭据已全部失效。`
   }
   if (result.status === "cancelled") {
     return [
@@ -109,7 +115,7 @@ export const CoordinatorControlTool = Tool.define(
     return {
       description: [
         "Execution-level control for the coordinator: pause (immediate — kills in-flight work, keeps committed artifacts, holds for replanning),",
-        "resume (continue from paused via reconciliation), cancel_execution (terminate the whole execution; terminal).",
+        "resume (continue from paused only after a new graph revision; unchanged revisions require allow_unchanged=true plus reason), cancel_execution (terminate the whole execution; terminal).",
         "All transitions are CAS-guarded in SQLite and bump the control epoch, which fences stale dispatches.",
       ].join(" "),
       parameters: ControlParams,
@@ -151,7 +157,10 @@ export const CoordinatorControlTool = Tool.define(
                 params.action === "pause"
                   ? pauseCoordinatorExecution(execution)
                   : params.action === "resume"
-                    ? resumeCoordinatorExecution(execution)
+                    ? resumeCoordinatorExecution(execution, {
+                        allow_unchanged: params.allow_unchanged,
+                        reason: params.reason,
+                      })
                     : cancelCoordinatorExecution(execution, params.reason)
               if ((params.action === "cancel_execution" || params.action === "pause") && result.ok) {
                 yield* drainCoordinatorOutbox(execution, background)

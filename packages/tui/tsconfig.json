@@ -2,9 +2,15 @@
   "$schema": "https://json.schemastore.org/tsconfig",
   "extends": "@tsconfig/bun/tsconfig.json",
   "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "@opentui/solid",
+    "jsx": "react-jsx",
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "noUncheckedIndexedAccess": false
-  }
+  },
+  "include": [
+    "../ink/src/types/**/*.d.ts",
+    "../ink/types/**/*.d.ts",
+    "src-ink/**/*.ts",
+    "src-ink/**/*.tsx"
+  ]
 }
+

@@ -85,6 +85,7 @@ import { PtyConnectApi } from "./groups/pty"
 import { eventHandlers } from "./handlers/event"
 import { configHandlers } from "./handlers/config"
 import { coordinatorHandlers } from "./handlers/coordinator"
+import { dynamicWorkflowHandlers } from "./handlers/dynamic-workflow"
 import { controlHandlers } from "./handlers/control"
 import { controlPlaneHandlers } from "./handlers/control-plane"
 import { experimentalHandlers } from "./handlers/experimental"
@@ -157,6 +158,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
   Layer.provide([
     configHandlers,
     coordinatorHandlers,
+    dynamicWorkflowHandlers,
     experimentalHandlers,
     fileHandlers,
     instanceHandlers,

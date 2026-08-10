@@ -1,0 +1,83 @@
+import type { Theme } from "@anthropic/ink"
+import type { DynamicWorkflowAgent, DynamicWorkflowRun } from "../state"
+
+export type WorkflowStatus = "running" | "completed" | "paused" | "failed" | "stopped" | "permission"
+
+export const WORKFLOW_STATUS_GLYPH: Record<WorkflowStatus, string> = {
+  running: "◌",
+  completed: "✓",
+  paused: "Ⅱ",
+  permission: "!",
+  failed: "×",
+  stopped: "■",
+}
+
+export const WORKFLOW_STATUS_COLOR: Record<WorkflowStatus, keyof Theme> = {
+  running: "claude",
+  completed: "success",
+  paused: "warning",
+  permission: "warning",
+  failed: "error",
+  stopped: "subtle",
+}
+
+export const STATUS_DOT: Record<DynamicWorkflowRun["status"], string> = {
+  running: "●",
+  completed: "✓",
+  failed: "✗",
+  killed: "■",
+}
+
+export const RUN_STATUS_COLOR: Record<DynamicWorkflowRun["status"], keyof Theme> = {
+  running: "warning",
+  completed: "success",
+  failed: "error",
+  killed: "subtle",
+}
+
+export const RUN_STATUS_TEXT: Record<DynamicWorkflowRun["status"], string> = {
+  running: "running",
+  completed: "done",
+  failed: "failed",
+  killed: "killed",
+}
+
+export type PhaseStatus = "running" | "done" | "pending"
+
+export const PHASE_MARK: Record<PhaseStatus, string> = {
+  running: "●",
+  done: "✓",
+  pending: "○",
+}
+
+export const PHASE_COLOR: Record<PhaseStatus, keyof Theme> = {
+  running: "warning",
+  done: "success",
+  pending: "subtle",
+}
+
+export function agentVisual(agent: DynamicWorkflowAgent): { mark: string; color: keyof Theme } {
+  if (agent.status === "running") return { mark: "●", color: "warning" }
+  if (agent.resultKind === "dead") return { mark: "✗", color: "error" }
+  return { mark: "✓", color: "success" }
+}
+
+export function formatTokenCount(value: number | undefined) {
+  if (!value) return "0"
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
+}
+
+export function agentMetaText(agent: DynamicWorkflowAgent) {
+  return [
+    agent.model,
+    `${formatTokenCount(agent.tokenCount)} tok`,
+    `${agent.toolCount ?? 0} tool`,
+  ].filter((part): part is string => Boolean(part)).join(" · ")
+}
+
+export function workflowAgentVisual(status: WorkflowStatus) {
+  return {
+    mark: WORKFLOW_STATUS_GLYPH[status],
+    color: WORKFLOW_STATUS_COLOR[status],
+  }
+}

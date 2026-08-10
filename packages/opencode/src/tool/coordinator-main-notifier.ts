@@ -38,7 +38,7 @@ export const layer = Layer.effect(
       yield* prompts.prompt({
         sessionID,
         messageID: MessageID.make(notification.message_id),
-        agent: session.agent ?? "main",
+        agent: session.agent ?? "general",
         noReply: true,
         parts: [{ type: "text", synthetic: true, text: notification.text }],
       })

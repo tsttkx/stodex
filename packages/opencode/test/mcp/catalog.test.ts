@@ -105,3 +105,30 @@ test("preserves output schema validation across paginated tool discovery", async
     await Promise.all([client.close(), server.close()])
   }
 })
+
+test("applies a default timeout to MCP catalog requests", async () => {
+  const timeouts: number[] = []
+  const client = {
+    getServerCapabilities: () => ({ prompts: {}, resources: {} }),
+    listPrompts: (_params: unknown, options: { timeout?: number }) => {
+      timeouts.push(options.timeout ?? 0)
+      return Promise.resolve({ prompts: [] })
+    },
+    listResources: (_params: unknown, options: { timeout?: number }) => {
+      timeouts.push(options.timeout ?? 0)
+      return Promise.resolve({ resources: [] })
+    },
+    listResourceTemplates: (_params: unknown, options: { timeout?: number }) => {
+      timeouts.push(options.timeout ?? 0)
+      return Promise.resolve({ resourceTemplates: [] })
+    },
+  } as unknown as Client
+
+  await Promise.all([
+    McpCatalog.prompts(client),
+    McpCatalog.resources(client),
+    McpCatalog.resourceTemplates(client),
+  ])
+
+  expect(timeouts).toEqual([30_000, 30_000, 30_000])
+})

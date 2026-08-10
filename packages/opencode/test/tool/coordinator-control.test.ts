@@ -145,6 +145,39 @@ describe("coordinator execution control", () => {
     expect(resumed.status).toBe("active")
   })
 
+  test("resume requires a newer graph revision unless unchanged execution is explicitly justified", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "control-resume-revision",
+      mode: "ensure",
+      start_paused: true,
+    })
+    expect(publishTaskGraph(execution, graphOf(["t-001"]), 0, "user").revision).toBe(1)
+    expect(resumeCoordinatorExecution(execution).ok).toBe(true)
+    expect(getCoordinatorExecution(directory.path, execution.id)?.last_resumed_revision).toBe(1)
+
+    expect(pauseCoordinatorExecution(execution).status).toBe("paused")
+    const unchanged = resumeCoordinatorExecution(execution)
+    expect(unchanged.ok).toBe(false)
+    expect(unchanged.reason).toContain("未发布新的任务图")
+    expect(resumeCoordinatorExecution(execution, { allow_unchanged: true }).reason).toContain("必须填写非空 reason")
+
+    const justified = resumeCoordinatorExecution(execution, {
+      allow_unchanged: true,
+      reason: "用户确认只暂停检查，不修改任务图",
+    })
+    expect(justified.ok).toBe(true)
+    expect(justified.resumed_revision).toBe(1)
+
+    expect(pauseCoordinatorExecution(execution).status).toBe("paused")
+    expect(publishTaskGraph(execution, graphOf(["t-001", "t-002"]), 1, "user").revision).toBe(2)
+    const revised = resumeCoordinatorExecution(execution)
+    expect(revised.ok).toBe(true)
+    expect(revised.resumed_revision).toBe(2)
+    expect(getCoordinatorExecution(directory.path, execution.id)?.last_resumed_revision).toBe(2)
+  })
+
   test("pause takes effect immediately: kills in-flight work, keeps committed artifacts", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

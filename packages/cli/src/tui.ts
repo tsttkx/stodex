@@ -11,10 +11,6 @@ export function runTui(transport: { url: string; headers: RequestInit["headers"]
     args: {},
     config,
     fetch: gracefulFetch,
-    pluginHost: {
-      async start() {},
-      async dispose() {},
-    },
   }).pipe(Effect.provide(AppNodeBuilder.build(Global.node)))
 }
 

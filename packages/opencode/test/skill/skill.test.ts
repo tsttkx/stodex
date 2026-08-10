@@ -64,6 +64,19 @@ const withHome = <A, E, R>(home: string, self: Effect.Effect<A, E, R>) =>
   )
 
 describe("skill", () => {
+  it.instance("registers the adapted CCB ultracode playbook as a built-in slash skill", () =>
+    Effect.gen(function* () {
+      const skill = yield* Skill.Service
+      const ultracode = (yield* skill.all()).find((item) => item.name === "ultracode")
+
+      expect(ultracode?.location).toBe("<built-in>")
+      expect(ultracode?.content).toContain("Dynamic Workflow Orchestration Playbook")
+      expect(ultracode?.content).toContain(".stodex/workflows")
+      expect(ultracode?.content).toContain("general`, `explore`, and `plan")
+      expect(ultracode?.content).toContain("$ARGUMENTS")
+    }),
+  )
+
   it.effect("formats verbose locations as XML-safe filesystem paths", () =>
     Effect.sync(() => {
       const output = Skill.fmt(

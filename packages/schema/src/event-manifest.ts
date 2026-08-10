@@ -2,6 +2,7 @@ export * as EventManifest from "./event-manifest"
 
 import { Catalog } from "./catalog"
 import { CoordinatorEvent } from "./coordinator-event"
+import { DynamicWorkflowEvent } from "./dynamic-workflow-event"
 import { Durable } from "./durable-event-manifest"
 import { Event } from "./event"
 import { FileSystem } from "./filesystem"
@@ -54,6 +55,7 @@ const featureDefinitions = Event.inventory(
   ...Pty.Event.Definitions,
   ...Question.Event.Definitions,
   ...CoordinatorEvent.Event.Definitions,
+  ...DynamicWorkflowEvent.Event.Definitions,
 )
 
 export const ServerDefinitions = Event.inventory(

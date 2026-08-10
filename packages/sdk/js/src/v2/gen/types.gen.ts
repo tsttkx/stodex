@@ -68,6 +68,7 @@ export type Event =
   | EventQuestionV2Replied
   | EventQuestionV2Rejected
   | EventCoordinatorUpdated
+  | EventDynamicWorkflowUpdated
   | EventTodoUpdated
   | EventLspUpdated
   | EventPermissionAsked
@@ -1370,6 +1371,14 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "dynamic-workflow.updated"
+        properties: {
+          directory: string
+          runId: string
+        }
+      }
+    | {
+        id: string
         type: "todo.updated"
         properties: {
           sessionID: string
@@ -2172,12 +2181,20 @@ export type CoordinatorJobSnapshot = {
   role: string
   status: string
   startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  finishedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type CoordinatorRunSnapshot = {
+  execution: CoordinatorExecutionSnapshot
+  tasks: Array<CoordinatorTaskSnapshot>
+  jobs: Array<CoordinatorJobSnapshot>
 }
 
 export type CoordinatorState = {
   execution?: CoordinatorExecutionSnapshot
   tasks: Array<CoordinatorTaskSnapshot>
   jobs: Array<CoordinatorJobSnapshot>
+  executions: Array<CoordinatorRunSnapshot>
 }
 
 export type CoordinatorControlPayload = {
@@ -2187,11 +2204,61 @@ export type CoordinatorControlPayload = {
   taskID?: string
   clarification?: string
   reason?: string
+  allowUnchanged?: boolean
 }
 
 export type CoordinatorControlOutcome = {
   ok: boolean
   status?: string
+  reason?: string
+}
+
+export type DynamicWorkflowAgentProgress = {
+  id: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  label?: string
+  phase?: string
+  agentType?: string
+  status: "running" | "done"
+  resultKind?: string
+  outputShape?: "text" | "object"
+  model?: string
+  tokenCount?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  toolCount?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  sessionId?: string
+}
+
+export type DynamicWorkflowRunProgress = {
+  runId: string
+  workflowName: string
+  status: "running" | "completed" | "failed" | "killed"
+  phases: Array<{
+    title: string
+    status: "running" | "done"
+  }>
+  declaredPhases: Array<string>
+  currentPhase: string
+  agents: Array<DynamicWorkflowAgentProgress>
+  agentCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  returnValue?: unknown
+  error?: string
+  startedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  description?: string
+  updatedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type DynamicWorkflowState = {
+  runs: Array<DynamicWorkflowRunProgress>
+  named: Array<string>
+}
+
+export type DynamicWorkflowControlPayload = {
+  action: "kill" | "kill_agent"
+  runId: string
+  agentId?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type DynamicWorkflowControlOutcome = {
+  ok: boolean
   reason?: string
 }
 
@@ -2410,7 +2477,7 @@ export type Command = {
   description?: string
   agent?: string
   model?: string
-  source?: "command" | "mcp" | "skill"
+  source?: "command" | "mcp" | "skill" | "workflow"
   template: string
   subtask?: boolean
   hints: Array<string>
@@ -2985,6 +3052,7 @@ export type V2Event =
   | QuestionV2Replied
   | QuestionV2Rejected
   | CoordinatorUpdated
+  | DynamicWorkflowUpdated
   | TodoUpdated
   | LspUpdated
   | PermissionAsked
@@ -5747,6 +5815,24 @@ export type CoordinatorUpdated = {
   }
 }
 
+export type DynamicWorkflowUpdated = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "dynamic-workflow.updated"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    directory: string
+    runId: string
+  }
+}
+
 export type TodoUpdated = {
   id: string
   metadata?: {
@@ -6938,6 +7024,15 @@ export type EventCoordinatorUpdated = {
   }
 }
 
+export type EventDynamicWorkflowUpdated = {
+  id: string
+  type: "dynamic-workflow.updated"
+  properties: {
+    directory: string
+    runId: string
+  }
+}
+
 export type EventTodoUpdated = {
   id: string
   type: "todo.updated"
@@ -7654,6 +7749,96 @@ export type ExperimentalCoordinatorControlResponses = {
 
 export type ExperimentalCoordinatorControlResponse =
   ExperimentalCoordinatorControlResponses[keyof ExperimentalCoordinatorControlResponses]
+
+export type ExperimentalDynamicWorkflowStateData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/dynamic-workflow/state"
+}
+
+export type ExperimentalDynamicWorkflowStateErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalDynamicWorkflowStateError =
+  ExperimentalDynamicWorkflowStateErrors[keyof ExperimentalDynamicWorkflowStateErrors]
+
+export type ExperimentalDynamicWorkflowStateResponses = {
+  /**
+   * DynamicWorkflowState
+   */
+  200: DynamicWorkflowState
+}
+
+export type ExperimentalDynamicWorkflowStateResponse =
+  ExperimentalDynamicWorkflowStateResponses[keyof ExperimentalDynamicWorkflowStateResponses]
+
+export type ExperimentalDynamicWorkflowNamedData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/dynamic-workflow/named"
+}
+
+export type ExperimentalDynamicWorkflowNamedErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalDynamicWorkflowNamedError =
+  ExperimentalDynamicWorkflowNamedErrors[keyof ExperimentalDynamicWorkflowNamedErrors]
+
+export type ExperimentalDynamicWorkflowNamedResponses = {
+  /**
+   * Success
+   */
+  200: Array<string>
+}
+
+export type ExperimentalDynamicWorkflowNamedResponse =
+  ExperimentalDynamicWorkflowNamedResponses[keyof ExperimentalDynamicWorkflowNamedResponses]
+
+export type ExperimentalDynamicWorkflowControlData = {
+  body?: DynamicWorkflowControlPayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/dynamic-workflow/control"
+}
+
+export type ExperimentalDynamicWorkflowControlErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalDynamicWorkflowControlError =
+  ExperimentalDynamicWorkflowControlErrors[keyof ExperimentalDynamicWorkflowControlErrors]
+
+export type ExperimentalDynamicWorkflowControlResponses = {
+  /**
+   * DynamicWorkflowControlOutcome
+   */
+  200: DynamicWorkflowControlOutcome
+}
+
+export type ExperimentalDynamicWorkflowControlResponse =
+  ExperimentalDynamicWorkflowControlResponses[keyof ExperimentalDynamicWorkflowControlResponses]
 
 export type ExperimentalCapabilitiesGetData = {
   body?: never

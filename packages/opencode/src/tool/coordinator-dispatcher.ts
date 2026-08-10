@@ -84,7 +84,7 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
     {
       sessionID: parent.id,
       messageID: assistant?.info.id ?? MessageID.ascending(),
-      agent: parent.agent ?? "main",
+      agent: parent.agent ?? "general",
       abort: new AbortController().signal,
       messages,
       metadata: () => Effect.void,
