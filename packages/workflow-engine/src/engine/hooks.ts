@@ -85,7 +85,7 @@ export function makeHooks(
           agentType,
           result: entry.result,
         })
-        return resultToOutput(entry.result)
+        return resultToOutput(entry.result, label ?? `#${agentId}`)
       }
       // Divergence: discard subsequent journal entries; everything from here on runs live
       ctx.journalInvalidated = true
@@ -168,7 +168,8 @@ export function makeHooks(
 
       // Auto-retry once on failure: dead (terminal API error after retries) or a non-abort throw
       // both get one retry chance; WorkflowAbortedError (kill) is not retried — it is the user's intent.
-      // If retry still fails: dead stays dead; a throw degrades to dead (one agent must not take down the workflow).
+      // If retry still fails: dead stays dead; a throw degrades to dead. Direct agent() calls propagate the terminal
+      // failure, while parallel/pipeline preserve their per-item null-on-error contract.
       // budget is not double-charged: dead does not call addOutputTokens; retry-ok charges once (at the final ok).
       // dead.reason is passed through to the log: no-structured-output (the agent's final text block did not produce plain-object JSON)
       // is a high-frequency cause of death; logging detail lets you immediately see what the agent last said.
@@ -198,7 +199,7 @@ export function makeHooks(
           result = await invokeBackend()
         } catch (e2) {
           if (e2 instanceof WorkflowAbortedError) throw e2
-          // Retry still threw: degrade to dead (keep the workflow going; hooks.agent returns null)
+          // Retry still threw: normalize to dead so result handling is consistent with adapter failures.
           result = {
             kind: 'dead',
             reason: 'runagent-threw',
@@ -217,7 +218,7 @@ export function makeHooks(
       ctx.journal.push(entry)
       ctx.journalIndex++
       await ctx.ports.journalStore.append(ctx.runId, entry)
-      return resultToOutput(result)
+      return resultToOutput(result, label ?? `#${agentId}`)
     } finally {
       release()
     }
@@ -299,6 +300,13 @@ export function makeHooks(
   return { agent, parallel, pipeline, phase, log, workflow }
 }
 
-function resultToOutput(result: AgentRunResult): unknown {
-  return result.kind === 'ok' ? result.output : null
+function resultToOutput(result: AgentRunResult, label: string): unknown {
+  if (result.kind === 'ok') return result.output
+  if (result.kind === 'skipped') return null
+  const reason = result.reason ?? 'unknown'
+  const detail =
+    typeof result.detail === 'string' && result.detail.length > 0
+      ? `: ${result.detail.slice(0, 200)}`
+      : ''
+  throw new WorkflowError(`agent "${label}" failed (${reason})${detail}`)
 }

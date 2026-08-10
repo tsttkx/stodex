@@ -116,15 +116,15 @@ test('agent skipped → null and not counted', async () => {
   expect(await hooks.agent('hi')).toBeNull()
 })
 
-test('agent dead → null', async () => {
+test('agent dead → throws after retry', async () => {
   const { hooks } = buildCtx({
     agentResults: new Map([['hi', { kind: 'dead' }]]),
   })
-  expect(await hooks.agent('hi')).toBeNull()
+  await expect(hooks.agent('hi')).rejects.toThrow(/agent "#0" failed/)
 })
 
 // Retry: dead or non-abort throw both get one retry chance; WorkflowAbortedError (kill) is not retried.
-// Retry still fails: dead stays dead; throw degrades to dead (does not break the workflow, hooks.agent returns null).
+// Retry still fails: dead stays dead; throw degrades to dead and direct agent calls propagate the failure.
 test('agent dead → retry once succeeds → ok', async () => {
   let calls = 0
   const { hooks } = buildCtx({
@@ -143,7 +143,7 @@ test('agent dead → retry once succeeds → ok', async () => {
   expect(calls).toBe(2)
 })
 
-test('agent dead → retry still dead → final null (dead stays dead)', async () => {
+test('agent dead → retry still dead → throws (dead stays dead)', async () => {
   let calls = 0
   const { hooks } = buildCtx({
     runner: async () => {
@@ -152,7 +152,7 @@ test('agent dead → retry still dead → final null (dead stays dead)', async (
     },
     loggerWarn: () => {},
   })
-  expect(await hooks.agent('p')).toBeNull()
+  await expect(hooks.agent('p')).rejects.toThrow(/agent "#0" failed/)
   expect(calls).toBe(2)
 })
 
@@ -174,7 +174,7 @@ test('agent non-abort throw → retry once succeeds → ok', async () => {
   expect(calls).toBe(2)
 })
 
-test('agent non-abort throw → retry still throws → degrade to dead (returns null, does not break workflow)', async () => {
+test('agent non-abort throw → retry still throws → degrade to dead and throw', async () => {
   let calls = 0
   const { hooks } = buildCtx({
     runner: async () => {
@@ -183,7 +183,7 @@ test('agent non-abort throw → retry still throws → degrade to dead (returns 
     },
     loggerWarn: () => {},
   })
-  expect(await hooks.agent('p')).toBeNull()
+  await expect(hooks.agent('p')).rejects.toThrow(/persistent/)
   expect(calls).toBe(2)
 })
 
@@ -298,6 +298,20 @@ test('parallel single item throws → null, others kept', async () => {
   expect(out).toEqual(['a', null, 'c'])
 })
 
+test('parallel agent failure → null, other agent results kept', async () => {
+  const { hooks } = buildCtx({
+    agentResults: new Map([
+      ['a', { kind: 'ok', output: 'a', usage: { outputTokens: 1 } }],
+      ['b', { kind: 'dead', reason: 'no-structured-output' }],
+    ]),
+  })
+  const out = await hooks.parallel([
+    () => hooks.agent('a'),
+    () => hooks.agent('b'),
+  ])
+  expect(out).toEqual(['a', null])
+})
+
 test('parallel single item throws → logger.warn records the failure reason', async () => {
   const warns: string[] = []
   const { hooks } = buildCtx({ loggerWarn: msg => warns.push(msg) })
@@ -370,7 +384,7 @@ test('agent dead also counts in agentCountBox', async () => {
   const { hooks, ctx } = buildCtx({
     agentResults: new Map([['x', { kind: 'dead' }]]),
   })
-  await hooks.agent('x')
+  await expect(hooks.agent('x')).rejects.toThrow()
   expect(ctx.resources.agentCountBox.value).toBe(1)
 })
 

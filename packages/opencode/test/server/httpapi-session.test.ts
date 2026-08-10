@@ -793,6 +793,41 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "replaces session permissions when the permission mode changes",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          permission: [
+            { permission: "bash", pattern: "*", action: "deny" },
+            { permission: "coordinator_execution", pattern: "*", action: "deny" },
+            { permission: "workflow.start", pattern: "*", action: "deny" },
+          ],
+        })
+        const permission = [
+          { permission: "edit", pattern: "*", action: "allow" as const },
+          { permission: "bash", pattern: "*", action: "ask" as const },
+          { permission: "workflow.start", pattern: "*", action: "ask" as const },
+        ]
+
+        const updated = yield* requestJson<Session.Info>(pathFor(SessionPaths.update, { sessionID: session.id }), {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ permission }),
+        })
+
+        expect(updated.permission).toEqual(permission)
+        expect(updated.permission).not.toContainEqual({
+          permission: "coordinator_execution",
+          pattern: "*",
+          action: "deny",
+        })
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "persists selected workspace id when creating a session",
     () =>
       Effect.gen(function* () {

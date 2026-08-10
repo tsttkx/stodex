@@ -60,7 +60,7 @@ test("auto mode sends session permissions and the CCB system prompt through the 
   }
 })
 
-test("resuming in default mode removes persisted plan mode rules from the session", async () => {
+test("resuming a session removes persisted plan rules when switching to acceptEdits", async () => {
   const requests: { path: string; method: string; body?: Record<string, unknown> }[] = []
   const legacyExternalAsk = { permission: "external_directory", pattern: "*", action: "ask" as const }
   const existing = {
@@ -103,28 +103,52 @@ test("resuming in default mode removes persisted plan mode rules from the sessio
   const instance = renderSync(
     <ThemeProvider initialState="dark">
       <AppStateProvider input={input}>
-        <></>
+        <SwitchToAcceptEditsWhenReady />
       </AppStateProvider>
     </ThemeProvider>,
     { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false },
   )
 
   try {
-    await waitFor(() => requests.some((item) => item.path === `/session/${existing.id}` && item.method === "PATCH"))
-    const permission = requests.find((item) => item.path === `/session/${existing.id}` && item.method === "PATCH")?.body
-      ?.permission
-    expect(permission).not.toContainEqual({
+    await waitFor(
+      () => requests.filter((item) => item.path === `/session/${existing.id}` && item.method === "PATCH").length >= 2,
+    )
+    const updates = requests.filter((item) => item.path === `/session/${existing.id}` && item.method === "PATCH")
+    const defaultPermission = updates[0]?.body?.permission
+    const acceptEditsPermission = updates.at(-1)?.body?.permission
+    expect(defaultPermission).not.toContainEqual({
       permission: "coordinator_execution",
       pattern: "*",
       action: "deny",
     })
-    expect(permission?.slice(-permissionModeRules("default").length)).toEqual(permissionModeRules("default"))
-    expect(permission?.length).toBeLessThan(existing.permission.length)
+    expect(defaultPermission?.slice(-permissionModeRules("default").length)).toEqual(permissionModeRules("default"))
+    expect(acceptEditsPermission).not.toContainEqual({
+      permission: "coordinator_execution",
+      pattern: "*",
+      action: "deny",
+    })
+    expect(acceptEditsPermission?.slice(-permissionModeRules("acceptEdits").length)).toEqual(
+      permissionModeRules("acceptEdits"),
+    )
+    expect(acceptEditsPermission).toContainEqual({ permission: "edit", pattern: "*", action: "allow" })
+    expect(acceptEditsPermission?.length).toBeLessThan(existing.permission.length)
   } finally {
     instance.unmount()
     instance.cleanup()
   }
 })
+
+function SwitchToAcceptEditsWhenReady() {
+  const loading = useAppState((state) => state.loading)
+  const actions = useAppActions()
+  const switched = useRef(false)
+  useEffect(() => {
+    if (loading || switched.current) return
+    switched.current = true
+    actions.cyclePermissionMode()
+  }, [actions, loading])
+  return null
+}
 
 function SendWhenReady() {
   const loading = useAppState((state) => state.loading)

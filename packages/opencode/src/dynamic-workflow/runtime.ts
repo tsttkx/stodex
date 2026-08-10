@@ -370,6 +370,9 @@ function agentResult(
   text: string,
   usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
 ): AgentRunResult {
+  if (text.trim().length === 0) {
+    return { kind: "dead", reason: "no-structured-output", detail: "Agent completed without output" }
+  }
   if (!params.schema) {
     return {
       kind: "ok",

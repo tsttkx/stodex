@@ -95,6 +95,63 @@ test('end-to-end: script returns agent result, status completed', async () => {
   }
 })
 
+test('end-to-end: direct terminal agent failure marks the workflow failed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
+  try {
+    const ports = portsWith(
+      dir,
+      new Map([
+        [
+          'synthesize',
+          {
+            kind: 'dead',
+            reason: 'no-structured-output',
+            detail: 'Agent completed without output',
+          },
+        ],
+      ]),
+    )
+    const result = await runWorkflow({
+      script: `return agent('synthesize', { label: 'final' })`,
+      runId: 'run-empty-final',
+      ports,
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: dir,
+      budgetTotal: null,
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatch(/agent "final" failed.*no-structured-output/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('end-to-end: parallel agent failure remains a nullable item', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
+  try {
+    const ports = portsWith(
+      dir,
+      new Map([
+        ['good', { kind: 'ok', output: 'kept', usage: { outputTokens: 1 } }],
+        ['bad', { kind: 'dead', reason: 'no-structured-output' }],
+      ]),
+    )
+    const result = await runWorkflow({
+      script: `return parallel([() => agent('good'), () => agent('bad')])`,
+      runId: 'run-parallel-dead',
+      ports,
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: dir,
+      budgetTotal: null,
+    })
+    expect(result).toEqual({ status: 'completed', returnValue: ['kept', null] })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('script syntax error → failed', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {

@@ -130,6 +130,35 @@ describe("Dynamic Workflow Stodex adapter", () => {
     ])
   })
 
+  test("fails a direct final agent that completes without output", async () => {
+    await using tmp = await tmpdir()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const prepared = await runtime.prepare({ script: `return agent("synthesize final result", { label: "final" })` })
+
+    await runtime.launch(
+      prepared,
+      host(
+        new AbortController().signal,
+        started,
+        release,
+        finished,
+        undefined,
+        undefined,
+        "<task_result></task_result>",
+      ),
+    )
+
+    await started.promise
+    release.resolve()
+    const run = await withTimeout(finished.promise)
+    expect(run.status).toBe("failed")
+    expect(run.error).toContain('agent "final" failed (no-structured-output)')
+    expect(run.agents).toMatchObject([{ status: "done", resultKind: "dead" }])
+  })
+
   test("passes the exact prompt and ordinary agent type to TaskTool", async () => {
     await using tmp = await tmpdir()
     const started = Promise.withResolvers<void>()
@@ -182,6 +211,7 @@ function host(
     subagent_type: string
   }>,
   notifications?: string[],
+  taskOutput = "<task_result>done</task_result>",
 ): DynamicWorkflowHost {
   const promise = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.runPromise(effect as Effect.Effect<A, E, never>)
   return {
@@ -206,7 +236,7 @@ function host(
                       providerID: ProviderV2.ID.make("test-provider"),
                     },
                   },
-                  output: "<task_result>done</task_result>",
+                  output: taskOutput,
                 })
               })
             }),
