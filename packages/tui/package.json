@@ -22,10 +22,14 @@
     "./logo": "./src-ink/public/logo.ts"
   },
   "dependencies": {
+    "@alcalzone/ansi-tokenize": "^0.3.0",
     "@anthropic/ink": "workspace:*",
     "@opencode-ai/sdk": "workspace:*",
     "chalk": "^5.6.2",
+    "cli-highlight": "^2.1.11",
+    "diff": "catalog:",
     "effect": "catalog:",
+    "highlight.js": "11.11.1",
     "figures": "^6.1.0",
     "marked": "^17.0.6",
     "react": "^19.2.4",

@@ -33,12 +33,21 @@ describe("Dynamic Workflow notifications", () => {
     if (status === "failed") expect(calls[0]?.message).toContain("agent X failed")
   })
 
-  test("includes the workflow return value for the main agent", () => {
+  test("matches the CCB Workflow envelope without locally invented fields", () => {
     const { bus, calls } = setup()
     start(bus)
     bus.emit({ type: "run_done", runId: "wfr_live", status: "completed", returnValue: { findings: 3 } })
 
-    expect(calls[0]?.message).toContain('<result>\n{"findings":3}\n</result>')
+    expect(calls[0]?.message).toBe(
+      [
+        "<task-notification>",
+        "<task-id>wfr_live</task-id>",
+        "<task-type>local_workflow</task-type>",
+        "<status>completed</status>",
+        '<summary>Workflow "review-code" completed successfully</summary>',
+        "</task-notification>",
+      ].join("\n"),
+    )
   })
 
   test("does not notify for a historical terminal run hydrated after startup", () => {

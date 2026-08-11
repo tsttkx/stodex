@@ -607,6 +607,19 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("uses the CCB background Agent guidance", () =>
+    Effect.gen(function* () {
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+
+      expect(def.description).toContain(
+        "you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress",
+      )
+      expect(def.description).toContain("Continue with other work or respond to the user instead")
+      expect(def.description).toContain("Foreground vs background")
+    }),
+  )
+
   noBackground.instance("pipeline planning tasks never hold the Main turn", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -782,10 +795,12 @@ describe("tool.task", () => {
       const updated = defer<SessionPrompt.PromptInput>()
       const injected = defer<SessionPrompt.PromptInput>()
       let prompts = 0
+      let notifications = 0
       const promptOps: TaskPromptOps = {
         ...stubOps(),
         prompt: (input) => {
           if (input.sessionID === chat.id) {
+            notifications++
             injected.resolve(input)
             return Effect.succeed(reply(input, "done"))
           }
@@ -801,6 +816,7 @@ describe("tool.task", () => {
         agent: "build",
         abort: new AbortController().signal,
         extra: { promptOps },
+        callID: "call-background-update",
         messages: [],
         metadata: () => Effect.void,
         ask: () => Effect.void,
@@ -841,7 +857,293 @@ describe("tool.task", () => {
       const notification = yield* Effect.promise(() => injected.promise)
       expect(notification.variant).toBe("xhigh")
       expect(notification.parts[0]?.type).toBe("text")
-      if (notification.parts[0]?.type === "text") expect(notification.parts[0].text).toContain("second done")
+      if (notification.parts[0]?.type === "text") {
+        expect(notification.parts[0].text).toContain("<task-notification>")
+        expect(notification.parts[0].text).toContain(`<task-id>${started.metadata.sessionId}</task-id>`)
+        expect(notification.parts[0].text).toContain("<tool-use-id>call-background-update</tool-use-id>")
+        expect(notification.parts[0].text).toContain("<status>completed</status>")
+        expect(notification.parts[0].text).toContain('Agent "inspect bug" completed')
+        expect(notification.parts[0].text).toContain("<result>second done</result>")
+        expect(notification.parts[0].text).toContain("<usage>")
+      }
+      expect(notifications).toBe(1)
+    }),
+  )
+
+  background.instance("background Agent failure sends the CCB failed notification", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const injected = yield* Deferred.make<SessionPrompt.PromptInput>()
+
+      const result = yield* def.execute(
+        {
+          description: "inspect failure",
+          prompt: "fail this background task",
+          subagent_type: "general",
+          background: true,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          callID: "call-background-failed",
+          extra: {
+            promptOps: {
+              ...stubOps(),
+              prompt: (input) =>
+                input.sessionID === chat.id
+                  ? Deferred.succeed(injected, input).pipe(Effect.as(reply(input, "notified")))
+                  : Effect.die(new Error("agent stream failed")),
+            } satisfies TaskPromptOps,
+          },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect((yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })).info?.status).toBe("error")
+      const notification = yield* Deferred.await(injected)
+      expect(notification.parts[0]?.type).toBe("text")
+      if (notification.parts[0]?.type === "text") {
+        expect(notification.parts[0].text).toContain("<status>failed</status>")
+        expect(notification.parts[0].text).toContain('Agent "inspect failure" failed: agent stream failed')
+        expect(notification.parts[0].text).toContain("<tool-use-id>call-background-failed</tool-use-id>")
+      }
+    }),
+  )
+
+  background.instance("reasoning-only Agent output fails instead of sending a false completed notification", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const injected = yield* Deferred.make<SessionPrompt.PromptInput>()
+
+      const result = yield* def.execute(
+        {
+          description: "write the requested file",
+          prompt: "write the requested file and report it",
+          subagent_type: "general",
+          background: true,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          callID: "call-empty-agent",
+          extra: {
+            promptOps: {
+              ...stubOps(),
+              prompt: (input) =>
+                input.sessionID === chat.id
+                  ? Deferred.succeed(injected, input).pipe(Effect.as(reply(input, "notified")))
+                  : Effect.succeed(reply(input, "")),
+            } satisfies TaskPromptOps,
+          },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      const waited = yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })
+      expect(waited.info?.status).toBe("error")
+      expect(waited.info?.error).toContain("Agent completed without output")
+      const notification = yield* Deferred.await(injected)
+      expect(notification.parts[0]?.type).toBe("text")
+      if (notification.parts[0]?.type === "text") {
+        expect(notification.parts[0].text).toContain("<status>failed</status>")
+        expect(notification.parts[0].text).toContain(
+          'Agent "write the requested file" failed: Agent completed without output',
+        )
+        expect(notification.parts[0].text).not.toContain("<status>completed</status>")
+      }
+    }),
+  )
+
+  background.instance("stopping a background Agent sends the CCB killed notification", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const injected = yield* Deferred.make<SessionPrompt.PromptInput>()
+
+      const result = yield* def.execute(
+        {
+          description: "inspect cancellation",
+          prompt: "wait until stopped",
+          subagent_type: "general",
+          background: true,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          callID: "call-background-killed",
+          extra: {
+            promptOps: {
+              ...stubOps(),
+              prompt: (input) =>
+                input.sessionID === chat.id
+                  ? Deferred.succeed(injected, input).pipe(Effect.as(reply(input, "notified")))
+                  : Effect.never,
+            } satisfies TaskPromptOps,
+          },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      yield* jobs.cancel(result.metadata.sessionId)
+      expect((yield* jobs.wait({ id: result.metadata.sessionId, timeout: 1_000 })).info?.status).toBe("cancelled")
+      const notification = yield* Deferred.await(injected)
+      expect(notification.parts[0]?.type).toBe("text")
+      if (notification.parts[0]?.type === "text") {
+        expect(notification.parts[0].text).toContain("<status>killed</status>")
+        expect(notification.parts[0].text).toContain('Agent "inspect cancellation" was stopped')
+        expect(notification.parts[0].text).toContain("<tool-use-id>call-background-killed</tool-use-id>")
+      }
+    }),
+  )
+
+  background.instance("multiple background Agents notify the parent exactly once each", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const done = yield* Deferred.make<void>()
+      const notifications: SessionPrompt.PromptInput[] = []
+      const promptOps: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => {
+          if (input.sessionID !== chat.id) return Effect.succeed(reply(input, "done"))
+          return Effect.gen(function* () {
+            notifications.push(input)
+            if (notifications.length === 2) yield* Deferred.succeed(done, undefined)
+            return reply(input, "notified")
+          })
+        },
+      }
+      const context = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "build",
+        abort: new AbortController().signal,
+        extra: { promptOps },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+
+      const first = yield* def.execute(
+        {
+          description: "inspect first",
+          prompt: "inspect the first area",
+          subagent_type: "general",
+          background: true,
+        },
+        { ...context, callID: "call-background-first" },
+      )
+      const second = yield* def.execute(
+        {
+          description: "inspect second",
+          prompt: "inspect the second area",
+          subagent_type: "general",
+          background: true,
+        },
+        { ...context, callID: "call-background-second" },
+      )
+
+      yield* Deferred.await(done)
+      yield* Effect.sleep(20)
+      expect(notifications).toHaveLength(2)
+      const texts = notifications.flatMap((input) =>
+        input.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+      )
+      expect(texts.filter((text) => text.includes(`<task-id>${first.metadata.sessionId}</task-id>`))).toHaveLength(1)
+      expect(texts.filter((text) => text.includes(`<task-id>${second.metadata.sessionId}</task-id>`))).toHaveLength(1)
+      expect(texts.some((text) => text.includes("<tool-use-id>call-background-first</tool-use-id>"))).toBe(true)
+      expect(texts.some((text) => text.includes("<tool-use-id>call-background-second</tool-use-id>"))).toBe(true)
+    }),
+  )
+
+  background.instance("resuming a completed background Agent emits a new notification", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const firstNotified = yield* Deferred.make<void>()
+      const secondNotified = yield* Deferred.make<void>()
+      const notifications: SessionPrompt.PromptInput[] = []
+      let runs = 0
+      const promptOps: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => {
+          if (input.sessionID !== chat.id) {
+            runs++
+            return Effect.succeed(reply(input, `done-${runs}`))
+          }
+          return Effect.gen(function* () {
+            notifications.push(input)
+            if (notifications.length === 1) yield* Deferred.succeed(firstNotified, undefined)
+            if (notifications.length === 2) yield* Deferred.succeed(secondNotified, undefined)
+            return reply(input, "notified")
+          })
+        },
+      }
+      const context = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "build",
+        abort: new AbortController().signal,
+        extra: { promptOps },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+
+      const first = yield* def.execute(
+        {
+          description: "inspect resume",
+          prompt: "inspect the first pass",
+          subagent_type: "general",
+          background: true,
+        },
+        { ...context, callID: "call-background-resume-first" },
+      )
+      yield* Deferred.await(firstNotified)
+      yield* Effect.sleep(2)
+      const second = yield* def.execute(
+        {
+          description: "inspect resume",
+          prompt: "inspect the second pass",
+          subagent_type: "general",
+          task_id: first.metadata.sessionId,
+          background: true,
+        },
+        { ...context, callID: "call-background-resume-second" },
+      )
+      yield* Deferred.await(secondNotified)
+
+      expect(second.metadata.sessionId).toBe(first.metadata.sessionId)
+      expect(notifications).toHaveLength(2)
+      const texts = notifications.flatMap((input) =>
+        input.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+      )
+      expect(texts.filter((text) => text.includes("<result>done-1</result>"))).toHaveLength(1)
+      expect(texts.filter((text) => text.includes("<result>done-2</result>"))).toHaveLength(1)
+      expect(texts.some((text) => text.includes("<tool-use-id>call-background-resume-first</tool-use-id>"))).toBe(true)
+      expect(texts.some((text) => text.includes("<tool-use-id>call-background-resume-second</tool-use-id>"))).toBe(true)
     }),
   )
 

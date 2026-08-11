@@ -112,8 +112,9 @@ type AppActions = {
   openSession: (sessionID?: string) => Promise<void>
   loadSession: (sessionID: string) => Promise<void>
   newSession: () => void
-  send: (text: string) => Promise<void>
+  send: (text: string, targetSessionID?: string) => Promise<void>
   abort: () => Promise<void>
+  abortSession: (sessionID: string) => Promise<void>
   refreshSessions: () => Promise<void>
   searchFiles: (query: string) => Promise<string[]>
   replyPermission: (request: PermissionRequest, reply: "once" | "always" | "reject") => Promise<void>
@@ -394,7 +395,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       sessionBootstrapEvents.current.clear()
       permissionBootstrapEvents.current.clear()
       questionBootstrapEvents.current.clear()
-      if (!target) return
+      const dynamicWorkflow = refreshDynamicWorkflow()
+      if (!target) {
+        await dynamicWorkflow
+        return
+      }
       if (input.args.fork) {
         const forked = await client.session.fork({ sessionID: target }, { throwOnError: true })
         if (controller.signal.aborted) return
@@ -406,6 +411,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         }))
         baseSessionPermissions.current.set(forked.data.id, [...(forked.data.permission ?? [])])
         await Promise.all([
+          dynamicWorkflow,
           refreshSessions(),
           loadSession(forked.data.id),
           loadTodos(forked.data.id),
@@ -421,6 +427,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         variant: current.variant ?? nextSessions.find((session) => session.id === target)?.model?.variant,
       }))
       await Promise.all([
+        dynamicWorkflow,
         loadSession(target),
         loadTodos(target),
         refreshCoordinator(target),
@@ -439,6 +446,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     loadSession,
     loadTodos,
     refreshCoordinator,
+    refreshDynamicWorkflow,
     refreshSessions,
     store,
     syncSessionPermission,
@@ -451,7 +459,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       if (input.directory && global.directory !== input.directory) return
       const event = global.payload
       if (event.type === "sync") return
-      if (event.type === "session.updated") {
+      if (event.type === "session.created" || event.type === "session.updated") {
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, event.properties.info)
         store.setState((current) => ({
           ...current,
@@ -584,24 +592,34 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   }, [client, input.directory, input.events, openSession, refreshCoordinator, refreshDynamicWorkflow, store])
 
   const send = useCallback(
-    async (raw: string) => {
+    async (raw: string, targetSessionID?: string) => {
       const text = raw.trim()
       if (!text) return
       const current = store.getState()
-      const agent =
-        current.permissionMode === "plan"
+      const explicitTarget = targetSessionID !== undefined
+      const targetSession = explicitTarget ? current.sessions.find((session) => session.id === targetSessionID) : undefined
+      const agent = explicitTarget
+        ? (current.agents.find((candidate) => candidate.name === targetSession?.agent) ?? selectAgent(current))
+        : current.permissionMode === "plan"
           ? (current.agents.find((candidate) => candidate.name === "plan" && !candidate.hidden) ?? selectAgent(current))
           : selectAgent(current)
-      const model = selectModel(current)
+      const selectedModel = selectModel(current)
+      const model = explicitTarget && targetSession?.model
+        ? (current.models.find((candidate) =>
+            candidate.providerID === targetSession.model?.providerID && candidate.modelID === targetSession.model.id
+          ) ?? selectedModel)
+        : selectedModel
+      const variant = explicitTarget ? targetSession?.model?.variant : current.variant
       if (!agent) throw new Error("No primary agent is available")
       if (!model) throw new Error("Connect a provider before sending a prompt")
       const target =
+        targetSessionID ??
         current.sessionID ??
         (
           await client.session.create(
             {
               agent: agent.name,
-              model: { providerID: model.providerID, id: model.modelID, variant: current.variant },
+              model: { providerID: model.providerID, id: model.modelID, variant },
               permission: permissionModeRules(
                 current.permissionMode,
                 current.agents.some((candidate) => candidate.name === "plan" && !candidate.hidden),
@@ -610,11 +628,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             { throwOnError: true },
           )
         ).data.id
-      if (!current.sessionID) {
+      if (!current.sessionID && !explicitTarget) {
         baseSessionPermissions.current.set(target, [])
         permissionSync.current.set(target, { mode: current.permissionMode, promise: Promise.resolve() })
-      }
-      if (!current.sessionID) {
         store.setState((state) => ({ ...state, sessionID: target }))
         await refreshSessions()
       }
@@ -622,7 +638,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       const command = first?.startsWith("/")
         ? store.getState().commands.find((item) => item.name === first.slice(1))
         : undefined
-      const permission = current.sessionID ? syncSessionPermission(target, current) : Promise.resolve()
+      const permission = explicitTarget
+        ? Promise.resolve()
+        : current.sessionID
+          ? syncSessionPermission(target, current)
+          : Promise.resolve()
       if (command) {
         void permission
           .then(() =>
@@ -632,7 +652,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               arguments: text.slice(first.length).trimStart(),
               agent: agent.name,
               model: `${model.providerID}/${model.modelID}`,
-              variant: current.variant,
+              variant,
             }),
           )
           .catch((error) => store.setState((state) => ({ ...state, error: errorMessage(error) })))
@@ -640,7 +660,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       }
       const messageID = Identifier.ascending("message")
       const partID = Identifier.ascending("part")
-      const system = permissionModeSystemPrompt(current.permissionMode)
+      const system = explicitTarget ? undefined : permissionModeSystemPrompt(current.permissionMode)
       queueMicrotask(() => {
         store.setState((state) => ({
           ...state,
@@ -654,9 +674,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               model: {
                 providerID: model.providerID,
                 modelID: model.modelID,
-                variant: current.variant,
+                variant,
               },
-              system,
+              ...(system ? { system } : {}),
             }),
             {
               id: partID,
@@ -676,8 +696,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               messageID,
               agent: agent.name,
               model: { providerID: model.providerID, modelID: model.modelID },
-              system,
-              variant: current.variant,
+              ...(system ? { system } : {}),
+              variant,
               parts: [{ id: partID, type: "text", text }],
             },
             { throwOnError: true },
@@ -693,6 +713,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     if (!sessionID) return
     await client.session.abort({ sessionID }).catch(() => undefined)
   }, [client, store])
+
+  const abortSession = useCallback(
+    async (sessionID: string) => {
+      await client.session.abort({ sessionID }).catch(() => undefined)
+    },
+    [client],
+  )
 
   const replyPermission = useCallback(
     async (request: PermissionRequest, reply: "once" | "always" | "reject") => {
@@ -791,6 +818,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       },
       send,
       abort,
+      abortSession,
       refreshSessions,
       searchFiles: async (query) => {
         const result = await client.find.files({ query, limit: 100 })
@@ -806,6 +834,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     }),
     [
       abort,
+      abortSession,
       client,
       coordinatorControl,
       dynamicWorkflowControl,

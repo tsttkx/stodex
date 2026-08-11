@@ -12,6 +12,7 @@ import {
   type CoordinatorOutboxInput,
 } from "./coordinator-state"
 import type { CoordinatorMainNotifier } from "./coordinator-main-notifier"
+import { renderTaskNotification, type TaskNotificationStatus } from "@/session/task-notification"
 
 const INLINE_KINDS = ["cancel_job", "publish_file", "cleanup_scratch", "sync_manifest"] as const
 const MAIN_NOTIFICATION_KINDS = ["notify_main"] as const
@@ -76,7 +77,28 @@ function executeOutbox(
     return Effect.sync(() => publishFile(execution, payload))
   }
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
-  return notifier.notify(payload).pipe(Effect.timeout("5 seconds"))
+  const status: TaskNotificationStatus = payload.status === "cancelled" ? "killed" : payload.status
+  const name = execution.label ?? execution.id
+  const summary =
+    payload.notification_id === `${execution.id}:completed`
+      ? `Workflow "${name}" completed successfully`
+      : payload.status === "cancelled"
+        ? `Workflow "${name}" was stopped`
+        : payload.status === "paused"
+          ? `Workflow "${name}" was paused`
+          : `Workflow "${name}" reported ${payload.status}`
+  return notifier
+    .notify({
+      ...payload,
+      text: renderTaskNotification({
+        taskID: execution.id,
+        taskType: "local_workflow",
+        status,
+        summary,
+        result: payload.text,
+      }),
+    })
+    .pipe(Effect.timeout("5 seconds"))
 }
 
 function syncExecutionManifest(execution: CoordinatorExecution) {

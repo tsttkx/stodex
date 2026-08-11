@@ -26,7 +26,7 @@ test("the real app tree renders the CCB status line and inline slash suggestions
   const harness = renderTestApp()
   try {
     await waitFor(() => text(harness.chunks).includes("manualmodeon"))
-    expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
+    expect(harness.chunks.join("")).toContain("\u001b[?1049h")
     const initial = text(harness.chunks)
     expect(initial).not.toContain("Main·")
     expect(initial).toContain("manualmodeon(shift+tabtocycle)")
@@ -35,7 +35,7 @@ test("the real app tree renders the CCB status line and inline slash suggestions
     expect(initial).not.toContain("Ctrl+Stosessions")
     expect(initial).toContain("Ctrl+Otodetails")
     expect(initial).toContain("/help")
-    expect(initial).toContain("◌0")
+    expect(initial).toContain("░░░░░░░░░░0%")
 
     const beforeSuggestions = harness.chunks.length
     harness.stdin.write("/")
@@ -183,7 +183,7 @@ test("the selected effort survives repeated panel and session navigation", async
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => /^[▔─]+$/.test(line)),
-    ).toEqual(["─".repeat(100)])
+    ).toEqual(["▔".repeat(100)])
     const reopenedAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks.slice(reopenedAt)).includes("DeepSeekV4Flash(New)·max"))
@@ -1992,6 +1992,116 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
   }
 })
 
+test("new Static Workflow Agent sessions replace stale paused 0/0 state with live progress", async () => {
+  const root = session("created-static-root", "Created Static")
+  const executionID = "exe_created_static"
+  let subscribed = false
+  let emit: (event: GlobalEvent) => void = () => {}
+  const coordinatorState = {
+    execution: {
+      id: executionID,
+      status: "paused",
+      label: "CSP-J 入门级初赛模拟试卷",
+      createdAt: Date.now(),
+      graphRevision: 0,
+    },
+    tasks: [],
+    jobs: [],
+    executions: [
+      {
+        execution: {
+          id: executionID,
+          status: "paused",
+          label: "CSP-J 入门级初赛模拟试卷",
+          createdAt: Date.now(),
+          graphRevision: 0,
+        },
+        tasks: [],
+        jobs: [],
+      },
+    ],
+  }
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      if (url.pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (url.pathname === "/agent") return Response.json([])
+      if (url.pathname === "/session") return Response.json([root])
+      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === "/session/" + root.id + "/message" || url.pathname === "/session/" + root.id + "/todo") {
+        return Response.json([])
+      }
+      if (url.pathname === "/experimental/coordinator/state") return Response.json(coordinatorState)
+      if (url.pathname === "/experimental/dynamic-workflow/state") {
+        return Response.json({ named: [], runs: [] })
+      }
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => subscribed)
+    const controller = session(
+      "created-controller",
+      "CSP-J workflow (@coordinator subagent)",
+      root.id,
+      { staticWorkflow: { executionID, hostSessionID: root.id, role: "coordinator", status: "running" } },
+      "coordinator",
+    )
+    const architect = session(
+      "created-architect",
+      "Architect blueprint (@architect subagent)",
+      controller.id,
+      { staticWorkflow: { executionID, hostSessionID: root.id, role: "architect" } },
+      "architect",
+    )
+    for (const info of [controller, architect]) {
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.created", properties: { info } },
+      })
+    }
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "session.status",
+        properties: { sessionID: architect.id, status: { type: "busy" } },
+      },
+    })
+
+    for (const character of "/workflow") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    const list = await waitForFrame(harness, (frame) => {
+      const compact = frame.replace(/\s/g, "")
+      return (
+        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("1/2agents") && compact.includes("1running")
+      )
+    })
+    expect(list.replace(/\s/g, "")).not.toContain("0/0agents")
+
+    harness.stdin.write("\r")
+    const detail = await waitForFrame(harness, (frame) => {
+      const compact = frame.replace(/\s/g, "")
+      return compact.includes("CSP-Jworkflow") && compact.includes("Architectblueprint")
+    })
+    expect(detail.toLowerCase()).toContain("architect")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("the CCB Workflow list shows and controls multiple Static executions independently", async () => {
   const root = session("multi-static-root", "Multi Static")
   const controls: Array<Record<string, unknown>> = []
@@ -2042,7 +2152,9 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
         return Response.json([])
       }
       if (url.pathname === "/experimental/coordinator/state") return Response.json(coordinatorState)
-      if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      if (url.pathname === "/experimental/dynamic-workflow/state") {
+        return Response.json({ named: [], runs: [] })
+      }
       if (url.pathname === "/experimental/coordinator/control") {
         controls.push((await value.clone().json()) as Record<string, unknown>)
         return Response.json({ ok: true, status: "cancelled" })
@@ -2185,18 +2297,18 @@ test("ctrl+o uses the CCB detailed transcript screen and toggles back", async ()
   const harness = renderTestApp()
   try {
     await waitFor(() => text(harness.chunks).includes("Ctrl+Otodetails"))
-    expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
+    expect(harness.chunks.join("")).toContain("\u001b[?1049h")
     const openedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     const detail = await waitForFrame(harness, (frame) => frame.includes("Showingdetailedtranscript·Ctrl+Ototoggle"))
     expect(detail).toContain("Showingdetailedtranscript·Ctrl+Ototoggle")
     expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049l")
-    expect(harness.chunks.slice(openedAt).join("")).toContain("\u001b[?1049h")
+    expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049h")
 
     const closedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     await waitForFrame(harness, (frame) => frame.includes("Ctrl+Otodetails"))
-    expect(harness.chunks.slice(closedAt).join("")).toContain("\u001b[?1049l")
+    expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049l")
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049h")
   } finally {
     harness.instance.unmount()
@@ -2281,17 +2393,44 @@ test("ctrl+o virtualizes long transcripts and only expands the latest thinking b
   }
 })
 
-test("context token usage survives overlays and zero-token assistant placeholders", async () => {
-  const current = session("stable-tokens", "Stable tokens")
+test("context progress survives overlays and zero-token assistant placeholders", async () => {
+  const current = {
+    ...session("stable-tokens", "Stable tokens"),
+    model: { providerID: "test", id: "model" },
+  }
   const messages = [
-    assistantMessage(current.id, "Used context", 40_000, 100, 2_000, undefined, "001"),
+    assistantMessage(current.id, "Used context", 41_000, 100, 2_000, undefined, "001"),
     assistantMessage(current.id, "Pending response", 0, 0, 0, undefined, "002"),
   ]
   const harness = renderTestApp({
     args: { sessionID: current.id },
+    columns: 24,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
-      if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
+      if (pathname === "/config/providers") {
+        return Promise.resolve(
+          Response.json({
+            providers: [
+              {
+                id: "test",
+                name: "Test provider",
+                source: "custom",
+                env: [],
+                options: {},
+                models: {
+                  model: {
+                    id: "model",
+                    providerID: "test",
+                    name: "Test model",
+                    limit: { context: 100_000, output: 8_192 },
+                  },
+                },
+              },
+            ],
+            default: {},
+          }),
+        )
+      }
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === "/session/" + current.id + "/message") return Promise.resolve(Response.json(messages))
@@ -2306,7 +2445,7 @@ test("context token usage survives overlays and zero-token assistant placeholder
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("◌42.0K"))
+    await waitForFrame(harness, (frame) => frame.includes("▓▓▓▓░░░░░░43%"))
     for (const character of "/help") {
       harness.stdin.write(character)
       await Bun.sleep(25)
@@ -2315,7 +2454,7 @@ test("context token usage survives overlays and zero-token assistant placeholder
     await waitFor(() => text(harness.chunks).includes("Commands"))
     const returnedAt = harness.chunks.length
     harness.stdin.write("\u001b")
-    await waitFor(() => text(harness.chunks.slice(returnedAt)).includes("◌42.0K"))
+    await waitFor(() => text(harness.chunks.slice(returnedAt)).includes("▓▓▓▓░░░░░░43%"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -2788,6 +2927,189 @@ test("the real prompt only renders current-directory files and folders after at-
     const completion = await waitForFrame(harness, (frame) => frame.includes("docs/"))
     expect(completion).toContain("docs/")
     expect(completion).not.toContain("AGENT_MUST_NOT_APPEAR_IN_AT_COMPLETION")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("the CCB task footer opens and steers a background agent without switching the host session", async () => {
+  const now = Date.now()
+  const root = {
+    ...session("root-task-panel", "Root session"),
+    agent: "general",
+    model: { providerID: "test", id: "model" },
+    time: { created: now - 10_000, updated: now },
+  }
+  const child = {
+    ...session("child-task-panel", "@explore subagent", root.id, undefined, "explore"),
+    model: { providerID: "test", id: "model" },
+    time: { created: now - 5_000, updated: now },
+  }
+  const taskMessage = {
+    ...assistantMessage(root.id, "", 10, 2, 0),
+    parts: [
+      {
+        id: "tool-task-panel",
+        sessionID: root.id,
+        messageID: `msg-${root.id}`,
+        type: "tool",
+        callID: "call-task-panel",
+        tool: "Task",
+        state: {
+          status: "completed",
+          input: { subagent_type: "explore", description: "Inspect task panel behavior" },
+          output: "",
+          title: "Inspect task panel behavior",
+          metadata: { background: true, sessionId: child.id, jobId: "job-task-panel" },
+          time: { start: now - 5_000, end: now - 1_000 },
+        },
+      },
+    ],
+  }
+  const requested: Request[] = []
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      requested.push(value.clone())
+      const url = new URL(value.url)
+      if (url.pathname === "/config/providers") {
+        return Response.json({
+          providers: [
+            {
+              id: "test",
+              name: "Test provider",
+              source: "custom",
+              env: [],
+              options: {},
+              models: {
+                model: {
+                  id: "model",
+                  providerID: "test",
+                  name: "Test model",
+                  limit: { context: 128_000, output: 8_192 },
+                },
+              },
+            },
+          ],
+          default: {},
+        })
+      }
+      if (url.pathname === "/agent") {
+        return Response.json([
+          agent("general", "all", true, "General-purpose agent"),
+          agent("explore", "subagent", true, "Explore agent"),
+        ])
+      }
+      if (url.pathname === "/session") return Response.json([root, child])
+      if (url.pathname === "/session/status") {
+        return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+      }
+      if (url.pathname === `/session/${root.id}` && value.method === "PATCH") return Response.json(root)
+      if (url.pathname === `/session/${root.id}/message` && value.method === "GET") {
+        return Response.json([userMessage(root.id, "Start background work"), taskMessage])
+      }
+      if (url.pathname === `/session/${root.id}/todo`) return Response.json([])
+      if (url.pathname === `/session/${child.id}/message` && value.method === "GET") {
+        return Response.json([
+          userMessage(child.id, "Inspect task panel behavior"),
+          assistantMessage(child.id, "CHILD_AGENT_TRANSCRIPT", 20, 5, 0),
+        ])
+      }
+      if (url.pathname === `/session/${child.id}/message` && value.method === "POST") return Response.json({})
+      if (url.pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+      if (url.pathname === "/experimental/dynamic-workflow/state") {
+        return Response.json({
+          named: [],
+          runs: [
+            {
+              runId: "run-task-panel",
+              workflowName: "deep-research",
+              status: "running",
+              phases: [],
+              declaredPhases: [],
+              currentPhase: null,
+              agents: [{ id: 1, status: "running" }],
+              agentCount: 1,
+              startedAt: now - 2_000,
+              updatedAt: now,
+            },
+          ],
+        })
+      }
+      return Response.json([])
+    },
+  })
+  try {
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("2backgroundtasks") && frame.includes("explore:Inspecttaskpanelbehavior"),
+    )
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) =>
+        frame.includes("Backgroundtasks") &&
+        frame.includes("Localagents") &&
+        frame.includes("Workflows") &&
+        frame.includes("deep-research"),
+    )
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    const workflowTask = await waitForFrame(harness, (frame) =>
+      frame.includes("Use/workflowtoviewphaseandagentprogress"),
+    )
+    expect(workflowTask).not.toContain("/workflows")
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("Backgroundtasks") && frame.includes("deep-research"))
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("2backgroundtasks") && frame.includes("●main"))
+
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    await waitFor(() =>
+      requested.some(
+        (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "GET",
+      ),
+    )
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_AGENT_TRANSCRIPT") && frame.includes("@explore"))
+    expect(harness.appState()?.sessionID).toBe(root.id)
+
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(50)
+    for (const character of "STEER_FROM_PANEL") {
+      harness.stdin.write(character)
+      await Bun.sleep(5)
+    }
+    harness.stdin.write("\r")
+    await waitFor(() =>
+      requested.some(
+        (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",
+      ),
+    ).catch((error) => {
+      throw new Error(
+        `${error}\nrequests: ${requested.map((request) => `${request.method} ${new URL(request.url).pathname}`).join(", ")}\nframe: ${frontScreen(harness)}`,
+      )
+    })
+    expect(
+      requested.some(
+        (request) => new URL(request.url).pathname === `/session/${root.id}/message` && request.method === "POST",
+      ),
+    ).toBe(false)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()

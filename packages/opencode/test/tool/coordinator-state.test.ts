@@ -1460,11 +1460,11 @@ describe("coordinator task state", () => {
         },
       ],
     })
-    const deliveries: string[] = []
+    const deliveries: Array<{ notificationID: string; text: string }> = []
     const notifier = {
-      notify: (notification: { notification_id: string }) =>
+      notify: (notification: { notification_id: string; text: string }) =>
         Effect.sync(() => {
-          deliveries.push(notification.notification_id)
+          deliveries.push({ notificationID: notification.notification_id, text: notification.text })
           if (deliveries.length === 1) throw new Error("session temporarily busy")
         }),
     }
@@ -1477,7 +1477,88 @@ describe("coordinator task state", () => {
     await Effect.runPromise(drainCoordinatorMainOutbox(execution, background, notifier, "notifier-b"))
     await Effect.runPromise(drainCoordinatorMainOutbox(execution, background, notifier, "notifier-c"))
 
-    expect(deliveries).toEqual([`${execution.id}:completed`, `${execution.id}:completed`])
+    expect(deliveries.map((item) => item.notificationID)).toEqual([
+      `${execution.id}:completed`,
+      `${execution.id}:completed`,
+    ])
+    expect(deliveries[1]?.text).toContain("<task-notification>")
+    expect(deliveries[1]?.text).toContain(`<task-id>${execution.id}</task-id>`)
+    expect(deliveries[1]?.text).toContain("<task-type>local_workflow</task-type>")
+    expect(deliveries[1]?.text).toContain("<status>completed</status>")
+    expect(deliveries[1]?.text).toContain(`Workflow "${execution.id}" completed successfully`)
+    expect(deliveries[1]?.text).toContain("<result>completed</result>")
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+  })
+
+  test("wraps Static Workflow updates without misreporting planning as terminal completion", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "main-notification-shapes",
+      mode: "ensure",
+      label: "code-review",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Notify", outputs: [] }] }
+    writeTaskRuntime(execution, readTaskRuntime(execution, graph), undefined, {
+      outbox: [
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:planning:call-1`,
+          message_id: "msg_planning",
+          session_id: execution.root_session_id,
+          status: "completed",
+          text: `<coordinator-event execution="${execution.id}" status="completed">planning ready</coordinator-event>`,
+        },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:blocked:test`,
+          message_id: "msg_blocked",
+          session_id: execution.root_session_id,
+          status: "blocked",
+          text: `<coordinator-event execution="${execution.id}" status="blocked">needs input</coordinator-event>`,
+        },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:paused:1`,
+          message_id: "msg_paused",
+          session_id: execution.root_session_id,
+          status: "paused",
+          text: `<coordinator-event execution="${execution.id}" status="paused">paused</coordinator-event>`,
+        },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:cancelled`,
+          message_id: "msg_cancelled",
+          session_id: execution.root_session_id,
+          status: "cancelled",
+          text: `<coordinator-event execution="${execution.id}" status="cancelled">cancelled</coordinator-event>`,
+        },
+      ],
+    })
+    const deliveries: string[] = []
+
+    await Effect.runPromise(
+      drainCoordinatorMainOutbox(
+        execution,
+        { cancel: () => Effect.succeed(undefined) },
+        {
+          notify: (notification) =>
+            Effect.sync(() => {
+              deliveries.push(notification.text)
+            }),
+        },
+        "notifier-shapes",
+      ),
+    )
+
+    expect(deliveries).toHaveLength(4)
+    expect(deliveries[0]).toContain('Workflow "code-review" reported completed')
+    expect(deliveries[0]).not.toContain('Workflow "code-review" completed successfully')
+    expect(deliveries[0]).toContain("<result><coordinator-event")
+    expect(deliveries[1]).toContain('Workflow "code-review" reported blocked')
+    expect(deliveries[2]).toContain('Workflow "code-review" was paused')
+    expect(deliveries[3]).toContain("<status>killed</status>")
+    expect(deliveries[3]).toContain('Workflow "code-review" was stopped')
     expect(listCoordinatorOutbox(execution)).toHaveLength(0)
   })
 
@@ -1631,7 +1712,7 @@ test("strict publication binds outputs and executable verifiers to a structured 
     ...corrected,
     constraints: { ...corrected.constraints, workdir: 1 as unknown as string },
   }
-  expect(validateTaskGraph({ tasks: [malformed] }, "D:\\ts2")).toEqual([])
+  expect(validateTaskGraph({ tasks: [malformed] }, "D:\\ts2")).toEqual([expect.stringContaining("必须是非空字符串")])
   expect(validateTaskGraphForPublish({ tasks: [malformed] }, "D:\\ts2")).toEqual([
     expect.stringContaining("必须是非空字符串"),
   ])

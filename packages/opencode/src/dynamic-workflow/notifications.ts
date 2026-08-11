@@ -5,6 +5,7 @@
  * ignored on hydration, and each live transition into a terminal state emits once.
  */
 import type { DynamicWorkflowProgressStore, DynamicWorkflowRunProgress } from "./progress"
+import { renderTaskNotification } from "@/session/task-notification"
 
 const WORKFLOW_TASK_TYPE = "local_workflow"
 
@@ -37,28 +38,14 @@ export function installDynamicWorkflowNotifications(
 }
 
 function buildMessage(run: DynamicWorkflowRunProgress) {
-  const status =
+  const statusText =
     run.status === "completed" ? "completed successfully" : run.status === "failed" ? "failed" : "was stopped"
   const error = run.status === "failed" && run.error ? `: ${run.error}` : ""
-  const result = run.error ?? formatResult(run.returnValue)
-
-  return [
-    "<task-notification>",
-    `<task-id>${run.runId}</task-id>`,
-    `<task-type>${WORKFLOW_TASK_TYPE}</task-type>`,
-    `<status>${run.status}</status>`,
-    `<summary>Workflow "${run.workflowName}" ${status}${error}</summary>`,
-    ...(result ? ["<result>", result, "</result>"] : []),
-    "</task-notification>",
-  ].join("\n")
-}
-
-function formatResult(value: unknown) {
-  if (value === undefined) return ""
-  if (typeof value === "string") return value
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
+  const status = run.status === "completed" ? "completed" : run.status === "failed" ? "failed" : "killed"
+  return renderTaskNotification({
+    taskID: run.runId,
+    taskType: WORKFLOW_TASK_TYPE,
+    status,
+    summary: `Workflow "${run.workflowName}" ${statusText}${error}`,
+  })
 }

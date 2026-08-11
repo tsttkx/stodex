@@ -88,7 +88,7 @@ test("StatusLine ignores parent input renders but updates from store changes", a
     const redrawAt = chunks.length
     instances.get(stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
     await Bun.sleep(30)
-    expect(stripAnsi(chunks.slice(redrawAt).join(""))).toContain("64.0K")
+    expect(stripAnsi(chunks.slice(redrawAt).join("")).replace(/\s/g, "")).toContain("▓▓▓▓▓░░░░░50%")
   } finally {
     instance.unmount()
     instance.cleanup()

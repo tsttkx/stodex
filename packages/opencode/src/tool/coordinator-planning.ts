@@ -42,7 +42,7 @@ export const CoordinatorPlanningTool = Tool.define(
             throw new Error("只有当前执行的后台 coordinator 会话可以向 Main 冒泡 planning 事件")
           }
           const status = params.kind
-          const current = yield* sessions.get(ctx.sessionID)
+          const current = yield* sessions.get(ctx.sessionID).pipe(Effect.orDie)
           const metadata = record(current.metadata)
           yield* sessions.setMetadata({
             sessionID: ctx.sessionID,

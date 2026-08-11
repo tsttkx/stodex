@@ -9,6 +9,7 @@ import { Markdown } from "./markdown"
 import { MessageResponse } from "./message-response"
 import { useAppState } from "./state"
 import type { MessageBundle } from "./state"
+import { ToolMessage } from "./tool-message"
 import { Welcome } from "./welcome"
 
 const emptyMessages: MessageBundle[] = []
@@ -384,13 +385,22 @@ function ToolView({
   const state = part.state
   const title = "title" in state && state.title ? state.title : part.tool
   const output = state.status === "completed" ? parseProgrammaticOutput(state.output) : undefined
+  if (!output)
+    return (
+      <ToolMessage
+        part={part}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
   const status = output?.kind === "task" ? output.state : output?.kind === "coordinator" ? output.status : state.status
   return (
     <Box flexDirection="column" marginTop={1} width="100%">
       <Box flexDirection="row" flexWrap="nowrap">
         <NoSelect fromLeftEdge minWidth={2}>
           <Text
-            color={status === "error" || status === "failed" ? "error" : status === "completed" ? "text" : "suggestion"}
+            color={status === "error" || status === "failed" ? "error" : status === "completed" ? "success" : undefined}
+            dimColor={status !== "error" && status !== "failed" && status !== "completed"}
           >
             ●
           </Text>

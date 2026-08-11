@@ -1,10 +1,10 @@
 import type { ImageDimensions } from "./types"
+export { isFullscreenEnvEnabled } from "../fullscreen"
 
 export const env = { terminal: process.env.TERM_PROGRAM }
 export const isInputModeCharacter = (input: string) => input === "!"
 export const markBackslashReturnUsed = () => {}
 export const addToHistory = (_value: string) => {}
-export const isFullscreenEnvEnabled = () => false
 export const isModifierPressed = (_modifier: string) => false
 export const prewarmModifiers = () => {}
 export const getPlatform = () => (process.platform === "darwin" ? "macos" : process.platform)

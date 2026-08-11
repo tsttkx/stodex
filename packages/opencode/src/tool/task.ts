@@ -15,6 +15,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ContextProfile } from "@/session/context-profile"
 import { SessionStatus } from "@/session/status"
+import { renderTaskNotification } from "@/session/task-notification"
 import { Database } from "@opencode-ai/core/database/database"
 import { InstanceState } from "@/effect/instance-state"
 import fs from "fs"
@@ -50,15 +51,14 @@ export interface TaskPromptOps {
 
 const id = "task"
 const BACKGROUND_DESCRIPTION = [
-  "Background mode: background=true launches the subagent asynchronously and returns immediately.",
-  "Foreground is the default; use it when you need the result before continuing.",
-  "Use background only for independent work that can run while you continue elsewhere.",
-  "You will be notified automatically when it finishes.",
+  "You can optionally run agents in the background using the background parameter.",
+  "When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.",
+  "Foreground vs background: Use foreground (default) when you need the agent's results before you can proceed. Use background when you have genuinely independent work to do in parallel.",
 ].join(" ")
 const BACKGROUND_STARTED = [
-  "The task is working in the background. You will be notified automatically when it finishes.",
-  "DO NOT sleep, poll for progress, ask the task for status, or duplicate this task's work — avoid working with the same files or topics it is using.",
-  "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
+  "Async agent launched successfully.",
+  "The agent is working in the background. You will be notified automatically when it completes.",
+  "Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.",
 ].join("\n")
 const BACKGROUND_UPDATED = [
   "Additional context sent to the running background task.",
@@ -146,6 +146,28 @@ export const TaskTool = Tool.define(
     const flags = yield* RuntimeFlags.Service
     const database = yield* Database.Service
     const sessionStatus = yield* SessionStatus.Service
+    const notified = new Map<string, number>()
+
+    const notificationUsage = Effect.fn("TaskTool.notificationUsage")(function* (
+      sessionID: SessionID,
+      info: BackgroundJob.Info,
+    ) {
+      const transcript = yield* sessions.messages({ sessionID }).pipe(Effect.catch(() => Effect.succeed([])))
+      const assistants = transcript.flatMap((message) => (message.info.role === "assistant" ? [message.info] : []))
+      const latest = assistants.at(-1)
+      return {
+        totalTokens:
+          (latest
+            ? latest.tokens.input + latest.tokens.cache.read + latest.tokens.cache.write
+            : 0) +
+          assistants.reduce(
+            (total, message) => total + message.tokens.output + message.tokens.reasoning,
+            0,
+          ),
+        toolUses: transcript.flatMap((message) => message.parts).filter((part) => part.type === "tool").length,
+        durationMs: Math.max(0, (info.completed_at ?? Date.now()) - info.started_at),
+      }
+    })
 
     const run = Effect.fn("TaskTool.execute")(function* (
       params: Schema.Schema.Type<typeof Parameters>,
@@ -639,13 +661,14 @@ export const TaskTool = Tool.define(
         }
         // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
         // 会导致后台 job 完成通知"只有标题没有内容"。
-        return (
+        const output =
           result.parts
             .filter((item) => item.type === "text")
             .map((item) => item.text)
             .filter((text) => text?.trim())
-            .at(-1) ?? ""
-        )
+            .at(-1)
+        if (output) return output
+        return yield* Effect.fail(new Error("Agent completed without output"))
       })
 
       const trackedRun =
@@ -739,10 +762,14 @@ export const TaskTool = Tool.define(
               ),
             )
           : runTask()
-      const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (
-        state: "completed" | "error",
-        text: string,
-      ) {
+      const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (info: BackgroundJob.Info) {
+      const status =
+          info.status === "completed" ? "completed" : info.status === "error" ? "failed" : info.status === "cancelled" ? "killed" : undefined
+        const notificationVersion = info.completed_at ?? info.started_at
+        if (!status || notified.get(info.id) === notificationVersion) return
+        const usage = yield* notificationUsage(nextSession.id, info)
+        if (notified.get(info.id) === notificationVersion) return
+        notified.set(info.id, notificationVersion)
         const currentParent = yield* sessions.get(ctx.sessionID)
         yield* ops
           .prompt({
@@ -753,14 +780,18 @@ export const TaskTool = Tool.define(
               {
                 type: "text",
                 synthetic: true,
-                text: renderOutput({
-                  sessionID: nextSession.id,
-                  state,
+                text: renderTaskNotification({
+                  taskID: nextSession.id,
+                  ...(ctx.callID ? { toolUseID: ctx.callID } : {}),
+                  status,
                   summary:
-                    state === "completed"
-                      ? `Background task completed: ${params.description}`
-                      : `Background task failed: ${params.description}`,
-                  text,
+                    status === "completed"
+                      ? `Agent "${params.description}" completed`
+                      : status === "failed"
+                        ? `Agent "${params.description}" failed: ${info.error || "Unknown error"}`
+                        : `Agent "${params.description}" was stopped`,
+                  ...(status !== "failed" && info.output ? { result: info.output } : {}),
+                  ...(status === "completed" ? { usage } : {}),
                 }),
               },
             ],
@@ -771,9 +802,8 @@ export const TaskTool = Tool.define(
       const notify = Effect.fn("TaskTool.notifyBackgroundResult")(function* (jobID: string) {
         yield* background.wait({ id: jobID }).pipe(
           Effect.flatMap((result) => {
-            if (result.info?.status === "completed") return inject("completed", result.info.output ?? "")
-            if (result.info?.status === "error") return inject("error", result.info.error ?? "")
-            return Effect.void
+            if (!result.info) return Effect.void
+            return inject(result.info)
           }),
           Effect.forkIn(scope, { startImmediately: true }),
         )

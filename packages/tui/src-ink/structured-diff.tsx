@@ -1,46 +1,85 @@
-import { Box, NoSelect, Text, stringWidth } from "@anthropic/ink"
-import React from "react"
-import { truncateToWidth } from "./ccb/truncate"
+import { Box, NoSelect, RawAnsi, useTheme } from "@anthropic/ink"
+import type { StructuredPatchHunk } from "diff"
+import React, { memo } from "react"
+import { ColorDiff } from "../src-ccb/_packages/color-diff-napi/src/index"
+import sliceAnsi from "../src-ccb/utils/sliceAnsi"
 
-type Patch = {
-  oldStart: number
-  newStart: number
-  lines: string[]
-}
-
-export function StructuredDiff({
-  patch,
-  dim,
-  filePath,
-  width,
-}: {
-  patch: Patch
+type Props = {
+  patch: StructuredPatchHunk
   dim: boolean
   filePath: string
   firstLine: string | null
+  fileContent?: string
   width: number
-}) {
-  const digits = String(Math.max(patch.oldStart, patch.newStart) + patch.lines.length).length
-  let oldLine = patch.oldStart
-  let newLine = patch.newStart
+}
+
+type CachedRender = {
+  lines: string[]
+  gutterWidth: number
+  gutters: string[] | null
+  contents: string[] | null
+}
+
+const renderCache = new WeakMap<StructuredPatchHunk, Map<string, CachedRender>>()
+
+function computeGutterWidth(patch: StructuredPatchHunk) {
+  return Math.max(patch.oldStart + patch.oldLines - 1, patch.newStart + patch.newLines - 1, 1).toString().length + 3
+}
+
+function renderColorDiff(
+  patch: StructuredPatchHunk,
+  firstLine: string | null,
+  filePath: string,
+  fileContent: string | null,
+  theme: string,
+  width: number,
+  dim: boolean,
+) {
+  const gutterWidth = computeGutterWidth(patch) < width ? computeGutterWidth(patch) : 0
+  const key = `${theme}|${width}|${dim ? 1 : 0}|${gutterWidth}|${firstLine ?? ""}|${filePath}`
+  const hit = renderCache.get(patch)?.get(key)
+  if (hit) return hit
+
+  const lines = new ColorDiff(patch, firstLine, filePath, fileContent).render(theme, width, dim) ?? []
+  const entry = {
+    lines,
+    gutterWidth,
+    gutters: gutterWidth > 0 ? lines.map((line) => sliceAnsi(line, 0, gutterWidth)) : null,
+    contents: gutterWidth > 0 ? lines.map((line) => sliceAnsi(line, gutterWidth)) : null,
+  }
+  const values = renderCache.get(patch) ?? new Map<string, CachedRender>()
+  if (values.size >= 4) values.clear()
+  values.set(key, entry)
+  renderCache.set(patch, values)
+  return entry
+}
+
+export const StructuredDiff = memo(function StructuredDiff({
+  patch,
+  dim,
+  filePath,
+  firstLine,
+  fileContent,
+  width,
+}: Props) {
+  const [theme] = useTheme()
+  const safeWidth = Math.max(1, Math.floor(width))
+  const rendered = renderColorDiff(patch, firstLine, filePath, fileContent ?? null, theme, safeWidth, dim)
+
+  if (rendered.gutterWidth > 0 && rendered.gutters && rendered.contents) {
+    return (
+      <Box flexDirection="row">
+        <NoSelect fromLeftEdge>
+          <RawAnsi lines={rendered.gutters} width={rendered.gutterWidth} />
+        </NoSelect>
+        <RawAnsi lines={rendered.contents} width={safeWidth - rendered.gutterWidth} />
+      </Box>
+    )
+  }
 
   return (
-    <Box flexDirection="column" width={width}>
-      <Text dimColor>{truncateToWidth(filePath, width)}</Text>
-      {patch.lines.map((line, index) => {
-        const kind = line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "context"
-        const number = kind === "added" ? newLine++ : kind === "removed" ? oldLine++ : Math.max(oldLine++, newLine++)
-        const marker = kind === "added" ? "+" : kind === "removed" ? "-" : " "
-        const content = line.startsWith("+") || line.startsWith("-") ? line.slice(1) : line.startsWith(" ") ? line.slice(1) : line
-        const color = kind === "added" ? "diffAdded" : kind === "removed" ? "diffRemoved" : undefined
-        const gutter = `${marker} ${String(number).padStart(digits)} `
-        return (
-          <Box key={`${index}-${line}`} flexDirection="row" width={width}>
-            <NoSelect fromLeftEdge><Text color={color} dimColor={dim}>{gutter}</Text></NoSelect>
-            <Text color={color} dimColor={dim}>{truncateToWidth(content, Math.max(1, width - stringWidth(gutter)))}</Text>
-          </Box>
-        )
-      })}
+    <Box>
+      <RawAnsi lines={rendered.lines} width={safeWidth} />
     </Box>
   )
-}
+})

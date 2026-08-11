@@ -10,8 +10,9 @@ import {
   useSelection,
 } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
-import React, { useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BusySpinner } from "./busy-spinner"
+import { ContextProgress } from "./context-progress"
 import { PermissionDialog, QuestionDialog } from "./dialogs"
 import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
 import { FullscreenLayout } from "./fullscreen-layout"
@@ -29,27 +30,53 @@ import type { TuiInput } from "./types"
 import { WorkflowsPanel } from "./workflow/WorkflowsPanel"
 import type { WorkflowPanelPage } from "./workflow/WorkflowsPanel"
 import { AgentsPanel } from "./agents/AgentsPanel"
+import { CoordinatorTaskPanel } from "./CoordinatorAgentStatus"
+import { BackgroundTaskStatus } from "./tasks/BackgroundTaskStatus"
+import { BackgroundTasksDialog } from "./tasks/BackgroundTasksDialog"
+import { buildTaskViewModel } from "./tasks/model"
+import type { BackgroundTask, LocalAgentTask, LocalWorkflowTask } from "./tasks/types"
 
-type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help"
+type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks"
 
 export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void }) {
   const selection = useSelection()
   useCopyOnSelect(selection, true)
   useSelectionBgColor(selection)
   const actions = useAppActions()
+  const taskState = useAppState((state) => state)
+  const [viewingAgentID, setViewingAgentID] = useState<string>()
+  const [taskSelection, setTaskSelection] = useState<number>()
+  const [taskNow, setTaskNow] = useState(Date.now)
+  const [stoppedAgentIDs, setStoppedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
+  const [dismissedAgentIDs, setDismissedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
+  const taskView = useMemo(
+    () => buildTaskViewModel(taskState, taskNow, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID),
+    [dismissedAgentIDs, stoppedAgentIDs, taskNow, taskState, viewingAgentID],
+  )
+  const backgroundDialogTasks = useMemo(
+    () => taskView.dialogTasks.filter((task) => task.type !== "local_agent" || task.id !== viewingAgentID),
+    [taskView.dialogTasks, viewingAgentID],
+  )
+  const minTaskSelection = backgroundDialogTasks.length > 0 ? -1 : 0
+  const hasTaskSelection = taskView.agents.length > 0 || backgroundDialogTasks.length > 0
   const loading = useAppState((state) => state.loading)
   const startupError = useAppState((state) => state.startupError)
   const error = useAppState((state) => state.error)
   const promptAppend = useAppState((state) => state.promptAppend)
   const commands = useAppState((state) => state.commands)
   const session = useAppState(selectSession)
+  const viewedSession = useAppState((state) =>
+    viewingAgentID ? state.sessions.find((candidate) => candidate.id === viewingAgentID) : selectSession(state),
+  )
   const busy = useAppState((state) => {
-    const status = state.sessionID ? state.status[state.sessionID] : undefined
+    const target = viewingAgentID ?? state.sessionID
+    const status = target ? state.status[target] : undefined
     return status?.type === "busy" || status?.type === "retry"
   })
   // ccb 的状态行按阶段换动画节奏与措辞：等首包 / 正在输出 / 工具执行中
   const spinnerMode = useAppState((state): "requesting" | "responding" | "tool-use" => {
-    const messages = state.sessionID ? state.messages[state.sessionID] : undefined
+    const target = viewingAgentID ?? state.sessionID
+    const messages = target ? state.messages[target] : undefined
     const last = messages?.findLast((message) => message.info.role === "assistant")
     if (!last) return "requesting"
     if (last.parts.some((part) => part.type === "tool" && part.state.status === "running")) return "tool-use"
@@ -61,7 +88,10 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     state.permissions.find((request) => isRelatedSession(state, request.sessionID)),
   )
   const question = useAppState((state) => state.questions.find((request) => isRelatedSession(state, request.sessionID)))
-  const hasTodos = useAppState((state) => (state.sessionID ? (state.todos[state.sessionID]?.length ?? 0) > 0 : false))
+  const hasTodos = useAppState((state) => {
+    const target = viewingAgentID ?? state.sessionID
+    return target ? (state.todos[target]?.length ?? 0) > 0 : false
+  })
   const [prompt, setPrompt] = useState("")
   const [overlay, setOverlay] = useState<Overlay>()
   const [workflowPage, setWorkflowPage] = useState<WorkflowPanelPage>("list")
@@ -76,9 +106,9 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const wasBusyRef = useRef(false)
   const dialogOpen = Boolean(permission || question || overlay)
   const fullscreen = isFullscreenEnvEnabled()
-  if (busy && (!wasBusyRef.current || timedSessionRef.current !== session?.id)) {
+  if (busy && (!wasBusyRef.current || timedSessionRef.current !== viewedSession?.id)) {
     loadingStartTimeRef.current = Date.now()
-    timedSessionRef.current = session?.id
+    timedSessionRef.current = viewedSession?.id
   }
   if (!busy) timedSessionRef.current = undefined
   wasBusyRef.current = busy
@@ -107,6 +137,55 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   )
 
   useEffect(() => {
+    if (!hasTaskSelection) return
+    const interval = setInterval(() => setTaskNow(Date.now()), 1000)
+    return () => clearInterval(interval)
+  }, [hasTaskSelection])
+  useEffect(() => {
+    if (taskSelection === undefined) return
+    if (!hasTaskSelection) {
+      setTaskSelection(undefined)
+      return
+    }
+    if (taskSelection < minTaskSelection) {
+      setTaskSelection(minTaskSelection)
+      return
+    }
+    if (taskSelection > taskView.agents.length) setTaskSelection(taskView.agents.length)
+  }, [hasTaskSelection, minTaskSelection, taskSelection, taskView.agents.length])
+
+  const viewMain = useCallback(() => setViewingAgentID(undefined), [])
+  const viewAgent = useCallback(
+    (sessionID: string) => {
+      setViewingAgentID(sessionID)
+      void actions.loadSession(sessionID)
+    },
+    [actions],
+  )
+  const stopAgent = useCallback(
+    (task: LocalAgentTask) => {
+      if (task.status !== "running") {
+        setDismissedAgentIDs((current) => new Set(current).add(task.id))
+        if (viewingAgentID === task.id) setViewingAgentID(undefined)
+        return
+      }
+      setStoppedAgentIDs((current) => new Set(current).add(task.id))
+      void actions.abortSession(task.id)
+    },
+    [actions, viewingAgentID],
+  )
+  const stopWorkflow = useCallback(
+    (task: LocalWorkflowTask) => {
+      if (task.workflowKind === "static") {
+        void actions.coordinatorControl({ action: "cancel_execution", executionID: task.id })
+        return
+      }
+      void actions.dynamicWorkflowControl({ action: "kill", runId: task.id })
+    },
+    [actions],
+  )
+
+  useEffect(() => {
     if (!promptAppend) return
     setPrompt((value) => value + promptAppend.text)
   }, [promptAppend])
@@ -117,6 +196,54 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   }, [actions, input.args.prompt, loading])
   useInput(
     (character, key, event) => {
+      if (taskSelection !== undefined) {
+        if (key.upArrow) {
+          event.stopImmediatePropagation()
+          if (taskSelection <= minTaskSelection) {
+            setTaskSelection(undefined)
+            return
+          }
+          setTaskSelection((value) => (value ?? minTaskSelection) - 1)
+          return
+        }
+        if (key.downArrow) {
+          event.stopImmediatePropagation()
+          setTaskSelection((value) => Math.min(taskView.agents.length, (value ?? minTaskSelection) + 1))
+          return
+        }
+        if (key.return) {
+          event.stopImmediatePropagation()
+          if (taskSelection === -1) {
+            setTaskSelection(undefined)
+            setOverlay("backgroundTasks")
+            return
+          }
+          if (taskSelection === 0) {
+            viewMain()
+            return
+          }
+          const task = taskView.agents[taskSelection - 1]
+          if (task) viewAgent(task.id)
+          return
+        }
+        if (key.escape) {
+          event.stopImmediatePropagation()
+          setTaskSelection(undefined)
+          return
+        }
+        if (character === "x" && taskSelection >= 1) {
+          event.stopImmediatePropagation()
+          const task = taskView.agents[taskSelection - 1]
+          if (!task) return
+          if (task.id === viewingAgentID) {
+            setPrompt("x")
+            setTaskSelection(undefined)
+            return
+          }
+          stopAgent(task)
+          return
+        }
+      }
       if (key.ctrl && character === "o") {
         event.stopImmediatePropagation()
         setExpanded((value) => !value)
@@ -169,6 +296,11 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         setOverlay("sessions")
         return
       }
+      if (key.leftArrow && !prompt && viewingAgentID) {
+        event.stopImmediatePropagation()
+        viewMain()
+        return
+      }
       if (key.leftArrow && !prompt && session?.parentID) {
         event.stopImmediatePropagation()
         void actions.openSession(session.parentID)
@@ -190,7 +322,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     return (
       <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
         <ScrollBox ref={transcriptRef} flexGrow={1} flexShrink={1} flexDirection="column" stickyScroll>
-          <Transcript expanded scrollRef={transcriptRef} hidePastReasoning />
+          <Transcript expanded sessionID={viewingAgentID} scrollRef={transcriptRef} hidePastReasoning />
         </ScrollBox>
         <Box
           flexShrink={0}
@@ -215,19 +347,28 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     setOverlay(undefined)
     setWorkflowPage("list")
   }
-  const overlayView = overlay ? (
-    <OverlayView
-      overlay={overlay}
-      close={closeOverlay}
-      setPrompt={setPrompt}
-      workflowPage={workflowPage}
-      setWorkflowPage={setWorkflowPage}
-      selectedWorkflow={selectedWorkflow}
-      setSelectedWorkflow={setSelectedWorkflow}
-      selectedWorkflowAgent={selectedWorkflowAgent}
-      setSelectedWorkflowAgent={setSelectedWorkflowAgent}
-    />
-  ) : undefined
+  const overlayView =
+    overlay === "backgroundTasks" ? (
+      <BackgroundTasksDialog
+        tasks={backgroundDialogTasks}
+        onDone={closeOverlay}
+        onLoadAgent={(sessionID) => void actions.loadSession(sessionID)}
+        onStopAgent={stopAgent}
+        onStopWorkflow={stopWorkflow}
+      />
+    ) : overlay ? (
+      <OverlayView
+        overlay={overlay}
+        close={closeOverlay}
+        setPrompt={setPrompt}
+        workflowPage={workflowPage}
+        setWorkflowPage={setWorkflowPage}
+        selectedWorkflow={selectedWorkflow}
+        setSelectedWorkflow={setSelectedWorkflow}
+        selectedWorkflowAgent={selectedWorkflowAgent}
+        setSelectedWorkflowAgent={setSelectedWorkflowAgent}
+      />
+    ) : undefined
   const modal = !approval ? overlayView : undefined
   const workflowFullscreen = overlay === "workflow" && workflowPage !== "list"
 
@@ -244,7 +385,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const main = (
     <FullscreenLayout
       scrollRef={transcriptRef}
-      scrollable={<Transcript expanded={false} />}
+      scrollable={<Transcript expanded={false} sessionID={viewingAgentID} />}
       overlay={approval}
       modal={modal}
       bottom={
@@ -264,26 +405,55 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
             ) : null}
             <PromptInput
               value={prompt}
-              active
+              active={taskSelection === undefined}
               busy={busy}
               commands={promptCommands}
-              footer={<StatusLine />}
+              footer={
+                <>
+                  <StatusLine
+                    sessionID={viewingAgentID}
+                    backgroundTasks={backgroundDialogTasks}
+                    tasksSelected={taskSelection === -1}
+                    onOpenTasks={() => {
+                      setTaskSelection(undefined)
+                      setOverlay("backgroundTasks")
+                    }}
+                  />
+                  <CoordinatorTaskPanel
+                    tasks={taskView.agents}
+                    selectedIndex={taskSelection !== undefined && taskSelection >= 0 ? taskSelection : undefined}
+                    viewingAgentTaskID={viewingAgentID}
+                    onViewMain={viewMain}
+                    onViewAgent={viewAgent}
+                  />
+                </>
+              }
               searchFiles={actions.searchFiles}
-              onChange={setPrompt}
+              onChange={(value) => {
+                setPrompt(value)
+                setTaskSelection(undefined)
+              }}
               onSubmit={(value) => {
                 if (loading) return
                 setPrompt("")
-                void actions.send(value)
+                void actions.send(value, viewingAgentID)
               }}
               onExit={() => {
                 if (busy) {
-                  void actions.abort()
+                  if (viewingAgentID) void actions.abortSession(viewingAgentID)
+                  else void actions.abort()
                   return
                 }
                 onExit()
               }}
-              onInterrupt={() => void actions.abort()}
+              onInterrupt={() => {
+                if (viewingAgentID) void actions.abortSession(viewingAgentID)
+                else void actions.abort()
+              }}
               onCyclePermissionMode={actions.cyclePermissionMode}
+              onDownFromEmpty={() => {
+                if (hasTaskSelection) setTaskSelection(minTaskSelection)
+              }}
             />
           </>
         )
@@ -296,22 +466,45 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   return main
 }
 
-function StatusLineInner() {
-  const model = useAppState(selectModel)
-  const session = useAppState(selectSession)
+function StatusLineInner({
+  sessionID,
+  backgroundTasks = [],
+  tasksSelected = false,
+  onOpenTasks = () => {},
+}: {
+  sessionID?: string
+  backgroundTasks?: BackgroundTask[]
+  tasksSelected?: boolean
+  onOpenTasks?: () => void
+}) {
+  const session = useAppState((state) =>
+    sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state),
+  )
+  const model = useAppState((state) => {
+    const target = sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state)
+    if (!target?.model) return selectModel(state)
+    return (
+      state.models.find(
+        (candidate) => candidate.providerID === target.model?.providerID && candidate.modelID === target.model.id,
+      ) ?? selectModel(state)
+    )
+  })
   const permissionMode = useAppState((state) => state.permissionMode)
   const variant = useAppState((state) => {
-    const value = state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant
+    const value = sessionID
+      ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant
+      : (state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)
     return value === "default" ? undefined : value
   })
   const used = useAppState((state) => {
-    const messages = state.sessionID ? (state.messages[state.sessionID] ?? []) : []
+    const target = sessionID ?? state.sessionID
+    const messages = target ? (state.messages[target] ?? []) : []
     const last = messages.findLast(
       (message) => message.info.role === "assistant" && message.info.tokens.input + message.info.tokens.cache.read > 0,
     )
     return last?.info.role === "assistant" ? last.info.tokens.input + last.info.tokens.cache.read : 0
   })
-  const child = Boolean(session?.parentID)
+  const child = Boolean(sessionID || session?.parentID)
   const mode = permissionModes[permissionMode]
   return (
     <Box flexDirection="column" flexShrink={0} paddingX={2}>
@@ -327,16 +520,33 @@ function StatusLineInner() {
           {variant ? <Text dimColor> · {variant}</Text> : null}
         </Box>
         <Spacer />
-        <Text color={contextColor(used, model?.model.limit.context ?? 0)}>◌ {formatTokens(used)}</Text>
+        <ContextProgress used={used} limit={model?.model.limit.context ?? 0} />
       </Box>
       <Box height={1} overflow="hidden">
-        <Text dimColor wrap="truncate">
-          <Byline>
-            {child ? <KeyboardShortcutHint shortcut="←" action="return" /> : null}
-            <Text color={mode.color} dimColor={false}>
-              {mode.symbol ? `${mode.symbol} ` : ""}
-              {mode.title} on <Text dimColor>(shift+tab to cycle)</Text>
+        {child ? (
+          <Box flexShrink={0}>
+            <Text dimColor>
+              <KeyboardShortcutHint shortcut="←" action="return" />
             </Text>
+            <Text dimColor> · </Text>
+          </Box>
+        ) : null}
+        <Box flexShrink={0}>
+          <Text color={mode.color} dimColor={false}>
+            {mode.symbol ? `${mode.symbol} ` : ""}
+            {mode.title} on <Text dimColor>(shift+tab to cycle)</Text>
+          </Text>
+          {backgroundTasks.length > 0 ? (
+            <>
+              <Text dimColor> · </Text>
+              <BackgroundTaskStatus tasks={backgroundTasks} selected={tasksSelected} onOpenDialog={onOpenTasks} />
+              <Text dimColor>{tasksSelected ? " · Enter to view tasks" : " · ↓ to manage"}</Text>
+            </>
+          ) : null}
+        </Box>
+        <Text dimColor wrap="truncate">
+          {" · "}
+          <Byline>
             <KeyboardShortcutHint shortcut="Ctrl+O" action="details" />
             <KeyboardShortcutHint shortcut="/help" action="commands" />
           </Byline>
@@ -512,19 +722,6 @@ function isRelatedSession(state: AppState, sessionID: string, seen = new Set<str
 
 function label(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1)
-}
-
-function formatTokens(value: number) {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
-  return String(value)
-}
-
-function contextColor(used: number, limit: number) {
-  const ratio = limit > 0 ? used / limit : 0
-  if (ratio >= 0.9) return "error"
-  if (ratio >= 0.7) return "warning"
-  return "suggestion"
 }
 
 function relativeTime(timestamp: number) {
