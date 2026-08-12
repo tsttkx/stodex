@@ -49,6 +49,21 @@ test("completed foreground Agents leave the CCB coordinator panel immediately", 
   expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
 })
 
+test("task model uses the CCB latest-input plus cumulative-output token count", () => {
+  const now = Date.now()
+  const state = taskState(
+    now,
+    [taskCall("background", true, "agent-background", now, "running")],
+    [session("agent-background", "Background worker", "root", now)],
+  )
+  state.messages["agent-background"] = [
+    assistantUsage("agent-background", "one", 100, 40, 10, 900, 0, 1_050),
+    assistantUsage("agent-background", "two", 200, 60, 20, 1_800, 100, 2_180),
+  ]
+
+  expect(buildTaskViewModel(state, now).agents[0]?.tokenCount).toBe(2_230)
+})
+
 test("completed agent rows retain for 30 seconds, stay while viewed, and can be dismissed", () => {
   const now = Date.now()
   const recent = taskState(
@@ -293,6 +308,28 @@ function session(
     metadata,
     time: { created: updated, updated },
   }
+}
+
+function assistantUsage(
+  sessionID: string,
+  suffix: string,
+  input: number,
+  output: number,
+  reasoning: number,
+  cacheRead: number,
+  cacheWrite: number,
+  total: number,
+) {
+  return {
+    info: {
+      id: "usage-" + suffix,
+      sessionID,
+      role: "assistant",
+      tokens: { input, output, reasoning, cache: { read: cacheRead, write: cacheWrite }, total },
+      time: { created: 1 },
+    },
+    parts: [],
+  } as MessageBundle
 }
 
 function fullSession(id: string, title: string, parentID?: string, agent = "general") {

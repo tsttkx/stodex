@@ -9,7 +9,7 @@ import { Markdown } from "./markdown"
 import { MessageResponse } from "./message-response"
 import { useAppState } from "./state"
 import type { MessageBundle } from "./state"
-import { ToolMessage } from "./tool-message"
+import { isToolResultTruncated, ToolMessage } from "./tool-message"
 import { Welcome } from "./welcome"
 
 const emptyMessages: MessageBundle[] = []
@@ -289,6 +289,7 @@ const MessageView = React.memo(function MessageView({
               contentKey={part.id}
               enabled={collapseLongMessages}
               expanded={contentExpanded}
+              truncated={isToolResultTruncated(part)}
               onToggle={onContentToggle}
             >
               <ToolView part={part} contentExpanded={contentExpanded} suppressExpandHint={collapseLongMessages} />
@@ -548,6 +549,7 @@ function ExpandablePart({
   contentKey,
   enabled,
   expanded,
+  truncated,
   onToggle,
   children,
 }: {
@@ -555,12 +557,13 @@ function ExpandablePart({
   contentKey: string
   enabled: boolean
   expanded: boolean
+  truncated?: boolean
   onToggle?: (key: string) => void
   children: React.ReactNode
 }) {
   const { columns } = useTerminalSize()
   const [hovered, setHovered] = React.useState(false)
-  const clickable = enabled && renderTruncatedContent(content, columns, true).includes("… +")
+  const clickable = enabled && (truncated ?? renderTruncatedContent(content, columns, true).includes("… +"))
   return (
     <Box
       flexDirection="column"

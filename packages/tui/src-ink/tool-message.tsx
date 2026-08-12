@@ -85,6 +85,18 @@ export function ToolMessage({
   )
 }
 
+export function isToolResultTruncated(part: ToolPart) {
+  if (part.state.status !== "completed" || normalizeTool(part.tool) !== "write") return undefined
+  const content = stringValue(part.state.input.content) ?? ""
+  let position = 0
+  for (let index = 0; index < maxWriteLines; index++) {
+    position = content.indexOf("\n", position)
+    if (position === -1) return false
+    position++
+  }
+  return position < content.length
+}
+
 export function toolPresentation(part: ToolPart, verbose = false) {
   const input = part.state.input
   const tool = normalizeTool(part.tool)
@@ -180,7 +192,16 @@ function ToolResult({
     )
   }
   if (tool === "read" || tool === "list") return <ReadResult state={part.state} />
-  if (tool === "glob" || tool === "grep") return <SearchResult state={part.state} tool={tool} />
+  if (tool === "glob" || tool === "grep") {
+    return (
+      <SearchResult
+        state={part.state}
+        tool={tool}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
   if (!part.state.output) return null
   return (
     <OutputLine
@@ -362,13 +383,23 @@ function ReadResult({ state }: { state: Extract<ToolState, { status: "completed"
 function SearchResult({
   state,
   tool,
+  contentExpanded,
+  suppressExpandHint,
 }: {
   state: Extract<ToolState, { status: "completed" }>
   tool: "glob" | "grep"
+  contentExpanded: boolean
+  suppressExpandHint: boolean
 }) {
   const output = parseJson(state.output)
   if (!Array.isArray(output)) {
-    return <OutputLine content={state.output} contentExpanded={false} suppressExpandHint={false} />
+    return (
+      <OutputLine
+        content={state.output}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
   }
   const count = output.length
   const files = tool === "grep"

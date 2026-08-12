@@ -4,6 +4,12 @@
 - The default branch in this repo is `dev`.
 - Local `main` ref may not exist; use `dev` or `origin/dev` for diffs.
 
+## Non-negotiable User Directives
+
+- 不可违背用户的明确指令。实现范围、交互行为和取舍必须以用户明确要求为准。
+- 自己发挥严令禁止。不得擅自新增、重构、替换、推断或扩展用户未要求的功能和行为；需要超出明确范围时，必须先获得用户授权。
+- 用户要求恢复或复用既有实现时，直接恢复或复用该实现，只做明确要求的数据边界适配，不得另写替代方案。
+
 ## Branch Names
 
 Use a short branch name of at most three words, separated by hyphens. Do not use slashes or type prefixes such as `feat/` or `fix/`.

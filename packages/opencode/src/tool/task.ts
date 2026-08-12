@@ -51,9 +51,8 @@ export interface TaskPromptOps {
 
 const id = "task"
 const BACKGROUND_DESCRIPTION = [
-  "You can optionally run agents in the background using the background parameter.",
-  "When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.",
-  "Foreground vs background: Use foreground (default) when you need the agent's results before you can proceed. Use background when you have genuinely independent work to do in parallel.",
+  "You can optionally run agents in the background using the background parameter. When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.",
+  "Foreground vs background: Use foreground (default) when you need the agent's results before you can proceed — e.g., research agents whose findings inform your next steps. Use background when you have genuinely independent work to do in parallel.",
 ].join(" ")
 const BACKGROUND_STARTED = [
   "Async agent launched successfully.",

@@ -22,11 +22,11 @@ async function waitFor(check: () => boolean, timeoutMs = 4000) {
   throw new Error(`Timed out after ${timeoutMs}ms`)
 }
 
-test("the real app tree renders the CCB status line and inline slash suggestions", async () => {
+test("the real app tree renders the full-width CCB status line and inline slash suggestions", async () => {
   const harness = renderTestApp()
   try {
     await waitFor(() => text(harness.chunks).includes("manualmodeon"))
-    expect(harness.chunks.join("")).toContain("\u001b[?1049h")
+    expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
     const initial = text(harness.chunks)
     expect(initial).not.toContain("Main·")
     expect(initial).toContain("manualmodeon(shift+tabtocycle)")
@@ -36,6 +36,25 @@ test("the real app tree renders the CCB status line and inline slash suggestions
     expect(initial).toContain("Ctrl+Otodetails")
     expect(initial).toContain("/help")
     expect(initial).toContain("░░░░░░░░░░0%")
+    expect(
+      frontScreen(harness)
+        .split("\n")
+        .find((line) => line.includes("░░░░░░░░░░ 0%"))
+        ?.endsWith("░░░░░░░░░░ 0%"),
+    ).toBe(true)
+
+    harness.stdout.columns = 180
+    expect(harness.stdout.emit("resize")).toBe(true)
+    await waitFor(() => {
+      const resizedProgressLine = frontScreen(harness)
+        .split("\n")
+        .findLast((line) => line.includes("░░░░░░░░░░ 0%"))
+      return (
+        resizedProgressLine?.indexOf("░░░░░░░░░░ 0%") === 167 &&
+        resizedProgressLine.endsWith("░░░░░░░░░░ 0%")
+      )
+    })
+    expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
 
     const beforeSuggestions = harness.chunks.length
     harness.stdin.write("/")
@@ -183,7 +202,7 @@ test("the selected effort survives repeated panel and session navigation", async
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => /^[▔─]+$/.test(line)),
-    ).toEqual(["▔".repeat(100)])
+    ).toEqual(["─".repeat(100)])
     const reopenedAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks.slice(reopenedAt)).includes("DeepSeekV4Flash(New)·max"))
@@ -2297,19 +2316,150 @@ test("ctrl+o uses the CCB detailed transcript screen and toggles back", async ()
   const harness = renderTestApp()
   try {
     await waitFor(() => text(harness.chunks).includes("Ctrl+Otodetails"))
-    expect(harness.chunks.join("")).toContain("\u001b[?1049h")
+    expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
     const openedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     const detail = await waitForFrame(harness, (frame) => frame.includes("Showingdetailedtranscript·Ctrl+Ototoggle"))
     expect(detail).toContain("Showingdetailedtranscript·Ctrl+Ototoggle")
     expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049l")
-    expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049h")
+    expect(harness.chunks.slice(openedAt).join("")).toContain("\u001b[?1049h")
 
     const closedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     await waitForFrame(harness, (frame) => frame.includes("Ctrl+Otodetails"))
-    expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049l")
+    expect(harness.chunks.slice(closedAt).join("")).toContain("\u001b[?1049l")
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049h")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("ctrl+o restores the existing per-block collapse and click expansion for long content", async () => {
+  const current = session("collapsed-transcript", "Collapsed transcript")
+  const programmatic = assistantMessage(
+    current.id,
+    '<task id="task-zhihu" state="completed">\n<summary>SEARCH_ZHIHU</summary>\n<task_result>\nPROGRAM_HEAD\nPROGRAM_2\nPROGRAM_3\nPROGRAM_4\nPROGRAM_5\nPROGRAM_TAIL\n</task_result>\n</task>',
+    100,
+    20,
+    0,
+    undefined,
+    "programmatic",
+  )
+  const messages = [
+    userMessage(current.id, "USER_HEAD\nUSER_2\nUSER_3\nUSER_4\nUSER_5\nUSER_TAIL"),
+    assistantMessage(
+      current.id,
+      "ASSISTANT_HEAD\nASSISTANT_2\nASSISTANT_3\nASSISTANT_4\nASSISTANT_5\nASSISTANT_TAIL",
+      100,
+      20,
+      0,
+      "TOOL_HEAD\nTOOL_2\nTOOL_3\nTOOL_4\nTOOL_5\nTOOL_TAIL",
+      "normal",
+      "grep",
+    ),
+    assistantMessage(
+      current.id,
+      "",
+      100,
+      20,
+      0,
+      "File created successfully",
+      "write",
+      "write",
+      {
+        file_path: "审核\\2610审核\\IC1-G2-2609审核意见.md",
+        content:
+          "WRITE_HEAD\nWRITE_2\nWRITE_3\nWRITE_4\nWRITE_5\nWRITE_6\nWRITE_7\nWRITE_8\nWRITE_9\nWRITE_10\nWRITE_11\nWRITE_TAIL",
+      },
+    ),
+    {
+      ...programmatic,
+      parts: programmatic.parts.map((part) => ({ ...part, synthetic: true })),
+    },
+  ]
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    rows: 50,
+    fetch: (request) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
+      if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === "/session/status") return Promise.resolve(Response.json({}))
+      if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
+      if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
+      if (pathname === "/experimental/coordinator/state") {
+        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+      }
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
+      }
+      return Promise.resolve(Response.json([]))
+    },
+  })
+  try {
+    const main = await waitForFrame(
+      harness,
+      (frame) =>
+        frame.includes("USER_TAIL") &&
+        frame.includes("ASSISTANT_TAIL") &&
+        frame.includes("WRITE_HEAD") &&
+        frame.includes("Ctrl+Otodetails"),
+    )
+    expect(main).not.toContain("WRITE_TAIL")
+
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    harness.stdin.write("\u000f")
+    const collapsed = await waitForFrame(
+      harness,
+      (frame) =>
+        frame.includes("Showingdetailedtranscript") &&
+        frame.includes("USER_HEAD") &&
+        frame.includes("ASSISTANT_HEAD") &&
+        frame.includes("TOOL_HEAD") &&
+        frame.includes("WRITE_HEAD") &&
+        frame.includes("SEARCH_ZHIHU"),
+    )
+    expect(collapsed).not.toContain("USER_TAIL")
+    expect(collapsed).not.toContain("ASSISTANT_TAIL")
+    expect(collapsed).not.toContain("TOOL_TAIL")
+    expect(collapsed).not.toContain("WRITE_TAIL")
+    expect(collapsed).not.toContain("PROGRAM_TAIL")
+    expect(collapsed.match(/…\+\d+lines/g)?.length).toBeGreaterThanOrEqual(5)
+    expect(collapsed).not.toContain("(ctrl+otoexpand)")
+
+    await clickFrameText(harness, "WRITE_HEAD")
+    const writeExpanded = await waitForFrame(harness, (frame) => frame.includes("WRITE_TAIL"))
+    expect(writeExpanded).not.toContain("USER_TAIL")
+    expect(writeExpanded).not.toContain("ASSISTANT_TAIL")
+    expect(writeExpanded).not.toContain("TOOL_TAIL")
+    expect(writeExpanded).not.toContain("PROGRAM_TAIL")
+
+    await clickFrameText(harness, "WRITE_HEAD")
+    await waitForFrame(harness, (frame) => !frame.includes("WRITE_TAIL"))
+
+    await clickFrameText(harness, "TOOL_HEAD")
+    const searchExpanded = await waitForFrame(harness, (frame) => frame.includes("TOOL_TAIL"))
+    expect(searchExpanded).not.toContain("USER_TAIL")
+    expect(searchExpanded).not.toContain("ASSISTANT_TAIL")
+    expect(searchExpanded).not.toContain("PROGRAM_TAIL")
+
+    await clickFrameText(harness, "TOOL_HEAD")
+    await waitForFrame(harness, (frame) => !frame.includes("TOOL_TAIL"))
+
+    await clickFrameText(harness, "SEARCH_ZHIHU")
+    const programExpanded = await waitForFrame(harness, (frame) => frame.includes("PROGRAM_TAIL"))
+    expect(programExpanded).not.toContain("USER_TAIL")
+    expect(programExpanded).not.toContain("ASSISTANT_TAIL")
+    expect(programExpanded).not.toContain("TOOL_TAIL")
+
+    await clickFrameText(harness, "SEARCH_ZHIHU")
+    await waitForFrame(harness, (frame) => !frame.includes("PROGRAM_TAIL"))
+    await clickFrameText(harness, "ASSISTANT_HEAD")
+    const assistantExpanded = await waitForFrame(harness, (frame) => frame.includes("ASSISTANT_TAIL"))
+    expect(assistantExpanded).not.toContain("USER_TAIL")
+    expect(assistantExpanded).not.toContain("TOOL_TAIL")
+    expect(assistantExpanded).not.toContain("PROGRAM_TAIL")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -3347,6 +3497,8 @@ function assistantMessage(
   cacheRead: number,
   toolOutput?: string,
   idSuffix?: string,
+  tool = "shell",
+  toolInput?: Record<string, unknown>,
 ) {
   const messageID = `msg-${sessionID}${idSuffix ? `-${idSuffix}` : ""}`
   return {
@@ -3375,15 +3527,15 @@ function assistantMessage(
       ...(toolOutput
         ? [
             {
-              id: `tool-${sessionID}`,
+              id: `tool-${messageID}`,
               sessionID,
               messageID,
               type: "tool",
-              callID: `call-${sessionID}`,
-              tool: "shell",
+              callID: `call-${messageID}`,
+              tool,
               state: {
                 status: "completed",
-                input: { command: "verify" },
+                input: toolInput ?? (tool === "grep" ? { pattern: "难度标注错误" } : { command: "verify" }),
                 output: toolOutput,
                 title: "Verify child work",
                 metadata: {},

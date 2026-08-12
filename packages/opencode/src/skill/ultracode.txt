@@ -1,84 +1,102 @@
-# /ultracode - Dynamic Workflow Orchestration Playbook
+# /ultracode — Dynamic Workflow Orchestration Playbook
 
-Execute a Dynamic Workflow script that orchestrates multiple ordinary Stodex agents deterministically. Workflows run in the background: the `workflow` tool returns a run ID immediately, and a `<dynamic-workflow>` message arrives when the run finishes. Use `/workflow` to watch Static and Dynamic Workflow progress and control a run.
+Execute a Dynamic Workflow script that orchestrates multiple ordinary Stodex agents deterministically. Dynamic Workflows run in the background — the `workflow` tool returns immediately with a run ID, and a `<dynamic-workflow>` message arrives when the workflow completes. Use `/workflow` to watch live progress.
 
-A workflow structures work across many agents: to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives and adversarial checks before committing), or to take on scale one context cannot hold (migrations, audits, broad sweeps). The script is where you encode that structure: what fans out, what verifies, and what synthesizes.
+A workflow structures work across many agents — to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives and adversarial checks before committing), or to take on scale one context can't hold (migrations, audits, broad sweeps). The script is where you encode that structure: what fans out, what verifies, what synthesizes.
 
-This slash command is explicit opt-in to workflow orchestration for the user's current request. Do not treat it as a persistent hidden mode or repository feature flag. Outside an explicit `/ultracode`, named workflow, or direct request to use a workflow or fan out agents, do not infer permission to launch a Dynamic Workflow.
+ONLY call this tool when the user has explicitly opted into multi-agent orchestration. Workflows can spawn dozens of agents and consume a large amount of tokens; the user must request that scale, not have it inferred. Explicit opt-in means one of:
 
-When you do call it, the right move is often hybrid: scout inline first (list the files, find the channels, scope the diff) to discover the work list, then call `workflow` to pipeline over it. You do not need to know the shape before the task, only before the orchestration step.
+- The user included the keyword "ultracode" in their prompt.
+- The user directly asked you to run a workflow or use multi-agent orchestration in their own words ("use a workflow", "run a workflow", "fan out agents", "orchestrate this with subagents"). The ask must be in the user's words — a task that would merely benefit from a workflow does not count.
+- The user invoked a skill or slash command whose instructions tell you to call `workflow`.
+- The user asked you to run a specific named or saved workflow.
+
+For any other task — even one that would clearly benefit from parallelism — do NOT call this tool. Use the `task` tool for individual subagents, or briefly describe what a multi-agent workflow could do and how much it would roughly cost, and ask the user whether to run it. Mention they can ask for one with "use a workflow" in a future message to skip the ask.
+
+When you do call it, the right move is often **hybrid**: scout inline first (list the files, find the channels, scope the diff) to discover the work-list, then call `workflow` to pipeline over it. You don't need to know the shape before the *task* — only before the *orchestration step*.
 
 Common single-phase workflows you can chain across turns:
 
-- **Understand** - parallel readers over relevant subsystems, then a structured map
-- **Design** - a panel of independent approaches, then scored synthesis
-- **Review** - dimensions, findings, then adversarial verification
-- **Research** - multi-modal sweep, deep read, then synthesis
-- **Migrate** - discover sites, transform each, then verify
+- **Understand** — parallel readers over relevant subsystems → structured map
+- **Design** — judge panel of N independent approaches → scored synthesis
+- **Review** — dimensions → find → adversarially verify (example below)
+- **Research** — multi-modal sweep → deep-read → synthesize
+- **Migrate** — discover sites → transform each → verify
 
-For larger work, run several in sequence and read each result before deciding the next phase. Each workflow should remain one well-scoped fan-out.
+For larger work, run several in sequence — read each result before deciding the next phase. You stay in the loop; each workflow is one well-scoped fan-out.
 
-Pass the script inline through `script`. Every inline invocation is persisted under the Stodex workflow run directory and returns its script path. To iterate, edit that file and invoke `workflow` with `scriptPath` instead of resending the entire script.
-
-Named workflows live in `.stodex/workflows`; `.claude/workflows` remains compatible. A named workflow automatically appears as `/<workflow-name>`.
+Pass the script inline via `script` — do not use `write` to create it first. Every invocation automatically persists its script to a file under the workflow run directory and returns the path in the tool result. To iterate on a workflow, edit that file with `write` or `edit` and re-invoke `workflow` with `{scriptPath: "<path>"}` instead of resending the full script.
 
 Every script must begin with `export const meta = {...}`:
 
 ```js
 export const meta = {
   name: 'find-flaky-tests',
-  description: 'Find flaky tests and propose fixes',
-  phases: [
+  description: 'Find flaky tests and propose fixes',   // one-line, shown in permission dialog
+  phases: [                                            // one entry per phase() call
     { title: 'Scan', detail: 'grep test logs for retries' },
     { title: 'Fix', detail: 'one agent per flaky test' },
   ],
 }
+// script body starts here — use agent()/parallel()/pipeline()/phase()/log()
 phase('Scan')
 const flaky = await agent('grep CI logs for retry markers', {schema: FLAKY_SCHEMA})
+...
 ```
 
-The `meta` object must be a pure literal: no variables, function calls, spreads, or template interpolation. Required fields are `name` and `description`. Optional fields include `whenToUse` and `phases`. Use the same phase titles in `meta.phases`, `phase()`, and agent `phase` options.
+The `meta` object must be a PURE LITERAL — no variables, function calls, spreads, or template interpolation. Required fields: `name`, `description`. Optional: `whenToUse` (shown in the workflow list), `phases`. Use the SAME phase titles in meta.phases as in phase() calls — titles are matched exactly; a phase() call with no matching meta entry just gets its own progress group. Add `model` to a phase entry when that phase uses a specific model override.
 
 Script body hooks:
 
-- `agent(prompt, opts?)` spawns an ordinary Stodex agent. Options include `label`, `phase`, `schema`, `model`, `agentType`, and `allowedTools`. Without `schema`, the final text is returned as a string. With a JSON Schema, the returned JSON object is validated and returned directly. A skipped or terminally failed agent returns `null`, so filter with `.filter(Boolean)`. Omit `model` by default so the child inherits the main model; an override must be an actual model ID available from the current provider. `agentType` resolves through the ordinary Stodex Agent registry, so use roles such as `general`, `explore`, and `plan`. Coordinator state-machine roles (`intake`, `architect`, `scheduler`, `worker`, and `reviewer`) are isolated from Dynamic Workflows and resolve to `general`. Worktree isolation is not available in the Stodex adapter and must not be requested.
-- `pipeline(items, stage1, stage2, ...)` runs each item through all stages independently with no barrier between stages. Item A can be in stage 3 while item B is still in stage 1. This is the default for multi-stage work. Every callback receives `(previousResult, originalItem, index)`. A stage that throws drops that item to `null` and skips its remaining stages.
-- `parallel(thunks)` runs tasks concurrently and waits for all of them. This is a barrier. A thunk that throws or whose agent fails resolves to `null`; the call itself does not reject, so filter results before using them. Use this only when you genuinely need all results together.
-- `log(message)` emits a narrator progress line.
-- `phase(title)` starts a phase; subsequent agent calls are grouped under that title.
-- `args` is the value passed through the tool's `args` input. Pass arrays and objects as JSON values, not JSON-encoded strings.
-- `workflow(nameOrRef, args?)` runs another named workflow or script path inline as a child step. The child shares the parent concurrency cap and abort signal. Nesting is limited to one level.
+- `agent(prompt: string, opts?: {label?: string, phase?: string, schema?: object, model?: string, agentType?: string, allowedTools?: string[]}): Promise<any>` — spawn an ordinary Stodex agent. Without schema, returns its final text as a string. With schema (a JSON Schema), returns the validated object. Returns null if the user skips the agent or the subagent dies on a terminal error after retries (filter with `.filter(Boolean)`). opts.label overrides the display label. opts.phase assigns the progress group. opts.model may override the inherited model with an actual model ID available from the current provider; omit it unless required. opts.agentType uses an ordinary agent such as `general`, `explore`, `plan`, or a project-defined agent. Static Workflow roles (`coordinator`, `intake`, `architect`, `scheduler`, `worker`, `reviewer`) are isolated and resolve to `general`. opts.allowedTools may only narrow the inherited permission boundary. CCB worktree isolation is unavailable in the Stodex adapter and must not be requested.
+- `pipeline(items, stage1, stage2, ...): Promise<any[]>` — run each item through all stages independently, NO barrier between stages. Item A can be in stage 3 while item B is still in stage 1. This is the DEFAULT for multi-stage work. Wall-clock = slowest single-item chain, not sum-of-slowest-per-stage. Every stage callback receives (prevResult, originalItem, index) — use originalItem/index in later stages to label work without threading context through stage 1's return value. A stage that throws drops that item to `null` and skips its remaining stages.
+- `parallel(thunks: Array<() => Promise<any>>): Promise<any[]>` — run tasks concurrently. This is a BARRIER: awaits all thunks before returning. A thunk that throws (or whose agent errors) resolves to `null` in the result array — the call itself never rejects, so `.filter(Boolean)` before using the results. Use ONLY when you genuinely need all results together.
+- `log(message: string): void` — emit a progress message to the user (shown as a narrator line above the progress tree)
+- `phase(title: string): void` — start a new phase; subsequent agent() calls are grouped under this title in the progress display
+- `args: any` — the value passed as `workflow`'s `args` input, verbatim (undefined if not provided). Pass arrays/objects as actual JSON values in the tool call, NOT as a JSON-encoded string — `args: ["a.ts", "b.ts"]`, not `args: "[\\"a.ts\\", ...]"` (a stringified list reaches the script as one string, so `args.filter`/`args.map` throw). Use this to parameterize named workflows — e.g. pass a research question, target path, or config object directly instead of via a side-channel file.
+- `budget: {total: number|null, spent(): number, remaining(): number}` — the Dynamic Workflow run has a fixed 1,000,000-output-token hard ceiling. `spent()` returns output tokens spent by its agents, and `remaining()` returns the unused portion. Further `agent()` calls throw when the ceiling is reached. Guard any budget loop with `budget.total`.
+- `workflow(nameOrRef: string | {scriptPath: string}, args?: any): Promise<any>` — run another workflow inline as a sub-step and return whatever it returns. Pass a name to invoke a saved workflow (same registry as {name: "..."}), or {scriptPath} to run a script file you wrote earlier. The child shares this run's concurrency cap, agent counter, abort signal, and token budget — its agents appear under a "▸ name" group in /workflow and its tokens count toward budget.spent(). The args param becomes the child's `args` global. Nesting is one level only: workflow() inside a child throws. Throws on unknown name / unreadable scriptPath / child syntax error; catch to handle gracefully.
 
-Concurrent `agent()` calls are capped at 3 by default per workflow; excess calls queue until slots become available. The `workflow` tool accepts `maxConcurrency` from 1 through 16. Omit it to use 3. Before choosing any non-default value, ask the user unless they already specified the number in this session. Passing many items to `parallel()` or `pipeline()` does not bypass the cap.
+Concurrent agent() calls are capped at 3 by default per workflow — excess calls queue and run as slots free up. The `workflow` tool accepts an optional `maxConcurrency` input (1–16) to override per-run. OMIT it to use 3. To set maxConcurrency to ANY value other than 3, you MUST first ask the user via `question` (offer 3 / 6 / 9 with 3 marked "(Recommended)") — the ONLY exception is when the user has already specified a number this session ("use 6", "maxConcurrency 9"). Never silently raise concurrency above 3 just because the workflow fans out; 3 is the recommended default. You can still pass 100 items to parallel()/pipeline() and they all complete; only the configured number run at any moment. Total agent count across a workflow's lifetime is capped at 128 — a runaway-loop backstop set far above any real workflow. A single parallel()/pipeline() call accepts at most 4096 items; passing more is an explicit error, not a silent truncation.
 
-Stodex workflow agents inherit the session's permission policy. `allowedTools` can further restrict a particular agent but must never be used to broaden permissions. Dynamic Workflows never inherit or control the static coordinator execution.
+Model selection per task: omit `opts.model` by default so the agent inherits the host model. When an override is required, use an actual model ID available from the current provider; CCB tier aliases are not a Stodex data boundary. If you cannot articulate why the agent needs a different model, omit the override.
 
-Scripts are JavaScript, not TypeScript. Type annotations, interfaces, enums, imports, and extra exports fail to parse. The body runs in an async context, so use `await` directly. Standard JavaScript built-ins are available except nondeterministic clocks and randomness: `Date.now()`, `Math.random()`, and argument-free `new Date()` throw because they break journal replay. Pass timestamps through `args` when needed. Filesystem and Node.js APIs are unavailable inside workflow scripts.
+Subagents are told their final text IS the return value (not a human-facing message), so they return raw data. For structured output, use the schema option — validation happens at the tool-call layer so the model retries on mismatch.
 
-Default to `pipeline()`. Reach for a barrier only when stage N needs cross-item context from every result of stage N-1, such as:
+Dynamic Workflow agents receive the MCP tools allowed by their inherited session permission boundary. Interactively authenticated MCP servers may be unavailable in non-interactive runs.
 
-- deduplicating or merging across the full result set before expensive downstream work
-- exiting early when the total finding count is zero
-- comparing one result with all other findings
+Scripts are plain JavaScript, NOT TypeScript — type annotations (`: string[]`), interfaces, and generics fail to parse. The script body runs in an async context — use `await` directly. Standard JS built-ins (JSON, Math, Array, etc.) are available — EXCEPT `Date.now()`/`Math.random()`/argless `new Date()`, which throw (they would break resume); pass timestamps in via `args`, stamp results after the workflow returns, and for randomness vary the agent prompt/label by index. No filesystem or Node.js API access.
 
-A barrier is not justified merely because you want to flatten, map, or filter, because stages are conceptually separate, or because two blocks look cleaner in source.
+DEFAULT TO pipeline(). Only reach for a barrier (parallel between stages) when you genuinely need ALL prior-stage results together.
 
-Smell test: this shape usually wastes wall-clock time:
+A barrier is correct ONLY when stage N needs cross-item context from all of stage N-1:
+
+- Dedup/merge across the full result set before expensive downstream work
+- Early-exit if the total count is zero ("0 bugs found → skip verification entirely")
+- Stage N's prompt references "the other findings" for comparison
+
+A barrier is NOT justified by:
+
+- "I need to flatten/map/filter first" — do it inside a pipeline stage: `pipeline(items, stageA, r => transform([r]).flat(), stageB)`
+- "The stages are conceptually separate" — that's what pipeline() models. Separate stages ≠ synchronized stages.
+- "It's cleaner code" — barrier latency is real. If 5 finders run and the slowest takes 3× the fastest, a barrier wastes 2/3 of the fast finders' idle time.
+
+Smell test: if you wrote
 
 ```js
 const a = await parallel(...)
-const b = transform(a)
+const b = transform(a)        // flatten, map, filter — no cross-item dependency
 const c = await parallel(b.map(...))
 ```
 
-If `transform` does not require all results at once, move it into a `pipeline` stage.
+that middle transform doesn't need the barrier. Rewrite as a pipeline with the transform inside a stage. When in doubt: pipeline.
 
-Canonical multi-stage pattern: each dimension verifies as soon as its review completes.
+The canonical multi-stage pattern — pipeline by default, each dimension verifies as soon as its review completes:
 
 ```js
 export const meta = {
   name: 'review-changes',
-  description: 'Review changed files across dimensions and verify each finding',
+  description: 'Review changed files across dimensions, verify each finding',
   phases: [{ title: 'Review' }, { title: 'Verify' }],
 }
 const DIMENSIONS = [{key: 'bugs', prompt: '...'}, {key: 'perf', prompt: '...'}]
@@ -86,79 +104,108 @@ const results = await pipeline(
   DIMENSIONS,
   d => agent(d.prompt, {label: `review:${d.key}`, phase: 'Review', schema: FINDINGS_SCHEMA}),
   review => parallel(review.findings.map(f => () =>
-    agent(`Adversarially verify: ${f.title}`, {
-      label: `verify:${f.file}`,
-      phase: 'Verify',
-      schema: VERDICT_SCHEMA,
-    }).then(v => ({...f, verdict: v}))
-  )),
+    agent(`Adversarially verify: ${f.title}`, {label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT_SCHEMA})
+      .then(v => ({...f, verdict: v}))
+  ))
 )
-return results.flat().filter(Boolean).filter(f => f.verdict?.isReal)
+const confirmed = results.flat().filter(Boolean).filter(f => f.verdict?.isReal)
+return { confirmed }
+// Dimension 'bugs' findings verify while dimension 'perf' is still reviewing. No wasted wall-clock.
 ```
 
-When a barrier is correct, collect and deduplicate all findings before verification:
+When a barrier IS correct — dedup across all findings before expensive verification:
 
 ```js
 const all = await parallel(DIMENSIONS.map(d => () => agent(d.prompt, {schema: FINDINGS_SCHEMA})))
-const deduped = dedupeByFileAndLine(all.filter(Boolean).flatMap(r => r.findings))
+const deduped = dedupeByFileAndLine(all.filter(Boolean).flatMap(r => r.findings))  // <-- genuinely needs ALL at once
 const verified = await parallel(deduped.map(f => () => agent(verifyPrompt(f), {schema: VERDICT_SCHEMA})))
 ```
 
-Loop-until-count pattern:
+Loop-until-count pattern — accumulate to a target:
 
 ```js
 const bugs = []
 while (bugs.length < 10) {
-  const result = await agent('Find bugs in this codebase.', {schema: BUGS_SCHEMA})
+  const result = await agent("Find bugs in this codebase.", {schema: BUGS_SCHEMA})
   bugs.push(...result.bugs)
   log(`${bugs.length}/10 found`)
 }
-return bugs
 ```
 
-Loop-until-dry pattern: discover until consecutive rounds produce nothing new, and deduplicate against every seen finding rather than only accepted findings.
+Loop-until-budget pattern — scale depth against the fixed Dynamic Workflow budget. Guard on budget.total.
+
+```js
+const bugs = []
+while (budget.total && budget.remaining() > 50_000) {
+  const result = await agent("Find bugs in this codebase.", {schema: BUGS_SCHEMA})
+  bugs.push(...result.bugs)
+  log(`${bugs.length} found, ${Math.round(budget.remaining()/1000)}k remaining`)
+}
+```
+
+Composing patterns — exhaustive review (find → dedup vs seen → diverse-lens panel → loop-until-dry):
 
 ```js
 const seen = new Set(), confirmed = []
 let dry = 0
-while (dry < 2) {
-  const found = (await parallel(FINDERS.map(f => () =>
-    agent(f.prompt, {phase: 'Find', schema: BUGS})
-  ))).filter(Boolean).flatMap(r => r.bugs)
-  const fresh = found.filter(b => !seen.has(key(b)))
-  if (!fresh.length) {
-    dry++
-    continue
-  }
-  dry = 0
-  fresh.forEach(b => seen.add(key(b)))
-  const judged = await parallel(fresh.map(b => () =>
-    parallel(['correctness', 'security', 'repro'].map(lens => () =>
-      agent(`Judge "${b.desc}" via the ${lens} lens - real?`, {phase: 'Verify', schema: VERDICT})
-    )).then(votes => ({b, real: votes.filter(Boolean).filter(v => v.real).length >= 2}))
-  ))
+while (dry < 2) {                                              // loop-until-dry
+  const found = (await parallel(FINDERS.map(f => () =>          // barrier: collect all finders this round
+    agent(f.prompt, {phase: 'Find', schema: BUGS})))).filter(Boolean).flatMap(r => r.bugs)
+  const fresh = found.filter(b => !seen.has(key(b)))           // dedup vs ALL seen — plain code, not an agent
+  if (!fresh.length) { dry++; continue }
+  dry = 0; fresh.forEach(b => seen.add(key(b)))
+  const judged = await parallel(fresh.map(b => () =>           // every fresh bug judged concurrently...
+    parallel(['correctness','security','repro'].map(lens => () =>   // ...each by 3 distinct lenses
+      agent(`Judge "${b.desc}" via the ${lens} lens — real?`, {phase: 'Verify', schema: VERDICT})))
+      .then(vs => ({ b, real: vs.filter(Boolean).filter(v => v.real).length >= 2 }))))
   confirmed.push(...judged.filter(v => v.real).map(v => v.b))
 }
 return confirmed
+// dedup vs `seen`, NOT `confirmed` — else judge-rejected findings reappear every round and it never converges.
 ```
 
-Quality patterns:
+Quality patterns — common shapes; pick by task and compose freely:
 
-- **Adversarial verification**: ask independent agents to refute a finding; retain it only if enough attempts fail to refute it.
-- **Perspective-diverse verification**: assign distinct lenses such as correctness, security, performance, and reproducibility instead of repeating an identical prompt.
-- **Judge panel**: generate independent approaches, score them, then synthesize from the winner while retaining strong ideas from runners-up.
-- **Loop until dry**: for unknown-size discovery, continue until multiple rounds find nothing new.
-- **Multi-modal sweep**: search by different axes such as container, content, entity, and time.
-- **Completeness critic**: finish with an agent asking what source, modality, claim, or edge case remains uncovered.
-- **No silent caps**: if coverage is bounded or sampled, use `log()` to state what was omitted.
+- Adversarial verify: spawn N independent skeptics per finding, each prompted to REFUTE. Kill if ≥majority refute. Prevents plausible-but-wrong findings from surviving.
 
-Scale the workflow to the user's request. A quick bug search needs a few finders and one verification pass. A comprehensive audit needs more dimensions and stronger independent verification. Do not raise concurrency merely to appear thorough.
+```js
+const votes = await parallel(Array.from({length: 3}, () => () =>
+  agent(`Try to refute: ${claim}. Default to refuted=true if uncertain.`, {schema: VERDICT})))
+const survives = votes.filter(Boolean).filter(v => !v.refuted).length >= 2
+```
 
-Use Dynamic Workflows when deterministic control flow, fan-out, conditions, or replayability matter. Use ordinary Stodex tools for simple sequential work.
+- Perspective-diverse verify: when a finding can fail in more than one way, give each verifier a distinct lens (correctness, security, perf, does-it-reproduce) instead of N identical refuters — diversity catches failure modes redundancy can't.
+- Judge panel: generate N independent attempts from different angles (e.g. MVP-first, risk-first, user-first), score with parallel judges, synthesize from the winner while grafting the best ideas from runners-up. Beats one-attempt-iterated when the solution space is wide.
+- Loop-until-dry: for unknown-size discovery (bugs, issues, edge cases), keep spawning finders until K consecutive rounds return nothing new. Simple counters (while count < N) miss the tail.
+- Multi-modal sweep: parallel agents each searching a different way (by-container, by-content, by-entity, by-time). Each is blind to what the others surface; useful when one search angle won't find everything.
+- Completeness critic: a final agent that asks "what's missing — modality not run, claim unverified, source unread?" What it finds becomes the next round of work.
+- No silent caps: if a workflow bounds coverage (top-N, no-retry, sampling), `log()` what was dropped — silent truncation reads as "covered everything" when it didn't.
+
+Scale to what the user asked for. "find any bugs" → a few finders, single-vote verify. "thoroughly audit this" or "be comprehensive" → larger finder pool, 3–5 vote adversarial pass, synthesis stage. When unsure, lean toward thoroughness for research/review/audit requests and toward brevity for quick checks.
+
+These patterns aren't exhaustive — compose novel harnesses when the task calls for it (tournament brackets, self-repair loops, staged escalation, whatever fits).
+
+Use this tool for multi-step orchestration where control flow should be deterministic (loops, conditionals, fan-out) rather than model-driven.
 
 ## Resume
 
-The tool result includes a run ID. To resume after a kill or script edit, invoke `workflow` with `scriptPath` or `name` plus `resumeFromRunId`. The longest unchanged prefix of agent calls returns cached journal results immediately; the first edited or new call and everything after it runs live. The same script and arguments produce a full cache hit.
+The tool result includes a runId. To resume after a pause, kill, or script edit, relaunch with `workflow({scriptPath, resumeFromRunId})` — the longest unchanged prefix of agent() calls returns cached results instantly; the first edited/new call and everything after it runs live. Same script + same args → 100% cache hit. Date.now()/Math.random()/new Date() are unavailable in scripts (they would break this) — stamp results after the workflow returns, or pass timestamps via args.
+
+## Static Workflow (Stodex addition)
+
+This is the only Stodex-specific orchestration choice added to the CCB playbook above. It does not rewrite CCB's Agent or Dynamic Workflow behavior.
+
+Choose the execution path by both task shape and explicit user authority:
+
+- Work directly for simple or sequential tasks.
+- Use one ordinary `task` agent for a complex, multi-step subtask that benefits from a specialized context. When several subtasks are genuinely independent, launch multiple `task` agents concurrently in one assistant message, exactly as CCB does with Agent.
+- Use Dynamic Workflow only after the user explicitly opts into workflow or multi-agent orchestration, and when model-generated deterministic JavaScript control flow, broad fan-out, loops, conditions, verification stages, or journal replay are useful. Task difficulty alone is not opt-in.
+- Use Static Workflow only when the user explicitly asks for Static Workflow. It is the existing fixed Stodex coordinator state machine for intake, architecture, isolated worker delivery, evidence gates, and reviewer isolation. It is not JavaScript and is not a higher automatic difficulty tier.
+- If a task appears suitable for either Workflow but the user has not opted in, follow the CCB rule: use ordinary `task` agents, or briefly explain the applicable Workflow and ask before launching it.
+- A generic request to "use a workflow" selects CCB-style Dynamic Workflow. Static Workflow requires the user to identify it as Static Workflow.
+- Named files under `.stodex/workflows` (and compatible `.claude/workflows`) are Dynamic Workflows, not Static Workflow definitions.
+
+To start one Static Workflow, call `coordinator_execution` exactly once, then make one visible `task` call with `subagent_type: "coordinator"` and the exact returned `execution_id`. The coordinator owns intake and architect planning and resumes the approved state machine through `coordinator_control`; the host must not call intake or architect directly. Each separately requested Static Workflow gets its own execution and coordinator task. After launch, yield control and use `/workflow` for progress instead of polling.
 
 ## User input
 

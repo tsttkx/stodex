@@ -1,20 +1,22 @@
 import chalk from 'chalk'
 import { marked, type Token, type Tokens } from 'marked'
 import stripAnsi from 'strip-ansi'
-import { color } from '@anthropic/ink'
-import { BLOCKQUOTE_BAR } from '../constants/figures.js'
-import { stringWidth, supportsHyperlinks } from '@anthropic/ink'
+import { color, stringWidth, supportsHyperlinks } from '@anthropic/ink'
+import type { ThemeName } from '@anthropic/ink'
 import { createHyperlink } from '../utils/hyperlink.js'
 import type { CliHighlight } from './cliHighlight.js'
-import { logForDebugging } from './debug.js'
-
-import { stripPromptXMLTags } from './messages.js'
-import type { ThemeName } from './theme.js'
 
 // Use \n unconditionally — os.EOL is \r\n on Windows, and the extra \r
 // breaks the character-to-segment mapping in applyStylesToWrappedText,
 // causing styled text to shift right.
 const EOL = '\n'
+const BLOCKQUOTE_BAR = '\u258e'
+const STRIPPED_TAGS_RE =
+  /<(commit_analysis|context|function_analysis|pr_analysis)>.*?<\/\1>\n?/gs
+
+function stripPromptXMLTags(content: string): string {
+  return content.replace(STRIPPED_TAGS_RE, '').trim()
+}
 
 let markedConfigured = false
 
@@ -74,15 +76,7 @@ export function formatToken(
         return token.text + EOL
       }
       let language = 'plaintext'
-      if (token.lang) {
-        if (highlight.supportsLanguage(token.lang)) {
-          language = token.lang
-        } else {
-          logForDebugging(
-            `Language not supported while highlighting code, falling back to plaintext: ${token.lang}`,
-          )
-        }
-      }
+      if (token.lang && highlight.supportsLanguage(token.lang)) language = token.lang
       return highlight.highlight(token.text, { language }) + EOL
     }
     case 'codespan': {

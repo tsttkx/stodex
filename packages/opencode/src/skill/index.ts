@@ -36,7 +36,7 @@ const CUSTOMIZE_OPENCODE_SKILL_DESCRIPTION =
 const CUSTOMIZE_OPENCODE_SKILL_BODY = SkillPlugin.CustomizeOpencodeContent
 const ULTRACODE_SKILL_NAME = "ultracode"
 const ULTRACODE_SKILL_DESCRIPTION =
-  "Enter Dynamic Workflow orchestration mode: script primitives, quality patterns, deterministic execution, and journal resume."
+  "Enter multi-agent workflow orchestration mode: when to use the workflow tool, script primitives, quality patterns, determinism constraints, resume/budget, and the Stodex Static Workflow boundary. Use when a task can be decomposed or parallelized, needs multi-perspective confidence, exceeds a single context, or needs resume/auditability."
 
 export const Info = Schema.Struct({
   name: Schema.String,

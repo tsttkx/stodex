@@ -8,12 +8,12 @@ function isEnvDefinedFalsy(value: string | undefined) {
   return ["0", "false", "no", "off"].includes(value.toLowerCase().trim())
 }
 
-// Stodex uses CCB's fullscreen UI by default. Keep CCB's explicit opt-out for
-// terminals where the alternate screen or mouse tracking is unsuitable.
+// Mirrors CCB's external-user fullscreen contract. Stodex does not ship the
+// internal ant bootstrap or tmux debug services used by the upstream helper.
 export function isFullscreenEnvEnabled() {
   if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_NO_FLICKER)) return false
   if (isEnvTruthy(process.env.CLAUDE_CODE_NO_FLICKER)) return true
-  return true
+  return process.env.USER_TYPE === "ant"
 }
 
 export function isMouseTrackingEnabled() {

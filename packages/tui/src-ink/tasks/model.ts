@@ -188,14 +188,11 @@ function workflowID(session: Session, key: "dynamicWorkflow" | "staticWorkflow")
 }
 
 function tokenCount(messages: MessageBundle[]) {
-  return messages.reduce(
-    (total, message) =>
-      total +
-      (message.info.role === "assistant"
-        ? (message.info.tokens.total ??
-          message.info.tokens.input + message.info.tokens.output + message.info.tokens.reasoning)
-        : 0),
-    0,
+  const assistants = messages.flatMap((message) => (message.info.role === "assistant" ? [message.info] : []))
+  const latest = assistants.at(-1)
+  return (
+    (latest ? latest.tokens.input + latest.tokens.cache.read + latest.tokens.cache.write : 0) +
+    assistants.reduce((total, message) => total + message.tokens.output + message.tokens.reasoning, 0)
   )
 }
 

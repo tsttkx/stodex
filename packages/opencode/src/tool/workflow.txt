@@ -1,0 +1,18 @@
+Use the workflow tool to execute a Dynamic Workflow script that orchestrates multiple ordinary Stodex agents deterministically. The script runs in the background; you receive a run ID immediately and are notified on completion.
+
+Provide the script inline via "script", or reference a named workflow via "name" (resolved from .stodex/workflows/ with .claude/workflows/ compatibility), or an existing project file via "scriptPath". Pass "args" as a real JSON value (object/array/string), not a stringified string.
+
+Use "resumeFromRunId" to resume a prior run — completed agent() calls replay from the journal instantly.
+
+Concurrency: default is 3 (hard ceiling 16). OMIT maxConcurrency to use 3. To set maxConcurrency to ANY value other than 3, you MUST first ask the user via the question tool — propose 3 / 6 / 9 (or other tiers matching the fan-out width) with 3 marked "(Recommended)". The ONLY exception: the user has ALREADY specified a concurrency number in this session ("use 6", "maxConcurrency 9") — then honor it without re-asking. Never silently raise concurrency above 3 just because the workflow fans out; 3 is the recommended default.
+
+Script execution model (common pitfalls — getting these wrong is the #1 cause of script errors): the script is the body of an isolated async function — NOT an ESM module, and TypeScript is NOT transpiled. Therefore:
+- Do NOT use import — agent, parallel, pipeline, phase, log, workflow, args, and budget are injected as parameters; reference them directly.
+- Do NOT use TS type annotations, interface, enum, as, or generics — the engine does not transpile, so even a .ts file with type syntax fails to parse.
+- Keep EXACTLY ONE export const meta = {...} (plain literal) and remove every other export / export default.
+- Return the result with a top-level return.
+Prefer .js / .mjs. See /ultracode for the full CCB playbook and quality patterns.
+
+This tool launches Dynamic Workflow only. It is never the Static Workflow entry point. Task difficulty alone does not authorize either Workflow: preserve CCB's explicit opt-in rule. Use ordinary task agents for complex or parallel subtasks unless the user explicitly asks for workflow orchestration. A generic request to use a workflow selects Dynamic Workflow; Static Workflow requires an explicit Static Workflow request.
+
+Static Workflow is the existing Stodex coordinator state machine, not a JavaScript file or named Dynamic Workflow. Start it with coordinator_execution, then make one visible task call with subagent_type="coordinator" and the exact returned execution_id. The coordinator owns intake/architect planning and coordinator_control resume. Never disguise a Dynamic Workflow as Static by changing its name, title, description, or script path.

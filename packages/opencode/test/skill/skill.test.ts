@@ -64,15 +64,26 @@ const withHome = <A, E, R>(home: string, self: Effect.Effect<A, E, R>) =>
   )
 
 describe("skill", () => {
-  it.instance("registers the adapted CCB ultracode playbook as a built-in slash skill", () =>
+  it.instance("registers the full CCB ultracode playbook plus the Static Workflow appendix", () =>
     Effect.gen(function* () {
       const skill = yield* Skill.Service
       const ultracode = (yield* skill.all()).find((item) => item.name === "ultracode")
 
       expect(ultracode?.location).toBe("<built-in>")
       expect(ultracode?.content).toContain("Dynamic Workflow Orchestration Playbook")
+      expect(ultracode?.content).toContain("explicitly opted into multi-agent orchestration")
+      expect(ultracode?.content).toContain("DEFAULT TO pipeline()")
+      expect(ultracode?.content).toContain("A barrier is correct ONLY")
+      expect(ultracode?.content).toContain("Quality patterns")
+      expect(ultracode?.content).toContain("resumeFromRunId")
+      expect(ultracode?.content).toContain("4096")
       expect(ultracode?.content).toContain(".stodex/workflows")
-      expect(ultracode?.content).toContain("general`, `explore`, and `plan")
+      expect(ultracode?.content).toContain("`general`, `explore`, `plan`")
+      expect(ultracode?.content).toContain("## Static Workflow (Stodex addition)")
+      expect(ultracode?.content).toContain("Task difficulty alone is not opt-in")
+      expect(ultracode?.content).toContain("subagent_type: \"coordinator\"")
+      expect(ultracode?.content).not.toContain("harness-injected")
+      expect(ultracode?.content).not.toContain("opts.isolation: 'worktree'")
       expect(ultracode?.content).toContain("$ARGUMENTS")
     }),
   )

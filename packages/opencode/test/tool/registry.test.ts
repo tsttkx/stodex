@@ -167,6 +167,32 @@ describe("tool.registry", () => {
     }),
   )
 
+  it.instance("exposes the CCB Agent and Workflow prompts with the Static Workflow boundary", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const agents = yield* Agent.Service
+      const tools = yield* registry.tools({
+        providerID: ProviderV2.ID.opencode,
+        modelID: ModelV2.ID.make("test"),
+        agent: yield* agents.defaultInfo(),
+      })
+      const task = tools.find((tool) => tool.id === "task")
+      const workflow = tools.find((tool) => tool.id === "workflow")
+
+      expect(task?.description).toContain("Launch a new agent to handle complex, multi-step tasks autonomously")
+      expect(task?.description).toContain("Launch multiple agents concurrently whenever possible")
+      expect(task?.description).toContain("## Writing the prompt")
+      expect(task?.description).toContain("Never delegate understanding")
+      expect(task?.description).toContain("Available agent types and the tools they have access to")
+
+      expect(workflow?.description).toContain("orchestrates multiple ordinary Stodex agents deterministically")
+      expect(workflow?.description).toContain("Script execution model")
+      expect(workflow?.description).toContain("Keep EXACTLY ONE export const meta")
+      expect(workflow?.description).toContain("Task difficulty alone does not authorize either Workflow")
+      expect(workflow?.description).toContain("Start it with coordinator_execution")
+    }),
+  )
+
   it.instance("loads tools from .opencode/tool (singular)", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

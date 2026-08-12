@@ -1,6 +1,13 @@
 import { Box, Text, useTerminalSize } from "@anthropic/ink"
-import React, { useCallback, useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
+import stripAnsi from "strip-ansi"
 import type { StodexCommand } from "./ccb-bridge"
+import {
+  expandPastedTextRefs,
+  formatPastedTextRef,
+  getPastedTextRefNumLines,
+} from "./ccb/pasted-text"
+import type { PastedTextContent } from "./ccb/pasted-text"
 import TextInput from "./ccb/TextInput"
 import { PromptInputFooterSuggestions } from "./suggestions"
 import { useTypeahead } from "./use-typeahead"
@@ -34,9 +41,17 @@ export function PromptInput({
 }) {
   const { columns, rows } = useTerminalSize()
   const [cursorOffset, setCursorOffset] = useState(0)
+  const [pastedContents, setPastedContents] = useState<Record<number, PastedTextContent>>({})
+  const nextPasteID = useRef(1)
+  useEffect(() => {
+    if (value) return
+    setPastedContents({})
+    nextPasteID.current = 1
+  }, [value])
   const submit = useCallback((submitted: string) => {
-    const [name, ...args] = submitted.trim().slice(1).split(/\s+/)
-    const local = submitted.trim().startsWith("/") && args.length === 0
+    const expanded = expandPastedTextRefs(submitted, pastedContents)
+    const [name, ...args] = expanded.trim().slice(1).split(/\s+/)
+    const local = expanded.trim().startsWith("/") && args.length === 0
       ? commands.find((command) => command.name === name && command.run)
       : undefined
     if (local?.run) {
@@ -46,8 +61,8 @@ export function PromptInput({
       })
       return
     }
-    onSubmit(submitted)
-  }, [commands, onChange, onSubmit])
+    onSubmit(expanded)
+  }, [commands, onChange, onSubmit, pastedContents])
   const typeahead = useTypeahead({
     input: value,
     cursorOffset,
@@ -64,7 +79,7 @@ export function PromptInput({
   }
 
   return (
-    <Box flexDirection="column" marginTop={1}>
+    <Box flexDirection="column" marginTop={1} width={columns}>
       <Box
         flexDirection="row"
         alignItems="flex-start"
@@ -102,9 +117,22 @@ export function PromptInput({
             onShiftTab={onCyclePermissionMode}
             onKeypress={typeahead.onKeypress}
             placeholder={busy ? "Steer the running session..." : "Message Stodex"}
-            onPaste={(text) => {
-              onChange(value.slice(0, cursorOffset) + text + value.slice(cursorOffset))
-              setCursorOffset(cursorOffset + text.length)
+            onPaste={(rawText) => {
+              queueMicrotask(() => {
+                const text = stripAnsi(rawText).replace(/\r/g, "\n").replaceAll("\t", "    ")
+                const numLines = getPastedTextRefNumLines(text)
+                const collapse = text.length > 800 || numLines > Math.min(rows - 10, 2)
+                const pasteID = collapse ? nextPasteID.current++ : undefined
+                const inserted = pasteID ? formatPastedTextRef(pasteID, numLines) : text
+                if (pasteID) {
+                  setPastedContents((current) => ({
+                    ...current,
+                    [pasteID]: { id: pasteID, type: "text", content: text },
+                  }))
+                }
+                onChange(value.slice(0, cursorOffset) + inserted + value.slice(cursorOffset))
+                setCursorOffset(cursorOffset + inserted.length)
+              })
             }}
           />
         </Box>

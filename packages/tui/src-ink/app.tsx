@@ -8,14 +8,14 @@ import {
   Text,
   useInput,
   useSelection,
+  useTerminalSize,
 } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BusySpinner } from "./busy-spinner"
 import { ContextProgress } from "./context-progress"
 import { PermissionDialog, QuestionDialog } from "./dialogs"
-import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
-import { FullscreenLayout } from "./fullscreen-layout"
+import { isMouseTrackingEnabled } from "./fullscreen"
 import { Picker } from "./picker"
 import type { PickerItem } from "./picker"
 import { permissionModes } from "./permission-mode"
@@ -105,7 +105,6 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const timedSessionRef = useRef<string | undefined>(undefined)
   const wasBusyRef = useRef(false)
   const dialogOpen = Boolean(permission || question || overlay)
-  const fullscreen = isFullscreenEnvEnabled()
   if (busy && (!wasBusyRef.current || timedSessionRef.current !== viewedSession?.id)) {
     loadingStartTimeRef.current = Date.now()
     timedSessionRef.current = viewedSession?.id
@@ -260,7 +259,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         return
       }
       if (
-        (expanded || fullscreen) &&
+        expanded &&
         (key.wheelUp ||
           key.wheelDown ||
           key.pageUp ||
@@ -322,7 +321,13 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     return (
       <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
         <ScrollBox ref={transcriptRef} flexGrow={1} flexShrink={1} flexDirection="column" stickyScroll>
-          <Transcript expanded sessionID={viewingAgentID} scrollRef={transcriptRef} hidePastReasoning />
+          <Transcript
+            expanded
+            sessionID={viewingAgentID}
+            collapseLongMessages
+            scrollRef={transcriptRef}
+            hidePastReasoning
+          />
         </ScrollBox>
         <Box
           flexShrink={0}
@@ -382,15 +387,13 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     )
   }
 
-  const main = (
-    <FullscreenLayout
-      scrollRef={transcriptRef}
-      scrollable={<Transcript expanded={false} sessionID={viewingAgentID} />}
-      overlay={approval}
-      modal={modal}
-      bottom={
-        approval || modal ? null : (
-          <>
+  return (
+    <>
+      <Transcript expanded={false} sessionID={viewingAgentID} />
+      {approval}
+      {modal}
+      {approval || modal ? null : (
+        <>
             {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
@@ -455,15 +458,10 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
                 if (hasTaskSelection) setTaskSelection(minTaskSelection)
               }}
             />
-          </>
-        )
-      }
-    />
+        </>
+      )}
+    </>
   )
-  if (fullscreen) {
-    return <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>{main}</AlternateScreen>
-  }
-  return main
 }
 
 function StatusLineInner({
@@ -477,6 +475,7 @@ function StatusLineInner({
   tasksSelected?: boolean
   onOpenTasks?: () => void
 }) {
+  const { columns } = useTerminalSize()
   const session = useAppState((state) =>
     sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state),
   )
@@ -507,8 +506,17 @@ function StatusLineInner({
   const child = Boolean(sessionID || session?.parentID)
   const mode = permissionModes[permissionMode]
   return (
-    <Box flexDirection="column" flexShrink={0} paddingX={2}>
-      <Box flexDirection="row" flexShrink={0} justifyContent="space-between" gap={1} height={1} overflow="hidden">
+    <Box flexDirection="column" flexShrink={0} width={columns}>
+      <Box
+        flexDirection="row"
+        flexShrink={0}
+        justifyContent="space-between"
+        gap={1}
+        height={1}
+        overflow="hidden"
+        paddingLeft={2}
+        width={columns}
+      >
         <Box flexDirection="row" flexShrink={1}>
           {child ? (
             <>
@@ -522,7 +530,7 @@ function StatusLineInner({
         <Spacer />
         <ContextProgress used={used} limit={model?.model.limit.context ?? 0} />
       </Box>
-      <Box height={1} overflow="hidden">
+      <Box height={1} overflow="hidden" paddingX={2}>
         {child ? (
           <Box flexShrink={0}>
             <Text dimColor>

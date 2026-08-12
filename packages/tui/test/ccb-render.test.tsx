@@ -10,7 +10,7 @@ import { ContextProgress } from "../src-ink/context-progress"
 import { Markdown } from "../src-ink/markdown"
 import { SelectList } from "../src-ink/select-list"
 import { StructuredDiff } from "../src-ink/structured-diff"
-import { ToolMessage } from "../src-ink/tool-message"
+import { isToolResultTruncated, ToolMessage } from "../src-ink/tool-message"
 
 function render(node: React.ReactNode, columns = 80, isTTY = true) {
   return stripAnsi(renderRaw(node, columns, isTTY))
@@ -49,6 +49,31 @@ test("ported CCB Markdown renders headings, emphasis and list items", () => {
   expect(out).toContain("ccb")
   expect(out).toContain("alpha")
   expect(out).toContain("beta")
+})
+
+test("ported CCB Markdown table uses a grid when wide and key-value rows when narrow", () => {
+  const table = [
+    "| 项目 | 修改前 | 修改后（IC 风格） |",
+    "|---|---|---|",
+    "| 标题行 | ## **1. B ASCII码综合运算 容易 4527** | ## 1. B ASCII码综合运算 容易 4527（半角空格、无加粗） |",
+    "| 题干 | 题 2/3/7/17 带\"题目描述：\"前缀 | 删除前缀（与 IC 卷一致） |",
+    "| 代码风格 | 混用 K&R（int main() {）与 Allman | 统一 Allman（int main() 换行 {）+ 4 空格缩进 |",
+    "| 循环写法 | 题 13 单行 for、题 15/19 单行分支 | 花括号多行 |",
+    "| 选项排版 | A/B 间大量缺空行、题 1/2 间 3 个空行 | 全部统一空行 |",
+    "| 代码选项 | 题 2/3/17 行尾残留空格 | 已清理、缩进统一 |",
+  ].join("\n")
+  const wide = render(<Markdown>{table}</Markdown>, 180)
+  const narrow = render(<Markdown>{table}</Markdown>, 40)
+  const compactNarrow = narrow.replace(/\s/g, "")
+
+  expect(wide).toContain("┌")
+  expect(wide).toContain("┬")
+  expect(wide).toContain("ASCII码综合运算")
+  expect(wide).not.toContain("|---|---|---|")
+  expect(narrow).not.toContain("┌")
+  expect(compactNarrow).toContain("项目:标题行")
+  expect(compactNarrow).toContain("修改前:##1.BASCII码综合运算容易4527")
+  expect(compactNarrow).toContain("修改后（IC风格）:##1.BASCII码综合运算容易4527")
 })
 
 test("ported CCB StructuredDiff renders added and removed lines", () => {
@@ -152,6 +177,42 @@ test("CCB Bash tool uses the Bash header and running response style", () => {
   expect(out).toContain("Running…")
 })
 
+test("CCB Search result follows the transcript collapse and expansion state", () => {
+  const part = toolPart(
+    "grep",
+    { pattern: "难度标注错误" },
+    {},
+    "completed",
+    "Line 29: 类型转换\nSEARCH_2\nSEARCH_3\nSEARCH_4\nSEARCH_5\nSEARCH_TAIL",
+  )
+  const main = render(
+    <ToolMessage part={part} contentExpanded={false} suppressExpandHint={false} />,
+  ).replace(/\s/g, "")
+  const detail = render(
+    <ToolMessage part={part} contentExpanded={false} suppressExpandHint={true} />,
+  ).replace(/\s/g, "")
+  const expanded = render(
+    <ToolMessage part={part} contentExpanded={true} suppressExpandHint={true} />,
+  ).replace(/\s/g, "")
+
+  expect(main).toContain("(ctrl+otoexpand)")
+  expect(detail).toContain("…+")
+  expect(detail).not.toContain("ctrl+otoexpand")
+  expect(detail).not.toContain("SEARCH_TAIL")
+  expect(expanded).toContain("SEARCH_TAIL")
+})
+
+test("CCB Write click expansion uses the same ten-line truncation boundary", () => {
+  const tenLines = Array.from({ length: 10 }, (_, index) => `LINE_${index + 1}`).join("\n")
+  const elevenLines = Array.from({ length: 11 }, (_, index) => `LINE_${index + 1}`).join("\n")
+
+  expect(isToolResultTruncated(toolPart("write", { file_path: "review.md", content: tenLines }, {}))).toBe(false)
+  expect(
+    isToolResultTruncated(toolPart("write", { file_path: "review.md", content: `${tenLines}\n` }, {})),
+  ).toBe(false)
+  expect(isToolResultTruncated(toolPart("write", { file_path: "review.md", content: elevenLines }, {}))).toBe(true)
+})
+
 test("CCB question choices align wrapped labels and descriptions", () => {
   const out = render(
     <SelectList
@@ -190,6 +251,7 @@ function toolPart(
   input: Record<string, unknown>,
   metadata: Record<string, unknown>,
   status: "running" | "completed" = "completed",
+  output = "",
 ): ToolPart {
   return {
     id: `part-${tool}`,
@@ -201,6 +263,6 @@ function toolPart(
     state:
       status === "running"
         ? { status, input, metadata, time: { start: 1 } }
-        : { status, input, output: "", title: tool, metadata, time: { start: 1, end: 2 } },
+        : { status, input, output, title: tool, metadata, time: { start: 1, end: 2 } },
   }
 }

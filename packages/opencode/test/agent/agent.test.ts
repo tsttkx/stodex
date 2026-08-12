@@ -67,6 +67,11 @@ it.instance("general-purpose agent is the default full-tool agent", () =>
     expect(general?.native).toBe(true)
     expect(evalPerm(general, "edit")).toBe("allow")
     expect(evalPerm(general, "bash")).toBe("allow")
+    expect(general?.prompt).toContain("Preserve CCB's orchestration selection exactly")
+    expect(general?.prompt).toContain("Launch multiple `task` agents concurrently in one assistant message")
+    expect(general?.prompt).toContain("Dynamic Workflow is not an automatic difficulty tier")
+    expect(general?.prompt).toContain("Difficulty alone never selects Static Workflow")
+    expect(general?.prompt).toContain('A generic request to "use a workflow" selects Dynamic Workflow')
     expect(general?.prompt).toContain("Static Workflow request uses the existing coordinator state machine")
     expect(general?.prompt).toContain("Never bypass the rejection by changing the script name or description")
   }),

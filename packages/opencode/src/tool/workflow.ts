@@ -1,6 +1,7 @@
 import { DynamicWorkflowEvent } from "@opencode-ai/schema/dynamic-workflow-event"
 import type { WorkflowInput } from "@opencode-ai/workflow-engine"
 import { WORKFLOW_DIR_NAME } from "@opencode-ai/workflow-engine/named"
+import DESCRIPTION from "./workflow.txt"
 import { Cause, Effect, Schema } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -32,25 +33,6 @@ const Parameters = Schema.Struct({
     description: "Maximum concurrent agent calls, from 1 to 16. Defaults to 3",
   }),
 })
-
-const DESCRIPTION = `Execute a CCB-compatible Dynamic Workflow script that orchestrates ordinary Stodex agents.
-
-This tool launches Dynamic Workflow only. Never use it for a request explicitly asking for Static Workflow, even when a fixed JavaScript file already exists or its name contains "static". Static Workflow is the coordinator state machine and starts with coordinator_execution, followed by intake/architect planning and coordinator_control resume.
-
-The script runs in the background and may call agent(), parallel(), pipeline(), phase(), log(), and workflow(). Use JavaScript syntax only: no imports, TypeScript annotations, interfaces, enums, or extra exports. A script may contain exactly one plain-literal export const meta and should return its final value at top level.
-
-Use the exact CCB hook signatures:
-- agent(prompt: string, opts?: { label?: string, phase?: string, schema?: object, model?: string, isolation?: "worktree", agentType?: string }): Promise<unknown>
-- parallel(thunks: Array<() => Promise<unknown>>): Promise<unknown[]>
-- pipeline(items: unknown[], ...stages: Array<(previous: unknown, item: unknown, index: number) => Promise<unknown>>): Promise<unknown[]>
-
-The prompt is always the first agent() argument. To select an agent, write agent("task prompt", { agentType: "plan" }). Never write agent("plan", "task prompt"); the role-first form is not a CCB Workflow API. pipeline() always takes an array as its first argument, never a label string.
-
-Provide script inline, name for ${WORKFLOW_DIR_NAME}, or scriptPath inside the project. Named workflows also fall back to .claude/workflows. Use resumeFromRunId to replay completed agent calls from the journal.
-
-agentType selects an ordinary Stodex agent such as general, explore, or plan. Coordinator state-machine roles (intake, architect, scheduler, worker, reviewer) are isolated from Dynamic Workflows and run as general instead. Unknown CCB agent types also fall back to general.
-
-Concurrency defaults to 3 with a hard cap of 16. Before setting a non-default value, ask the user unless they already specified the concurrency in this session. Use /workflow to inspect and control runs.`
 
 export const WorkflowTool = Tool.define(
   "workflow",
