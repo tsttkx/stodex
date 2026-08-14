@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 12
+export const COORDINATOR_SCHEMA_VERSION = 13
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -498,6 +498,14 @@ export const coordinatorMigrations = [
       ALTER TABLE coordinator_execution ADD COLUMN last_resumed_revision INTEGER NOT NULL DEFAULT 0;
       UPDATE coordinator_execution SET last_resumed_revision = graph_revision
         WHERE graph_revision > 0 AND (status <> 'paused' OR control_epoch > 1);
+    `,
+  },
+  {
+    version: 13,
+    id: "coordinator-run-concurrency-v13",
+    sql: `
+      ALTER TABLE coordinator_execution ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 3
+        CHECK(max_concurrency BETWEEN 1 AND 16);
     `,
   },
 ] as const

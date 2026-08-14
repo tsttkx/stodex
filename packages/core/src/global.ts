@@ -10,7 +10,7 @@ import { makeGlobalNode } from "./effect/app-node"
 const app = "opencode"
 const data = path.join(xdgData!, app)
 const cache = path.join(xdgCache!, app)
-const config = path.join(xdgConfig!, app)
+const config = path.join(xdgConfig!, "stodex")
 const state = path.join(xdgState!, app)
 const tmp = path.join(os.tmpdir(), app)
 

@@ -113,6 +113,7 @@ function syncExecutionManifest(execution: CoordinatorExecution) {
       {
         ...snapshot,
         status: current.status,
+        max_concurrency: current.max_concurrency,
         status_source: "coordinator.sqlite",
         status_updated_at: new Date().toISOString(),
       },

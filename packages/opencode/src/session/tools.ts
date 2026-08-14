@@ -8,6 +8,7 @@ import { Permission } from "@/permission"
 import { Tool } from "@/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { ToolRegistry } from "@/tool/registry"
+import { LocalMemoryRecall } from "@/tool/local-memory-recall"
 import { Truncate } from "@/tool/truncate"
 
 import { Plugin } from "@/plugin"
@@ -64,13 +65,22 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const truncate = yield* Truncate.Service
   const flags = yield* RuntimeFlags.Service
   const dynamicWorkflow = readDynamicWorkflowSessionPermission(input.session.metadata)
+  const memoryInternal =
+    typeof input.session.metadata?.["memoryInternal"] === "string"
+      ? input.session.metadata["memoryInternal"]
+      : undefined
 
   const context = (toolID: string, args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
     abort: options.abortSignal!,
     messageID: input.processor.message.id,
     callID: options.toolCallId,
-    extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps: input.promptOps },
+    extra: {
+      model: input.model,
+      bypassAgentCheck: input.bypassAgentCheck,
+      promptOps: input.promptOps,
+      memoryInternal,
+    },
     agent: input.agent.name,
     messages: input.messages,
     metadata: (val) =>
@@ -143,7 +153,17 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     providerID: input.model.providerID,
     agent: input.agent,
     permission: input.session.permission,
+    memoryInternal,
   })) {
+    if (
+      item.id === LocalMemoryRecall.ID &&
+      (input.session.parentID || input.session.metadata?.["memoryInternal"] !== undefined)
+    )
+      continue
+    if (memoryInternal) {
+      const allowed = memoryInternal === "session" ? ["edit"] : ["read", "grep", "glob", "bash", "edit", "write"]
+      if (!allowed.includes(item.id)) continue
+    }
     const schema = ProviderTransform.schema(input.model, ToolJsonSchema.fromTool(item))
     tools[item.id] = tool({
       description: item.description,

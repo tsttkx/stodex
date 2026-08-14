@@ -9,6 +9,7 @@ import {
   setTaskBlocked,
   commitTaskArtifact,
   completeCoordinatorWake,
+  coordinatorConcurrencySlotAvailable,
   coordinatorSessionScope,
   CoordinatorLeaseConflictError,
   createCoordinatorExecution,
@@ -19,6 +20,7 @@ import {
   failCoordinatorOutbox,
   getCoordinatorExecution,
   importLegacyCoordinatorExecution,
+  issuePhaseDispatch,
   issueTaskDispatch,
   listCoordinatorExecutions,
   listCoordinatorJobs,
@@ -57,6 +59,7 @@ import {
   writeTaskRuntime,
   writeCoordinatorInspectionCache,
   useCoordinatorExecution,
+  type CoordinatorExecution,
   type TaskGraph,
 } from "../../src/tool/coordinator-state"
 import { coordinatorMigrations } from "../../src/tool/coordinator-migrations"
@@ -68,6 +71,30 @@ import path from "path"
 import { pathToFileURL } from "url"
 import { Database } from "bun:sqlite"
 import { Effect } from "effect"
+
+function prepareWorkerJobs(execution: CoordinatorExecution, count: number, prefix: string) {
+  const graph: TaskGraph = {
+    tasks: Array.from({ length: count }, (_, index) => ({
+      id: `t-${String(index + 1).padStart(3, "0")}`,
+      type: "lesson",
+      title: `${prefix}-${index + 1}`,
+      outputs: [],
+    })),
+  }
+  writeTaskGraph(execution, graph)
+  const runtime = readTaskRuntime(execution, graph)
+  const jobs = graph.tasks.map((task, index) => ({
+    id: `${prefix}-job-${index + 1}`,
+    taskID: task.id,
+    dispatch: issueTaskDispatch(execution.id, task.id, runtime.tasks[task.id]!, "worker"),
+  }))
+  writeTaskRuntime(execution, runtime)
+  jobs.forEach((job) => {
+    const claim = claimCoordinatorDispatch(execution.project_directory, job.dispatch, "worker", job.id)
+    if (!claim.ok) throw new Error(claim.reason)
+  })
+  return jobs
+}
 
 describe("coordinator task state", () => {
   test("migrates legacy runtime fields and removes them from the static graph", async () => {
@@ -743,6 +770,7 @@ describe("coordinator task state", () => {
 
     expect(execution.graph_revision).toBe(0)
     expect(execution.last_resumed_revision).toBe(0)
+    expect(execution.max_concurrency).toBe(3)
     expect(versions).toEqual([
       { version: 3, id: "coordinator-baseline-v3" },
       { version: 4, id: "coordinator-reactor-v4" },
@@ -754,8 +782,10 @@ describe("coordinator task state", () => {
       { version: 10, id: "coordinator-context-v10" },
       { version: 11, id: "coordinator-workdir-v11" },
       { version: 12, id: "coordinator-resume-revision-v12" },
+      { version: 13, id: "coordinator-run-concurrency-v13" },
     ])
     expect(executionColumns.map((column) => column.name)).toContain("last_resumed_revision")
+    expect(executionColumns.map((column) => column.name)).toContain("max_concurrency")
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
     )
@@ -905,7 +935,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 12")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 13")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
@@ -1314,50 +1344,192 @@ describe("coordinator task state", () => {
     expect(readTaskRuntime(execution, dependencyChanged.graph).tasks["t-001"]?.state.kind).toBe("waiting")
   })
 
-  test("enforces one atomic cross-execution concurrency budget (role caps are project-wide)", async () => {
+  test("gives each execution its own default concurrency budget", async () => {
     await using directory = await tmpdir()
-    const jobs = Array.from({ length: 5 }, (_, index) => {
-      const taskID = `t-00${index + 1}`
-      const execution = createCoordinatorExecution({
-        project_directory: directory.path,
-        session_id: `project-limit-${index}`,
-        mode: "ensure",
-      })
-      const graph: TaskGraph = { tasks: [{ id: taskID, type: "lesson", title: taskID, outputs: [] }] }
-      writeTaskGraph(execution, graph)
-      const runtime = readTaskRuntime(execution, graph)
-      const dispatch = issueTaskDispatch(execution.id, taskID, runtime.tasks[taskID]!, "worker")
-      writeTaskRuntime(execution, runtime)
-      claimCoordinatorDispatch(directory.path, dispatch, "worker", `limit-job-${index}`)
-      return { execution, dispatch, taskID, id: `limit-job-${index}` }
+    const first = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "first-execution",
+      mode: "ensure",
     })
-    const ownership = jobs.slice(0, 4).map((job) =>
+    const second = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "second-execution",
+      mode: "ensure",
+    })
+    const firstJobs = prepareWorkerJobs(first, 4, "first")
+    const secondJobs = prepareWorkerJobs(second, 4, "second")
+
+    expect(first.max_concurrency).toBe(3)
+    expect(second.max_concurrency).toBe(3)
+    const firstOwnership = firstJobs.slice(0, 3).map((job) =>
       registerCoordinatorJob({
-        execution: job.execution,
+        execution: first,
         id: job.id,
         dispatch_key: job.dispatch,
         task_id: job.taskID,
         role: "worker",
       }),
     )
+    expect(() =>
+      secondJobs.slice(0, 3).forEach((job) =>
+        registerCoordinatorJob({
+          execution: second,
+          id: job.id,
+          dispatch_key: job.dispatch,
+          task_id: job.taskID,
+          role: "worker",
+        }),
+      ),
+    ).not.toThrow()
 
     expect(() =>
       registerCoordinatorJob({
-        execution: jobs[4]!.execution,
-        id: jobs[4]!.id,
-        dispatch_key: jobs[4]!.dispatch,
-        task_id: jobs[4]!.taskID,
+        execution: first,
+        id: firstJobs[3]!.id,
+        dispatch_key: firstJobs[3]!.dispatch,
+        task_id: firstJobs[3]!.taskID,
         role: "worker",
       }),
-    ).toThrow("worker concurrency limit 4")
-    finishCoordinatorJob(jobs[0]!.execution, jobs[0]!.id, "completed", "done", ownership[0]!.owner_epoch)
+    ).toThrow("execution concurrency limit 3")
     expect(() =>
       registerCoordinatorJob({
-        execution: jobs[4]!.execution,
-        id: jobs[4]!.id,
-        dispatch_key: jobs[4]!.dispatch,
-        task_id: jobs[4]!.taskID,
+        execution: second,
+        id: secondJobs[3]!.id,
+        dispatch_key: secondJobs[3]!.dispatch,
+        task_id: secondJobs[3]!.taskID,
         role: "worker",
+      }),
+    ).toThrow("execution concurrency limit 3")
+
+    finishCoordinatorJob(first, firstJobs[0]!.id, "completed", "done", firstOwnership[0]!.owner_epoch)
+    expect(coordinatorConcurrencySlotAvailable({ execution: first, role: "worker" })).toBe(true)
+    expect(coordinatorConcurrencySlotAvailable({ execution: second, role: "worker" })).toBe(false)
+  })
+
+  test("reuses the CCB concurrency clamp and hard cap of 16", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "sixteen-execution",
+      mode: "ensure",
+      max_concurrency: 16,
+    })
+    const jobs = prepareWorkerJobs(execution, 17, "sixteen")
+
+    expect(execution.max_concurrency).toBe(16)
+    expect(() =>
+      jobs.slice(0, 16).forEach((job) =>
+        registerCoordinatorJob({
+          execution,
+          id: job.id,
+          dispatch_key: job.dispatch,
+          task_id: job.taskID,
+          role: "worker",
+        }),
+      ),
+    ).not.toThrow()
+    expect(() =>
+      registerCoordinatorJob({
+        execution,
+        id: jobs[16]!.id,
+        dispatch_key: jobs[16]!.dispatch,
+        task_id: jobs[16]!.taskID,
+        role: "worker",
+      }),
+    ).toThrow("execution concurrency limit 16")
+
+    expect(
+      createCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "clamp-low",
+        mode: "ensure",
+        max_concurrency: 0,
+      }).max_concurrency,
+    ).toBe(1)
+    expect(
+      createCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "clamp-high",
+        mode: "ensure",
+        max_concurrency: 17,
+      }).max_concurrency,
+    ).toBe(16)
+    expect(
+      createCoordinatorExecution({
+        project_directory: directory.path,
+        session_id: "clamp-decimal",
+        mode: "ensure",
+        max_concurrency: 2.9,
+      }).max_concurrency,
+    ).toBe(2)
+  })
+
+  test("shares one execution budget across worker reviewer and architect jobs", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "mixed-roles",
+      mode: "ensure",
+      max_concurrency: 2,
+    })
+    const graph: TaskGraph = {
+      tasks: [
+        { id: "t-worker", type: "lesson", title: "Worker", outputs: [] },
+        { id: "t-reviewer", type: "lesson", title: "Reviewer", outputs: [] },
+      ],
+      phases: [{ id: 1, name: "Milestone", milestone_review: true }],
+    }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const workerDispatch = issueTaskDispatch(
+      execution.id,
+      "t-worker",
+      runtime.tasks["t-worker"]!,
+      "worker",
+    )
+    const reviewer = runtime.tasks["t-reviewer"]!
+    issueTaskDispatch(execution.id, "t-reviewer", reviewer, "worker")
+    observeTaskDispatch(reviewer, "reviewer-artifact", Date.now())
+    commitTaskArtifact(reviewer, "reviewer-artifact")
+    const reviewerDispatch = issueTaskDispatch(execution.id, "t-reviewer", reviewer, "reviewer")
+    const architectDispatch = issuePhaseDispatch(execution.id, 1, runtime.phases["1"]!)
+    writeTaskRuntime(execution, runtime)
+
+    expect(claimCoordinatorDispatch(directory.path, workerDispatch, "worker", "worker-job").ok).toBe(true)
+    expect(claimCoordinatorDispatch(directory.path, reviewerDispatch, "reviewer", "reviewer-job").ok).toBe(true)
+    expect(claimCoordinatorDispatch(directory.path, architectDispatch, "architect", "architect-job").ok).toBe(true)
+    const workerOwnership = registerCoordinatorJob({
+      execution,
+      id: "worker-job",
+      dispatch_key: workerDispatch,
+      task_id: "t-worker",
+      role: "worker",
+    })
+    registerCoordinatorJob({
+      execution,
+      id: "reviewer-job",
+      dispatch_key: reviewerDispatch,
+      task_id: "t-reviewer",
+      role: "reviewer",
+    })
+    expect(() =>
+      registerCoordinatorJob({
+        execution,
+        id: "architect-job",
+        dispatch_key: architectDispatch,
+        task_id: "phase-1",
+        role: "architect",
+      }),
+    ).toThrow("execution concurrency limit 2")
+
+    finishCoordinatorJob(execution, "worker-job", "completed", "done", workerOwnership.owner_epoch)
+    expect(() =>
+      registerCoordinatorJob({
+        execution,
+        id: "architect-job",
+        dispatch_key: architectDispatch,
+        task_id: "phase-1",
+        role: "architect",
       }),
     ).not.toThrow()
   })

@@ -6,12 +6,32 @@ export function BackgroundTaskLine({ task, maxActivityWidth = 40 }: { task: Back
   if (task.type === "local_agent") {
     return <Text>{wrapText(task.description, maxActivityWidth, "truncate-end")} <TaskStatusText status={task.status} label={task.status === "completed" ? "done" : undefined} /></Text>
   }
+  if (task.type === "dream") {
+    const count = task.filesTouched.length
+    const detail = task.phase === "updating" && count > 0
+      ? `${count} ${count === 1 ? "file" : "files"}`
+      : `${task.sessionsReviewing} ${task.sessionsReviewing === 1 ? "session" : "sessions"}`
+    return (
+      <Text>
+        {task.description} <Text dimColor>· {task.phase} · {detail}</Text>{" "}
+        <TaskStatusText status={task.status} label={task.status === "completed" ? "done" : undefined} />
+      </Text>
+    )
+  }
   return (
     <Text>
       {wrapText(task.workflowName, maxActivityWidth, "truncate-end")}{" "}
       <TaskStatusText
         status={task.status}
-        label={task.status === "running" ? `${task.agentCount} ${task.agentCount === 1 ? "agent" : "agents"}` : task.status === "completed" ? "done" : undefined}
+        label={
+          task.status === "running"
+            ? `${task.agentCount} ${task.agentCount === 1 ? "agent" : "agents"}`
+            : task.status === "paused"
+              ? `Ⅱ paused · ${task.agentCount} ${task.agentCount === 1 ? "agent" : "agents"}`
+              : task.status === "completed"
+                ? "done"
+                : undefined
+        }
       />
     </Text>
   )

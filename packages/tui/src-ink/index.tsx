@@ -1,4 +1,4 @@
-import { createRoot, ThemeProvider } from "@anthropic/ink"
+import { createRoot, KeybindingSetup, parseBindings, ThemeProvider } from "@anthropic/ink"
 import { Effect } from "effect"
 import React from "react"
 import { TuiApp } from "./app"
@@ -14,9 +14,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       const exit = () => root.unmount()
       root.render(
         <ThemeProvider initialState={theme(input.config.theme)}>
-          <AppStateProvider input={input}>
-            <TuiApp input={input} onExit={exit} />
-          </AppStateProvider>
+          <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
+            <AppStateProvider input={input}>
+              <TuiApp input={input} onExit={exit} />
+            </AppStateProvider>
+          </KeybindingSetup>
         </ThemeProvider>,
       )
       try {
@@ -28,6 +30,27 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     catch: (error) => error instanceof Error ? error : new Error(String(error)),
   })
 })
+
+const loadBindings = () => ({
+  bindings: parseBindings([
+    {
+      context: "Select",
+      bindings: {
+        up: "select:previous",
+        down: "select:next",
+        j: "select:next",
+        k: "select:previous",
+        "ctrl+n": "select:next",
+        "ctrl+p": "select:previous",
+        enter: "select:accept",
+        escape: "select:cancel",
+      },
+    },
+  ]),
+  warnings: [],
+})
+
+const subscribeToChanges = () => () => {}
 
 function theme(value?: string) {
   if (value === "light" || value === "dark" || value === "auto") return value

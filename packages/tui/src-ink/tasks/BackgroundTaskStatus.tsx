@@ -19,6 +19,8 @@ function SummaryPill({ selected, onClick, children }: { selected: boolean; onCli
 }
 
 export function pillLabel(tasks: BackgroundTask[]) {
+  const allDreams = tasks.every((task) => task.type === "dream")
+  if (allDreams) return "dreaming"
   const allWorkflows = tasks.every((task) => task.type === "local_workflow")
   if (allWorkflows) return tasks.length === 1 ? "1 background workflow" : `${tasks.length} background workflows`
   const allAgents = tasks.every((task) => task.type === "local_agent")

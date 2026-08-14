@@ -10,6 +10,7 @@ import { ulid } from "ulid"
 import { createHash } from "crypto"
 import { migrateCoordinatorDatabase } from "./coordinator-migrations"
 import { signalCoordinatorProject } from "./coordinator-signal"
+import { clampMaxConcurrency } from "@opencode-ai/workflow-engine"
 
 export type DispatchRole = "worker" | "reviewer" | "architect"
 export type PublicTaskStatus =
@@ -306,6 +307,7 @@ export interface CoordinatorExecution {
   last_resumed_revision: number
   graph_hash?: string
   control_epoch: number
+  max_concurrency: number
   review_protocol: "text" | "structured"
   context_protocol: "legacy" | "capsule_v1"
 }
@@ -486,18 +488,6 @@ export interface CoordinatorSessionScope {
 const locks = KeyedMutex.makeUnsafe<string>()
 const coordinatorProcessID = `${process.pid}-${ulid().toLowerCase()}`
 const JOB_LEASE_MS = 120_000
-/**
- * 并发上限分两类，职责不同：
- * - ROLE_CONCURRENCY 是**调度策略**：每个角色同时在跑多少（与 tick 的 MAX_PARALLEL、ModelCapacity AIMD 协同）。
- * - PROJECT/EXECUTION/PROVIDER 是**失控护栏**，不是策略——必须 ≥ 各角色上限之和（4+2+1=7），
- *   否则正常满载就会撞护栏：曾把 EXECUTION 设为 4，4 个 worker 跑满时 reviewer 永远注册不进来，
- *   每个 Reactor 周期都空转一遍"建会话→领凭据→注册撞限→拆会话"（真实设计缺陷）。
- *   供应商侧的真实限流由 ModelCapacity（AIMD + 等待语义）治理，这里只防失控。
- */
-const PROJECT_CONCURRENCY = 8
-const EXECUTION_CONCURRENCY = 8
-const ROLE_CONCURRENCY: Record<DispatchRole, number> = { worker: 4, reviewer: 2, architect: 1 }
-const PROVIDER_CONCURRENCY = 8
 
 export function coordinatorLeaseOwner(sessionID: string) {
   return `${sessionID}@${coordinatorProcessID}`
@@ -545,6 +535,7 @@ export function createCoordinatorExecution(input: {
   /** Low-level compatibility default is text; production creation paths explicitly select structured. */
   review_protocol?: CoordinatorExecution["review_protocol"]
   context_protocol?: CoordinatorExecution["context_protocol"]
+  max_concurrency?: number
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const execution = withDatabase(projectDir, (database) =>
@@ -574,6 +565,7 @@ export function createCoordinatorExecution(input: {
         graph_revision: 0,
         last_resumed_revision: 0,
         control_epoch: 1,
+        max_concurrency: clampMaxConcurrency(input.max_concurrency),
         review_protocol: input.review_protocol ?? "text",
         context_protocol: input.context_protocol ?? "legacy",
       }
@@ -581,8 +573,8 @@ export function createCoordinatorExecution(input: {
       database
         .statement(
           "INSERT INTO coordinator_execution " +
-            "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           created.id,
@@ -593,6 +585,7 @@ export function createCoordinatorExecution(input: {
           0,
           created.review_protocol,
           created.context_protocol,
+          created.max_concurrency,
         )
       activateSessionExecution(database, input.session_id, created.id, Date.now())
       return created
@@ -609,6 +602,7 @@ export function importLegacyCoordinatorExecution(input: {
   label?: string
   allow_parallel?: boolean
   start_paused?: boolean
+  max_concurrency?: number
 }): CoordinatorExecution {
   const projectDir = path.resolve(input.project_directory)
   const source = path.join(projectDir, ".stodex", "shared")
@@ -640,6 +634,7 @@ export function importLegacyCoordinatorExecution(input: {
     graph_revision: 0,
     last_resumed_revision: 0,
     control_epoch: 1,
+    max_concurrency: clampMaxConcurrency(input.max_concurrency),
     review_protocol: "text",
     context_protocol: "legacy",
   }
@@ -669,6 +664,7 @@ export function importLegacyCoordinatorExecution(input: {
       status: created.status,
       review_protocol: created.review_protocol,
       context_protocol: created.context_protocol,
+      max_concurrency: created.max_concurrency,
       legacy_import: {
         source: path.relative(projectDir, source).replaceAll("\\", "/"),
         imported_at: new Date().toISOString(),
@@ -689,10 +685,17 @@ export function importLegacyCoordinatorExecution(input: {
           database
             .statement(
               "INSERT INTO coordinator_execution " +
-                "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol) " +
-                "VALUES (?, ?, ?, ?, ?, 1, 'text', 'legacy')",
+                "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
+                "VALUES (?, ?, ?, ?, ?, 1, 'text', 'legacy', ?)",
             )
-            .run(created.id, created.root_session_id, created.label ?? null, created.created_at, created.status)
+            .run(
+              created.id,
+              created.root_session_id,
+              created.label ?? null,
+              created.created_at,
+              created.status,
+              created.max_concurrency,
+            )
           database
             .statement(
               "INSERT INTO coordinator_legacy_import " +
@@ -721,7 +724,7 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       ? database
           .statement(
             "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
-              "e.graph_revision, e.last_resumed_revision, e.graph_hash, e.control_epoch, e.review_protocol, e.context_protocol " +
+              "e.graph_revision, e.last_resumed_revision, e.graph_hash, e.control_epoch, e.max_concurrency, e.review_protocol, e.context_protocol " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
           )
@@ -729,7 +732,7 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
       : database
           .statement(
             "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
-              "review_protocol, context_protocol " +
+              "max_concurrency, review_protocol, context_protocol " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
           .all<ExecutionRow>()
@@ -785,13 +788,14 @@ export interface CoordinatorControlResult {
 function readControlRow(database: CoordinatorDatabase, executionID: string) {
   return database
     .statement(
-      "SELECT status, control_epoch, graph_revision, last_resumed_revision FROM coordinator_execution WHERE id = ?",
+      "SELECT status, control_epoch, graph_revision, last_resumed_revision, max_concurrency FROM coordinator_execution WHERE id = ?",
     )
     .get<{
       status: CoordinatorExecutionStatus
       control_epoch: number
       graph_revision: number
       last_resumed_revision: number
+      max_concurrency: number
     }>(executionID)
 }
 
@@ -1698,29 +1702,12 @@ export function registerCoordinatorJob(input: {
 
       const counts = database
         .statement(
-          "SELECT COUNT(*) AS project_count, " +
-            "SUM(CASE WHEN execution_id = ? THEN 1 ELSE 0 END) AS execution_count, " +
-            "SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) AS role_count, " +
-            "SUM(CASE WHEN provider_id = ? THEN 1 ELSE 0 END) AS provider_count " +
-            "FROM coordinator_concurrency_slot WHERE expires_at > ?",
+          "SELECT COUNT(*) AS execution_count FROM coordinator_concurrency_slot " +
+            "WHERE execution_id = ? AND expires_at > ?",
         )
-        .get<{
-          project_count: number
-          execution_count: number | null
-          role_count: number | null
-          provider_count: number | null
-        }>(input.execution.id, input.role, input.provider_id ?? "", now)
-      if ((counts?.project_count ?? 0) >= PROJECT_CONCURRENCY) {
-        throw new Error(`Coordinator project concurrency limit ${PROJECT_CONCURRENCY} reached`)
-      }
-      if ((counts?.execution_count ?? 0) >= EXECUTION_CONCURRENCY) {
-        throw new Error(`Coordinator execution concurrency limit ${EXECUTION_CONCURRENCY} reached`)
-      }
-      if ((counts?.role_count ?? 0) >= ROLE_CONCURRENCY[input.role]) {
-        throw new Error(`Coordinator ${input.role} concurrency limit ${ROLE_CONCURRENCY[input.role]} reached`)
-      }
-      if (input.provider_id && (counts?.provider_count ?? 0) >= PROVIDER_CONCURRENCY) {
-        throw new Error(`Coordinator provider concurrency limit ${PROVIDER_CONCURRENCY} reached`)
+        .get<{ execution_count: number }>(input.execution.id, now)
+      if ((counts?.execution_count ?? 0) >= control.max_concurrency) {
+        throw new Error(`Coordinator execution concurrency limit ${control.max_concurrency} reached`)
       }
 
       const ownerEpoch =
@@ -1788,25 +1775,14 @@ export function coordinatorConcurrencySlotAvailable(input: {
 }): boolean {
   return withDatabase(input.execution.project_directory, (database) => {
     const now = Date.now()
-    const counts = database
+    const capacity = database
       .statement(
-        "SELECT COUNT(*) AS project_count, " +
-          "SUM(CASE WHEN execution_id = ? THEN 1 ELSE 0 END) AS execution_count, " +
-          "SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) AS role_count, " +
-          "SUM(CASE WHEN provider_id = ? THEN 1 ELSE 0 END) AS provider_count " +
-          "FROM coordinator_concurrency_slot WHERE expires_at > ?",
+        "SELECT e.max_concurrency, COUNT(s.id) AS execution_count FROM coordinator_execution e " +
+          "LEFT JOIN coordinator_concurrency_slot s ON s.execution_id = e.id AND s.expires_at > ? " +
+          "WHERE e.id = ? GROUP BY e.id",
       )
-      .get<{
-        project_count: number
-        execution_count: number | null
-        role_count: number | null
-        provider_count: number | null
-      }>(input.execution.id, input.role, input.provider_id ?? "", now)
-    if ((counts?.project_count ?? 0) >= PROJECT_CONCURRENCY) return false
-    if ((counts?.execution_count ?? 0) >= EXECUTION_CONCURRENCY) return false
-    if ((counts?.role_count ?? 0) >= ROLE_CONCURRENCY[input.role]) return false
-    if (input.provider_id && (counts?.provider_count ?? 0) >= PROVIDER_CONCURRENCY) return false
-    return true
+      .get<{ max_concurrency: number; execution_count: number }>(now, input.execution.id)
+    return capacity !== undefined && capacity.execution_count < capacity.max_concurrency
   })
 }
 
@@ -3752,12 +3728,18 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
       status: execution.status,
       review_protocol: execution.review_protocol,
       context_protocol: execution.context_protocol,
+      max_concurrency: execution.max_concurrency,
       legacy_import: execution.legacy ? { source: "unknown-pre-v3" } : null,
     })
     return
   }
-  const snapshot = JSON.parse(fs.readFileSync(manifest, "utf-8")) as { status?: CoordinatorExecution["status"] }
-  if (snapshot.status !== execution.status) enqueueExecutionManifestSync(execution)
+  const snapshot = JSON.parse(fs.readFileSync(manifest, "utf-8")) as {
+    status?: CoordinatorExecution["status"]
+    max_concurrency?: number
+  }
+  if (snapshot.status !== execution.status || snapshot.max_concurrency !== execution.max_concurrency) {
+    enqueueExecutionManifestSync(execution)
+  }
 }
 
 export function setTaskInvalidSpecBlocked(task: TaskRuntime, reason: string, specHash: string) {
@@ -3978,6 +3960,7 @@ type ExecutionRow = {
   last_resumed_revision: number
   graph_hash: string | null
   control_epoch: number
+  max_concurrency: number
   review_protocol: CoordinatorExecution["review_protocol"]
   context_protocol: CoordinatorExecution["context_protocol"]
 }
@@ -4072,7 +4055,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
   const row = database
     .statement(
       "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
-        "e.last_resumed_revision, e.control_epoch, e.review_protocol, e.context_protocol " +
+        "e.last_resumed_revision, e.control_epoch, e.max_concurrency, e.review_protocol, e.context_protocol " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
     )
@@ -4084,7 +4067,7 @@ function executionByID(database: CoordinatorDatabase, projectDir: string, execut
   const row = database
     .statement(
       "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
-        "review_protocol, context_protocol " +
+        "max_concurrency, review_protocol, context_protocol " +
         "FROM coordinator_execution WHERE id = ?",
     )
     .get<ExecutionRow>(executionID)
@@ -4105,6 +4088,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     last_resumed_revision: row.last_resumed_revision,
     ...(row.graph_hash ? { graph_hash: row.graph_hash } : {}),
     control_epoch: row.control_epoch,
+    max_concurrency: row.max_concurrency,
     review_protocol: row.review_protocol,
     context_protocol: row.context_protocol,
   }

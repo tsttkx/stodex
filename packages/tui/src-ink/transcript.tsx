@@ -11,6 +11,7 @@ import { useAppState } from "./state"
 import type { MessageBundle } from "./state"
 import { isToolResultTruncated, ToolMessage } from "./tool-message"
 import { Welcome } from "./welcome"
+import { MemoryUpdateNotification } from "./memory/MemoryUpdateNotification"
 
 const emptyMessages: MessageBundle[] = []
 const maxPromptChars = 10_000
@@ -215,6 +216,18 @@ const MessageView = React.memo(function MessageView({
     <Box flexDirection="column" width="100%">
       {message.parts.map((part) => {
         if (part.type === "text") {
+          const memorySavedPaths = Array.isArray(part.metadata?.memorySavedPaths)
+            ? part.metadata.memorySavedPaths.filter((item): item is string => typeof item === "string")
+            : []
+          if (memorySavedPaths.length > 0) {
+            return (
+              <Box key={part.id} flexDirection="column" marginTop={1}>
+                {memorySavedPaths.map((memoryPath) => (
+                  <MemoryUpdateNotification key={memoryPath} memoryPath={memoryPath} />
+                ))}
+              </Box>
+            )
+          }
           const output = part.synthetic ? parseProgrammaticOutput(part.text) : undefined
           const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
           if (output)
@@ -235,6 +248,12 @@ const MessageView = React.memo(function MessageView({
               </ExpandablePart>
             )
           if (part.synthetic || part.ignored || !part.text) return null
+          if (part.metadata?.memoryCommandOutput === true)
+            return (
+              <MessageResponse key={part.id}>
+                <Markdown>{part.text}</Markdown>
+              </MessageResponse>
+            )
           return (
             <ExpandablePart
               key={part.id}

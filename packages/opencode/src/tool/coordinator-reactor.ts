@@ -208,7 +208,7 @@ const layer = Layer.effect(
               )
             }),
           ),
-        { concurrency: 4, discard: true },
+        { concurrency: execution.max_concurrency, discard: true },
       )
       yield* scheduleMainNotifications(execution, background)
     })
@@ -262,7 +262,7 @@ const layer = Layer.effect(
               }),
             ),
           ),
-        { concurrency: 4, discard: true },
+        { concurrency: "unbounded", discard: true },
       )
       yield* Effect.forEach(
         direct,
@@ -271,7 +271,7 @@ const layer = Layer.effect(
           recovered.add(execution.id)
           return processExecution(execution, firstRecovery).pipe(Effect.andThen(publishUpdated(execution)))
         },
-        { concurrency: 4, discard: true },
+        { concurrency: "unbounded", discard: true },
       )
     })
 
@@ -291,7 +291,7 @@ const layer = Layer.effect(
             .pipe(
               Effect.catchCause((cause) => Effect.logWarning("coordinator project cycle failed", { cause, project })),
             ),
-        { concurrency: 4, discard: true },
+        { concurrency: "unbounded", discard: true },
       )
     })
     yield* cycle.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(1))), Effect.forkScoped)

@@ -45,6 +45,9 @@ export function migrate(info: typeof ConfigV1.Info.Type) {
     permissions: permissions(info.permission, info.tools),
     agents: agents(info),
     snapshots: info.snapshot,
+    autoMemoryEnabled: info.autoMemoryEnabled,
+    autoMemoryDirectory: info.autoMemoryDirectory,
+    autoDreamEnabled: info.autoDreamEnabled,
     watcher: info.watcher,
     formatter: info.formatter,
     lsp: info.lsp,
@@ -119,6 +122,7 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
     hidden: info.hidden,
     color: info.color,
     steps: info.steps,
+    memory: info.memory,
     disabled: info.disable,
     permissions: permissions(info.permission),
   }

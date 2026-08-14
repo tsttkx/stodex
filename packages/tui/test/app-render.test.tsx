@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
-import { instances, renderSync, ThemeProvider } from "@anthropic/ink"
+import { instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
 import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
 import React from "react"
@@ -213,6 +213,165 @@ test("the selected effort survives repeated panel and session navigation", async
   }
 })
 
+test("switching models clears an effort variant the target model does not support", async () => {
+  const current = {
+    ...session("effort-switch", "Effort switch"),
+    agent: "general",
+    model: { providerID: "test", id: "reasoning" },
+  }
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    fetch: (request) => {
+      const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (url.pathname === "/config/providers") {
+        return Promise.resolve(Response.json({
+          providers: [{
+            id: "test",
+            name: "Test provider",
+            source: "custom",
+            env: [],
+            options: {},
+            models: {
+              reasoning: {
+                id: "reasoning",
+                providerID: "test",
+                name: "Reasoning model",
+                limit: { context: 128_000, output: 8_192 },
+                variants: { max: {} },
+              },
+              plain: {
+                id: "plain",
+                providerID: "test",
+                name: "Plain model",
+                limit: { context: 128_000, output: 8_192 },
+              },
+            },
+          }],
+          default: {},
+        }))
+      }
+      if (url.pathname === "/agent") {
+        return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
+      }
+      if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
+      if (url.pathname === `/session/${current.id}/message` || url.pathname === `/session/${current.id}/todo`) {
+        return Promise.resolve(Response.json([]))
+      }
+      if (url.pathname === "/experimental/coordinator/state") {
+        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+      }
+      if (url.pathname === "/experimental/dynamic-workflow/state") {
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
+      }
+      return Promise.resolve(Response.json([]))
+    },
+  })
+  try {
+    await waitFor(() =>
+      harness.appState()?.sessionID === current.id &&
+      harness.appState()?.models.some((model) => model.providerID === "test" && model.modelID === "reasoning") === true
+    )
+    for (const character of "/effort") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Seteffortlevel"))
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.variant === "max")
+
+    for (const character of "/models") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.modelID === "test/plain")
+
+    expect(harness.appState()?.variant).toBeUndefined()
+    expect(await currentFrame(harness)).toContain("Plainmodel")
+    expect(await currentFrame(harness)).not.toContain("Plainmodel·max")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("the memory panel responds to Escape and Enter on its CCB controls", async () => {
+  const updates: unknown[] = []
+  const harness = renderTestApp({
+    keybindings: true,
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (pathname === "/agent") return Response.json([])
+      if (pathname === "/session" || pathname === "/permission" || pathname === "/question") {
+        return Response.json([])
+      }
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      if (pathname === "/path") {
+        return Response.json({
+          home: "C:\\Users\\PC",
+          state: "C:\\Users\\PC\\.local\\state\\stodex",
+          config: "C:\\Users\\PC\\.config\\stodex",
+          worktree: "D:\\techCode",
+          directory: "D:\\techCode",
+        })
+      }
+      if (pathname === "/project/current") {
+        return Response.json({ id: "project", worktree: "D:\\techCode", vcs: "git", time: { created: 1 } })
+      }
+      if (pathname === "/global/config" && value.method === "PATCH") {
+        updates.push(await value.clone().json())
+        return Response.json({})
+      }
+      if (pathname === "/global/config" || pathname === "/config") {
+        return Response.json({ autoMemoryEnabled: true, autoDreamEnabled: true })
+      }
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => text(harness.chunks).includes("manualmodeon"))
+    for (const character of "/memory") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Auto-memory:on"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => !text([frontScreen(harness)]).includes("Auto-memory:on"))
+
+    for (const character of "/memory") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Auto-memory:on"))
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(50)
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitFor(() => updates.length === 1)
+
+    expect(updates).toEqual([{ autoMemoryEnabled: false }])
+    expect(await currentFrame(harness)).toContain("Auto-memory:off")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("the agents command opens the CCB manager without legacy primary categories", async () => {
   const harness = renderTestApp({ fetch: agentsFetch() })
   try {
@@ -315,16 +474,18 @@ test("create new agent writes a usable project subagent definition", async () =>
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks).includes("Createnewagent"))
     harness.stdin.write("\r")
-    await Bun.sleep(200)
+    await waitForFrame(harness, (frame) => frame.includes("Agentname"))
     await type("code-reviewer")
     harness.stdin.write("\r")
-    await Bun.sleep(200)
+    await waitForFrame(harness, (frame) => frame.includes("WhenshouldStodexusethisagent?"))
     await type("Reviews code changes")
     harness.stdin.write("\r")
-    await Bun.sleep(200)
+    await waitForFrame(harness, (frame) => frame.includes("Systemprompt"))
     await type("Review code and report concrete findings.")
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks).includes("Inheritcurrentmodel"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Configureagentmemory"))
     harness.stdin.write("\r")
     await waitFor(() => updates.length === 1)
     expect(updates[0]).toEqual({
@@ -333,6 +494,7 @@ test("create new agent writes a usable project subagent definition", async () =>
           description: "Reviews code changes",
           prompt: "Review code and report concrete findings.",
           mode: "subagent",
+          memory: "project",
         },
       },
     })
@@ -1958,8 +2120,13 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
     expect(text(harness.chunks)).not.toContain("old-failure-must-stay-hidden")
     const workflowGroups = await currentFrame(harness)
     expect(workflowGroups).toContain("Static·user-definedworkflow")
-    expect(workflowGroups).toContain("1running")
-    expect(workflowGroups).not.toContain("1paused")
+    expect(workflowGroups).toContain("1paused")
+    expect(workflowGroups).toContain("Ⅱrelease-check")
+    const pausedDuration = workflowGroups.match(/release-check1\/4agents·[\d.]+tok·([^│\n]+)/)?.[1]
+    await Bun.sleep(1_100)
+    const pausedFrame = await currentFrame(harness)
+    expect(pausedDuration).toBeDefined()
+    expect(pausedFrame.match(/release-check1\/4agents·[\d.]+tok·([^│\n]+)/)?.[1]).toBe(pausedDuration)
 
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Staticworkflow·state-machinepolicy·role-scoped")).catch(
@@ -1972,8 +2139,8 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
     expect(staticDetail).toContain("Intake")
     expect(staticDetail).toContain("Architect")
     const staticDetailFrame = await currentFrame(harness)
-    expect(staticDetailFrame).toContain("running")
-    expect(staticDetailFrame).not.toContain("·0s")
+    expect(staticDetailFrame).toContain("paused")
+    expect(staticDetailFrame).toContain("Ⅱ")
 
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("CONTROLLER_TRANSCRIPT") && frame.includes("Ctrl+Oexpand"))
@@ -2011,7 +2178,7 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
   }
 })
 
-test("new Static Workflow Agent sessions replace stale paused 0/0 state with live progress", async () => {
+test("new Static Workflow Agent sessions update paused progress without resuming the execution", async () => {
   const root = session("created-static-root", "Created Static")
   const executionID = "exe_created_static"
   let subscribed = false
@@ -2096,6 +2263,18 @@ test("new Static Workflow Agent sessions replace stale paused 0/0 state with liv
       },
     })
 
+    await waitForFrame(harness, (frame) => frame.includes("1backgroundworkflow"))
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    const backgroundTasks = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Backgroundtasks") && frame.includes("1pausedworkflow") && frame.includes("Ⅱpaused·2agents"),
+    )
+    expect(backgroundTasks).not.toContain("1activeworkflow")
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("1backgroundworkflow"))
+
     for (const character of "/workflow") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -2104,7 +2283,7 @@ test("new Static Workflow Agent sessions replace stale paused 0/0 state with liv
     const list = await waitForFrame(harness, (frame) => {
       const compact = frame.replace(/\s/g, "")
       return (
-        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("1/2agents") && compact.includes("1running")
+        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("1/2agents") && compact.includes("1paused")
       )
     })
     expect(list.replace(/\s/g, "")).not.toContain("0/0agents")
@@ -3211,13 +3390,15 @@ test("the CCB task footer opens and steers a background agent without switching 
     harness.stdin.write("\u001b[B")
     await Bun.sleep(30)
     harness.stdin.write("\r")
-    const workflowTask = await waitForFrame(harness, (frame) =>
-      frame.includes("Use/workflowtoviewphaseandagentprogress"),
+    const workflowTask = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Workflowdetail") && frame.includes("deep-research"),
     )
-    expect(workflowTask).not.toContain("/workflows")
+    expect(workflowTask).toContain("0/1agents")
+    expect(workflowTask).not.toContain("Use/workflowtoviewphaseandagentprogress")
     harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Backgroundtasks") && frame.includes("deep-research"))
-    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("Dynamic·model-generatedworkflow") && frame.includes("deep-research"))
+    harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("2backgroundtasks") && frame.includes("●main"))
 
     harness.stdin.write("\u001b[B")
@@ -3305,6 +3486,7 @@ function renderTestApp(options?: {
   events?: TuiInput["events"]
   columns?: number
   rows?: number
+  keybindings?: boolean
 }) {
   const stdout = Object.assign(new PassThrough(), {
     columns: options?.columns ?? 100,
@@ -3335,13 +3517,20 @@ function renderTestApp(options?: {
       }),
     events: options?.events ?? { subscribe: async () => () => {} },
   }
+  const app = (
+    <AppStateProvider input={input}>
+      {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
+      {options?.trackState ? <AppStateProbe onChange={(state) => (appState = state)} /> : null}
+      <TuiApp input={input} onExit={() => {}} />
+    </AppStateProvider>
+  )
   const instance = renderSync(
     <ThemeProvider initialState="dark">
-      <AppStateProvider input={input}>
-        {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
-        {options?.trackState ? <AppStateProbe onChange={(state) => (appState = state)} /> : null}
-        <TuiApp input={input} onExit={() => {}} />
-      </AppStateProvider>
+      {options?.keybindings ? (
+        <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
+          {app}
+        </KeybindingSetup>
+      ) : app}
     </ThemeProvider>,
     {
       stdout: stdout as unknown as NodeJS.WriteStream,
@@ -3351,6 +3540,27 @@ function renderTestApp(options?: {
   )
   return { chunks, stdin, stdout, instance, permissionMode: () => permissionMode, appState: () => appState }
 }
+
+const loadBindings = () => ({
+  bindings: parseBindings([
+    {
+      context: "Select",
+      bindings: {
+        up: "select:previous",
+        down: "select:next",
+        j: "select:next",
+        k: "select:previous",
+        "ctrl+n": "select:next",
+        "ctrl+p": "select:previous",
+        enter: "select:accept",
+        escape: "select:cancel",
+      },
+    },
+  ]),
+  warnings: [],
+})
+
+const subscribeToChanges = () => () => {}
 
 function PermissionModeProbe({ onChange }: { onChange: (mode: PermissionMode) => void }) {
   const permissionMode = useAppState((state) => state.permissionMode)
@@ -3627,6 +3837,21 @@ function agentsFetch(updates: unknown[] = []) {
     if (url.pathname === "/config" && value.method === "PATCH") {
       updates.push(await value.json())
       return Response.json({})
+    }
+    if (url.pathname === "/path") {
+      return Response.json({
+        home: "C:\\Users\\PC",
+        state: "C:\\Users\\PC\\.local\\state\\stodex",
+        config: "C:\\Users\\PC\\.config\\stodex",
+        worktree: "D:\\techCode",
+        directory: "D:\\techCode",
+      })
+    }
+    if (url.pathname === "/project/current") {
+      return Response.json({ id: "project", worktree: "D:\\techCode", vcs: "git", time: { created: 1 } })
+    }
+    if (url.pathname === "/global/config" || url.pathname === "/config") {
+      return Response.json({ autoMemoryEnabled: true, autoDreamEnabled: true })
     }
     if (url.pathname === "/session/status") return Response.json({})
     return Response.json([])

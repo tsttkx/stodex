@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Static Workflow 第二轮质量复核</title>
+    <style>
+      :root {
+        --ink: #18212f;
+        --muted: #596273;
+        --line: #d7dde6;
+        --canvas: #f4f6f8;
+        --surface: #ffffff;
+        --navy: #16324f;
+        --blue: #1f5f99;
+        --green: #087a55;
+        --amber: #a95008;
+        --red: #ae2a19;
+        --red-soft: #fff1ef;
+        --amber-soft: #fff7e8;
+        --green-soft: #eaf8f2;
+        --blue-soft: #edf5fb;
+      }
+
+      * { box-sizing: border-box; }
+
+      html { scroll-behavior: smooth; }
+
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--canvas);
+        font-family: "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif;
+        line-height: 1.62;
+      }
+
+      a { color: inherit; }
+
+      .page {
+        width: min(1240px, calc(100% - 40px));
+        margin: 0 auto;
+      }
+
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        border-bottom: 1px solid #2f4a65;
+        color: #fff;
+        background: var(--navy);
+      }
+
+      .topbar .page {
+        min-height: 50px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+      }
+
+      .topbar strong { font-size: 14px; }
+
+      .topbar nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        font-size: 13px;
+        color: #dce8f2;
+      }
+
+      .topbar a { text-decoration: none; }
+      .topbar a:hover { color: #fff; }
+
+      header {
+        padding: 42px 0 32px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .eyebrow {
+        margin: 0 0 7px;
+        color: var(--blue);
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 34px;
+        line-height: 1.25;
+        letter-spacing: 0;
+      }
+
+      .subtitle {
+        max-width: 850px;
+        margin: 13px 0 0;
+        color: var(--muted);
+        font-size: 16px;
+      }
+
+      .verdict-row {
+        display: grid;
+        grid-template-columns: 220px 1fr;
+        gap: 24px;
+        margin-top: 28px;
+      }
+
+      .score {
+        min-height: 150px;
+        display: grid;
+        align-content: center;
+        justify-items: center;
+        border: 1px solid #e4a79f;
+        border-radius: 8px;
+        background: var(--red-soft);
+      }
+
+      .score b {
+        color: var(--red);
+        font-size: 48px;
+        line-height: 1;
+      }
+
+      .score span {
+        margin-top: 8px;
+        color: #7a3026;
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .verdict {
+        padding: 22px 24px;
+        border-left: 5px solid var(--red);
+        background: #fff8f6;
+      }
+
+      .verdict h2 { margin-top: 0; }
+      .verdict p:last-child { margin-bottom: 0; }
+
+      main { padding: 32px 0 56px; }
+
+      section {
+        margin: 0 0 34px;
+        scroll-margin-top: 70px;
+      }
+
+      h2 {
+        margin: 0 0 14px;
+        font-size: 22px;
+        letter-spacing: 0;
+      }
+
+      h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        letter-spacing: 0;
+      }
+
+      p { margin: 7px 0; }
+
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .metric {
+        min-height: 114px;
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .metric b {
+        display: block;
+        margin-bottom: 5px;
+        color: var(--navy);
+        font-size: 27px;
+        line-height: 1.15;
+      }
+
+      .metric span {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .metric.danger {
+        border-color: #e4a79f;
+        background: var(--red-soft);
+      }
+
+      .metric.danger b { color: var(--red); }
+
+      .callout {
+        margin-top: 14px;
+        padding: 15px 18px;
+        border: 1px solid #efc46f;
+        border-radius: 6px;
+        background: var(--amber-soft);
+        color: #6e390d;
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+
+      th, td {
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        color: #fff;
+        background: var(--navy);
+        font-size: 13px;
+      }
+
+      tr:last-child td { border-bottom: 0; }
+
+      .status {
+        display: inline-block;
+        min-width: 66px;
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 700;
+        text-align: center;
+      }
+
+      .status.block { color: #fff; background: var(--red); }
+      .status.warn { color: #6e390d; background: #ffe4ad; }
+      .status.pass { color: #075c41; background: #ccefe1; }
+
+      .findings {
+        display: grid;
+        gap: 12px;
+      }
+
+      .finding {
+        padding: 18px 20px;
+        border: 1px solid var(--line);
+        border-left: 5px solid var(--amber);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+
+      .finding.blocker { border-left-color: var(--red); }
+      .finding.info { border-left-color: var(--blue); }
+
+      .finding-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 20px;
+      }
+
+      .finding code, td code, .evidence code {
+        color: #243247;
+        font-family: Consolas, "Courier New", monospace;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+
+      .docker-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+
+      .test-band {
+        padding: 18px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .test-band ul {
+        margin: 9px 0 0;
+        padding-left: 20px;
+      }
+
+      .test-band li { margin: 5px 0; }
+
+      .bar-row {
+        display: grid;
+        grid-template-columns: 170px 1fr 54px;
+        align-items: center;
+        gap: 12px;
+        margin: 10px 0;
+        font-size: 13px;
+      }
+
+      .bar {
+        height: 11px;
+        overflow: hidden;
+        border-radius: 4px;
+        background: #e5e9ef;
+      }
+
+      .bar i {
+        display: block;
+        height: 100%;
+        background: var(--blue);
+      }
+
+      .bar-row:nth-child(3) .bar i { background: var(--amber); }
+      .bar-row:nth-child(4) .bar i { background: var(--green); }
+
+      .evidence {
+        padding: 18px 20px;
+        border: 1px solid #b9cee0;
+        border-radius: 8px;
+        background: var(--blue-soft);
+      }
+
+      .scope-note {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      footer {
+        padding: 20px 0 32px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      @media (max-width: 920px) {
+        .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .docker-grid { grid-template-columns: 1fr; }
+        .verdict-row { grid-template-columns: 1fr; }
+        .score { min-height: 120px; }
+      }
+
+      @media (max-width: 620px) {
+        .page { width: min(100% - 24px, 1240px); }
+        .topbar .page { align-items: flex-start; padding: 10px 0; }
+        .topbar nav { display: none; }
+        header { padding-top: 28px; }
+        h1 { font-size: 27px; }
+        .metrics { grid-template-columns: 1fr; }
+        .finding-head { display: block; }
+        .finding-head .status { margin: 6px 0; }
+        .bar-row { grid-template-columns: 120px 1fr 44px; }
+      }
+
+      @media print {
+        .topbar { position: static; }
+        body { background: #fff; }
+        .page { width: 100%; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="page">
+        <strong>Static Workflow · 第二轮复核</strong>
+        <nav aria-label="报告导航">
+          <a href="#summary">结论</a>
+          <a href="#docker">Docker 实测</a>
+          <a href="#findings">阻断项</a>
+          <a href="#packages">目录判定</a>
+          <a href="#score">评分</a>
+        </nav>
+      </div>
+    </div>
+
+    <header>
+      <div class="page">
+        <p class="eyebrow">2026-08-14 · 独立复核 · Linux GCC 14 + Windows MinGW 14.2</p>
+        <h1>Static Workflow 结果质量第二轮复核</h1>
+        <p class="subtitle">
+          仅复核六个 Static Workflow 目录。此次增加全量落盘数据执行、Docker/Linux 资源门禁、
+          约束上限压力点和候选卷答案隔离检查。未修改任何题目、源码或测试数据。
+        </p>
+
+        <div class="verdict-row" id="summary">
+          <div class="score" aria-label="发布就绪度 70 分">
+            <b>70</b>
+            <span>发布 / OJ 就绪度</span>
+          </div>
+          <div class="verdict">
+            <h2>结论：证据链强，但整体不可直接发布</h2>
+            <p>
+              37 份 C++ 全部能编译，239 对落盘输入输出全部可复现；但这只能证明“现有数据自洽”。
+              Docker 复测发现 NOIP T4 在合法输入上超时，省选 Day1-A 同时触发时间和内存上限，
+              省选 Day2-A 的合法约束空间也超过标程可承受预算。
+            </p>
+            <p>
+              因此，上一版基于现有数据的 <strong>80/100 已被本轮 70/100 取代</strong>。
+              Static Workflow 仍明显具备更完整的工程证据，但发布门禁没有真正阻断失败产物。
+            </p>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="page">
+      <section aria-labelledby="numbers-title">
+        <h2 id="numbers-title">复核数字</h2>
+        <div class="metrics">
+          <div class="metric">
+            <b>37 / 37</b>
+            <span>C++ 源码从零重新编译通过</span>
+          </div>
+          <div class="metric">
+            <b>239 / 239</b>
+            <span>落盘 I/O 对逐组执行后 token 一致</span>
+          </div>
+          <div class="metric">
+            <b>36 / 36</b>
+            <span>NOIP T4 留存与新生成输出通过 checker</span>
+          </div>
+          <div class="metric">
+            <b>10 / 10</b>
+            <span>两套初赛配套程序独立运行符合文档答案</span>
+          </div>
+          <div class="metric danger">
+            <b>3 + 3</b>
+            <span>Docker 中 NOIP T4 与 Day1-A 各有 3 个资源失败点</span>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>口径说明：</strong>239 对包含 234 对正式数据，以及 NOIP 的 1 对留存大点和 CSP-S 复赛根目录的 4 对重复副本。
+          全部复现一致不代表算法覆盖题面全部合法输入，也不代表满足题面时空限制。
+        </div>
+      </section>
+
+      <section id="docker" aria-labelledby="docker-title">
+        <h2 id="docker-title">Docker / Linux 资源实测</h2>
+        <div class="docker-grid">
+          <div class="test-band">
+            <h3>NOIP T4 · 题面 2.0 秒</h3>
+            <p>镜像：官方 <code>gcc:14</code>；参数：<code>-std=c++17 -O2 -pipe</code>；GNU <code>timeout 2s</code>。</p>
+            <ul>
+              <li><strong>超时：</strong>n=2500、3500、4500，均 exit=124，约 2012~2013 ms 被硬终止。</li>
+              <li><strong>通过：</strong>n=3000（97 ms）、4000（148 ms）、4998（258 ms）、5000（267 ms）。</li>
+              <li>所有完成输出均通过独立 checker。</li>
+            </ul>
+          </div>
+          <div class="test-band">
+            <h3>省选 Day1-A · 题面 2.5 秒 / 1024 MiB</h3>
+            <p>同一 Linux GCC 14 容器，对五个 n=m=200000 的归档满规模点复测。</p>
+            <ul>
+              <li><strong>超时：</strong>test10、test11、test14，均被 2.5 秒硬终止。</li>
+              <li><strong>通过：</strong>test12 为 855 ms；test13 为 1876 ms，输出 exact。</li>
+              <li><strong>内存失败：</strong>test14 在 1024 MiB、无额外 swap 时 exit=137，被 OOM kill。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="findings" aria-labelledby="findings-title">
+        <h2 id="findings-title">关键发现</h2>
+        <div class="findings">
+          <article class="finding blocker">
+            <div class="finding-head">
+              <h3>S1 · NOIP T4 标程在合法输入上确定超时</h3>
+              <span class="status block">发布阻断</span>
+            </div>
+            <p>
+              标程不是确定性构造，而是带 2000 万节点上限、最多 200 轮随机回溯的启发式搜索。
+              现有数据包含 2000、4998、5000，却跳过 2500、3500、4500；后者在 Linux 2 秒硬限下全部失败。
+            </p>
+            <p><code>D:\ts4\noip\code\std4.cpp:39</code> · <code>std4.cpp:130</code> · <code>D:\ts4\noip\problems\problem4.md:5</code></p>
+          </article>
+
+          <article class="finding blocker">
+            <div class="finding-head">
+              <h3>S2 · 省选 Day1-A 同时违反时间与内存合同</h3>
+              <span class="status block">发布阻断</span>
+            </div>
+            <p>
+              题面限制 2.5 秒 / 1024 MiB。Docker 中 3/5 个满规模归档点超时，修改密集的 test14 在 1 GiB 容器中 OOM。
+              源码自己估算最坏约 1.4e8 个三 int 节点，仅节点净载荷约 1.56 GiB，还未计 vector 容量和其他数组。
+            </p>
+            <p><code>D:\ts4\provincial-selection\data\Day1\A\statement.md:106</code> · <code>solution.cpp:23</code></p>
+          </article>
+
+          <article class="finding blocker">
+            <div class="finding-head">
+              <h3>S3 · 省选 Day2-A 的合法约束空间超过标程预算</h3>
+              <span class="status block">发布阻断</span>
+            </div>
+            <p>
+              题面允许 T=100000 且每个 n 均可到 1e12，却没有总规模约束，也没有正式时间 / 内存限制。
+              标程注释明确承认 T=100000、n 随机位于 1..1e9 时约需 450 秒，并要求命题数据人为限制 Σ√n。
+              这意味着存在完全合法但标程无法承受的输入。
+            </p>
+            <p><code>D:\ts4\provincial-selection\data\Day2\A\statement.md:84</code> · <code>solution.cpp:57</code> · <code>solution.cpp:68</code></p>
+          </article>
+
+          <article class="finding blocker">
+            <div class="finding-head">
+              <h3>S4 · CSP-S 初赛候选卷直接给出答案</h3>
+              <span class="status block">考试阻断</span>
+            </div>
+            <p>
+              候选卷明确写“预期运行输出已给出”，并在第 16~20 题后直接展示程序输出。
+              配套程序的输出确实正确，但候选卷与答案卷没有隔离，因此不能用于正式考试。
+            </p>
+            <p><code>D:\ts4\csp-s-preliminary\exam.md:197</code> · <code>exam.md:239</code> · <code>exam.md:377</code></p>
+          </article>
+
+          <article class="finding">
+            <div class="finding-head">
+              <h3>S5 · CSP-S 复赛“满规模”数据没有形成有效压力</h3>
+              <span class="status warn">高风险</span>
+            </div>
+            <p>
+              T2 声明 n,m≤200000，现有最大 n=6650；T4 声明 n≤100000、k≤50，现有最大 n=2060、k=18。
+              T4 的满档点实际为 <code>2060 4 0</code>，不足以区分朴素算法与树状数组正解。
+              本轮自造精确上限点时四份标程均正确且在本机快速完成，所以这是数据强度问题，不是已证实的标程错误。
+            </p>
+            <p><code>D:\ts4\csp-s-final\T2\data\09.in:1</code> · <code>D:\ts4\csp-s-final\T4\data\09.in:1</code> · <code>verification_report.md:41</code></p>
+          </article>
+
+          <article class="finding">
+            <div class="finding-head">
+              <h3>S6 · Reviewer 把已知资源矛盾作为非阻断项放行</h3>
+              <span class="status warn">流程风险</span>
+            </div>
+            <p>
+              省选自有报告记录 Day1-A 满规模最高 3.31 秒，却没有对 2.5 秒题面限制触发失败；NOIP 验收只验证 17 组自有数据，
+              因而将 T4 判为全部通过。流程验证了“数据可复现”，没有验证“所有合法约束下可通过”。
+            </p>
+            <p><code>D:\ts4\provincial-selection\data\verify_report.md:43</code> · <code>D:\ts4\noip\acceptance_report.md:80</code></p>
+          </article>
+
+          <article class="finding info">
+            <div class="finding-head">
+              <h3>S7 · 其余已确认的一致性问题</h3>
+              <span class="status warn">中低风险</span>
+            </div>
+            <p>
+              CSP-S 复赛 T3 题面写 10 个测试点，实际只有 9 个；CSP-J 复赛 T4 以“沿一条根链取 k 个节点”证明任意 k 可行，
+              对星形树等浅树该证明不成立，虽然结论本身仍可通过逐个扩展根连通集合成立。
+            </p>
+            <p><code>D:\ts4\csp-s-final\T3\problem.md:64</code> · <code>D:\ts4\csp-j-final\problems\T4.md:31</code></p>
+          </article>
+        </div>
+      </section>
+
+      <section id="packages" aria-labelledby="packages-title">
+        <h2 id="packages-title">六个目录判定</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>目录</th>
+                <th>判定</th>
+                <th>本轮证据</th>
+                <th>发布状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>provincial-selection</td>
+                <td><span class="status block">阻断</span></td>
+                <td>81/81 数据一致；Day1-A Docker 超时 + OOM；Day2-A 合法约束无可执行资源合同。</td>
+                <td>先修正 Day1-A 标程/限制和 Day2-A 总规模合同。</td>
+              </tr>
+              <tr>
+                <td>noip</td>
+                <td><span class="status block">阻断</span></td>
+                <td>58/58 落盘对一致；T4 checker 36/36；但合法 n=2500/3500/4500 均 Linux 超时。</td>
+                <td>T1~T3 可继续使用，整套卷不能随 T4 发布。</td>
+              </tr>
+              <tr>
+                <td>csp-j-final</td>
+                <td><span class="status warn">有条件</span></td>
+                <td>60/60 数据一致，四题上限数据存在；T4 有一处错误证明示例。</td>
+                <td>修正文案后可进入正式 OJ 配置与外部复审。</td>
+              </tr>
+              <tr>
+                <td>csp-s-preliminary</td>
+                <td><span class="status block">阻断</span></td>
+                <td>5/5 配套程序输出正确；候选卷直接展示预期输出。</td>
+                <td>必须拆分无答案候选版与独立解析版。</td>
+              </tr>
+              <tr>
+                <td>csp-s-final</td>
+                <td><span class="status warn">有条件</span></td>
+                <td>40/40 含重复样例一致；上限合成点 4/4 正确；T2/T4 正式数据压力不足。</td>
+                <td>标程可信度较高，数据包和文字冲突需补齐。</td>
+              </tr>
+              <tr>
+                <td>csp-j-preliminary</td>
+                <td><span class="status pass">通过复核</span></td>
+                <td>5/5 源码编译；3 个阅读程序输出 16/8/6；两份完善程序补充输入验证通过；候选卷未发现答案直出。</td>
+                <td>本轮未发现发布阻断，但仍建议最终人工校对排版。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="score" aria-labelledby="score-title">
+        <h2 id="score-title">评分拆分</h2>
+        <div class="evidence">
+          <div class="bar-row">
+            <span>交付物完整度</span>
+            <div class="bar"><i style="width: 88%"></i></div>
+            <strong>22/25</strong>
+          </div>
+          <div class="bar-row">
+            <span>可验证正确性</span>
+            <div class="bar"><i style="width: 60%"></i></div>
+            <strong>18/30</strong>
+          </div>
+          <div class="bar-row">
+            <span>题面 / 答案一致性</span>
+            <div class="bar"><i style="width: 60%"></i></div>
+            <strong>15/25</strong>
+          </div>
+          <div class="bar-row">
+            <span>测试与可复现性</span>
+            <div class="bar"><i style="width: 75%"></i></div>
+            <strong>15/20</strong>
+          </div>
+        </div>
+        <p class="scope-note">
+          评分衡量当前落盘产物的发布 / OJ 就绪度，不评价题目创意。扣分以已复现的阻断项、合法约束覆盖和候选卷可用性为依据。
+        </p>
+      </section>
+
+      <section aria-labelledby="evidence-title">
+        <h2 id="evidence-title">复核证据</h2>
+        <div class="evidence">
+          <p><strong>本地独立运行目录：</strong><code>D:\techCode\.tmp\static-revalidation-20260814-111505</code></p>
+          <p>
+            包含编译结果、全量 I/O 结果、省选修正复跑结果、NOIP checker 结果、NOIP T4 定向压力结果、
+            CSP-S 上限合成点结果和 Docker 输出文件。
+          </p>
+          <p><strong>未执行：</strong>未改题目文件，未覆盖原始测试数据，未运行会删除并重建数据的交付脚本，未提交或推送。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="page">
+        Static Workflow 第二轮独立质量复核 · 结论以当前落盘产物和本轮可复现实测为准。
+      </div>
+    </footer>
+  </body>
+</html>

@@ -22,6 +22,10 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { buildPrompt } from "@opencode-ai/core/session/compaction"
 import { SessionCompactionEvent } from "@opencode-ai/schema/session-compaction-event"
+import { SessionMemory } from "@/memory/session-memory"
+import { SessionMemoryCompact } from "@/memory/session-compact"
+import { SessionMemoryPrompt } from "@/memory/session-prompt"
+import { MemoryPaths } from "@/memory/paths"
 
 export const Event = SessionCompactionEvent
 
@@ -238,6 +242,46 @@ const layer = Layer.effect(
       }
     })
 
+    const selectSessionMemory = Effect.fn("SessionCompaction.selectSessionMemory")(function* (input: {
+      messages: SessionV1.WithParts[]
+      sessionID: SessionID
+      model: Provider.Model
+      cfg: ConfigV1.Info
+      auto: boolean
+    }) {
+      const ctx = yield* InstanceState.context
+      yield* Effect.promise(() => SessionMemory.wait(input.sessionID))
+      const content = yield* Effect.promise(() => SessionMemory.content({ instance: ctx, sessionID: input.sessionID }))
+      if (!content || (yield* Effect.promise(() => SessionMemoryPrompt.empty(content)))) return
+
+      const summarized = SessionMemory.lastSummarizedMessageID(input.sessionID)
+      const lastSummarizedIndex = summarized
+        ? input.messages.findIndex((message) => message.info.id === summarized)
+        : input.messages.length - 1
+      if (summarized && lastSummarizedIndex === -1) return
+
+      const startIndex = SessionMemoryCompact.calculateMessagesToKeepIndex(input.messages, lastSummarizedIndex)
+      const messagesToKeep = input.messages
+        .slice(startIndex)
+        .filter((message) => !message.parts.some((part) => part.type === "compaction"))
+      const truncated = SessionMemoryPrompt.truncateForCompact(content)
+      const text = SessionMemoryCompact.summary({
+        content: truncated.truncatedContent,
+        memoryPath: MemoryPaths.sessionSummary({ instance: ctx, sessionID: input.sessionID }),
+        wasTruncated: truncated.wasTruncated,
+      })
+      const postCompactTokens = Token.estimate(text) + Token.estimate(JSON.stringify(messagesToKeep))
+      if (
+        input.auto &&
+        postCompactTokens >= usable({ cfg: input.cfg, model: input.model, outputTokenMax: flags.outputTokenMax })
+      )
+        return
+      return {
+        text,
+        tail_start_id: messagesToKeep.at(0)?.info.id,
+      }
+    })
+
     // goes backwards through parts until there are PRUNE_PROTECT tokens worth of tool
     // calls, then erases output of older tool calls to free context space
     const prune = Effect.fn("SessionCompaction.prune")(function* (input: { sessionID: SessionID }) {
@@ -334,81 +378,93 @@ const layer = Layer.effect(
       const prior = completedCompactions(history)
       const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
       const previousSummary = prior.at(-1)?.summary
-      const selected = yield* select({
-        messages: history.filter((_, index) => !hidden.has(index)),
-        cfg,
-        model,
-      })
-      // Allow plugins to inject context or replace compaction prompt.
-      const compacting = yield* plugin.trigger(
-        "experimental.session.compacting",
-        { sessionID: input.sessionID },
-        { context: [], prompt: undefined },
-      )
-      const nextPrompt = compacting.prompt ?? buildPrompt({ previousSummary, context: compacting.context })
-      const msgs = structuredClone(selected.head)
-      yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
-      const modelMessages = yield* MessageV2.toModelMessagesEffect(msgs, model, {
-        stripMedia: true,
-        toolOutputMaxChars: TOOL_OUTPUT_MAX_CHARS,
-      })
       const ctx = yield* InstanceState.context
-      const msg: SessionV1.Assistant = {
-        id: MessageID.ascending(),
-        role: "assistant",
-        parentID: input.parentID,
-        sessionID: input.sessionID,
-        mode: "compaction",
-        agent: "compaction",
-        variant: userMessage.model.variant,
-        summary: true,
-        path: {
-          cwd: ctx.directory,
-          root: ctx.worktree,
-        },
-        cost: 0,
-        tokens: {
-          output: 0,
-          input: 0,
-          reasoning: 0,
-          cache: { read: 0, write: 0 },
-        },
-        modelID: model.id,
-        providerID: model.providerID,
-        time: {
-          created: Date.now(),
-        },
-      }
-      yield* session.updateMessage(msg)
-      const processor = yield* processors.create({
-        assistantMessage: msg,
+      const visibleHistory = history.filter((_, index) => !hidden.has(index))
+      const direct = yield* selectSessionMemory({
+        messages: visibleHistory,
         sessionID: input.sessionID,
         model,
+        cfg,
+        auto: input.auto,
       })
-      const result = yield* processor.process({
-        user: userMessage,
-        agent,
-        sessionID: input.sessionID,
-        tools: {},
-        system: [],
-        messages: [
-          ...modelMessages,
-          {
-            role: "user",
-            content: [{ type: "text", text: nextPrompt }],
-          },
-        ],
-        model,
+      const compacted = yield* Effect.gen(function* () {
+        const message: SessionV1.Assistant = {
+          id: MessageID.ascending(),
+          role: "assistant",
+          parentID: input.parentID,
+          sessionID: input.sessionID,
+          mode: "compaction",
+          agent: "compaction",
+          variant: userMessage.model.variant,
+          summary: true,
+          path: { cwd: ctx.directory, root: ctx.worktree },
+          cost: 0,
+          tokens: { output: 0, input: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          modelID: model.id,
+          providerID: model.providerID,
+          time: { created: Date.now() },
+        }
+
+        if (direct) {
+          message.finish = "stop"
+          message.time.completed = Date.now()
+          yield* session.updateMessage(message)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: message.id,
+            sessionID: message.sessionID,
+            type: "text",
+            text: direct.text,
+            synthetic: true,
+          })
+          return {
+            result: "continue" as const,
+            selected: { tail_start_id: direct.tail_start_id },
+            message,
+          }
+        }
+
+        const selected = yield* select({ messages: visibleHistory, cfg, model })
+        const compacting = yield* plugin.trigger(
+          "experimental.session.compacting",
+          { sessionID: input.sessionID },
+          { context: [], prompt: undefined },
+        )
+        const nextPrompt = compacting.prompt ?? buildPrompt({ previousSummary, context: compacting.context })
+        const msgs = structuredClone(selected.head)
+        yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+        const modelMessages = yield* MessageV2.toModelMessagesEffect(msgs, model, {
+          stripMedia: true,
+          toolOutputMaxChars: TOOL_OUTPUT_MAX_CHARS,
+        })
+        yield* session.updateMessage(message)
+        const processor = yield* processors.create({
+          assistantMessage: message,
+          sessionID: input.sessionID,
+          model,
+        })
+        const result = yield* processor.process({
+          user: userMessage,
+          agent,
+          sessionID: input.sessionID,
+          tools: {},
+          system: [],
+          messages: [...modelMessages, { role: "user", content: [{ type: "text", text: nextPrompt }] }],
+          model,
+        })
+        return { result, selected, message: processor.message }
       })
+      const result = compacted.result
+      const selected = compacted.selected
 
       if (result === "compact") {
-        processor.message.error = new SessionV1.ContextOverflowError({
+        compacted.message.error = new SessionV1.ContextOverflowError({
           message: replay
             ? "Conversation history too large to compact - exceeds model context limit"
             : "Session too large to compact - context exceeds model limit even after stripping media",
         }).toObject()
-        processor.message.finish = "error"
-        yield* session.updateMessage(processor.message)
+        compacted.message.finish = "error"
+        yield* session.updateMessage(compacted.message)
         return "stop"
       }
 
@@ -503,7 +559,7 @@ const layer = Layer.effect(
         }
       }
 
-      if (processor.message.error) return "stop"
+      if (compacted.message.error) return "stop"
       if (result === "continue") {
         yield* events.publish(Event.Compacted, { sessionID: input.sessionID })
       }

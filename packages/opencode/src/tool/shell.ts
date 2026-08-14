@@ -24,6 +24,7 @@ import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner
 import { ShellPrompt, type Parameters } from "./shell/prompt"
 import { BashArity } from "@/permission/arity"
 import { createProcessOutputDecoder } from "@opencode-ai/core/util/process-output"
+import { MemoryShellReadOnly } from "@/memory/shell-read-only"
 
 export { Parameters } from "./shell/prompt"
 
@@ -639,6 +640,11 @@ export const ShellTool = Tool.define(
                   ? path.resolve(instanceCtx.directory, scope.workdir)
                   : instanceCtx.directory
               assertCoordinatorShellAccess(instanceCtx.directory, ctx.sessionID, params.command, cwd)
+              if (ctx.extra?.["memoryInternal"] && !MemoryShellReadOnly.check(params.command)) {
+                throw new Error(
+                  "Only read-only shell commands are permitted in this context (ls, find, grep, cat, stat, wc, head, tail, and similar)",
+                )
+              }
               if (params.timeout !== undefined && params.timeout < 0) {
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
               }
@@ -649,6 +655,17 @@ export const ShellTool = Tool.define(
                   const tree = yield* Effect.acquireRelease(parse(params.command, ps), (tree) =>
                     Effect.sync(() => tree.delete()),
                   )
+                  if (
+                    ctx.extra?.["memoryInternal"] &&
+                    !MemoryShellReadOnly.checkParsed(
+                      params.command,
+                      commands(tree.rootNode).map((node) => parts(node)),
+                    )
+                  ) {
+                    throw new Error(
+                      "Only read-only shell commands are permitted in this context (ls, find, grep, cat, stat, wc, head, tail, and similar)",
+                    )
+                  }
                   const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx, ctx.sessionID)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
                   for (const directory of scan.dirs)

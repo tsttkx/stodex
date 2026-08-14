@@ -34,6 +34,9 @@ const AgentSchema = Schema.StructWithRest(
     steps: Schema.optional(PositiveInt).annotate({
       description: "Maximum number of agentic iterations before forcing text-only response",
     }),
+    memory: Schema.optional(Schema.Literals(["user", "project", "local"])).annotate({
+      description: "Persistent agent memory scope",
+    }),
     maxSteps: Schema.optional(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
     permission: Schema.optional(ConfigPermissionV1.Info),
   }),
@@ -52,6 +55,7 @@ const KNOWN_KEYS = new Set([
   "hidden",
   "color",
   "steps",
+  "memory",
   "maxSteps",
   "options",
   "permission",

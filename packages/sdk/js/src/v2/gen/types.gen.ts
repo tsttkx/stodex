@@ -1723,6 +1723,7 @@ export type AgentConfig = {
    */
   color?: string | "primary" | "secondary" | "accent" | "success" | "warning" | "error" | "info"
   steps?: number
+  memory?: "user" | "project" | "local"
   maxSteps?: number
   permission?: PermissionConfig
   [key: string]:
@@ -1748,6 +1749,9 @@ export type AgentConfig = {
     | "error"
     | "info"
     | number
+    | "user"
+    | "project"
+    | "local"
     | PermissionConfig
     | undefined
 }
@@ -1927,6 +1931,9 @@ export type Config = {
     ignore?: Array<string>
   }
   snapshot?: boolean
+  autoMemoryEnabled?: boolean
+  autoMemoryDirectory?: string
+  autoDreamEnabled?: boolean
   plugin?: Array<
     | string
     | [
@@ -2503,6 +2510,7 @@ export type Agent = {
     [key: string]: unknown
   }
   steps?: number
+  memory?: "user" | "project" | "local"
 }
 
 export type LspStatus = {

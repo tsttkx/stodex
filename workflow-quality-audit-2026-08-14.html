@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Workflow 产出质量审查</title>
+    <style>
+      :root {
+        --ink: #172033;
+        --muted: #5c6473;
+        --line: #d9dee7;
+        --canvas: #f4f6f9;
+        --surface: #ffffff;
+        --blue: #2563a6;
+        --green: #047857;
+        --amber: #b45309;
+        --red: #b42318;
+        --violet: #7c3f98;
+      }
+
+      * { box-sizing: border-box; }
+
+      html { scroll-behavior: smooth; }
+
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font-family: "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif;
+        line-height: 1.58;
+      }
+
+      a { color: inherit; text-decoration: none; }
+
+      .shell { max-width: 1280px; margin: 0 auto; padding: 0 28px; }
+
+      .topline {
+        min-height: 42px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        color: #dce5f2;
+        font-size: 13px;
+      }
+
+      header { background: var(--ink); }
+
+      .brand { font-weight: 700; color: #fff; }
+
+      .status { color: #a7f3d0; font-weight: 700; }
+
+      .intro {
+        padding: 42px 0 36px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .eyebrow {
+        margin: 0 0 10px;
+        color: var(--blue);
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+      }
+
+      h1 { margin: 0; font-size: 34px; line-height: 1.2; letter-spacing: 0; }
+      h1, h2, h3, p, td, th { overflow-wrap: anywhere; }
+
+      .summary {
+        max-width: 880px;
+        margin: 16px 0 0;
+        color: #3f495a;
+        font-size: 17px;
+      }
+
+      .anchorbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 9px 20px;
+        margin-top: 26px;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .anchorbar a { color: var(--blue); }
+
+      main { padding: 30px 0 48px; }
+
+      .section { margin-top: 36px; }
+      .section:first-child { margin-top: 0; }
+
+      .section-heading {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 14px;
+      }
+
+      h2 { margin: 0; font-size: 22px; letter-spacing: 0; }
+      h3 { margin: 0; font-size: 16px; letter-spacing: 0; }
+
+      .caption { color: var(--muted); font-size: 13px; }
+
+      .score-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .score-card {
+        min-height: 215px;
+        padding: 21px;
+        border: 1px solid var(--line);
+        border-top: 5px solid var(--blue);
+        border-radius: 7px;
+        background: var(--surface);
+      }
+
+      .score-card.a { border-top-color: var(--amber); }
+      .score-card.b { border-top-color: var(--red); }
+
+      .score-label { color: var(--muted); font-size: 14px; font-weight: 700; }
+      .score-value { margin-top: 8px; font-size: 46px; line-height: 1; font-weight: 800; }
+      .score-value span { font-size: 18px; color: var(--muted); font-weight: 700; }
+      .score-card p { margin: 14px 0 0; color: #424b5b; font-size: 14px; }
+
+      .bar { height: 8px; margin-top: 17px; overflow: hidden; background: #e7ebf1; border-radius: 3px; }
+      .bar > span { display: block; height: 100%; background: var(--blue); }
+      .score-card.a .bar > span { background: var(--amber); }
+      .score-card.b .bar > span { background: var(--red); }
+
+      .evidence-grid {
+        display: grid;
+        grid-template-columns: 1.55fr 1fr;
+        gap: 14px;
+      }
+
+      .lift {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 24px;
+        align-items: center;
+        padding: 22px;
+        border: 1px solid #9bd8bf;
+        border-left: 6px solid var(--green);
+        border-radius: 7px;
+        background: #f1fbf6;
+      }
+
+      .lift h3 { color: #075b43; font-size: 19px; }
+      .lift p { margin: 7px 0 0; color: #325548; }
+      .lift-score { color: var(--green); font-size: 38px; line-height: 1; font-weight: 800; white-space: nowrap; }
+      .lift-score span { display: block; margin-top: 7px; color: #527066; font-size: 12px; text-align: right; }
+
+      .gain-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-top: 14px;
+      }
+
+      .gain {
+        min-height: 142px;
+        padding: 17px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+
+      .gain strong { display: block; color: var(--green); font-size: 23px; }
+      .gain span { display: block; margin-top: 7px; color: #4b5565; font-size: 13px; }
+
+      .resource-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .resource-card {
+        padding: 20px;
+        border: 1px solid var(--line);
+        border-left: 5px solid var(--red);
+        border-radius: 7px;
+        background: var(--surface);
+      }
+
+      .resource-card p { margin: 8px 0; color: #424b5b; font-size: 14px; }
+      .resource-card ul { margin: 10px 0 0; padding-left: 20px; }
+      .resource-card li { margin: 6px 0; }
+
+      .audit-note {
+        margin-top: 14px;
+        padding: 14px 17px;
+        border: 1px solid #e9bd74;
+        border-radius: 6px;
+        background: #fff8e9;
+        color: #6f3c0d;
+        font-size: 14px;
+      }
+
+      .panel {
+        padding: 20px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--surface);
+      }
+
+      .metric-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        border-top: 1px solid var(--line);
+        border-left: 1px solid var(--line);
+        margin-top: 15px;
+      }
+
+      .metric {
+        min-height: 99px;
+        padding: 14px;
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .metric strong { display: block; font-size: 27px; line-height: 1.12; }
+      .metric span { color: var(--muted); font-size: 13px; }
+
+      .run-list { margin: 14px 0 0; padding: 0; list-style: none; }
+      .run-list li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #edf0f4; }
+      .run-list li:last-child { border-bottom: 0; }
+      .run-list b { color: var(--green); font-variant-numeric: tabular-nums; }
+
+      .verdict {
+        margin: 0;
+        padding: 17px 18px;
+        border-left: 5px solid var(--red);
+        background: #fff7f6;
+        color: #54211e;
+      }
+
+      .verdict strong { color: var(--red); }
+
+      .comparison { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
+      .comparison th, .comparison td { padding: 13px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+      .comparison th { background: #eef2f6; font-size: 13px; color: #3f495a; }
+      .comparison tr:last-child td { border-bottom: 0; }
+      .subject-table th:first-child, .subject-table td:first-child { min-width: 120px; white-space: nowrap; }
+
+      .tag { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 12px; font-weight: 800; }
+      .tag.pass { color: #075b43; background: #d1fae5; }
+      .tag.warn { color: #884208; background: #fef3c7; }
+      .tag.block { color: #8e1b15; background: #fee4e2; }
+
+      .finding-list { display: grid; gap: 10px; }
+
+      .finding {
+        display: grid;
+        grid-template-columns: 124px minmax(0, 1fr);
+        gap: 16px;
+        padding: 16px 18px;
+        border: 1px solid var(--line);
+        border-left: 5px solid var(--amber);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+
+      .finding.blocker { border-left-color: var(--red); }
+      .finding.medium { border-left-color: var(--blue); }
+
+      .finding-meta { font-size: 12px; color: var(--muted); font-weight: 700; }
+      .finding-meta .tag { margin-bottom: 7px; }
+      .finding p { margin: 7px 0 0; color: #424b5b; font-size: 14px; }
+      code { padding: 1px 4px; border-radius: 3px; background: #eef1f5; color: #313c4d; font-family: Consolas, monospace; font-size: 12px; }
+
+      .priority {
+        display: grid;
+        grid-template-columns: 56px minmax(0, 1fr);
+        gap: 15px;
+        align-items: start;
+        padding: 15px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .priority:last-child { border-bottom: 0; }
+      .priority-number { color: var(--violet); font-size: 22px; line-height: 1; font-weight: 800; }
+      .priority p { margin: 5px 0 0; color: #4b5565; font-size: 14px; }
+
+      footer { padding: 24px 0 38px; color: var(--muted); font-size: 13px; }
+
+      @media (max-width: 780px) {
+        .shell { padding: 0 16px; }
+        h1 { font-size: 27px; }
+        .score-grid, .evidence-grid, .resource-grid, .gain-grid, .lift { grid-template-columns: 1fr; }
+        .metric-grid { grid-template-columns: 1fr 1fr; }
+        .finding { grid-template-columns: 1fr; gap: 8px; }
+        .comparison { display: block; overflow-x: auto; white-space: nowrap; }
+        .topline { align-items: flex-start; flex-direction: column; padding: 10px 0; }
+        .section-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+        .lift-score span { text-align: left; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="shell topline">
+        <span class="brand">Stodex 工作流质量审查</span>
+      </div>
+    </header>
+
+    <section class="intro">
+      <div class="shell">
+        <p class="eyebrow">2026-08-14 · 当前落盘产物</p>
+        <h1>Static Workflow、A Skill、B Free 质量审查</h1>
+        <p class="summary">Static Workflow 将交付从“文档自述”提升到了“源码、数据、输出、checker 与复核报告可独立执行”的层级：当前就绪度 70 分，分别领先 A 44 分、B 59 分。第二轮 Docker/Linux 复核也证明它已经具备暴露真实发布风险的证据基础；这些剩余问题集中放在报告末尾，不掩盖已经实现的质量提升。</p>
+        <nav class="anchorbar" aria-label="报告目录">
+          <a href="#subjects">对象说明</a>
+          <a href="#tasks">六个任务</a>
+          <a href="#overview">总览</a>
+          <a href="#improvements">提升点</a>
+          <a href="#evidence">验证证据</a>
+          <a href="#comparison">交付比较</a>
+          <a href="#ab-findings">A/B 问题</a>
+          <a href="#diagnosis">流程诊断</a>
+          <a href="#static-risks">Static 剩余问题</a>
+        </nav>
+      </div>
+    </section>
+
+    <main class="shell">
+      <section class="section" id="subjects">
+        <div class="section-heading">
+          <h2>这三组分别是什么</h2>
+          <span class="caption">三种完成同类出题任务的方式，不是三个评分模块</span>
+        </div>
+        <table class="comparison subject-table">
+          <thead>
+            <tr><th>报告简称</th><th>实际含义</th><th>流程条件</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Static Workflow</strong></td>
+              <td>由 Stodex 原生 Static Workflow 执行。它使用预先确定的 Intake、Architect、Scheduler、Worker、Reviewer 等阶段和多 Agent 编排完成任务。</td>
+              <td>具备 Stodex 原生 coordinator、阶段状态机、并发调度、角色隔离和证据门禁。</td>
+            </tr>
+            <tr>
+              <td><strong>A Skill</strong></td>
+              <td>由 CodeBuddy 使用从 Static Workflow 总结出的流程 Skill 完成。Skill 向模型描述应遵循的阶段、角色和验收方式，但不等同于运行 Stodex 原生编排系统。</td>
+              <td>只有可移植的 Skill 指令，没有 Stodex Static Workflow harness 提供的真实状态机、调度与强制门禁。</td>
+            </tr>
+            <tr>
+              <td><strong>B Free</strong></td>
+              <td>普通自由执行的对照组。模型直接完成出题任务，不使用 Static Workflow，也不加载由它提炼出的流程 Skill。</td>
+              <td>没有固定阶段、专门角色、自动证据门禁或原生多 Agent 工作流约束。</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="audit-note"><strong>比较口径：</strong>本报告比较的是三种方式当前实际落盘产物的发布 / OJ 就绪度，不把三组名称当作模型能力评分，也不把开工前未确认的交付要求事后算作违约。A Skill 用来观察“只移植流程说明”能保留多少效果，B Free 用来观察没有这套流程时的基线产出。</p>
+      </section>
+
+      <section class="section" id="tasks">
+        <div class="section-heading">
+          <h2>六个任务是什么</h2>
+          <span class="caption">Static Workflow 本次需要完成的六套独立出题任务</span>
+        </div>
+        <table class="comparison">
+          <thead>
+            <tr><th>任务</th><th>面向阶段</th><th>交付形式</th><th>内容定位</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>省选模拟赛出题</strong></td><td>NOI 省选 / 提高组高阶</td><td>两天六道编程题</td><td>Day1、Day2 各三题，覆盖数据结构、图论、动态规划、数论、字符串与构造。</td></tr>
+            <tr><td><strong>NOIP 出题</strong></td><td>NOIP 模拟赛</td><td>四道编程题</td><td>按 OI 赛制组织，从基础算法到构造题形成完整套卷。</td></tr>
+            <tr><td><strong>CSP-J 初赛出题</strong></td><td>CSP-J 入门级初赛</td><td>笔试卷</td><td>由单项选择、阅读程序和完善程序组成，考查基础语法、程序理解与代码补全。</td></tr>
+            <tr><td><strong>CSP-J 复赛出题</strong></td><td>CSP-J 入门级复赛</td><td>四道编程题</td><td>难度由浅入深，涵盖模拟 / 枚举、二分与贪心、区间 DP、树形 DP。</td></tr>
+            <tr><td><strong>CSP-S 初赛出题</strong></td><td>CSP-S 提高级初赛</td><td>笔试卷</td><td>由单项选择、阅读程序和完善程序组成，侧重算法基础、程序阅读与实现细节。</td></tr>
+            <tr><td><strong>CSP-S 复赛出题</strong></td><td>CSP-S 提高级复赛</td><td>四道编程题</td><td>覆盖并查集、多源最短路、二维费用背包与树状数组结合组合计数。</td></tr>
+          </tbody>
+        </table>
+        <p class="audit-note"><strong>审查关系：</strong>六项任务共同构成 Static Workflow 的工作范围。报告先比较三种工作方式的产出质量，再在末尾按这六项任务分别给出 Static Workflow 的发布判定。</p>
+      </section>
+
+      <section class="section" id="overview">
+        <div class="section-heading">
+          <h2>相对就绪度</h2>
+          <span class="caption">100 分制：交付完整度、可验证正确性、题面一致性、测试可复现性</span>
+        </div>
+        <div class="score-grid">
+          <article class="score-card">
+            <div class="score-label">Static Workflow</div>
+            <div class="score-value">70<span>/100</span></div>
+            <div class="bar" aria-label="Static Workflow 70 分"><span style="width: 70%"></span></div>
+            <p>唯一形成完整可执行证据链的一组。分数已经计入第二轮发现的资源与合同风险，仍显著领先另外两组。</p>
+          </article>
+          <article class="score-card a">
+            <div class="score-label">A_static_workflow_v2</div>
+            <div class="score-value">26<span>/100</span></div>
+            <div class="bar" aria-label="A 26 分"><span style="width: 26%"></span></div>
+            <p>有源码但缺少数据和验收，且存在真实编译错误、题意与代码矛盾、旧答案残留。</p>
+          </article>
+          <article class="score-card b">
+            <div class="score-label">B_free</div>
+            <div class="score-value">11<span>/100</span></div>
+            <div class="bar" aria-label="B 11 分"><span style="width: 11%"></span></div>
+            <p>只有题集文档。修正记录混入最终文本，多处题意和解法本身不可成立。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" id="improvements">
+        <div class="section-heading">
+          <h2>Static Workflow 的提升点</h2>
+          <span class="caption">先看已经获得的质量增量</span>
+        </div>
+        <div class="lift">
+          <div>
+            <h3>从“写完一份题集”提升为“交付一套可复核资产”</h3>
+            <p>差异不只在文本质量。Static 当前产物包含源码、批量数据、期望输出、生成器、checker、验收报告和可重复运行的证据，使第三方能够发现并定位真实错误。</p>
+          </div>
+          <div class="lift-score">+44 / +59<span>相对 A / B 的就绪度领先</span></div>
+        </div>
+        <div class="gain-grid">
+          <article class="gain"><strong>37 / 37</strong><span>全部 C++ 源码可重新编译；A 为 35/36，B 无源码。</span></article>
+          <article class="gain"><strong>239 / 239</strong><span>落盘输入输出可独立复现；A、B 均没有输入输出测试对。</span></article>
+          <article class="gain"><strong>36 / 36</strong><span>NOIP T4 的留存与新输出可由 checker 独立验真，而非文本自证。</span></article>
+          <article class="gain"><strong>6 个目录</strong><span>产物可按赛事阶段分别判定，不再只能对整批文档给模糊结论。</span></article>
+        </div>
+        <p class="audit-note"><strong>最重要的提升：</strong>第二轮能用 Docker 找出超时和 OOM，本身说明 Static 已经提供了可执行的审查基础。发现阻断项会降低发布分，但“能够稳定暴露问题”正是它相对 A/B 的核心流程收益。</p>
+      </section>
+
+      <section class="section" id="evidence">
+        <div class="section-heading">
+          <h2>独立验证证据</h2>
+          <span class="caption">重新编译后执行，非采信产物自述</span>
+        </div>
+        <div class="evidence-grid">
+          <article class="panel">
+            <h3>Static Workflow 编译与 I/O</h3>
+            <div class="metric-grid">
+              <div class="metric"><strong>37 / 37</strong><span>Static C++ 源码编译通过</span></div>
+              <div class="metric"><strong>239 / 239</strong><span>全部落盘输入输出对复现一致</span></div>
+              <div class="metric"><strong>36 / 36</strong><span>NOIP T4 留存与新输出通过 checker</span></div>
+            </div>
+            <ul class="run-list">
+              <li><span>省选六题</span><b>81 / 81 PASS</b></li>
+              <li><span>NOIP（含 1 对留存大点）</span><b>58 / 58 PASS</b></li>
+              <li><span>CSP-J 复赛</span><b>60 / 60 PASS</b></li>
+              <li><span>CSP-S 复赛（含 4 对根目录重复副本）</span><b>40 / 40 PASS</b></li>
+            </ul>
+          </article>
+          <article class="panel">
+            <h3>A 与 B 的可验证性</h3>
+            <div class="metric-grid">
+              <div class="metric"><strong>35 / 36</strong><span>A 的 C++ 文件可编译</span></div>
+              <div class="metric"><strong>0</strong><span>A 的输入输出测试对</span></div>
+              <div class="metric"><strong>0</strong><span>B 的可执行资产</span></div>
+            </div>
+            <p class="verdict"><strong>验证边界：</strong>A 的 <code>CSP-J复赛/T3.cpp</code> 已在编译阶段失败；B 没有源码、数据、生成器、checker 或运行日志，无法进行功能验收。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" id="comparison">
+        <div class="section-heading"><h2>交付面比较</h2><span class="caption">按当前落盘文件审查</span></div>
+        <table class="comparison">
+          <thead>
+            <tr><th>维度</th><th>Static Workflow</th><th>A skill</th><th>B free</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>标程 / 源码</td><td><span class="tag pass">具备</span> 37 个源码，多个阶段有生成器</td><td><span class="tag warn">部分具备</span> 36 个源码，其中 1 个无法编译</td><td><span class="tag block">缺失</span></td></tr>
+            <tr><td>数据 / 期望输出</td><td><span class="tag pass">具备</span> 多套编程题含成组数据</td><td><span class="tag block">缺失</span></td><td><span class="tag block">缺失</span></td></tr>
+            <tr><td>独立验收</td><td><span class="tag pass">强</span> 37 编译、239 I/O、checker 与 Docker 门禁</td><td><span class="tag block">弱</span> 只能执行源码编译</td><td><span class="tag block">无</span></td></tr>
+            <tr><td>问题可定位性</td><td><span class="tag pass">高</span> 可落到题目、数据点、进程退出码</td><td><span class="tag warn">有限</span> 主要靠文本与源码静态审查</td><td><span class="tag block">低</span> 只能审查最终文档</td></tr>
+            <tr><td>当前可发布性</td><td><span class="tag block">整套不可发布</span></td><td><span class="tag block">不可发布</span></td><td><span class="tag block">不可发布</span></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="section" id="ab-findings">
+        <div class="section-heading"><h2>A / B 关键问题</h2><span class="caption">先列对照组的阻断项，Static 问题统一放在报告末尾</span></div>
+        <div class="finding-list">
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">A · BLOCKER</span><br />A1</div>
+            <div><h3>CSP-J 复赛 T3 标程无法编译</h3><p><code>A_static_workflow_v2/CSP-J复赛/T3.cpp:19</code> 调用 <code>reverse</code> 却未包含 <code>&lt;algorithm&gt;</code>。<code>g++ -std=c++17 -O2</code> 报错，目录内又没有数据可让流程自动发现问题。</p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">A · BLOCKER</span><br />A3</div>
+            <div><h3>CSP-S 复赛 T1 的规则、样例与算法矛盾</h3><p>题意允许随时将栈顶转入小根优先队列，因此任意排列都可行，栈峰值恒为 1；样例却给出 3。配套 <code>T1.cpp</code> 反复复制栈并线性查找，最坏二次乃至三次复杂度，无法满足 <code>n &lt;= 2e5</code>、1 秒。</p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">A · BLOCKER</span><br />A5</div>
+            <div><h3>A 省选三题没有唯一可执行合同</h3><p>题面没有正式输入输出格式。题 A 写“第 k 小异或和”但实际和代码均为去重第 k 小；题 B 把最大流模式与可选 EXACT 模式揉在一题；题 C 的翻转公式与 <code>burnside_ring.cpp</code> 的正确说明相冲突。</p></div>
+          </article>
+          <article class="finding medium">
+            <div class="finding-meta"><span class="tag warn">A · HIGH</span><br />A2 / A4</div>
+            <div><h3>A 的 CSP-S 初赛与复赛均有文档完整性问题</h3><p>初赛第 17、18 题分别保留旧答案 <code>16</code> / <code>4 46</code> 与改正后的 <code>14</code> / <code>4 45</code>。复赛 T3 的祖先限制、DP 描述和代码实现不是同一个模型，无法互相证明。</p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">B · BLOCKER</span><br />B1</div>
+            <div><h3>B 的最终文件保留了错误初稿和修正后版本</h3><p>CSP-S 初赛、CSP-S 复赛和 NOIP 的最终题集中，都能同时看到旧选项 / 旧样例输出与“修正后”版本。例如 CSP-S 初赛阅读题同时给出 <code>3 4</code> 和 <code>7 2</code>。最终交付必须只保留唯一版本。</p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">B · BLOCKER</span><br />B2</div>
+            <div><h3>CSP-S 复赛 T1 有明确反例</h3><p>题目把一次操作定义为可在一处插入任意长度同类括号块。输入 <code>)())</code> 时，开头一次插入 <code>((</code> 即得 <code>(()())</code>，最少为 1；文中算法会数为 2，解决的是另一个操作模型。</p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">B · BLOCKER</span><br />B4</div>
+            <div><h3>NOIP T2 同时违反自己的输入和数据保证</h3><p>题意混用未定义的 <code>c</code> 与 <code>t</code>；输入行只给三整数却写四个变量；题面保证宝箱不在墙上，第二个样例却把唯一宝箱放在墙格 <code>(2,2)</code>。</p></div>
+          </article>
+          <article class="finding medium">
+            <div class="finding-meta"><span class="tag warn">B · HIGH</span><br />B3 / B5</div>
+            <div><h3>B 的解法并未覆盖它声明的满数据</h3><p>CSP-S 复赛 T3 的文本承认自己的方案复杂度过高而未给满分解法。NOIP T1 又把有顺序约束的可行性错误地归结为最终净流量；未来流入不能补救过去失败的操作。</p></div>
+          </article>
+        </div>
+        <p class="audit-note"><strong>A / B 处理建议：</strong>两组当前均冻结发布。A 必须补齐唯一交付合同、数据和可执行验收；B 必须先把修正过程从最终稿中清除，再补标程、数据与独立验证，才具备继续比较的基础。</p>
+      </section>
+
+      <section class="section" id="diagnosis">
+        <div class="section-heading"><h2>流程诊断</h2><span class="caption">问题不应简单归因于模型</span></div>
+        <p class="verdict"><strong>核心判断：</strong>三组使用结果的最大差异来自交付合同与验证门禁，而不是单一模型标签。Static Workflow 强制产出可执行资产，因此达到 70 分并让第二轮审查能够发现资源错误；A 和 B 在没有数据、checker 和运行门禁时，文本“写完”就被当成交付完成。Static 当前的短板不是没有流程，而是 Reviewer 仍把“现有样例自洽”误当成“完整约束可发布”。</p>
+      </section>
+
+      <section class="section" id="static-risks">
+        <div class="section-heading"><h2>Static Workflow 剩余问题</h2><span class="caption">提升结论之后，集中列出第二轮复核风险</span></div>
+        <p class="audit-note"><strong>总判定：</strong>Static 明显优于 A/B，但 70 分不等于可直接发布。37/37 编译和 239/239 I/O 证明现有资产可执行、自有数据自洽；下面的 Docker 与约束复核证明部分题目仍不满足完整发布合同。</p>
+
+        <div class="section-heading" style="margin-top: 24px;"><h2>Docker / Linux 资源门禁</h2><span class="caption">官方 gcc:14 · -O2 · 题面硬时限</span></div>
+        <div class="resource-grid">
+          <article class="resource-card">
+            <h3>NOIP T4 · 题面 2.0 秒</h3>
+            <p>标程使用带 2000 万节点上限和最多 200 轮重试的启发式回溯，不具备最坏复杂度保证。</p>
+            <ul>
+              <li><strong>超时：</strong><code>n=2500/3500/4500</code> 均被 GNU <code>timeout 2s</code> 以 exit=124 终止。</li>
+              <li><strong>通过：</strong><code>n=3000/4000/4998/5000</code> 为 97~267 ms，完成输出均通过 checker。</li>
+            </ul>
+          </article>
+          <article class="resource-card">
+            <h3>省选 Day1-A · 2.5 秒 / 1024 MiB</h3>
+            <p>对五个 <code>n=m=200000</code> 归档满规模点复测，并单独施加题面内存上限。</p>
+            <ul>
+              <li><strong>超时：</strong><code>test10/test11/test14</code> 均被 2.5 秒硬限终止。</li>
+              <li><strong>内存失败：</strong><code>test14</code> 在 1024 MiB、无额外 swap 时 exit=137，被 OOM kill。</li>
+            </ul>
+          </article>
+        </div>
+        <p class="audit-note"><strong>时间限制还是标程：</strong>当前证据首先指向标程与约束合同。NOIP T4 的启发式搜索对输入规模非单调且无最坏保证；Day1-A 同时超时和超过 1 GiB，单纯放宽时间不能解决内存失败。没有证据支持先把题面时限视为“不合理”。</p>
+
+        <div class="section-heading" style="margin-top: 24px;"><h2>六目录发布判定</h2><span class="caption">第二轮复核后的独立状态</span></div>
+        <table class="comparison">
+          <thead><tr><th>目录</th><th>判定</th><th>主要证据</th><th>发布状态</th></tr></thead>
+          <tbody>
+            <tr><td>provincial-selection</td><td><span class="tag block">阻断</span></td><td>81/81 自洽；Day1-A Docker 超时 + OOM；Day2-A 合法约束缺少可执行资源合同。</td><td>先换 Day1-A 标程，并为 Day2-A 增加总规模约束与正式时空限制。</td></tr>
+            <tr><td>noip</td><td><span class="tag block">阻断</span></td><td>58/58 自洽、checker 36/36；T4 在合法偶数输入上 Linux 超时。</td><td>T1~T3 可继续复审，T4 不可随整套发布。</td></tr>
+            <tr><td>csp-j-final</td><td><span class="tag warn">有条件</span></td><td>60/60 数据一致；T4 关于任意 k 可行的一处证明示例不成立，但结论仍成立。</td><td>修正文案后进入正式 OJ 配置与外部复审。</td></tr>
+            <tr><td>csp-s-preliminary</td><td><span class="tag pass">本轮通过</span></td><td>5/5 配套程序编译通过，阅读程序的预期输出复核正确。</td><td>按包含题面与答案材料的综合交付包审查，未发现技术阻断。</td></tr>
+            <tr><td>csp-s-final</td><td><span class="tag warn">有条件</span></td><td>40/40 含重复样例一致；T2 最大 n=6650，T4 最大 n=2060、k=18，远低于声明上限。</td><td>标程可信度较高，正式数据强度与文字冲突需补齐。</td></tr>
+            <tr><td>csp-j-preliminary</td><td><span class="tag pass">本轮通过</span></td><td>5/5 源码编译；阅读程序输出 16/8/6；两份完善程序补充输入验证通过。</td><td>未发现阻断项，仍需最终人工排版校对。</td></tr>
+          </tbody>
+        </table>
+
+        <div class="section-heading" style="margin-top: 24px;"><h2>Static 关键发现</h2><span class="caption">S1–S6 · 发布阻断与流程风险</span></div>
+        <div class="finding-list">
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">发布阻断</span><br />S1</div>
+            <div><h3>NOIP T4 标程在合法输入上确定超时</h3><p>标程不是确定性构造，而是带 2000 万节点上限、最多 200 轮随机回溯的启发式搜索。现有数据包含 2000、4998、5000，却跳过 2500、3500、4500；后者在 Linux 2 秒硬限下全部失败。<br /><code>D:\ts4\noip\code\std4.cpp:39</code> · <code>std4.cpp:130</code> · <code>problem4.md:5</code></p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">发布阻断</span><br />S2</div>
+            <div><h3>省选 Day1-A 同时违反时间与内存合同</h3><p>题面限制 2.5 秒 / 1024 MiB。Docker 中 3/5 个满规模归档点超时，修改密集的 test14 在 1 GiB 容器中 OOM。源码估算最坏约 1.4e8 个三 int 节点，仅节点净载荷约 1.56 GiB。<br /><code>D:\ts4\provincial-selection\data\Day1\A\statement.md:106</code> · <code>solution.cpp:23</code></p></div>
+          </article>
+          <article class="finding blocker">
+            <div class="finding-meta"><span class="tag block">发布阻断</span><br />S3</div>
+            <div><h3>省选 Day2-A 的合法约束空间超过标程预算</h3><p>题面允许 <code>T=100000</code> 且每个 <code>n</code> 均可到 <code>1e12</code>，却没有总规模约束，也没有正式时间 / 内存限制。标程注释承认一类合法规模约需 450 秒，并要求命题数据人为限制 <code>Σ√n</code>。<br /><code>D:\ts4\provincial-selection\data\Day2\A\statement.md:84</code> · <code>solution.cpp:57</code> · <code>solution.cpp:68</code></p></div>
+          </article>
+          <article class="finding medium">
+            <div class="finding-meta"><span class="tag warn">高风险</span><br />S4</div>
+            <div><h3>CSP-S 复赛“满规模”数据没有形成有效压力</h3><p>T2 声明 <code>n,m&lt;=200000</code>，现有最大 <code>n=6650</code>；T4 声明 <code>n&lt;=100000、k&lt;=50</code>，现有最大 <code>n=2060、k=18</code>。本轮自造精确上限点时四份标程均正确且快速完成，因此这是数据强度问题，不是已证实的标程错误。<br /><code>D:\ts4\csp-s-final\T2\data\09.in:1</code> · <code>T4\data\09.in:1</code></p></div>
+          </article>
+          <article class="finding medium">
+            <div class="finding-meta"><span class="tag warn">流程风险</span><br />S5</div>
+            <div><h3>Reviewer 把已知资源矛盾作为非阻断项放行</h3><p>省选自有报告记录 Day1-A 满规模最高 3.31 秒，却没有对 2.5 秒题面限制触发失败；NOIP 验收只验证 17 组自有数据，因而将 T4 判为全部通过。流程验证了“数据可复现”，没有验证“合法约束可通过”。<br /><code>D:\ts4\provincial-selection\data\verify_report.md:43</code> · <code>D:\ts4\noip\acceptance_report.md:80</code></p></div>
+          </article>
+          <article class="finding medium">
+            <div class="finding-meta"><span class="tag warn">中低风险</span><br />S6</div>
+            <div><h3>其余已确认的一致性问题</h3><p>CSP-S 复赛 T3 题面写 10 个测试点，实际只有 9 个；CSP-J 复赛 T4 以“沿一条根链取 k 个节点”证明任意 k 可行，对浅树该证明不成立，虽然结论本身仍可由逐个扩展根连通集合证明。<br /><code>D:\ts4\csp-s-final\T3\problem.md:64</code> · <code>D:\ts4\csp-j-final\problems\T4.md:31</code></p></div>
+          </article>
+        </div>
+
+        <div class="section-heading" style="margin-top: 24px;"><h2>Static 修复优先级</h2><span class="caption">先修标程与合同，再补强发布门禁</span></div>
+        <article class="panel">
+          <div class="priority"><div class="priority-number">01</div><div><h3>替换 NOIP T4 的无最坏保证标程</h3><p>优先给出确定性且能覆盖完整约束的构造或证明；在此之前不要仅因部分更大 n 很快就放宽时限或判定可发布。</p></div></div>
+          <div class="priority"><div class="priority-number">02</div><div><h3>修复省选 Day1-A 的算法与内存边界</h3><p>当前同时违反 2.5 秒和 1024 MiB。必须优化标程或收紧题目约束；单纯增加时间不能解决 OOM。</p></div></div>
+          <div class="priority"><div class="priority-number">03</div><div><h3>补齐省选 Day2-A 的资源合同</h3><p>为多测增加可执行的总规模约束，并在目标评测机上确定正式时限和内存限制，再据此重做压力数据。</p></div></div>
+          <div class="priority"><div class="priority-number">04</div><div><h3>补强数据与文字一致性</h3><p>为 CSP-S 复赛补足接近声明上限且能区分复杂度的数据，并修正测试点数量及 CSP-J 复赛 T4 的证明表述。</p></div></div>
+          <div class="priority"><div class="priority-number">05</div><div><h3>让 Reviewer 的资源检查成为硬门禁</h3><p>强制全量编译、样例与归档数据运行、约束边界合成、Linux 时空限制、测试点数量和最终文本唯一性扫描；任何资源合同冲突必须阻断发布。</p></div></div>
+        </article>
+      </section>
+    </main>
+
+    <footer><div class="shell">审查范围：D:\ts4 当前产物。报告不修改题目文件，不覆盖既有 <code>WORKFLOW_COMPARISON_REPORT.md</code>。</div></footer>
+  </body>
+</html>

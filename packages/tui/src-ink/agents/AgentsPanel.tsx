@@ -1,7 +1,7 @@
 import { Box, Dialog, ScrollBox, Text, useInput, useTerminalSize } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import type { Agent } from "@opencode-ai/sdk/v2"
-import React, { useEffect, useMemo, useRef, useState } from "react"
+import React, { use, useEffect, useMemo, useRef, useState } from "react"
 import TextInput from "../ccb/TextInput"
 import { Picker } from "../picker"
 import { SelectList } from "../select-list"
@@ -22,6 +22,7 @@ const DISPLAY_NAMES: Record<string, string> = {
 
 const BUILT_IN_ORDER = ["general", "compaction", "title", "summary", "explore", "plan"]
 const STATIC_WORKFLOW_ORDER = ["intake", "architect", "scheduler", "worker", "reviewer"]
+type AgentMemoryScope = "user" | "project" | "local"
 
 type PanelMode =
   | { type: "list" }
@@ -349,6 +350,11 @@ function AgentDefinition({ agent, model, onBack }: { agent: Agent; model: string
             <Text bold>System prompt</Text>
             <Text>{agent.prompt ?? "Uses the standard Stodex system prompt."}</Text>
           </Box>
+          {agent.memory ? (
+            <Text>
+              <Text bold>Memory:</Text> {memoryScopeDisplay(agent.memory)}
+            </Text>
+          ) : null}
         </Box>
       </ScrollBox>
       <Text dimColor>↑/↓ to scroll · Enter/Esc to go back</Text>
@@ -365,13 +371,22 @@ function CreateAgentPanel({
   agents: Agent[]
   models: ModelChoice[]
   onCancel: () => void
-  onCreate: (input: { name: string; description: string; prompt: string; model?: ModelChoice }) => void
+  onCreate: (input: {
+    name: string
+    description: string
+    prompt: string
+    model?: ModelChoice
+    memory?: AgentMemoryScope
+  }) => void
 }) {
+  const actions = useAppActions()
+  const memorySettings = use(actions.getMemoryPanelData())
   const { columns } = useTerminalSize()
-  const [step, setStep] = useState<"name" | "description" | "prompt" | "model">("name")
+  const [step, setStep] = useState<"name" | "description" | "prompt" | "model" | "memory">("name")
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [prompt, setPrompt] = useState("")
+  const [model, setModel] = useState<ModelChoice>()
   const [cursorOffset, setCursorOffset] = useState(0)
   const [error, setError] = useState<string>()
 
@@ -390,15 +405,43 @@ function CreateAgentPanel({
           })),
         ]}
         onCancel={() => setStep("prompt")}
-        onSelect={(item) =>
-          onCreate({
-            name,
-            description,
-            prompt,
-            model: models.find((model) => `${model.providerID}/${model.modelID}` === item.id),
-          })
-        }
+        onSelect={(item) => {
+          const selected = models.find((candidate) => `${candidate.providerID}/${candidate.modelID}` === item.id)
+          if (!memorySettings.autoMemoryEnabled) {
+            onCreate({ name, description, prompt, model: selected })
+            return
+          }
+          setModel(selected)
+          setStep("memory")
+        }}
       />
+    )
+  }
+
+  if (step === "memory") {
+    return (
+      <Dialog title="Create new agent" subtitle="Configure agent memory" onCancel={() => setStep("model")} hideInputGuide>
+        <Box flexDirection="column">
+          <SelectList
+            numbered={false}
+            items={[
+              { value: "project", label: "Project scope (.stodex/agent-memory/) (Recommended)" },
+              { value: "none", label: "None (no persistent memory)" },
+              { value: "user", label: "User scope (~/.stodex/agent-memory/)" },
+              { value: "local", label: "Local scope (.stodex/agent-memory-local/)" },
+            ]}
+            onCancel={() => setStep("model")}
+            onSelect={(value) => onCreate({
+              name,
+              description,
+              prompt,
+              model,
+              memory: value === "none" ? undefined : value,
+            })}
+          />
+          <Box marginTop={1}><Text dimColor>↑/↓ navigate · Enter select · Esc go back</Text></Box>
+        </Box>
+      </Dialog>
     )
   }
 
@@ -478,6 +521,12 @@ function modelLabel(agent: Agent, models: ModelChoice[], inherited?: ModelChoice
     models.find((model) => model.providerID === agent.model?.providerID && model.modelID === agent.model.modelID)?.model
       .name ?? `${agent.model.providerID}/${agent.model.modelID}`
   )
+}
+
+function memoryScopeDisplay(memory: AgentMemoryScope) {
+  if (memory === "user") return "User (~/.stodex/agent-memory/)"
+  if (memory === "project") return "Project (.stodex/agent-memory/)"
+  return "Local (.stodex/agent-memory-local/)"
 }
 
 function errorText(error: unknown) {

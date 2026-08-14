@@ -34,9 +34,12 @@ import { CoordinatorTaskPanel } from "./CoordinatorAgentStatus"
 import { BackgroundTaskStatus } from "./tasks/BackgroundTaskStatus"
 import { BackgroundTasksDialog } from "./tasks/BackgroundTasksDialog"
 import { buildTaskViewModel } from "./tasks/model"
-import type { BackgroundTask, LocalAgentTask, LocalWorkflowTask } from "./tasks/types"
+import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask } from "./tasks/types"
+import { LocalMemoryPanel } from "./memory/LocalMemoryPanel"
+import { MemoryPanel } from "./memory/MemoryPanel"
+import { buildMergePrompt, SnapshotUpdateDialog } from "./memory/SnapshotUpdateDialog"
 
-type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks"
+type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks" | "memory" | "localMemory"
 
 export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void }) {
   const selection = useSelection()
@@ -65,6 +68,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const promptAppend = useAppState((state) => state.promptAppend)
   const commands = useAppState((state) => state.commands)
   const session = useAppState(selectSession)
+  const mainAgent = useAppState(selectAgent)
   const viewedSession = useAppState((state) =>
     viewingAgentID ? state.sessions.find((candidate) => candidate.id === viewingAgentID) : selectSession(state),
   )
@@ -99,12 +103,17 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const [selectedWorkflowAgent, setSelectedWorkflowAgent] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const [showTodos, setShowTodos] = useState(true)
+  const [handledSnapshots, setHandledSnapshots] = useState<ReadonlySet<string>>(() => new Set())
+  const [snapshotPrompt, setSnapshotPrompt] = useState<string>()
   const transcriptRef = useRef<ScrollBoxHandle>(null)
   const initialPromptSent = useRef(false)
   const loadingStartTimeRef = useRef(0)
   const timedSessionRef = useRef<string | undefined>(undefined)
   const wasBusyRef = useRef(false)
-  const dialogOpen = Boolean(permission || question || overlay)
+  const snapshot = agentSnapshot(mainAgent)
+  const snapshotKey = snapshot ? `${mainAgent?.name}:${snapshot.snapshotTimestamp}` : undefined
+  const pendingSnapshot = snapshotKey && !handledSnapshots.has(snapshotKey) ? snapshot : undefined
+  const dialogOpen = Boolean(permission || question || overlay || pendingSnapshot)
   if (busy && (!wasBusyRef.current || timedSessionRef.current !== viewedSession?.id)) {
     loadingStartTimeRef.current = Date.now()
     timedSessionRef.current = viewedSession?.id
@@ -128,9 +137,14 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         },
       },
       { name: "effort", description: "Set model effort", run: () => setOverlay("effort") },
+      { name: "memory", description: "View and manage Stodex memory", run: () => setOverlay("memory") },
+      { name: "local-memory", description: "Manage local memory stores for notes and context", run: () => setOverlay("localMemory") },
+      { name: "lm", description: "Manage local memory stores for notes and context", run: () => setOverlay("localMemory") },
       { name: "help", description: "Show commands", run: () => setOverlay("help") },
       { name: "exit", description: "Exit Stodex", run: onExit },
-      ...commands.map((command) => ({ name: command.name, description: command.description })),
+      ...commands
+        .filter((command) => !["memory", "local-memory", "lm"].includes(command.name))
+        .map((command) => ({ name: command.name, description: command.description })),
     ],
     [actions.newSession, commands, onExit],
   )
@@ -183,16 +197,21 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     },
     [actions],
   )
+  const stopDream = useCallback((task: LocalDreamTask) => {
+    void actions.abortSession(task.id)
+  }, [actions])
 
   useEffect(() => {
     if (!promptAppend) return
     setPrompt((value) => value + promptAppend.text)
   }, [promptAppend])
   useEffect(() => {
-    if (loading || initialPromptSent.current || !input.args.prompt) return
+    if (loading || initialPromptSent.current || pendingSnapshot) return
+    const initialPrompt = [snapshotPrompt, input.args.prompt].filter((value): value is string => Boolean(value)).join("\n\n")
+    if (!initialPrompt) return
     initialPromptSent.current = true
-    void actions.send(input.args.prompt)
-  }, [actions, input.args.prompt, loading])
+    void actions.send(initialPrompt)
+  }, [actions, input.args.prompt, loading, pendingSnapshot, snapshotPrompt])
   useInput(
     (character, key, event) => {
       if (taskSelection !== undefined) {
@@ -360,6 +379,14 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         onLoadAgent={(sessionID) => void actions.loadSession(sessionID)}
         onStopAgent={stopAgent}
         onStopWorkflow={stopWorkflow}
+        onStopDream={stopDream}
+        onOpenWorkflow={(task) => {
+          const index = taskView.workflows.findIndex((workflow) => workflow.id === task.id)
+          setSelectedWorkflow(Math.max(0, index))
+          setSelectedWorkflowAgent(0)
+          setWorkflowPage("detail")
+          setOverlay("workflow")
+        }}
       />
     ) : overlay ? (
       <OverlayView
@@ -374,7 +401,21 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         setSelectedWorkflowAgent={setSelectedWorkflowAgent}
       />
     ) : undefined
-  const modal = !approval ? overlayView : undefined
+  const snapshotView = pendingSnapshot && mainAgent?.memory ? (
+    <SnapshotUpdateDialog
+      agentType={mainAgent.name}
+      scope={mainAgent.memory}
+      snapshotTimestamp={pendingSnapshot.snapshotTimestamp}
+      onCancel={() => {
+        if (snapshotKey) setHandledSnapshots((current) => new Set(current).add(snapshotKey))
+      }}
+      onComplete={(choice) => {
+        if (choice === "merge") setSnapshotPrompt(buildMergePrompt(mainAgent.name, mainAgent.memory!))
+        if (snapshotKey) setHandledSnapshots((current) => new Set(current).add(snapshotKey))
+      }}
+    />
+  ) : undefined
+  const modal = !approval ? snapshotView ?? overlayView : undefined
   const workflowFullscreen = overlay === "workflow" && workflowPage !== "list"
 
   if (workflowFullscreen && !approval) {
@@ -617,7 +658,10 @@ function OverlayView({
     )
   }
   if (overlay === "agents") {
-    return <AgentsPanel onDone={close} />
+    return <React.Suspense fallback={null}><AgentsPanel onDone={close} /></React.Suspense>
+  }
+  if (overlay === "memory") {
+    return <React.Suspense fallback={null}><MemoryPanel onDone={close} /></React.Suspense>
   }
   if (overlay === "sessions") {
     const items = sessions
@@ -692,6 +736,9 @@ function OverlayView({
       </Box>
     )
   }
+  if (overlay === "localMemory") {
+    return <LocalMemoryPanel onDone={close} onRun={(command) => void actions.send(command)} />
+  }
   return (
     <Picker
       title="Commands"
@@ -713,9 +760,14 @@ function commandItems(commands: AppState["commands"]): PickerItem[] {
     { id: "sessions", label: "sessions", description: "Open a session" },
     { id: "workflow", label: "workflow", description: "Open Static and Dynamic Workflows" },
     { id: "effort", label: "effort", description: "Set model effort" },
+    { id: "memory", label: "memory", description: "View and manage Stodex memory" },
+    { id: "local-memory", label: "local-memory", description: "Manage local memory stores for notes and context" },
+    { id: "lm", label: "lm", description: "Manage local memory stores for notes and context" },
     { id: "help", label: "help", description: "Show commands" },
     { id: "exit", label: "exit", description: "Exit Stodex" },
-    ...commands.map((command) => ({ id: command.name, label: command.name, description: command.description })),
+    ...commands
+      .filter((command) => !["memory", "local-memory", "lm"].includes(command.name))
+      .map((command) => ({ id: command.name, label: command.name, description: command.description })),
   ]
 }
 
@@ -750,4 +802,12 @@ function displayError(value: string) {
     .map((line) => line.trim())
     .filter(Boolean)
   return lines.findLast((line) => /^error:/i.test(line)) ?? lines[0] ?? value
+}
+
+function agentSnapshot(agent: ReturnType<typeof selectAgent>) {
+  if (!agent || agent.native === true || agent.memory !== "user" || !("pendingSnapshotUpdate" in agent)) return
+  const pending = agent.pendingSnapshotUpdate
+  if (typeof pending !== "object" || pending === null || !("snapshotTimestamp" in pending)) return
+  if (typeof pending.snapshotTimestamp !== "string" || !pending.snapshotTimestamp) return
+  return { snapshotTimestamp: pending.snapshotTimestamp }
 }

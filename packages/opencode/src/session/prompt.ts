@@ -43,7 +43,7 @@ import { Truncate } from "@/tool/truncate"
 import { Image } from "@/image/image"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
-import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
+import { Cause, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
@@ -59,6 +59,21 @@ import { SessionTools } from "./tools"
 import { LLMEvent } from "@opencode-ai/llm"
 import { Token } from "@/util/token"
 import { ContextProfile } from "./context-profile"
+import { AgentMemory } from "@/memory/agent-memory"
+import { MemoryExtraction } from "@/memory/extraction"
+import { MemoryExtractionPrompt } from "@/memory/extraction-prompt"
+import { MemoryPaths } from "@/memory/paths"
+import { MemoryPrompt } from "@/memory/prompt"
+import { MemoryRelevance } from "@/memory/relevance"
+import { MemoryScan } from "@/memory/scan"
+import { SessionMemory } from "@/memory/session-memory"
+import { SessionMemoryPrompt } from "@/memory/session-prompt"
+import { MemoryDream } from "@/memory/dream"
+import { MemoryDreamLock } from "@/memory/dream-lock"
+import { MemoryDreamPrompt } from "@/memory/dream-prompt"
+import { MemoryDreamTranscripts } from "@/memory/dream-transcripts"
+import { MemoryRememberPrompt } from "@/memory/remember-prompt"
+import { MemoryLocalCommand } from "@/memory/local-command"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -83,6 +98,16 @@ IMPORTANT:
 - This tool provides your final answer - no further actions are taken after calling it`
 
 const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested structured output. You MUST use the StructuredOutput tool to provide your final response. Do NOT respond with plain text - you MUST call the StructuredOutput tool with your answer formatted according to the schema.`
+
+const MEMORY_RELEVANCE_AGENT: Agent.Info = {
+  name: "memory-relevance",
+  mode: "primary",
+  native: true,
+  hidden: true,
+  prompt: MemoryRelevance.SELECT_SYSTEM_PROMPT,
+  permission: [{ permission: "*", pattern: "*", action: "deny" }],
+  options: {},
+}
 
 function mcpResourceBase64Size(value: string) {
   const trimmed = value.replace(/\s/g, "")
@@ -1077,6 +1102,415 @@ const layer = Layer.effect(
       return yield* loop({ sessionID: input.sessionID })
     })
 
+    const prefetchRelevantMemories = Effect.fn("SessionPrompt.prefetchRelevantMemories")(function* (input: {
+      session: Session.Info
+      user: SessionV1.User
+      messages: SessionV1.WithParts[]
+      memoryDir: string
+      directory: string
+    }) {
+      const query = input.messages
+        .findLast((message) => message.info.role === "user" && message.info.id === input.user.id)
+        ?.parts.filter((part): part is SessionV1.TextPart => part.type === "text" && !part.synthetic)
+        .map((part) => part.text)
+        .join("\n") ?? ""
+      if (!query || !/\s/.test(query.trim())) return []
+      const surfaced = MemoryRelevance.collectSurfaced(input.messages)
+      if (surfaced.totalBytes >= MemoryRelevance.MAX_SESSION_BYTES) return []
+      const alreadyInContext = new Set([
+        ...surfaced.paths,
+        ...MemoryRelevance.contextPaths(input.messages, input.memoryDir, input.directory),
+      ])
+      const headers = (yield* Effect.promise(() => MemoryScan.files(input.memoryDir, new AbortController().signal))).filter(
+        (memory) => !alreadyInContext.has(memory.filePath),
+      )
+      if (!headers.length) return []
+      const model =
+        (yield* provider.getSmallModel(input.user.model.providerID)) ??
+        (yield* provider.getModel(input.user.model.providerID, input.user.model.modelID))
+      const output = yield* llm
+        .stream({
+          agent: MEMORY_RELEVANCE_AGENT,
+          user: input.user,
+          system: [],
+          small: true,
+          tools: {},
+          model,
+          sessionID: input.session.id,
+          retries: 2,
+          messages: [
+            {
+              role: "user",
+              content: MemoryRelevance.request(
+                query,
+                headers,
+                MemoryRelevance.recentSuccessfulTools(input.messages, input.user.id),
+              ),
+            },
+          ],
+        })
+        .pipe(
+          Stream.filter(LLMEvent.is.textDelta),
+          Stream.map((event) => event.text),
+          Stream.mkString,
+        )
+      return yield* Effect.promise(() => MemoryRelevance.read(MemoryRelevance.selected(output, headers)))
+    }, Effect.catchCause(() => Effect.succeed([] as MemoryRelevance.Surfaced[])))
+
+    const attachRelevantMemories = Effect.fn("SessionPrompt.attachRelevantMemories")(function* (
+      messages: SessionV1.WithParts[],
+      memories: MemoryRelevance.Surfaced[],
+      memoryDir: string,
+      directory: string,
+    ) {
+      if (!memories.length) return
+      const user = messages.findLast((message) => message.info.role === "user")
+      if (!user) return
+      const existing = new Set([
+        ...MemoryRelevance.collectSurfaced(messages).paths,
+        ...MemoryRelevance.contextPaths(messages, memoryDir, directory),
+      ])
+      yield* Effect.forEach(
+        memories.filter((memory) => !existing.has(memory.path)),
+        Effect.fnUntraced(function* (memory) {
+          const part = yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: user.info.id,
+            sessionID: user.info.sessionID,
+            type: "text",
+            text: MemoryRelevance.reminder(memory),
+            synthetic: true,
+            metadata: {
+              memoryRelevantPath: memory.path,
+              memoryMtimeMs: memory.mtimeMs,
+              memoryRelevantBytes: memory.content.length,
+              ...(memory.limit ? { memoryLimit: memory.limit } : {}),
+            },
+          } satisfies SessionV1.TextPart)
+          user.parts.push(part)
+        }),
+        { concurrency: "unbounded", discard: true },
+      )
+    })
+
+    const attachMemorySaved = Effect.fn("SessionPrompt.attachMemorySaved")(function* (
+      messages: SessionV1.WithParts[],
+      writtenPaths: string[],
+      verb: "Saved" | "Improved" = "Saved",
+    ) {
+      if (!writtenPaths.length) return
+      const assistant = messages.findLast((message) => message.info.role === "assistant")
+      if (!assistant) return
+      const count = writtenPaths.length
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: assistant.info.id,
+        sessionID: assistant.info.sessionID,
+        type: "text",
+        text: `${verb} ${count} ${count === 1 ? "memory" : "memories"}`,
+        metadata: { memorySavedPaths: writtenPaths, memorySavedVerb: verb },
+      } satisfies SessionV1.TextPart)
+    })
+
+    const processMemoryExtraction = Effect.fn("SessionPrompt.processMemoryExtraction")(function* (input: {
+      extraction: MemoryExtraction.Input
+      instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
+      user: SessionV1.User
+    }) {
+      if (MemoryExtraction.hasDirectWrite(input.extraction)) {
+        MemoryExtraction.advance(input.extraction)
+        return
+      }
+      const headers = yield* Effect.promise(() => MemoryScan.files(input.extraction.memoryDir, new AbortController().signal))
+      const fork = yield* sessions.fork({ sessionID: input.extraction.sessionID }).pipe(Effect.orDie)
+      yield* sessions.setMetadata({
+        sessionID: fork.id,
+        metadata: { ...(fork.metadata ?? {}), memoryInternal: "extract", memoryMaxSteps: 5 },
+      })
+      yield* sessions.setPermission({
+        sessionID: fork.id,
+        permission: MemoryExtraction.permissions(input.instance.worktree, input.extraction.memoryDir),
+      })
+      yield* Effect.gen(function* () {
+        yield* prompt({
+          sessionID: fork.id,
+          model: input.user.model,
+          agent: input.user.agent,
+          parts: [
+            {
+              type: "text",
+              text: MemoryExtractionPrompt.autoOnly(
+                MemoryExtraction.count(input.extraction),
+                MemoryScan.manifest(headers),
+                true,
+              ),
+            },
+          ],
+        })
+        const forkMessages = yield* sessions.messages({ sessionID: fork.id }).pipe(Effect.orDie)
+        yield* attachMemorySaved(
+          input.extraction.messages,
+          MemoryExtraction.writtenPaths(forkMessages).filter(
+            (writtenPath) => path.basename(writtenPath) !== MemoryPaths.ENTRYPOINT_NAME,
+          ),
+        )
+        MemoryExtraction.advance(input.extraction)
+      }).pipe(Effect.ensuring(sessions.remove(fork.id).pipe(Effect.ignore)))
+    })
+
+    const runMemoryExtraction = Effect.fn("SessionPrompt.runMemoryExtraction")(function* (
+      input: MemoryExtraction.Context,
+    ) {
+      if (!MemoryExtraction.enqueue(input)) return
+      const drain: (current: MemoryExtraction.Context) => Effect.Effect<void> = Effect.fnUntraced(function* (
+        current: MemoryExtraction.Context,
+      ) {
+        yield* processMemoryExtraction(current).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("memory extraction failed", {
+              sessionID: current.extraction.sessionID,
+              cause,
+            }),
+          ),
+        )
+        const next = MemoryExtraction.next(current.extraction.sessionID)
+        if (!next) return
+        yield* drain(next)
+      })
+      yield* drain(input).pipe(
+        Effect.ensuring(Effect.sync(() => MemoryExtraction.release(input.extraction.sessionID))),
+      )
+    })
+
+    const extractSessionMemory = Effect.fn("SessionPrompt.extractSessionMemory")(function* (input: {
+      session: Session.Info
+      messages: SessionV1.WithParts[]
+      user: SessionV1.User
+      instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
+      force?: boolean
+    }) {
+      const release = yield* Effect.promise(() => SessionMemory.acquire(input.session.id))
+      return yield* Effect.gen(function* () {
+        if (!input.force && !SessionMemory.shouldExtract(input.session.id, input.messages)) {
+          return { success: false as const, skipped: true as const }
+        }
+        SessionMemory.started(input.session.id)
+        return yield* Effect.gen(function* () {
+          const current = yield* Effect.promise(() =>
+            SessionMemory.setup({ instance: input.instance, sessionID: input.session.id }),
+          )
+          const model = yield* getModel(input.user.model.providerID, input.user.model.modelID, input.session.id)
+          const update = yield* Effect.promise(() =>
+            SessionMemoryPrompt.update({
+              currentNotes: current.currentMemory,
+              notesPath: current.memoryPath,
+              model: `${model.providerID}/${model.id}`,
+              effort: input.user.model.variant ?? "default",
+              cwd: input.instance.directory,
+            }),
+          )
+          const fork = yield* sessions.fork({ sessionID: input.session.id }).pipe(Effect.orDie)
+          yield* sessions.setMetadata({
+            sessionID: fork.id,
+            metadata: { ...(fork.metadata ?? {}), memoryInternal: "session" },
+          })
+          yield* sessions.setPermission({
+            sessionID: fork.id,
+            permission: [
+              { permission: "*", pattern: "*", action: "deny" },
+              {
+                permission: "external_directory",
+                pattern: path.join(path.dirname(current.memoryPath), "*"),
+                action: "allow",
+              },
+              {
+                permission: "edit",
+                pattern: path.relative(input.instance.worktree, current.memoryPath),
+                action: "allow",
+              },
+            ],
+          })
+          yield* prompt({
+            sessionID: fork.id,
+            model: input.user.model,
+            agent: input.user.agent,
+            parts: [{ type: "text", text: update }],
+          }).pipe(Effect.ensuring(sessions.remove(fork.id).pipe(Effect.ignore)))
+          SessionMemory.record(input.session.id, input.messages)
+          return { success: true as const, memoryPath: current.memoryPath }
+        }).pipe(
+          Effect.ensuring(Effect.sync(() => SessionMemory.completed(input.session.id))),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("session memory extraction failed", { sessionID: input.session.id, cause }).pipe(
+              Effect.as({ success: false as const, error: String(Cause.squash(cause)) }),
+            ),
+          ),
+        )
+      }).pipe(Effect.ensuring(Effect.sync(release)))
+    })
+
+    const localCommandResult = Effect.fn("SessionPrompt.localCommandResult")(function* (input: {
+      sessionID: SessionID
+      command: string
+      user: SessionV1.User
+      text: string
+    }) {
+      const ctx = yield* InstanceState.context
+      const user = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: input.sessionID,
+        role: "user",
+        time: { created: Date.now() },
+        agent: input.user.agent,
+        model: input.user.model,
+      })
+      const userPart = yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: user.id,
+        sessionID: input.sessionID,
+        type: "text",
+        text: `/${input.command}`,
+        synthetic: true,
+        metadata: { memoryCommandOutput: true },
+      } satisfies SessionV1.TextPart)
+      const assistant = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: input.sessionID,
+        parentID: user.id,
+        role: "assistant",
+        mode: input.user.agent,
+        agent: input.user.agent,
+        modelID: input.user.model.modelID,
+        providerID: input.user.model.providerID,
+        variant: input.user.model.variant,
+        path: { cwd: ctx.directory, root: ctx.worktree },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: Date.now(), completed: Date.now() },
+        finish: "stop",
+      } satisfies SessionV1.Assistant)
+      const assistantPart = yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: assistant.id,
+        sessionID: input.sessionID,
+        type: "text",
+        text: input.text,
+        metadata: { memoryCommandOutput: true },
+      } satisfies SessionV1.TextPart)
+      yield* sessions.touch(input.sessionID)
+      return { info: assistant, parts: [assistantPart] } satisfies SessionV1.WithParts
+    })
+
+    const writeDreamTranscripts = Effect.fn("SessionPrompt.writeDreamTranscripts")(function* (input: {
+      sessionIDs: SessionID[]
+      directory: string
+    }) {
+      const transcripts = yield* Effect.forEach(
+        input.sessionIDs,
+        Effect.fnUntraced(function* (sessionID) {
+          return {
+            sessionID,
+            messages: yield* sessions.messages({ sessionID }).pipe(Effect.orDie),
+          }
+        }),
+        { concurrency: 4 },
+      )
+      yield* Effect.promise(() => MemoryDreamTranscripts.write(input.directory, transcripts))
+    })
+
+    const runAutoDream = Effect.fn("SessionPrompt.runAutoDream")(function* (input: {
+      session: Session.Info
+      user: SessionV1.User
+      instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
+      globalConfig: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["globalConfig"]
+    }) {
+      if (!MemoryPaths.enabled(input.globalConfig) || !MemoryPaths.dreamEnabled(input.globalConfig)) return
+      const memoryRoot = MemoryPaths.auto({ instance: input.instance, globalConfig: input.globalConfig })
+      const due = yield* Effect.promise(() => MemoryDream.due(memoryRoot))
+      if (!due) return
+      const candidates = yield* sessions.list({ roots: true, start: due.lastAt, limit: 10_000 })
+      const acquired = yield* Effect.promise(() =>
+        MemoryDream.acquire({
+          memoryRoot,
+          currentSessionID: input.session.id,
+          sessionIDs: candidates.map((candidate) => candidate.id),
+          due,
+        }),
+      )
+      if (!acquired) return
+
+      yield* Effect.gen(function* () {
+        const transcriptDir = MemoryPaths.transcripts(input.instance)
+        yield* writeDreamTranscripts({
+          sessionIDs: acquired.sessionIDs.map((sessionID) => SessionID.make(sessionID)),
+          directory: transcriptDir,
+        })
+        const extra = `**Tool constraints for this run:** Bash is restricted to read-only commands (\`ls\`, \`find\`, \`grep\`, \`cat\`, \`stat\`, \`wc\`, \`head\`, \`tail\`, and similar). Anything that writes, redirects to a file, or modifies state will be denied. Plan your exploration with this in mind — no need to probe.
+
+Sessions since last consolidation (${acquired.sessionIDs.length}):
+${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
+        const fork = yield* sessions.fork({ sessionID: input.session.id }).pipe(Effect.orDie)
+        yield* sessions.setMetadata({
+          sessionID: fork.id,
+          metadata: {
+            ...(fork.metadata ?? {}),
+            memoryInternal: "dream",
+            memoryMaxSteps: 20,
+            memoryDream: {
+              status: "running",
+              sessionsReviewing: acquired.sessionIDs.length,
+              priorMtime: acquired.priorMtime,
+              startTime: Date.now(),
+            },
+          },
+        })
+        yield* sessions.setPermission({
+          sessionID: fork.id,
+          permission: MemoryDream.permissions(input.instance.worktree, memoryRoot, transcriptDir),
+        })
+        const result = yield* prompt({
+          sessionID: fork.id,
+          model: input.user.model,
+          agent: input.user.agent,
+          parts: [{ type: "text", text: MemoryDreamPrompt.build(memoryRoot, transcriptDir, extra) }],
+        }).pipe(Effect.exit)
+        const forkMessages = yield* sessions.messages({ sessionID: fork.id }).pipe(Effect.orDie)
+        const failed = Exit.isFailure(result)
+        const killed = failed && Cause.hasInterrupts(result.cause)
+        yield* sessions.setMetadata({
+          sessionID: fork.id,
+          metadata: {
+            ...(fork.metadata ?? {}),
+            memoryInternal: "dream",
+            memoryMaxSteps: 20,
+            memoryDream: {
+              status: killed ? "killed" : failed ? "failed" : "completed",
+              sessionsReviewing: acquired.sessionIDs.length,
+              priorMtime: acquired.priorMtime,
+              startTime: fork.time.created,
+              endTime: Date.now(),
+              ...(failed ? { error: String(Cause.squash(result.cause)) } : {}),
+            },
+          },
+        })
+        if (!failed) {
+          yield* attachMemorySaved(
+            yield* sessions.messages({ sessionID: input.session.id }).pipe(Effect.orDie),
+            MemoryExtraction.writtenPaths(forkMessages),
+            "Improved",
+          )
+        }
+        yield* sessions.remove(fork.id).pipe(Effect.ignore)
+        if (failed) return yield* Effect.failCause(result.cause)
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime)).pipe(
+            Effect.andThen(Effect.logWarning("auto dream failed", { sessionID: input.session.id, cause })),
+          ),
+        ),
+      )
+    })
+
     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {
       const match = yield* sessions.findMessage(sessionID, (m) => m.info.role !== "user").pipe(Effect.orDie)
       if (Option.isSome(match)) return match.value
@@ -1104,6 +1538,28 @@ const layer = Layer.effect(
         let structured: unknown
         let step = 0
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
+        const globalConfig = yield* config.getGlobal()
+        const mainMemory =
+          !session.parentID &&
+          session.metadata?.["memoryInternal"] === undefined &&
+          MemoryPaths.enabled(globalConfig)
+        const enrichedAgents = new Map<string, Agent.Info>()
+        let relevantStarted = false
+        let relevantFiber: Fiber.Fiber<MemoryRelevance.Surfaced[], never> | undefined
+
+        const consumeRelevantMemories = Effect.fnUntraced(function* (messages: SessionV1.WithParts[]) {
+          if (!relevantFiber) return
+          const result = relevantFiber.pollUnsafe()
+          if (!result) return
+          relevantFiber = undefined
+          if (!Exit.isSuccess(result)) return
+          yield* attachRelevantMemories(
+            messages,
+            result.value,
+            MemoryPaths.auto({ instance: ctx, globalConfig }),
+            ctx.directory,
+          )
+        })
 
         while (true) {
           yield* status.set(sessionID, { type: "busy" })
@@ -1116,6 +1572,20 @@ const layer = Layer.effect(
           const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
+
+          if (mainMemory) {
+            if (!relevantStarted) {
+              relevantStarted = true
+              relevantFiber = yield* prefetchRelevantMemories({
+                session,
+                user: lastUser,
+                messages: msgs,
+                memoryDir: MemoryPaths.auto({ instance: ctx, globalConfig }),
+                directory: ctx.directory,
+              }).pipe(Effect.forkIn(scope))
+            }
+            yield* consumeRelevantMemories(msgs)
+          }
 
           const lastAssistantMsg = msgs.findLast(
             (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
@@ -1187,15 +1657,25 @@ const layer = Layer.effect(
             continue
           }
 
-          const agent = yield* agents.get(lastUser.agent)
-          if (!agent) {
+          const baseAgent = yield* agents.get(lastUser.agent)
+          if (!baseAgent) {
             const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)
             const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
             const error = new NamedError.Unknown({ message: `Agent not found: "${lastUser.agent}".${hint}` })
             yield* events.publish(Session.Event.Error, { sessionID, error: error.toObject() })
             throw error
           }
-          const maxSteps = agent.steps ?? Infinity
+          const cachedAgent = enrichedAgents.get(baseAgent.name)
+          const agent = cachedAgent ??
+            (yield* Effect.promise(() =>
+              AgentMemory.enrich({ agent: baseAgent, instance: ctx, globalConfig, main: mainMemory }),
+            ))
+          if (!cachedAgent) enrichedAgents.set(agent.name, agent)
+          const internalMaxSteps = session.metadata?.["memoryMaxSteps"]
+          const maxSteps = Math.min(
+            agent.steps ?? Infinity,
+            typeof internalMaxSteps === "number" && internalMaxSteps > 0 ? internalMaxSteps : Infinity,
+          )
           const isLastStep = step >= maxSteps
           msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
             Effect.provideService(RuntimeFlags.Service, flags),
@@ -1271,6 +1751,10 @@ const layer = Layer.effect(
 
             if (step === 1)
               yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
+
+            // CCB consumes settled memory prefetches at the attachment boundary
+            // immediately before collecting the main model request.
+            if (mainMemory) yield* consumeRelevantMemories(msgs)
 
             yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
 
@@ -1395,6 +1879,38 @@ const layer = Layer.effect(
           continue
         }
 
+        const finalMessages = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
+          Effect.provideService(Database.Service, database),
+        )
+        const finalUser = MessageV2.latest(finalMessages).user
+        if (finalUser && !session.parentID && session.metadata?.["memoryInternal"] === undefined) {
+          if (MemoryPaths.enabled(globalConfig)) {
+            yield* runMemoryExtraction({
+              extraction: {
+                sessionID,
+                messages: finalMessages,
+                memoryDir: MemoryPaths.auto({ instance: ctx, globalConfig }),
+                worktree: ctx.worktree,
+              },
+              instance: ctx,
+              user: finalUser,
+            }).pipe(Effect.forkIn(scope))
+          }
+          if ((yield* config.get()).compaction?.auto !== false) {
+            yield* extractSessionMemory({
+              session,
+              messages: finalMessages,
+              user: finalUser,
+              instance: ctx,
+            }).pipe(Effect.forkIn(scope))
+          }
+          yield* runAutoDream({
+            session,
+            user: finalUser,
+            instance: ctx,
+            globalConfig,
+          }).pipe(Effect.forkIn(scope))
+        }
         yield* compaction.prune({ sessionID }).pipe(Effect.ignore, Effect.forkIn(scope))
         return yield* lastAssistant(sessionID)
       },
@@ -1427,11 +1943,118 @@ const layer = Layer.effect(
         yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
         throw error
       }
+      if (input.command === Command.Default.SUMMARY) {
+        const ctx = yield* InstanceState.context
+        const messages = yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+          Effect.provideService(Database.Service, database),
+        )
+        const user = MessageV2.latest(messages).user
+        if (!user) {
+          const model = input.model ? Provider.parseModel(input.model) : yield* currentModel(input.sessionID)
+          const agent = input.agent ?? (yield* agents.defaultInfo()).name
+          const fallback: SessionV1.User = {
+            id: MessageID.ascending(),
+            sessionID: input.sessionID,
+            role: "user",
+            time: { created: Date.now() },
+            agent,
+            model: { providerID: model.providerID, modelID: model.modelID },
+          }
+          return yield* localCommandResult({
+            sessionID: input.sessionID,
+            command: input.command,
+            user: fallback,
+            text: "No messages to summarize.",
+          })
+        }
+        const result = yield* extractSessionMemory({
+          session: yield* sessions.get(input.sessionID).pipe(Effect.orDie),
+          messages,
+          user,
+          instance: ctx,
+          force: true,
+        })
+        const content = result.success
+          ? yield* Effect.promise(() => SessionMemory.content({ instance: ctx, sessionID: input.sessionID }))
+          : null
+        const text = !result.success
+          ? `Failed to generate session summary: ${"error" in result ? result.error : "unknown error"}`
+          : !content?.trim()
+            ? "Session summary was updated, but the content is empty."
+            : `Session summary updated.\n\n${content}`
+        const output = yield* localCommandResult({
+          sessionID: input.sessionID,
+          command: input.command,
+          user,
+          text,
+        })
+        yield* events.publish(Command.Event.Executed, {
+          name: input.command,
+          sessionID: input.sessionID,
+          arguments: input.arguments,
+          messageID: output.info.id,
+        })
+        return output
+      }
+      if (
+        input.command === Command.Default.LOCAL_MEMORY ||
+        input.command === Command.Default.LOCAL_MEMORY_ALIAS
+      ) {
+        const messages = yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+          Effect.provideService(Database.Service, database),
+        )
+        const current = MessageV2.latest(messages).user
+        const model = input.model ? Provider.parseModel(input.model) : yield* currentModel(input.sessionID)
+        const user: SessionV1.User = current ?? {
+          id: MessageID.ascending(),
+          sessionID: input.sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: input.agent ?? (yield* agents.defaultInfo()).name,
+          model: { providerID: model.providerID, modelID: model.modelID },
+        }
+        const output = yield* localCommandResult({
+          sessionID: input.sessionID,
+          command: input.command,
+          user,
+          text: MemoryLocalCommand.execute(input.arguments),
+        })
+        yield* events.publish(Command.Event.Executed, {
+          name: input.command,
+          sessionID: input.sessionID,
+          arguments: input.arguments,
+          messageID: output.info.id,
+        })
+        return output
+      }
+      const dream = input.command === Command.Default.DREAM
+      const remember = input.command === Command.Default.REMEMBER
+      const dreamContext = dream ? yield* InstanceState.context : undefined
+      const dreamGlobalConfig = dream ? yield* config.getGlobal() : undefined
+      if (dream && dreamContext && dreamGlobalConfig) {
+        const memoryRoot = MemoryPaths.auto({ instance: dreamContext, globalConfig: dreamGlobalConfig })
+        const transcriptDir = MemoryPaths.transcripts(dreamContext)
+        const candidates = yield* sessions.list({ roots: true, limit: 10_000 })
+        yield* writeDreamTranscripts({
+          sessionIDs: candidates.map((candidate) => candidate.id),
+          directory: transcriptDir,
+        })
+        yield* Effect.promise(() => MemoryDreamLock.record(memoryRoot))
+      }
       const agentName = cmd.agent ?? input.agent
 
       const raw = input.arguments.match(argsRegex) ?? []
       const args = raw.map((arg) => arg.replace(quoteTrimRegex, ""))
-      const templateCommand = yield* Effect.promise(async () => cmd.template)
+      const templateCommand =
+        dream && dreamContext && dreamGlobalConfig
+          ? MemoryDreamPrompt.manual(
+              MemoryPaths.auto({ instance: dreamContext, globalConfig: dreamGlobalConfig }),
+              MemoryPaths.transcripts(dreamContext),
+              input.arguments,
+            )
+          : remember
+            ? MemoryRememberPrompt.build(input.arguments)
+          : yield* Effect.promise(async () => cmd.template)
 
       const placeholders = templateCommand.match(placeholderRegex) ?? []
       let last = 0
@@ -1450,7 +2073,7 @@ const layer = Layer.effect(
       const usesArgumentsPlaceholder = templateCommand.includes("$ARGUMENTS")
       let template = withArgs.replaceAll("$ARGUMENTS", input.arguments)
 
-      if (placeholders.length === 0 && !usesArgumentsPlaceholder && input.arguments.trim()) {
+      if (!dream && !remember && placeholders.length === 0 && !usesArgumentsPlaceholder && input.arguments.trim()) {
         template = template + "\n\n" + input.arguments
       }
 

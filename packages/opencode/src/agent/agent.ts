@@ -25,6 +25,7 @@ import PROMPT_COORDINATOR from "./prompt/coordinator.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
+import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import path from "path"
 import { Plugin } from "@/plugin"
 import { Skill } from "../skill"
@@ -39,6 +40,8 @@ import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/l
 import { Reference } from "@opencode-ai/core/reference"
 import { Location } from "@opencode-ai/core/location"
 import { PluginV2 } from "@opencode-ai/core/plugin"
+import { AgentMemorySnapshot } from "@/memory/agent-snapshot"
+import { MemoryPaths } from "@/memory/paths"
 
 export const DEFAULT_AGENT = "general"
 
@@ -86,6 +89,12 @@ export const Info = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   options: Schema.Record(Schema.String, Schema.Unknown),
   steps: Schema.optional(Schema.Finite),
+  memory: Schema.optional(Schema.Literals(["user", "project", "local"])),
+  pendingSnapshotUpdate: Schema.optional(
+    Schema.Struct({
+      snapshotTimestamp: Schema.String,
+    }),
+  ),
 }).annotate({ identifier: "Agent" })
 export type Info = DeepMutable<Schema.Schema.Type<typeof Info>>
 
@@ -190,7 +199,7 @@ const layer = Layer.effect(
                 },
                 edit: {
                   "*": "deny",
-                  [path.join(".opencode", "plans", "*.md")]: "allow",
+                  [path.join(ConfigDirectory.primary, "plans", "*.md")]: "allow",
                   [path.relative(ctx.worktree, path.join(Global.Path.data, path.join("plans", "*.md")))]: "allow",
                 },
               }),
@@ -462,8 +471,36 @@ const layer = Layer.effect(
           item.hidden = value.hidden ?? item.hidden
           item.name = value.name ?? item.name
           item.steps = value.steps ?? item.steps
+          item.memory = value.memory ?? item.memory
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
+        }
+
+        if (MemoryPaths.enabled(cfg)) {
+          yield* Effect.forEach(
+            Object.values(agents),
+            Effect.fnUntraced(function* (agent) {
+              if (agent.native === true || agent.memory !== "user") return
+              const snapshot = yield* Effect.promise(() =>
+                AgentMemorySnapshot.check({ instance: ctx, agent: agent.name, scope: agent.memory! }),
+              )
+              if (snapshot.action === "initialize") {
+                yield* Effect.promise(() =>
+                  AgentMemorySnapshot.initialize({
+                    instance: ctx,
+                    agent: agent.name,
+                    scope: agent.memory!,
+                    snapshotTimestamp: snapshot.snapshotTimestamp,
+                  }),
+                )
+                return
+              }
+              if (snapshot.action === "prompt-update") {
+                agent.pendingSnapshotUpdate = { snapshotTimestamp: snapshot.snapshotTimestamp }
+              }
+            }),
+            { concurrency: "unbounded" },
+          )
         }
 
         // Ensure Truncate.GLOB is allowed unless explicitly configured

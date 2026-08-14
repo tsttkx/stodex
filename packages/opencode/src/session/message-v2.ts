@@ -193,6 +193,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
   }
 
   for (const msg of input) {
+    if (msg.parts.some((part) => part.type === "text" && part.metadata?.["memoryCommandOutput"] === true)) continue
     if (msg.parts.length === 0) continue
 
     if (msg.info.role === "user") {
@@ -275,6 +276,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         return part.metadata?.anthropic?.signature != null
       })
       for (const part of msg.parts) {
+        if (part.type === "text" && Array.isArray(part.metadata?.["memorySavedPaths"])) continue
         if (part.type === "text") {
           const text = part.text === "" && hasSignedReasoning ? " " : part.text
           assistantMessage.parts.push({

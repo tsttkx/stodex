@@ -53,6 +53,16 @@ export const Info = Schema.Struct({
     description:
       "Enable or disable snapshot tracking. When false, filesystem snapshots are not recorded and undoing or reverting will not undo/redo file changes. Defaults to true.",
   }),
+  autoMemoryEnabled: Schema.optional(Schema.Boolean).annotate({
+    description: "Enable CCB-compatible automatic project memory",
+  }),
+  autoMemoryDirectory: Schema.optional(Schema.String).annotate({
+    description:
+      "Trusted global override for automatic memory storage. Project configuration cannot redirect this path.",
+  }),
+  autoDreamEnabled: Schema.optional(Schema.Boolean).annotate({
+    description: "Enable CCB-compatible background memory consolidation",
+  }),
   plugin: Schema.optional(Schema.mutable(Schema.Array(ConfigPluginV1.Spec))),
   share: Schema.optional(Schema.Literals(["manual", "auto", "disabled"])).annotate({
     description:

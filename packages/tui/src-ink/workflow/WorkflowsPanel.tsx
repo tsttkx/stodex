@@ -498,7 +498,7 @@ function WorkflowDetail({
   const listHeight = Math.max(2, Math.min(6, Math.floor(detailHeight / 3)))
   const sectionWidth = Math.max(8, Math.floor(width * 0.58) - 7)
   const agentElapsed = agent
-    ? (["running", "paused", "permission"].includes(agent.status)
+    ? (agent.status === "running" && workflow.status === "running"
         ? Date.now()
         : (agent.finishedAt ?? workflow.updatedAt)) - (agent.startedAt ?? workflow.startedAt)
     : 0
@@ -640,10 +640,13 @@ function workflowItems(
       ? [{ execution: coordinator.execution, tasks: coordinator.tasks, jobs: coordinator.jobs }]
       : []
   const staticItems = staticRuns.flatMap((run): WorkflowItem[] => {
-    const agents = staticWorkflowAgents(run, sessions, messages, sessionStatus)
-    const rawStatus = staticStatus(run.execution.status)
-    const status = rawStatus === "paused" && agents.some((agent) => agent.status === "running") ? "running" : rawStatus
+    const status = staticStatus(run.execution.status)
     if (!["running", "paused", "permission"].includes(status)) return []
+    const agents = staticWorkflowAgents(run, sessions, messages, sessionStatus).map((agent) =>
+      status === "paused" && agent.status === "running"
+        ? { ...agent, status: "paused" as const, state: "paused" }
+        : agent,
+    )
     return [
       {
         id: run.execution.id,

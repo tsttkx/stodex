@@ -12,7 +12,8 @@ import figures from "figures"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Transcript } from "../transcript"
 import { BackgroundTaskLine, TaskStatusText } from "./BackgroundTask"
-import type { BackgroundTask, LocalAgentTask, LocalWorkflowTask } from "./types"
+import { DreamDetailDialog } from "./DreamDetailDialog"
+import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask } from "./types"
 
 type ViewState = { mode: "list" } | { mode: "detail"; itemID: string }
 
@@ -22,6 +23,8 @@ export function BackgroundTasksDialog({
   onLoadAgent,
   onStopAgent,
   onStopWorkflow,
+  onStopDream,
+  onOpenWorkflow,
   initialDetailTaskID,
 }: {
   tasks: BackgroundTask[]
@@ -29,6 +32,8 @@ export function BackgroundTasksDialog({
   onLoadAgent: (sessionID: string) => void
   onStopAgent: (task: LocalAgentTask) => void
   onStopWorkflow: (task: LocalWorkflowTask) => void
+  onStopDream: (task: LocalDreamTask) => void
+  onOpenWorkflow: (task: LocalWorkflowTask) => void
   initialDetailTaskID?: string
 }) {
   const skippedListOnMount = useRef(false)
@@ -42,13 +47,14 @@ export function BackgroundTasksDialog({
   )
   const agents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent")
   const workflows = sorted.filter((task): task is LocalWorkflowTask => task.type === "local_workflow")
-  const selectableTasks = [...agents, ...workflows]
+  const dreams = sorted.filter((task): task is LocalDreamTask => task.type === "dream")
+  const selectableTasks = [...agents, ...workflows, ...dreams]
   const [viewState, setViewState] = useState<ViewState>(() => {
     if (initialDetailTaskID) {
       skippedListOnMount.current = true
       return { mode: "detail", itemID: initialDetailTaskID }
     }
-    if (tasks.length === 1) {
+    if (tasks.length === 1 && tasks[0]?.type !== "local_workflow") {
       skippedListOnMount.current = true
       return { mode: "detail", itemID: tasks[0]!.id }
     }
@@ -93,7 +99,7 @@ export function BackgroundTasksDialog({
       }
       if (input === "x" && selectedTask && canStop(selectedTask)) {
         event.stopImmediatePropagation()
-        stopTask(selectedTask, onStopAgent, onStopWorkflow)
+        stopTask(selectedTask, onStopAgent, onStopWorkflow, onStopDream)
         return
       }
       if ((key.return || input === " ") && selectedTask?.type === "local_agent") {
@@ -114,12 +120,16 @@ export function BackgroundTasksDialog({
     }
     if (key.return && currentSelection) {
       event.stopImmediatePropagation()
+      if (currentSelection.type === "local_workflow") {
+        onOpenWorkflow(currentSelection)
+        return
+      }
       setViewState({ mode: "detail", itemID: currentSelection.id })
       return
     }
     if (input === "x" && currentSelection && canStop(currentSelection)) {
       event.stopImmediatePropagation()
-      stopTask(currentSelection, onStopAgent, onStopWorkflow)
+      stopTask(currentSelection, onStopAgent, onStopWorkflow, onStopDream)
       return
     }
     if (key.leftArrow || key.escape) {
@@ -147,9 +157,21 @@ export function BackgroundTasksDialog({
       />
     )
   }
+  if (selectedTask?.type === "dream") {
+    return (
+      <DreamDetailDialog
+        task={selectedTask}
+        onDone={onDone}
+        onBack={goBackToList}
+        onKill={selectedTask.status === "running" ? () => onStopDream(selectedTask) : undefined}
+      />
+    )
+  }
 
   const runningAgents = agents.filter((task) => task.status === "running").length
-  const runningWorkflows = workflows.filter(canStop).length
+  const runningWorkflows = workflows.filter((task) => task.status === "running").length
+  const pausedWorkflows = workflows.filter((task) => task.status === "paused").length
+  const waitingWorkflows = workflows.filter((task) => task.status === "permission").length
   return (
     <Box flexDirection="column" tabIndex={0} autoFocus>
       <Dialog
@@ -159,6 +181,8 @@ export function BackgroundTasksDialog({
             {[
               runningAgents > 0 ? `${runningAgents} active ${runningAgents === 1 ? "agent" : "agents"}` : "",
               runningWorkflows > 0 ? `${runningWorkflows} active ${runningWorkflows === 1 ? "workflow" : "workflows"}` : "",
+              pausedWorkflows > 0 ? `${pausedWorkflows} paused ${pausedWorkflows === 1 ? "workflow" : "workflows"}` : "",
+              waitingWorkflows > 0 ? `${waitingWorkflows} waiting ${waitingWorkflows === 1 ? "workflow" : "workflows"}` : "",
             ].filter(Boolean).join(" · ")}
           </Text>
         }
@@ -183,6 +207,11 @@ export function BackgroundTasksDialog({
             {workflows.length > 0 ? (
               <Box marginTop={agents.length > 0 ? 1 : 0}>
                 <TaskGroup title="Workflows" tasks={workflows} selectedID={currentSelection?.id} />
+              </Box>
+            ) : null}
+            {dreams.length > 0 ? (
+              <Box marginTop={agents.length > 0 || workflows.length > 0 ? 1 : 0} flexDirection="column">
+                {dreams.map((task) => <TaskItem key={task.id} task={task} selected={task.id === currentSelection?.id} />)}
               </Box>
             ) : null}
           </Box>
@@ -288,12 +317,17 @@ function stopTask(
   task: BackgroundTask,
   onStopAgent: (task: LocalAgentTask) => void,
   onStopWorkflow: (task: LocalWorkflowTask) => void,
+  onStopDream: (task: LocalDreamTask) => void,
 ) {
   if (task.type === "local_agent") {
     onStopAgent(task)
     return
   }
-  onStopWorkflow(task)
+  if (task.type === "local_workflow") {
+    onStopWorkflow(task)
+    return
+  }
+  onStopDream(task)
 }
 
 function formatDuration(ms: number) {

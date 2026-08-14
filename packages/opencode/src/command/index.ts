@@ -15,6 +15,7 @@ import { Skill } from "../skill"
 import PROMPT_INITIALIZE from "./template/initialize.txt"
 import PROMPT_REVIEW from "./template/review.txt"
 import { LegacyEvent } from "@opencode-ai/schema/legacy-event"
+import { MemoryPaths } from "@/memory/paths"
 
 type State = {
   commands: Record<string, Info>
@@ -51,6 +52,11 @@ export function hints(template: string) {
 export const Default = {
   INIT: "init",
   REVIEW: "review",
+  SUMMARY: "summary",
+  DREAM: "dream",
+  REMEMBER: "remember",
+  LOCAL_MEMORY: "local-memory",
+  LOCAL_MEMORY_ALIAS: "lm",
 } as const
 
 export interface Interface {
@@ -69,6 +75,7 @@ const layer = Layer.effect(
 
     const init = Effect.fn("Command.state")(function* (ctx: InstanceContext) {
       const cfg = yield* config.get()
+      const globalConfig = yield* config.getGlobal()
       const bridge = yield* EffectBridge.make()
       const commands: Record<string, Info> = {}
 
@@ -91,6 +98,37 @@ const layer = Layer.effect(
         subtask: true,
         hints: hints(PROMPT_REVIEW),
       }
+      commands[Default.SUMMARY] = {
+        name: Default.SUMMARY,
+        description: "Generate and display a session summary",
+        source: "command",
+        template: "",
+        hints: [],
+      }
+      if (MemoryPaths.enabled(globalConfig)) {
+        commands[Default.DREAM] = {
+          name: Default.DREAM,
+          description: "Manually trigger memory consolidation — review, organize, and prune your auto-memory files.",
+          source: "command",
+          template: "",
+          hints: [],
+        }
+        commands[Default.REMEMBER] = {
+          name: Default.REMEMBER,
+          description: "Review auto-memory entries and propose promotions or cleanup",
+          source: "command",
+          template: "",
+          hints: [],
+        }
+      }
+      const localMemory = {
+        description: "Manage local memory stores for notes and context",
+        source: "command" as const,
+        template: "",
+        hints: [],
+      }
+      commands[Default.LOCAL_MEMORY] = { name: Default.LOCAL_MEMORY, ...localMemory }
+      commands[Default.LOCAL_MEMORY_ALIAS] = { name: Default.LOCAL_MEMORY_ALIAS, ...localMemory }
 
       for (const [name, command] of Object.entries(cfg.command ?? {})) {
         commands[name] = {

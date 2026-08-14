@@ -129,6 +129,13 @@ export function toolPresentation(part: ToolPart, verbose = false) {
   }
   if (tool === "skill") return { name: "Skill", summary: stringValue(input.name) }
   if (tool === "question") return { name: "AskUserQuestion", summary: undefined }
+  if (tool === "localmemoryrecall") {
+    const action = stringValue(input.action) ?? "list_stores"
+    const store = stringValue(input.store) ? ` ${input.store}` : ""
+    const key = stringValue(input.key) ? `/${input.key}` : ""
+    const full = action === "fetch" && input.preview_only === false ? " (full)" : ""
+    return { name: "LocalMemoryRecall", summary: `${action}${store}${key}${full}` }
+  }
   const title = "title" in part.state && part.state.title ? part.state.title : part.tool
   return { name: title, summary: undefined }
 }
@@ -202,10 +209,68 @@ function ToolResult({
       />
     )
   }
+  if (tool === "localmemoryrecall") {
+    return (
+      <LocalMemoryRecallResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
   if (!part.state.output) return null
   return (
     <OutputLine
       content={part.state.output}
+      contentExpanded={contentExpanded}
+      suppressExpandHint={suppressExpandHint}
+    />
+  )
+}
+
+function LocalMemoryRecallResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const output = isRecord(state.metadata) && typeof state.metadata.action === "string"
+    ? state.metadata
+    : parseJson(state.output)
+  if (!isRecord(output)) {
+    return <OutputLine content={state.output} contentExpanded={contentExpanded} suppressExpandHint={suppressExpandHint} />
+  }
+  if (typeof output.error === "string") {
+    return (
+      <MessageResponse height={1}>
+        <Text color="error">Error: {output.error}</Text>
+      </MessageResponse>
+    )
+  }
+  if (output.action === "list_stores") {
+    const stores = Array.isArray(output.stores) ? output.stores.filter((item): item is string => typeof item === "string") : []
+    return (
+      <MessageResponse height={Math.max(1, Math.min(stores.length, 10))}>
+        <Text dimColor={stores.length === 0}>{stores.length ? `Stores: ${stores.join(", ")}` : "(No stores)"}</Text>
+      </MessageResponse>
+    )
+  }
+  if (output.action === "list_entries") {
+    const entries = Array.isArray(output.entries) ? output.entries.filter((item): item is string => typeof item === "string") : []
+    return (
+      <MessageResponse height={Math.max(1, Math.min(entries.length, 10))}>
+        <Text dimColor={entries.length === 0}>
+          {entries.length ? `${stringValue(output.store) ?? "?"}: ${entries.join(", ")}` : `(No entries in ${stringValue(output.store) ?? "?"})`}
+        </Text>
+      </MessageResponse>
+    )
+  }
+  return (
+    <OutputLine
+      content={JSON.stringify(output, null, 2)}
       contentExpanded={contentExpanded}
       suppressExpandHint={suppressExpandHint}
     />

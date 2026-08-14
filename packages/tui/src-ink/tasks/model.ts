@@ -1,6 +1,6 @@
 import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle } from "../state"
-import type { LocalAgentTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
+import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
 
 export const PANEL_GRACE_MS = 30_000
 
@@ -40,7 +40,54 @@ export function buildTaskViewModel(
         .toSorted((left, right) => left.startTime - right.startTime)
     : []
   const workflows = workflowTasks(state)
-  return { agents, workflows, dialogTasks: [...agents.filter((task) => task.isBackgrounded), ...workflows] }
+  const dreams = dreamTasks(state, now, retainedAgentID)
+  return {
+    agents,
+    workflows,
+    dreams,
+    dialogTasks: [...agents.filter((task) => task.isBackgrounded), ...workflows, ...dreams],
+  }
+}
+
+function dreamTasks(state: AppState, now: number, retainedTaskID?: string): LocalDreamTask[] {
+  return (state.dreamSessions ?? []).flatMap((session): LocalDreamTask[] => {
+    const metadata = recordValue(session.metadata?.memoryDream)
+    if (!metadata) return []
+    const status = dreamStatus(stringValue(metadata.status), state.status[session.id])
+    if (!status) return []
+    const endTime = status === "running" ? undefined : numberValue(metadata.endTime) || session.time.updated
+    if (session.id !== retainedTaskID && endTime && now - endTime > PANEL_GRACE_MS) return []
+    const messages = state.messages[session.id] ?? []
+    const turns = messages
+      .flatMap((message) => {
+        if (message.info.role !== "assistant") return []
+        const text = message.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("").trim()
+        const toolUseCount = message.parts.filter((part) => part.type === "tool").length
+        if (!text && toolUseCount === 0) return []
+        return [{ text, toolUseCount }]
+      })
+      .slice(-30)
+    const filesTouched = Array.from(new Set(messages.flatMap((message) =>
+      message.parts.flatMap((part) => {
+        if (part.type !== "tool" || !["edit", "write"].includes(normalizeTool(part.tool))) return []
+        const filePath = stringValue(part.state.input.filePath) ?? stringValue(part.state.input.file_path)
+        return filePath ? [filePath] : []
+      }),
+    )))
+    return [{
+      type: "dream",
+      id: session.id,
+      description: "dreaming",
+      status,
+      phase: filesTouched.length > 0 ? "updating" : "starting",
+      sessionsReviewing: numberValue(metadata.sessionsReviewing),
+      filesTouched,
+      turns,
+      startTime: numberValue(metadata.startTime) || session.time.created,
+      endTime,
+      ...(stringValue(metadata.error) ? { error: stringValue(metadata.error) } : {}),
+    }]
+  }).toSorted((left, right) => left.startTime - right.startTime)
 }
 
 function localAgent(
@@ -103,7 +150,14 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
   const statics = staticRuns.flatMap((run): LocalWorkflowTask[] => {
     const status = staticStatus(run.execution.status)
     if (!status) return []
-    const completed = run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length
+    const jobIDs = new Set(run.jobs.map((job) => job.id))
+    const sessions = state.sessions.filter(
+      (session) => staticWorkflowExecutionID(session) === run.execution.id && !jobIDs.has(session.id),
+    )
+    const completed =
+      run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
+      sessions.filter((session) => !isSessionRunning(state.status[session.id])).length
+    const agentCount = run.jobs.length + sessions.length
     return [
       {
         type: "local_workflow",
@@ -111,10 +165,10 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         workflowName: run.execution.label ?? "delivery-pipeline",
         workflowKind: "static",
         description: "Static workflow · user-defined",
-        summary: `${completed}/${Math.max(run.jobs.length, run.tasks.length)} agents`,
+        summary: `${completed}/${agentCount} agents`,
         status,
         startTime: numberValue(run.execution.createdAt),
-        agentCount: Math.max(run.jobs.length, run.tasks.length),
+        agentCount,
       },
     ]
   })
@@ -142,7 +196,7 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
       },
     ]
   })
-  return [...statics, ...dynamics].toSorted((left, right) => left.startTime - right.startTime)
+  return [...statics, ...dynamics]
 }
 
 function staticStatus(status: string): TaskStatus | undefined {
@@ -182,9 +236,19 @@ function isSessionRunning(status: AppState["status"][string]) {
   return status?.type === "busy" || status?.type === "retry"
 }
 
+function dreamStatus(status: string | undefined, sessionStatus: AppState["status"][string]) {
+  if (status === "completed" || status === "failed" || status === "killed") return status
+  if (status === "running" || isSessionRunning(sessionStatus)) return "running" as const
+}
+
 function workflowID(session: Session, key: "dynamicWorkflow" | "staticWorkflow") {
   const metadata = session.metadata?.[key]
   return isRecord(metadata) && (typeof metadata.workflowID === "string" || typeof metadata.executionID === "string")
+}
+
+function staticWorkflowExecutionID(session: Session) {
+  const metadata = session.metadata?.staticWorkflow
+  return isRecord(metadata) && typeof metadata.executionID === "string" ? metadata.executionID : undefined
 }
 
 function tokenCount(messages: MessageBundle[]) {
@@ -225,10 +289,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function recordValue(value: unknown) {
+  return isRecord(value) ? value : undefined
+}
+
 function stringValue(value: unknown) {
   return typeof value === "string" ? value : undefined
 }
 
-function numberValue(value: number | string | undefined) {
+function numberValue(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0
 }

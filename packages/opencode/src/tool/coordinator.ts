@@ -95,6 +95,7 @@ import path from "path"
 import { ulid } from "ulid"
 import { MessageID } from "@/session/schema"
 import { buildTaskContextCapsule } from "./coordinator-context"
+import { DEFAULT_MAX_CONCURRENCY, MAX_CONCURRENCY_CAP } from "@opencode-ai/workflow-engine"
 
 // Static artifacts live under one execution directory. SQLite is the runtime authority and cross-process fence.
 
@@ -115,6 +116,11 @@ const ExecutionParams = Schema.Struct({
   }),
   label: Schema.optional(Schema.String).annotate({
     description: "Optional human-readable goal label. It is metadata, not an identity or path.",
+  }),
+  max_concurrency: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_CONCURRENCY_CAP })),
+  ).annotate({
+    description: `Maximum concurrent agent calls for this Static Workflow, from 1 to ${MAX_CONCURRENCY_CAP}. Defaults to ${DEFAULT_MAX_CONCURRENCY}.`,
   }),
 })
 
@@ -188,6 +194,7 @@ export const CoordinatorExecutionTool = Tool.define(
             label: params.label,
             allow_parallel: params.allow_parallel,
             start_paused: true,
+            max_concurrency: params.max_concurrency,
           })
           return {
             title: `coordinator_execution: ${execution.id}`,
@@ -209,6 +216,7 @@ export const CoordinatorExecutionTool = Tool.define(
           start_paused: true,
           review_protocol: "structured",
           context_protocol: "capsule_v1",
+          max_concurrency: params.max_concurrency,
         })
         const created = !current || current.id !== execution.id
         return {
@@ -222,6 +230,7 @@ export const CoordinatorExecutionTool = Tool.define(
             `执行实例：${execution.id}`,
             `产物根目录：${execution.directory}`,
             `状态：${created ? "已创建并绑定当前会话" : "沿用当前会话绑定"}`,
+            `并发上限：${execution.max_concurrency}`,
             ...(created
               ? [
                   "执行初始为 paused（硬确认门闸）：规划与蓝图发布都不会触发执行，" +
@@ -2868,10 +2877,9 @@ export function runCoordinatorTick(
         claimedOutputs.push(...(task.outputs ?? []))
       }
 
-      // 并发上限：一轮最多派 MAX_PARALLEL 个 worker（含已在跑的），其余留在 pending 下轮补位
-      const MAX_PARALLEL = 4
-      const runningNow = tasks.filter((task) => taskPublicStatus(task.runtime) === "running").length
-      const slots = Math.max(0, MAX_PARALLEL - runningNow)
+      // CCB 的并发额度属于单个 workflow run；Static Workflow 对应单个 execution。
+      const runningNow = jobs.filter((job) => job.status === "running").length
+      const slots = Math.max(0, execution.max_concurrency - runningNow)
       const deferredCount = Math.max(0, readyTasks.length - Math.min(dispatchable.length, slots))
       if (mode === "active") {
         for (const task of dispatchable.slice(0, slots)) {
@@ -3213,7 +3221,7 @@ export function runCoordinatorTick(
         lines.push(`- Architect 派发预算: 已用 ${runtime.architect_dispatch_total}/5（每阶段最多 2 次）`)
       }
       if (deferredCount > 0) {
-        lines.push(`- 并发上限 ${MAX_PARALLEL}：本轮暂缓 ${deferredCount} 个就绪任务，下轮自动补位`)
+        lines.push(`- 并发上限 ${execution.max_concurrency}：本轮暂缓 ${deferredCount} 个就绪任务，下轮自动补位`)
       }
       lines.push("")
 

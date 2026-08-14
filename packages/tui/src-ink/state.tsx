@@ -28,6 +28,8 @@ import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
 import type { Store } from "./store"
 import type { TuiInput } from "./types"
+import { buildMemoryPanelData } from "./memory/data"
+import type { MemoryPanelData } from "./memory/types"
 
 export type ModelChoice = {
   providerID: string
@@ -88,6 +90,7 @@ export type AppState = {
   variant?: string
   permissionMode: PermissionMode
   sessions: Session[]
+  dreamSessions: Session[]
   messages: Record<string, MessageBundle[]>
   todos: Record<string, Todo[]>
   status: Record<string, SessionStatus>
@@ -105,7 +108,13 @@ export type AppState = {
 type AppActions = {
   setModel: (model: ModelChoice) => void
   setAgentModel: (name: string, model?: ModelChoice) => Promise<void>
-  createAgent: (input: { name: string; description: string; prompt: string; model?: ModelChoice }) => Promise<void>
+  createAgent: (input: {
+    name: string
+    description: string
+    prompt: string
+    model?: ModelChoice
+    memory?: "user" | "project" | "local"
+  }) => Promise<void>
   refreshAgents: () => Promise<void>
   setVariant: (variant?: string) => void
   cyclePermissionMode: () => void
@@ -124,6 +133,11 @@ type AppActions = {
   refreshCoordinator: () => Promise<void>
   refreshDynamicWorkflow: () => Promise<void>
   dynamicWorkflowControl: (payload: DynamicWorkflowControlPayload) => Promise<void>
+  getMemoryPanelData: () => Promise<MemoryPanelData>
+  updateMemorySettings: (config: {
+    autoMemoryEnabled?: boolean
+    autoDreamEnabled?: boolean
+  }) => Promise<void>
 }
 
 export type AppStateStore = Store<AppState>
@@ -145,6 +159,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       modelID: input.args.model,
       permissionMode: input.args.auto ? "auto" : "default",
       sessions: [],
+      dreamSessions: [],
       messages: {},
       todos: {},
       status: {},
@@ -173,6 +188,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const dynamicWorkflowRefreshPending = useRef(false)
   const loadedSessionMessages = useRef(new Set<string>())
   const sessionMessageLoads = useRef(new Map<string, Promise<void>>())
+  const memoryPanelData = useRef<Promise<MemoryPanelData> | undefined>(undefined)
 
   const syncSessionPermission = useCallback(
     (target: string, state = store.getState()) => {
@@ -297,11 +313,51 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const refreshAgents = useCallback(async () => {
     const result = await client.app.agents({}, { throwOnError: true })
+    void memoryPanelData.current?.then((data) => {
+      data.agents = result.data ?? []
+    })
     store.setState((current) => ({ ...current, agents: result.data ?? [] }))
   }, [client, store])
 
+  const getMemoryPanelData = useCallback(() => {
+    if (memoryPanelData.current) return memoryPanelData.current
+    const request = Promise.all([
+      client.path.get({}, { throwOnError: true }),
+      client.project.current({}, { throwOnError: true }),
+      client.global.config.get({ throwOnError: true }),
+      client.config.get({}, { throwOnError: true }),
+    ]).then(([paths, project, globalConfig, projectConfig]) =>
+      buildMemoryPanelData({
+        paths: paths.data,
+        canonicalProjectRoot: project.data.worktree,
+        globalConfig: globalConfig.data,
+        projectConfig: projectConfig.data,
+        agents: store.getState().agents,
+      }),
+    )
+    memoryPanelData.current = request
+    void request.catch(() => {
+      if (memoryPanelData.current === request) memoryPanelData.current = undefined
+    })
+    return request
+  }, [client, store])
+
+  const updateMemorySettings = useCallback(async (config: {
+    autoMemoryEnabled?: boolean
+    autoDreamEnabled?: boolean
+  }) => {
+    await client.global.config.update({ config }, { throwOnError: true })
+    void memoryPanelData.current?.then((data) => Object.assign(data, config))
+  }, [client])
+
   const updateAgent = useCallback(
-    async (name: string, config: { model?: string; description?: string; prompt?: string; mode?: "subagent" }) => {
+    async (name: string, config: {
+      model?: string
+      description?: string
+      prompt?: string
+      mode?: "subagent"
+      memory?: "user" | "project" | "local"
+    }) => {
       await client.config.update({ config: { agent: { [name]: config } } }, { throwOnError: true })
       await refreshAgents()
     },
@@ -315,9 +371,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         ...current,
         sessionID: target,
         coordinator: current.sessionID === target ? current.coordinator : undefined,
-        variant:
-          current.variant ??
-          (target ? current.sessions.find((session) => session.id === target)?.model?.variant : undefined),
+        variant: target
+          ? sessionVariant(current, target, current.sessionID === target ? current.variant : undefined)
+          : supportedVariant(selectModel(current), current.variant),
       }))
       if (!target) {
         store.setState((current) => ({ ...current, coordinator: undefined }))
@@ -388,6 +444,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         sessions: mergeBootstrapItems(nextSessions, sessionBootstrapEvents.current).toSorted(
           (left, right) => right.time.updated - left.time.updated,
         ),
+        dreamSessions: nextSessions.filter(isDreamSession),
         status: status.data ?? {},
         permissions: mergeBootstrapItems(permissions.data ?? [], permissionBootstrapEvents.current),
         questions: mergeBootstrapItems(questions.data ?? [], questionBootstrapEvents.current),
@@ -407,7 +464,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ...current,
           sessionID: forked.data.id,
           coordinator: undefined,
-          variant: current.variant ?? forked.data.model?.variant,
+          variant: supportedVariant(
+            current.models.find(
+              (model) =>
+                model.providerID === forked.data.model?.providerID && model.modelID === forked.data.model.id,
+            ),
+            forked.data.model?.variant,
+          ),
         }))
         baseSessionPermissions.current.set(forked.data.id, [...(forked.data.permission ?? [])])
         await Promise.all([
@@ -424,7 +487,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         ...current,
         sessionID: target,
         coordinator: current.sessionID === target ? current.coordinator : undefined,
-        variant: current.variant ?? nextSessions.find((session) => session.id === target)?.model?.variant,
+        variant: sessionVariant(
+          { ...current, sessions: nextSessions },
+          target,
+        ),
       }))
       await Promise.all([
         dynamicWorkflow,
@@ -464,9 +530,20 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         store.setState((current) => ({
           ...current,
           sessions: upsertSession(current.sessions, event.properties.info),
+          dreamSessions: isDreamSession(event.properties.info)
+            ? upsertSession(current.dreamSessions, event.properties.info)
+            : current.dreamSessions,
           variant:
-            current.variant ??
-            (current.sessionID === event.properties.info.id ? event.properties.info.model?.variant : undefined),
+            current.sessionID === event.properties.info.id
+              ? supportedVariant(
+                  current.models.find(
+                    (model) =>
+                      model.providerID === event.properties.info.model?.providerID &&
+                      model.modelID === event.properties.info.model.id,
+                  ),
+                  current.variant ?? event.properties.info.model?.variant,
+                )
+              : current.variant,
         }))
         return
       }
@@ -477,6 +554,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           sessionID: current.sessionID === event.properties.info.id ? undefined : current.sessionID,
           coordinator: current.sessionID === event.properties.info.id ? undefined : current.coordinator,
           sessions: current.sessions.filter((item) => item.id !== event.properties.info.id),
+          dreamSessions: isDreamSession(event.properties.info)
+            ? upsertSession(current.dreamSessions, event.properties.info)
+            : current.dreamSessions,
           todos: Object.fromEntries(Object.entries(current.todos).filter(([id]) => id !== event.properties.info.id)),
         }))
         return
@@ -609,7 +689,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             candidate.providerID === targetSession.model?.providerID && candidate.modelID === targetSession.model.id
           ) ?? selectedModel)
         : selectedModel
-      const variant = explicitTarget ? targetSession?.model?.variant : current.variant
+      const variant = explicitTarget
+        ? supportedVariant(model, targetSession?.model?.variant)
+        : supportedVariant(model, current.variant)
       if (!agent) throw new Error("No primary agent is available")
       if (!model) throw new Error("Connect a provider before sending a prompt")
       const target =
@@ -789,7 +871,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         store.setState((current) => ({
           ...current,
           modelID: `${model.providerID}/${model.modelID}`,
-          variant: current.variant && model.model.variants?.[current.variant] ? current.variant : undefined,
+          variant: supportedVariant(model, current.variant),
         })),
       setAgentModel: (name, model) =>
         updateAgent(name, {
@@ -801,6 +883,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           prompt: input.prompt,
           mode: "subagent",
           ...(input.model ? { model: `${input.model.providerID}/${input.model.modelID}` } : {}),
+          ...(input.memory ? { memory: input.memory } : {}),
         }),
       refreshAgents,
       setVariant: (variant) => store.setState((current) => ({ ...current, variant })),
@@ -814,7 +897,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       loadSession,
       newSession: () => {
         coordinatorRefreshVersion.current++
-        store.setState((current) => ({ ...current, sessionID: undefined, coordinator: undefined }))
+        store.setState((current) => ({
+          ...current,
+          sessionID: undefined,
+          coordinator: undefined,
+          variant: supportedVariant(selectModel(current), current.variant),
+        }))
       },
       send,
       abort,
@@ -831,6 +919,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       refreshCoordinator,
       refreshDynamicWorkflow,
       dynamicWorkflowControl,
+      getMemoryPanelData,
+      updateMemorySettings,
     }),
     [
       abort,
@@ -838,6 +928,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       client,
       coordinatorControl,
       dynamicWorkflowControl,
+      getMemoryPanelData,
       loadSession,
       openSession,
       refreshAgents,
@@ -851,6 +942,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       store,
       syncSessionPermission,
       updateAgent,
+      updateMemorySettings,
     ],
   )
 
@@ -911,10 +1003,28 @@ export function selectModel(state: AppState) {
   )
 }
 
+export function supportedVariant(model: ModelChoice | undefined, variant: string | undefined) {
+  if (!variant || variant === "default") return variant
+  return model?.model.variants?.[variant] ? variant : undefined
+}
+
+function sessionVariant(state: AppState, sessionID: string, selected?: string) {
+  const session = state.sessions.find((candidate) => candidate.id === sessionID)
+  const model = state.models.find(
+    (candidate) =>
+      candidate.providerID === session?.model?.providerID && candidate.modelID === session.model.id,
+  )
+  return supportedVariant(model, selected ?? session?.model?.variant)
+}
+
 function upsertSession(items: Session[], item: Session) {
   return [item, ...items.filter((existing) => existing.id !== item.id)].toSorted(
     (left, right) => right.time.updated - left.time.updated,
   )
+}
+
+function isDreamSession(session: Session) {
+  return session.metadata?.memoryInternal === "dream"
 }
 
 function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[]) {

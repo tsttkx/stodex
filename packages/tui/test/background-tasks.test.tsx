@@ -8,6 +8,7 @@ import { TuiConfig } from "../src-ink/config"
 import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState, MessageBundle } from "../src-ink/state"
 import { BackgroundTaskStatus } from "../src-ink/tasks/BackgroundTaskStatus"
+import { BackgroundTaskLine } from "../src-ink/tasks/BackgroundTask"
 import { buildTaskViewModel, PANEL_GRACE_MS } from "../src-ink/tasks/model"
 import type { LocalAgentTask } from "../src-ink/tasks/types"
 import type { TuiInput } from "../src-ink/types"
@@ -62,6 +63,33 @@ test("task model uses the CCB latest-input plus cumulative-output token count", 
   ]
 
   expect(buildTaskViewModel(state, now).agents[0]?.tokenCount).toBe(2_230)
+})
+
+test("Static Workflow task counts real Agents instead of planned tasks and marks paused state", async () => {
+  const now = Date.now()
+  const state = taskState(now, [], [])
+  state.coordinator = {
+    execution: { id: "static-paused", status: "paused", label: "省选出题", createdAt: now - 5_000 },
+    tasks: Array.from({ length: 27 }, (_, index) => ({
+      id: `task-${index}`,
+      title: `Planned task ${index}`,
+      status: "pending",
+      stateKind: "waiting",
+      retryCount: 0,
+      reviewEscalated: false,
+      dependencies: [],
+    })),
+    jobs: [],
+    executions: [],
+  }
+
+  const workflow = buildTaskViewModel(state, now).workflows[0]!
+  const output = await renderText(<BackgroundTaskLine task={workflow} />)
+
+  expect(workflow.agentCount).toBe(0)
+  expect(workflow.summary).toBe("0/0 agents")
+  expect(output).toContain("Ⅱpaused·0agents")
+  expect(output).not.toContain("27agents")
 })
 
 test("completed agent rows retain for 30 seconds, stay while viewed, and can be dismissed", () => {

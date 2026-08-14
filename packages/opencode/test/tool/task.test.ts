@@ -1404,7 +1404,7 @@ describe("tool.task", () => {
       const { chat, assistant } = yield* seed()
       const tool = yield* CoordinatorExecutionTool
       const result = yield* (yield* tool.init()).execute(
-        { mode: "new", label: "Visible Static Workflow" },
+        { mode: "new", label: "Visible Static Workflow", max_concurrency: 16 },
         {
           sessionID: chat.id,
           messageID: assistant.id,
@@ -1418,6 +1418,7 @@ describe("tool.task", () => {
 
       expect(result.metadata.created).toBe(true)
       expect(result.output).toContain("下一步必须通过可见的 task")
+      expect(result.output).toContain("并发上限：16")
       expect(yield* sessions.children(chat.id)).toHaveLength(0)
       expect(yield* jobs.list()).toHaveLength(0)
     }),

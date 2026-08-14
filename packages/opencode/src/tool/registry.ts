@@ -17,6 +17,7 @@ import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
+import { LocalMemoryRecallTool } from "./local-memory-recall"
 import * as Tool from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@opencode-ai/plugin"
@@ -92,6 +93,7 @@ export interface Interface {
     modelID: ModelV2.ID
     agent: Agent.Info
     permission?: PermissionV1.Ruleset
+    memoryInternal?: string
   }) => Effect.Effect<Tool.Def[]>
 }
 
@@ -134,6 +136,7 @@ const layer = Layer.effect(
     const coordinatorContextFetch = yield* CoordinatorContextFetchTool
     const coordinatorPlanning = yield* CoordinatorPlanningTool
     const skilltool = yield* SkillTool
+    const localMemoryRecall = yield* LocalMemoryRecallTool
     const agent = yield* Agent.Service
     const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
     const codeModeTool = codeMode ? yield* codeMode.CodeModeTool : undefined
@@ -240,6 +243,7 @@ const layer = Layer.effect(
           todo: Tool.init(todo),
           search: Tool.init(websearch),
           skill: Tool.init(skilltool),
+          localMemoryRecall: Tool.init(localMemoryRecall),
           patch: Tool.init(patchtool),
           coordinatorListen: Tool.init(coordinatorListen),
           coordinatorStatus: Tool.init(coordinatorStatus),
@@ -274,6 +278,7 @@ const layer = Layer.effect(
             tool.todo,
             tool.search,
             tool.skill,
+            tool.localMemoryRecall,
             tool.patch,
             tool.coordinatorListen,
             tool.coordinatorStatus,
@@ -341,6 +346,7 @@ const layer = Layer.effect(
         }
 
         const usePatch =
+          !input.memoryInternal &&
           input.modelID.includes("gpt-") && !input.modelID.includes("oss") && !input.modelID.includes("gpt-4")
         if (tool.id === ApplyPatchTool.id) return capsuleWorker || usePatch
         if (tool.id === EditTool.id || tool.id === WriteTool.id) return !capsuleWorker && !usePatch
@@ -494,6 +500,7 @@ export const node = LayerNode.make({
     Truncate.node,
     RuntimeFlags.node,
     MCP.node,
+    Permission.node,
     Database.node,
     Ripgrep.node,
   ],

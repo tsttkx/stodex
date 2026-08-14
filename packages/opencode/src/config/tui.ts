@@ -10,6 +10,7 @@ import * as ConfigPaths from "@/config/paths"
 import { migrateTuiConfig } from "./tui-migrate"
 import { resolveHostAttentionSoundPaths } from "./tui-host-attention"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import { isRecord } from "@opencode-ai/tui/util/record"
 import { Global } from "@opencode-ai/core/global"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -119,7 +120,7 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   }
 
   for (const dir of unique(directories).filter(
-    (item) => item.endsWith(".opencode") || item === Flag.OPENCODE_CONFIG_DIR,
+    (item) => ConfigDirectory.is(item) || item === Flag.OPENCODE_CONFIG_DIR,
   )) {
     for (const file of ConfigPaths.fileInDirectory(dir, "tui")) {
       yield* mergeFile(file)

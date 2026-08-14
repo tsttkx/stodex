@@ -27,10 +27,30 @@ export type LocalWorkflowTask = {
   error?: string
 }
 
-export type BackgroundTask = LocalAgentTask | LocalWorkflowTask
+export type DreamTurn = {
+  text: string
+  toolUseCount: number
+}
+
+export type LocalDreamTask = {
+  type: "dream"
+  id: string
+  description: "dreaming"
+  status: Extract<TaskStatus, "running" | "completed" | "failed" | "killed">
+  phase: "starting" | "updating"
+  sessionsReviewing: number
+  filesTouched: string[]
+  turns: DreamTurn[]
+  startTime: number
+  endTime?: number
+  error?: string
+}
+
+export type BackgroundTask = LocalAgentTask | LocalWorkflowTask | LocalDreamTask
 
 export type TaskViewModel = {
   agents: LocalAgentTask[]
   workflows: LocalWorkflowTask[]
+  dreams: LocalDreamTask[]
   dialogTasks: BackgroundTask[]
 }
