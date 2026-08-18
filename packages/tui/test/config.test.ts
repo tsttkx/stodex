@@ -5,7 +5,7 @@ describe("Ink TUI config", () => {
   test("uses stable interactive defaults", () => {
     expect(resolve({}, { terminalSuspend: process.platform !== "win32" })).toMatchObject({
       attention: {
-        enabled: false,
+        enabled: true,
         notifications: true,
         sound: true,
         volume: 0.4,

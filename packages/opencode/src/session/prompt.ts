@@ -1738,6 +1738,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               Effect.provideService(MCP.Service, mcp),
               Effect.provideService(Truncate.Service, truncate),
               Effect.provideService(RuntimeFlags.Service, flags),
+              Effect.provideService(Provider.Service, provider),
             )
 
             if (lastUser.format?.type === "json_schema") {

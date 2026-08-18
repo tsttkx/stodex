@@ -139,6 +139,7 @@ export { NoSelect } from "./components/NoSelect.js"
 export { RawAnsi } from "./components/RawAnsi.js"
 export { default as ScrollBox, type ScrollBoxHandle } from "./components/ScrollBox.js"
 export { AlternateScreen } from "./components/AlternateScreen.js"
+export { setAppCallbacks, type AppCallbacks } from "./components/App.js"
 
 // App types
 export type { Props as AppProps } from "./components/AppContext.js"

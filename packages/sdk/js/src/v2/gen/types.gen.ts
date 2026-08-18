@@ -2176,8 +2176,6 @@ export type CoordinatorTaskSnapshot = {
     | "review_failed"
     | "dependency_cancelled"
     | "invalid_spec"
-  awaitingSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  reviewReport?: string
   dispatchRole?: string
   dispatchSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
@@ -2207,7 +2205,7 @@ export type CoordinatorState = {
 export type CoordinatorControlPayload = {
   sessionID?: string
   executionID?: string
-  action: "approve_task" | "retry_task" | "cancel_task" | "clarify_task" | "pause" | "resume" | "cancel_execution"
+  action: "retry_task" | "cancel_task" | "clarify_task" | "pause" | "resume" | "cancel_execution"
   taskID?: string
   clarification?: string
   reason?: string
@@ -2511,6 +2509,9 @@ export type Agent = {
   }
   steps?: number
   memory?: "user" | "project" | "local"
+  pendingSnapshotUpdate?: {
+    snapshotTimestamp: string
+  }
 }
 
 export type LspStatus = {

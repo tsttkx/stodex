@@ -8,7 +8,7 @@ export interface Notification {
   readonly notification_id: string
   readonly message_id: string
   readonly session_id: string
-  readonly status: "completed" | "blocked" | "failed" | "paused" | "cancelled"
+  readonly status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
   readonly text: string
 }
 

@@ -52,6 +52,7 @@ test("auto mode sends session permissions and the CCB system prompt through the 
     const prompt = requests.find((item) => item.path === "/session/created/message")?.body
     expect(create?.permission).toContainEqual({ permission: "edit", pattern: "*", action: "allow" })
     expect(create?.permission).toContainEqual({ permission: "bash", pattern: "*", action: "ask" })
+    expect(create?.metadata).toEqual({ permissionMode: "auto" })
     expect(prompt?.system).toContain("## Auto Mode Active")
     expect(prompt?.system).toContain("Avoid data exfiltration")
   } finally {
@@ -116,6 +117,8 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
     const updates = requests.filter((item) => item.path === `/session/${existing.id}` && item.method === "PATCH")
     const defaultPermission = updates[0]?.body?.permission
     const acceptEditsPermission = updates.at(-1)?.body?.permission
+    expect(updates[0]?.body?.metadata).toEqual({ permissionMode: "default" })
+    expect(updates.at(-1)?.body?.metadata).toEqual({ permissionMode: "acceptEdits" })
     expect(defaultPermission).not.toContainEqual({
       permission: "coordinator_execution",
       pattern: "*",

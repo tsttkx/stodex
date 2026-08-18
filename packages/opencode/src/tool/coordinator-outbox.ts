@@ -80,13 +80,18 @@ function executeOutbox(
   const status: TaskNotificationStatus = payload.status === "cancelled" ? "killed" : payload.status
   const name = execution.label ?? execution.id
   const summary =
-    payload.notification_id === `${execution.id}:completed`
+    payload.summary ??
+    (payload.notification_id === `${execution.id}:completed`
       ? `Workflow "${name}" completed successfully`
-      : payload.status === "cancelled"
-        ? `Workflow "${name}" was stopped`
-        : payload.status === "paused"
-          ? `Workflow "${name}" was paused`
-          : `Workflow "${name}" reported ${payload.status}`
+      : payload.notification_id === `${execution.id}:planning:started`
+        ? `Workflow "${name}" started in the background`
+        : payload.status === "cancelled"
+          ? `Workflow "${name}" was stopped`
+          : payload.status === "paused"
+            ? `Workflow "${name}" was paused`
+            : payload.status === "warning"
+              ? `Workflow "${name}" reported a non-blocking advisory`
+              : `Workflow "${name}" reported ${payload.status}`)
   return notifier
     .notify({
       ...payload,

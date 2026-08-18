@@ -62,6 +62,12 @@ const ask = (input: Parameters<Permission.Interface["ask"]>[0]) =>
     return yield* permission.ask(input)
   })
 
+const check = (input: Parameters<Permission.Interface["check"]>[0]) =>
+  Effect.gen(function* () {
+    const permission = yield* Permission.Service
+    return yield* permission.check(input)
+  })
+
 const reply = (input: Parameters<Permission.Interface["reply"]>[0]) =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
@@ -554,6 +560,30 @@ test("disabled - specific allow overrides wildcard deny", () => {
 })
 
 // ask tests
+
+it.instance(
+  "check - reports effective action without publishing a request",
+  () =>
+    Effect.gen(function* () {
+      const input = {
+        sessionID: SessionID.make("session_check"),
+        permission: "bash",
+        patterns: ["bun test"],
+        metadata: {},
+        always: [],
+        ruleset: [{ permission: "bash", pattern: "*", action: "ask" as const }],
+      }
+      expect(yield* check(input)).toBe("ask")
+      expect(yield* list()).toEqual([])
+      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "allow" }] })).toBe(
+        "allow",
+      )
+      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "deny" }] })).toBe(
+        "deny",
+      )
+    }),
+  { git: true },
+)
 
 it.instance(
   "ask - resolves immediately when action is allow",

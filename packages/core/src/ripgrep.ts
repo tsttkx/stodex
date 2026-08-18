@@ -17,6 +17,7 @@ import { RipgrepBinary } from "./ripgrep/binary"
 
 const ERROR_BYTES = 8 * 1024
 const MAX_RECORD_BYTES = 64 * 1024
+const MAX_MATCH_LINE_BYTES = 500
 const MAX_SUBMATCHES = 100
 
 const RawMatch = Schema.Struct({
@@ -231,7 +232,7 @@ const layer = Layer.effect(
           ],
           parse: (line) =>
             (Buffer.byteLength(line, "utf8") > MAX_RECORD_BYTES
-              ? Effect.fail(failure(`Ripgrep JSON record exceeded ${MAX_RECORD_BYTES} bytes`))
+              ? Effect.succeed(undefined)
               : Effect.try({
                   try: () => JSON.parse(line) as unknown,
                   catch: (cause) => failure("Invalid ripgrep JSON output", cause),
@@ -241,11 +242,15 @@ const layer = Layer.effect(
                 if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
                   return Effect.succeed(undefined)
                 return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
-                  Effect.map((match) => ({
-                    ...match.data,
-                    path: { text: match.data.path.text.replace(/^\.[\\/]/, "") },
-                    submatches: match.data.submatches.slice(0, MAX_SUBMATCHES),
-                  })),
+                  Effect.map((match) =>
+                    Buffer.byteLength(match.data.lines.text.replace(/\r?\n$/u, ""), "utf8") > MAX_MATCH_LINE_BYTES
+                      ? undefined
+                      : {
+                          ...match.data,
+                          path: { text: match.data.path.text.replace(/^\.[\\/]/, "") },
+                          submatches: match.data.submatches.slice(0, MAX_SUBMATCHES),
+                        },
+                  ),
                   Effect.mapError((cause) => failure("Invalid ripgrep match output", cause)),
                 )
               }),

@@ -9,7 +9,15 @@ export const WORKTREE_TAG = "worktree"
 export const WORKTREE_PATH_TAG = "worktreePath"
 export const WORKTREE_BRANCH_TAG = "worktreeBranch"
 
-export type TaskNotificationStatus = "completed" | "failed" | "killed" | "blocked" | "paused" | "cancelled"
+export type TaskNotificationStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "killed"
+  | "blocked"
+  | "paused"
+  | "cancelled"
+  | "warning"
 
 export function renderTaskNotification(input: {
   taskID: string

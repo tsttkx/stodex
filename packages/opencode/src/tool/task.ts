@@ -27,6 +27,7 @@ import {
   COORDINATOR_UNFINISHED_STATUSES,
   confirmCoordinatorDispatch,
   coordinatorSessionCanControl,
+  coordinatorSessionScope,
   createCoordinatorExecution,
   finishCoordinatorJob,
   getCoordinatorExecution,
@@ -184,7 +185,13 @@ export const TaskTool = Tool.define(
         params.subagent_type === "worker" || params.subagent_type === "reviewer" || params.subagent_type === "architect"
           ? params.subagent_type
           : undefined
-      if (params.execution_id && !pipelineController) {
+      const planningParentScope =
+        params.execution_id && pipelinePlanning ? coordinatorSessionScope(instance.directory, ctx.sessionID) : null
+      if (
+        params.execution_id &&
+        !pipelineController &&
+        (planningParentScope?.role !== "coordinator" || planningParentScope.execution_id !== params.execution_id)
+      ) {
         return yield* Effect.fail(new Error("execution_id is only valid for a Static Workflow coordinator task"))
       }
       if (dispatchKey && !programmatic) {
@@ -673,74 +680,11 @@ export const TaskTool = Tool.define(
       const trackedRun =
         dispatchKey && execution
           ? runTask().pipe(
-              Effect.ensuring(
-                Effect.gen(function* () {
-                  const transcript = yield* sessions.messages({ sessionID: nextSession.id })
-                  const assistants = transcript.filter(
-                    (message): message is typeof message & { info: SessionV1.Assistant } =>
-                      message.info.role === "assistant",
-                  )
-                  const tools = transcript.flatMap((message) => message.parts).filter((part) => part.type === "tool")
-                  const usage = assistants.reduce(
-                    (total, message) => ({
-                      tokens_input: total.tokens_input + message.info.tokens.input,
-                      tokens_output: total.tokens_output + message.info.tokens.output,
-                      tokens_reasoning: total.tokens_reasoning + message.info.tokens.reasoning,
-                      tokens_cache_read: total.tokens_cache_read + message.info.tokens.cache.read,
-                      tokens_cache_write: total.tokens_cache_write + message.info.tokens.cache.write,
-                      cost: total.cost + message.info.cost,
-                    }),
-                    {
-                      tokens_input: 0,
-                      tokens_output: 0,
-                      tokens_reasoning: 0,
-                      tokens_cache_read: 0,
-                      tokens_cache_write: 0,
-                      cost: 0,
-                    },
-                  )
-                  const toolUsage = tools.reduce<Record<string, number>>((total, part) => {
-                    total[part.tool] = (total[part.tool] ?? 0) + 1
-                    return total
-                  }, {})
-                  const reads = tools.filter((part) => part.tool === "read" && part.state.status === "completed")
-                  recordCoordinatorJobUsage(execution, {
-                    job_id: nextSession.id,
-                    model_turns: assistants.length,
-                    ...usage,
-                    tool_calls: tools.length,
-                    read_calls: reads.length,
-                    read_bytes: reads.reduce(
-                      (total, part) =>
-                        total +
-                        (part.state.status === "completed" && typeof part.state.output === "string"
-                          ? Buffer.byteLength(part.state.output)
-                          : 0),
-                      0,
-                    ),
-                    tool_usage: toolUsage,
-                    context_profile: ContextProfile.take(nextSession.id),
-                  })
-                }).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.sync(() => {
-                      ContextProfile.take(nextSession.id)
-                      recordCoordinatorEvent(execution, {
-                        type: "job_usage_persist_failed",
-                        job_id: nextSession.id,
-                        detail: String(cause).slice(0, 300),
-                      })
-                    }),
-                  ),
-                ),
-              ),
               Effect.onExit((exit) =>
-                Effect.sync(() => {
+                Effect.gen(function* () {
                   if (Exit.isSuccess(exit)) {
                     finishCoordinatorJob(execution, nextSession.id, "completed", exit.value, ownership?.owner_epoch)
-                    return
-                  }
-                  if (Cause.hasInterruptsOnly(exit.cause)) {
+                  } else if (Cause.hasInterruptsOnly(exit.cause)) {
                     finishCoordinatorJob(
                       execution,
                       nextSession.id,
@@ -748,14 +692,75 @@ export const TaskTool = Tool.define(
                       "Task interrupted",
                       ownership?.owner_epoch,
                     )
-                    return
+                  } else {
+                    finishCoordinatorJob(
+                      execution,
+                      nextSession.id,
+                      "error",
+                      coordinatorErrorText(Cause.squash(exit.cause)),
+                      ownership?.owner_epoch,
+                    )
                   }
-                  finishCoordinatorJob(
-                    execution,
-                    nextSession.id,
-                    "error",
-                    coordinatorErrorText(Cause.squash(exit.cause)),
-                    ownership?.owner_epoch,
+
+                  yield* Effect.gen(function* () {
+                    const transcript = yield* sessions.messages({ sessionID: nextSession.id })
+                    const assistants = transcript.filter(
+                      (message): message is typeof message & { info: SessionV1.Assistant } =>
+                        message.info.role === "assistant",
+                    )
+                    const tools = transcript.flatMap((message) => message.parts).filter((part) => part.type === "tool")
+                    const usage = assistants.reduce(
+                      (total, message) => ({
+                        tokens_input: total.tokens_input + message.info.tokens.input,
+                        tokens_output: total.tokens_output + message.info.tokens.output,
+                        tokens_reasoning: total.tokens_reasoning + message.info.tokens.reasoning,
+                        tokens_cache_read: total.tokens_cache_read + message.info.tokens.cache.read,
+                        tokens_cache_write: total.tokens_cache_write + message.info.tokens.cache.write,
+                        cost: total.cost + message.info.cost,
+                      }),
+                      {
+                        tokens_input: 0,
+                        tokens_output: 0,
+                        tokens_reasoning: 0,
+                        tokens_cache_read: 0,
+                        tokens_cache_write: 0,
+                        cost: 0,
+                      },
+                    )
+                    const toolUsage = tools.reduce<Record<string, number>>((total, part) => {
+                      total[part.tool] = (total[part.tool] ?? 0) + 1
+                      return total
+                    }, {})
+                    const reads = tools.filter((part) => part.tool === "read" && part.state.status === "completed")
+                    recordCoordinatorJobUsage(execution, {
+                      job_id: nextSession.id,
+                      model_turns: assistants.length,
+                      ...usage,
+                      tool_calls: tools.length,
+                      read_calls: reads.length,
+                      read_bytes: reads.reduce(
+                        (total, part) =>
+                          total +
+                          (part.state.status === "completed" && typeof part.state.output === "string"
+                            ? Buffer.byteLength(part.state.output)
+                            : 0),
+                        0,
+                      ),
+                      tool_usage: toolUsage,
+                      context_profile: ContextProfile.take(nextSession.id),
+                    })
+                  }).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.sync(() => {
+                        ContextProfile.take(nextSession.id)
+                        recordCoordinatorEvent(execution, {
+                          type: "job_usage_persist_failed",
+                          job_id: nextSession.id,
+                          detail: String(cause).slice(0, 300),
+                        })
+                      }),
+                    ),
+                    Effect.forkIn(scope, { startImmediately: true }),
                   )
                 }),
               ),

@@ -41,4 +41,24 @@ describe("Ripgrep", () => {
       }),
     ),
   )
+
+  it.live("skips overlong matching lines without failing the search", () =>
+    withTmp((cwd) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(path.join(cwd, "src")))
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "src", "long.ts"), `needle${"x".repeat(70_000)}\n`))
+        yield* Effect.promise(() =>
+          fs.writeFile(path.join(cwd, "src", "boundary.ts"), `needle${"x".repeat(494)}\n`),
+        )
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "src", "match.ts"), "needle\n"))
+
+        const result = yield* (yield* Ripgrep.Service).grep({ cwd, pattern: "needle", include: "*.ts", limit: 10 })
+        const matches = result.map((item) => item.entry.path)
+
+        expect(matches).toContain(RelativePath.make("src/boundary.ts"))
+        expect(matches).toContain(RelativePath.make("src/match.ts"))
+        expect(matches).not.toContain(RelativePath.make("src/long.ts"))
+      }),
+    ),
+  )
 })

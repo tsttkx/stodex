@@ -711,7 +711,7 @@ export class Coordinator extends HeyApiClient {
   /**
    * Coordinator control action
    *
-   * User-initiated control actions on the coordinator state machine: approve/retry/cancel/clarify a task, pause/resume/cancel the execution. Approval and clarification go straight into the state machine — no agent relays the user's decision.
+   * User-initiated control actions on the coordinator state machine: retry/cancel/clarify a task, pause/resume/cancel the execution. Clarification goes straight into the state machine — no agent relays the user's decision.
    */
   public control<ThrowOnError extends boolean = false>(
     parameters?: {

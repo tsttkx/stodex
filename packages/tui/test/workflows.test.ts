@@ -9,6 +9,7 @@ import {
 import { truncateLabel } from "../src-ink/workflow/AgentList"
 import { stringWidth } from "@anthropic/ink"
 import { filterActiveRuns, filterAgentsByPhase, formatDuration, mergePhases } from "../src-ink/workflow/selectors"
+import { staticWorkflowStatus } from "../src-ink/workflow/status"
 import { routeWorkflowKey } from "../src-ink/workflow/useWorkflowKeyboard"
 import type { DynamicWorkflowRun } from "../src-ink/state"
 
@@ -76,6 +77,13 @@ describe("CCB workflow panel logic", () => {
         { ...run, runId: "wfr_killed", status: "killed" },
       ]).map((item) => item.runId),
     ).toEqual(["wfr_test"])
+  })
+
+  test("shows active Static Workflow planning without weakening real pause state", () => {
+    expect(staticWorkflowStatus("paused", 0, true)).toBe("running")
+    expect(staticWorkflowStatus("paused", 0, false)).toBe("paused")
+    expect(staticWorkflowStatus("paused", 1, true)).toBe("paused")
+    expect(staticWorkflowStatus("active", 1, true)).toBe("running")
   })
 
   test("routes wheel input only to the Result or Activity region under the pointer", () => {

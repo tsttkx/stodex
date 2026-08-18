@@ -177,6 +177,40 @@ test("CCB Bash tool uses the Bash header and running response style", () => {
   expect(out).toContain("Running…")
 })
 
+test("CCB permission failures render the durable rejected and denied states", () => {
+  const rejected = render(
+    <ToolMessage
+      part={toolPart(
+        "bash",
+        { command: "bun test" },
+        {},
+        "error",
+        "The user rejected permission to use this specific tool call.",
+      )}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  )
+  const denied = render(
+    <ToolMessage
+      part={toolPart(
+        "bash",
+        { command: "bun test" },
+        { permissionDecision: "denied" },
+        "error",
+        "The user has specified a rule which prevents you from using this specific tool call.",
+      )}
+      contentExpanded
+      suppressExpandHint
+    />,
+  )
+
+  expect(rejected).toContain("Tooluserejected")
+  expect(rejected).not.toContain("Theuserrejectedpermission")
+  expect(denied).toContain("Toolusedenied")
+  expect(denied).not.toContain("Theuserhasspecifiedarule")
+})
+
 test("CCB Search result follows the transcript collapse and expansion state", () => {
   const part = toolPart(
     "grep",
@@ -211,6 +245,216 @@ test("CCB Write click expansion uses the same ten-line truncation boundary", () 
     isToolResultTruncated(toolPart("write", { file_path: "review.md", content: `${tenLines}\n` }, {})),
   ).toBe(false)
   expect(isToolResultTruncated(toolPart("write", { file_path: "review.md", content: elevenLines }, {}))).toBe(true)
+})
+
+test("CCB WebFetch and WebSearch render real Stodex result boundaries", () => {
+  const fetch = render(
+    <ToolMessage
+      part={toolPart("webfetch", { url: "https://example.com" }, {}, "completed", "hello")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const search = render(
+    <ToolMessage
+      part={toolPart("websearch", { query: "stodex" }, { provider: "exa" }, "completed", "results")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+
+  expect(fetch).toContain("Fetch(https://example.com)")
+  expect(fetch).toContain("Received5B")
+  expect(fetch).not.toContain("200")
+  expect(search).toContain('WebSearch("stodex")')
+  expect(search).toContain("Did1searchin1ms")
+  expect(search).not.toContain("results")
+})
+
+test("CCB Skill and Question render dedicated completion messages", () => {
+  const skill = render(
+    <ToolMessage
+      part={toolPart("skill", { name: "review" }, { name: "review", dir: "skills/review" }, "completed", "raw skill")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const question = render(
+    <ToolMessage
+      part={toolPart(
+        "question",
+        { questions: [{ question: "Proceed?" }] },
+        { answers: [["Yes"]] },
+        "completed",
+        "raw answer envelope",
+      )}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+
+  expect(skill).toContain("Skill(review)")
+  expect(skill).toContain("Successfullyloadedskill")
+  expect(skill).not.toContain("rawskill")
+  expect(question).toContain("UseransweredStodex'squestions:")
+  expect(question).toContain("Proceed?→Yes")
+  expect(question).not.toContain("rawanswerenvelope")
+})
+
+test("CCB LSP result collapses to counts and expands the real payload", () => {
+  const part = toolPart(
+    "lsp",
+    { operation: "findReferences", filePath: "src/demo.ts", line: 4, character: 2 },
+    { result: [{ uri: "file:///demo.ts" }, { uri: "file:///other.ts" }] },
+    "completed",
+    '[{"uri":"file:///demo.ts"},{"uri":"file:///other.ts"}]',
+  )
+  const collapsed = render(
+    <ToolMessage part={part} contentExpanded={false} suppressExpandHint={false} />,
+  ).replace(/\s/g, "")
+  const expanded = render(
+    <ToolMessage part={part} contentExpanded suppressExpandHint />,
+  ).replace(/\s/g, "")
+
+  expect(collapsed).toContain('LSP(operation:"findReferences",file:')
+  expect(collapsed).toContain("Found2referencesacross2files(ctrl+otoexpand)")
+  expect(collapsed).not.toContain("file:///demo.ts")
+  expect(expanded).toContain("file:///demo.ts")
+})
+
+test("CCB Agent result distinguishes background launch from foreground completion", () => {
+  const background = render(
+    <ToolMessage
+      part={toolPart(
+        "task",
+        { subagent_type: "worker", description: "inspect code", prompt: "Read the implementation" },
+        { background: true, sessionId: "child" },
+        "completed",
+        '<task id="child" state="running">\n<summary>Background task started</summary>\n<task_result>\nworking\n</task_result>\n</task>',
+      )}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const completedPart = toolPart(
+    "task",
+    { subagent_type: "reviewer", description: "review code", prompt: "Review the implementation" },
+    { sessionId: "child" },
+    "completed",
+    '<task id="child" state="completed">\n<task_result>\nReview passed\n</task_result>\n</task>',
+  )
+  const collapsed = render(
+    <ToolMessage part={completedPart} contentExpanded={false} suppressExpandHint={false} />,
+  ).replace(/\s/g, "")
+  const expanded = render(
+    <ToolMessage part={completedPart} contentExpanded suppressExpandHint />,
+  ).replace(/\s/g, "")
+
+  expect(background).toContain("Agent(inspectcode)")
+  expect(background).toContain("Backgroundedagent(ctrl+otoexpand)")
+  expect(collapsed).toContain("Done(1ms)")
+  expect(collapsed).toContain("reviewer(reviewcode)")
+  expect(collapsed).not.toContain("Reviewpassed")
+  expect(expanded).toContain("Reviewtheimplementation")
+  expect(expanded).toContain("Reviewpassed")
+})
+
+test("CCB Plan, Workflow, CodeMode, and Coordinator use dedicated result views", () => {
+  const plan = render(
+    <ToolMessage
+      part={toolPart("plan_exit", {}, {}, "completed", "approved")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const workflow = render(
+    <ToolMessage
+      part={toolPart("workflow", { description: "research" }, { runId: "run-1" }, "completed", "Dynamic Workflow started")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const execute = render(
+    <ToolMessage
+      part={toolPart("execute", { code: "return tools.search()" }, { toolCalls: [{ tool: "search", status: "completed" }] }, "completed", "done")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const coordinator = render(
+    <ToolMessage
+      part={toolPart("coordinator_status", { action: "status" }, { running: 2 }, "completed", "2 tasks running\nfull details")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+
+  expect(plan).toContain("UserapprovedStodex'splan")
+  expect(workflow).toContain("Workflow(research)")
+  expect(workflow).toContain("Backgroundedworkflow(ctrl+otoexpand)")
+  expect(execute).toContain("Done(1tooluse·1ms)")
+  expect(coordinator).toContain("2tasksrunning(ctrl+otoexpand)")
+  expect(coordinator).not.toContain("fulldetails")
+})
+
+test("CCB MCP fallback keeps compact input values and truncates output", () => {
+  const out = render(
+    <ToolMessage
+      part={toolPart("mcp_search", { query: "q".repeat(100) }, {}, "completed", "MCP_1\nMCP_2\nMCP_3\nMCP_4\nMCP_5\nMCP_TAIL")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+
+  expect(out).toContain("mcp_search(query:")
+  expect(out).toContain("…")
+  expect(out).toContain("ctrl+otoexpand")
+  expect(out).not.toContain("MCP_TAIL")
+})
+
+test("CCB MCP fallback renders progress, empty, image, and rich JSON boundaries", () => {
+  const running = render(
+    <ToolMessage
+      part={toolPart("server_search", { query: "stodex" }, {}, "running")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const empty = render(
+    <ToolMessage
+      part={toolPart("server_empty", {}, {}, "completed", "")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const flat = render(
+    <ToolMessage
+      part={toolPart("server_status", {}, {}, "completed", '{"status":"ready","count":2}')}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  ).replace(/\s/g, "")
+  const richPart = toolPart("server_image", {}, {}, "completed", "")
+  if (richPart.state.status === "completed") {
+    richPart.state.attachments = [{
+      id: "file-image",
+      sessionID: "session",
+      messageID: "message",
+      type: "file",
+      mime: "image/png",
+      url: "data:image/png;base64,AA==",
+    }]
+  }
+  const image = render(
+    <ToolMessage part={richPart} contentExpanded={false} suppressExpandHint={false} />,
+  ).replace(/\s/g, "")
+
+  expect(running).toContain("Running…")
+  expect(empty).toContain("(Nocontent)")
+  expect(flat).toContain("status:ready")
+  expect(flat).toContain("count:2")
+  expect(flat).not.toContain('{"status"')
+  expect(image).toContain("[Image]")
 })
 
 test("CCB question choices align wrapped labels and descriptions", () => {
@@ -250,7 +494,7 @@ function toolPart(
   tool: string,
   input: Record<string, unknown>,
   metadata: Record<string, unknown>,
-  status: "running" | "completed" = "completed",
+  status: "running" | "completed" | "error" = "completed",
   output = "",
 ): ToolPart {
   return {
@@ -263,6 +507,8 @@ function toolPart(
     state:
       status === "running"
         ? { status, input, metadata, time: { start: 1 } }
+        : status === "error"
+          ? { status, input, metadata, error: output, time: { start: 1, end: 2 } }
         : { status, input, output, title: tool, metadata, time: { start: 1, end: 2 } },
   }
 }

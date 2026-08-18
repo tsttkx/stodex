@@ -1,17 +1,15 @@
-import { KeybindingSetup, parseBindings, useKeybindings } from "@anthropic/ink"
+import { useKeybindings } from "@anthropic/ink"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import React, { useCallback } from "react"
+import { useNotifyAfterTimeout } from "../permission-notification"
 import { useAppActions } from "../state"
 import { QuestionView } from "./QuestionView"
 import { SubmitQuestionsView } from "./SubmitQuestionsView"
 import { useMultipleChoiceState } from "./use-multiple-choice-state"
 
-export function QuestionDialog({ request }: { request: QuestionRequest }) {
-  return (
-    <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
-      <QuestionDialogContent request={request} />
-    </KeybindingSetup>
-  )
+export function QuestionDialog({ request, notifications }: { request: QuestionRequest; notifications: boolean }) {
+  useNotifyAfterTimeout("Stodex needs your answers", notifications)
+  return <QuestionDialogContent request={request} />
 }
 
 function QuestionDialogContent({ request }: { request: QuestionRequest }) {
@@ -88,33 +86,3 @@ function QuestionDialogContent({ request }: { request: QuestionRequest }) {
   }
   return null
 }
-
-const loadBindings = () => ({
-  bindings: parseBindings([
-    {
-      context: "Select",
-      bindings: {
-        up: "select:previous",
-        down: "select:next",
-        j: "select:next",
-        k: "select:previous",
-        "ctrl+n": "select:next",
-        "ctrl+p": "select:previous",
-        enter: "select:accept",
-        escape: "select:cancel",
-      },
-    },
-    {
-      context: "Tabs",
-      bindings: {
-        tab: "tabs:next",
-        "shift+tab": "tabs:previous",
-        right: "tabs:next",
-        left: "tabs:previous",
-      },
-    },
-  ]),
-  warnings: [],
-})
-
-const subscribeToChanges = () => () => {}

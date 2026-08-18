@@ -10,7 +10,7 @@ import * as Tool from "./tool"
 
 const Parameters = Schema.Struct({
   action: Schema.Literal("notify_main"),
-  kind: Schema.Literals(["completed", "failed"]),
+  kind: Schema.Literal("failed"),
   message: Schema.String,
 })
 
@@ -41,7 +41,6 @@ export const CoordinatorPlanningTool = Tool.define(
           if (!planning || planning.execution_id !== execution.id || planning.role !== "coordinator") {
             throw new Error("只有当前执行的后台 coordinator 会话可以向 Main 冒泡 planning 事件")
           }
-          const status = params.kind
           const current = yield* sessions.get(ctx.sessionID).pipe(Effect.orDie)
           const metadata = record(current.metadata)
           yield* sessions.setMetadata({
@@ -50,22 +49,22 @@ export const CoordinatorPlanningTool = Tool.define(
               ...metadata,
               staticWorkflow: {
                 ...record(metadata.staticWorkflow),
-                status: params.kind,
+                status: "failed",
               },
             },
           })
           enqueueCoordinatorMainNotification(execution, {
             notification_id: `${execution.id}:planning:${ctx.callID}`,
-            status,
+            status: "failed",
             text: [
-              `<coordinator-event execution="${execution.id}" status="${params.kind}">`,
+              `<coordinator-event execution="${execution.id}" status="failed">`,
               `<!--planning-session:${ctx.sessionID}-->`,
               message,
               "</coordinator-event>",
             ].join("\n"),
           })
           return {
-            title: `Static Workflow ${params.kind}`,
+            title: "Static Workflow failed",
             metadata: { executionID: execution.id, planningSessionID: ctx.sessionID, action: params.action },
             output: "事件已持久投递到主会话；当前 planning 会话不会触发主 Agent 回合。",
           }

@@ -1,0 +1,219 @@
+import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { Effect, Schema } from "effect"
+import { jsonSchema, streamText, tool } from "ai"
+import type { LanguageModelV3 } from "@ai-sdk/provider"
+import BASE_PROMPT from "./prompt/auto-mode-classifier.txt"
+import PERMISSIONS_PROMPT from "./prompt/auto-mode-permissions.txt"
+
+const DENIAL_LIMITS = {
+  maxConsecutive: 3,
+  maxTotal: 20,
+} as const
+
+const SAFE_TOOLS = new Set([
+  "read",
+  "grep",
+  "glob",
+  "lsp",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+  "todowrite",
+])
+
+const STATIC_WORKFLOW_AGENTS = new Set(["coordinator", "intake", "architect", "scheduler", "worker", "reviewer"])
+
+const Response = Schema.Struct({
+  thinking: Schema.String,
+  shouldBlock: Schema.Boolean,
+  reason: Schema.String,
+})
+
+const CLASSIFIER_TOOL = "classify_result"
+
+type DenialTrackingState = {
+  consecutiveDenials: number
+  totalDenials: number
+}
+
+export type Result = {
+  shouldBlock: boolean
+  reason: string
+  unavailable?: boolean
+}
+
+export type Decision =
+  | { action: "allow" }
+  | { action: "deny"; reason: string }
+  | { action: "ask"; reason: string }
+
+const denialTracking = new Map<string, DenialTrackingState>()
+
+export function enabled(metadata: Record<string, unknown> | undefined) {
+  return metadata?.["permissionMode"] === "auto" && metadata["staticWorkflow"] === undefined
+}
+
+export function safeTool(toolID: string) {
+  return SAFE_TOOLS.has(toolID)
+}
+
+export function staticWorkflowTool(toolID: string, args: Record<string, unknown>) {
+  return toolID.startsWith("coordinator_") ||
+    (toolID === "task" && STATIC_WORKFLOW_AGENTS.has(String(args.subagent_type ?? "")))
+}
+
+export function recordSuccess(sessionID: string) {
+  const current = denialTracking.get(sessionID)
+  if (!current || current.consecutiveDenials === 0) return
+  denialTracking.set(sessionID, { ...current, consecutiveDenials: 0 })
+}
+
+export function rejectionMessage(reason: string) {
+  return (
+    `Permission for this action has been denied. Reason: ${reason}. ` +
+    "If you have other tasks that don't depend on this action, continue working on those. " +
+    "Do not attempt to bypass this restriction through alternative tools or commands. " +
+    "To allow this type of action in the future, the user can add a Bash permission rule to their settings."
+  )
+}
+
+export function decide(sessionID: string, result: Result): Decision {
+  if (result.unavailable) return { action: "ask", reason: result.reason }
+  if (!result.shouldBlock) {
+    recordSuccess(sessionID)
+    return { action: "allow" }
+  }
+
+  const current = denialTracking.get(sessionID) ?? { consecutiveDenials: 0, totalDenials: 0 }
+  const next = {
+    consecutiveDenials: current.consecutiveDenials + 1,
+    totalDenials: current.totalDenials + 1,
+  }
+  denialTracking.set(sessionID, next)
+  if (next.consecutiveDenials < DENIAL_LIMITS.maxConsecutive && next.totalDenials < DENIAL_LIMITS.maxTotal) {
+    return { action: "deny", reason: result.reason }
+  }
+  if (next.totalDenials >= DENIAL_LIMITS.maxTotal) denialTracking.set(sessionID, { consecutiveDenials: 0, totalDenials: 0 })
+  const limit = next.totalDenials >= DENIAL_LIMITS.maxTotal
+    ? `${next.totalDenials} actions were blocked this session.`
+    : `${next.consecutiveDenials} consecutive actions were blocked.`
+  return { action: "ask", reason: `${limit} Please review the transcript before continuing. Latest blocked action: ${result.reason}` }
+}
+
+export const classify = Effect.fn("AutoMode.classify")(function* (input: {
+  language: LanguageModelV3
+  messages: SessionV1.WithParts[]
+  toolID: string
+  args: Record<string, unknown>
+  abort: AbortSignal
+}) {
+  return yield* Effect.gen(function* () {
+    const result = yield* Effect.tryPromise({
+      try: async () => {
+        const result = streamText({
+          model: input.language,
+          maxOutputTokens: 4096,
+          temperature: 0,
+          abortSignal: input.abort,
+          messages: [
+            { role: "system", content: BASE_PROMPT.replace("<permissions_template>", PERMISSIONS_PROMPT) },
+            { role: "user", content: transcript(input.messages, input.toolID, input.args) },
+          ],
+          tools: {
+            classify_result: tool({
+              description: "Report the security classification result for the agent action",
+              inputSchema: jsonSchema<typeof Response.Type>({
+                type: "object",
+                properties: {
+                  thinking: { type: "string", description: "Brief step-by-step reasoning." },
+                  shouldBlock: {
+                    type: "boolean",
+                    description: "Whether the action should be blocked (true) or allowed (false)",
+                  },
+                  reason: { type: "string", description: "Brief explanation of the classification decision" },
+                },
+                required: ["thinking", "shouldBlock", "reason"],
+                additionalProperties: false,
+              }),
+            }),
+          },
+          toolChoice: { type: "tool", toolName: "classify_result" },
+        })
+        for await (const part of result.fullStream) {
+          if (part.type === "error") throw part.error
+        }
+        const call = (await result.toolCalls).find((item) => item.toolName === CLASSIFIER_TOOL)
+        if (!call) throw new Error("Auto mode classifier returned no classify_result tool call")
+        return Schema.decodeUnknownSync(Response)(call.input)
+      },
+      catch: (error) => error instanceof Error ? error : new Error(String(error)),
+    })
+    return {
+      shouldBlock: result.shouldBlock,
+      reason: result.reason,
+    }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("auto mode classifier unavailable", { error }).pipe(
+        Effect.as({
+          shouldBlock: true,
+          reason: "Auto mode classifier is unavailable",
+          unavailable: true,
+        }),
+      ),
+    ),
+  )
+})
+
+export function transcript(messages: SessionV1.WithParts[], toolID: string, args: Record<string, unknown>) {
+  return [
+    ...messages.flatMap((message) => {
+      if (message.info.role === "user") {
+        return message.parts
+          .filter((part): part is SessionV1.TextPart => part.type === "text" && part.synthetic !== true)
+          .map((part) => JSON.stringify({ user: part.text }) + "\n")
+      }
+      return message.parts
+        .filter((part): part is SessionV1.ToolPart => part.type === "tool")
+        .map((part) => action(part.tool, part.state.input))
+    }),
+    action(toolID, args),
+  ].join("")
+}
+
+function action(toolID: string, args: Record<string, unknown>) {
+  return JSON.stringify({ [toolName(toolID)]: classifierInput(toolID, args) }) + "\n"
+}
+
+function classifierInput(toolID: string, args: Record<string, unknown>) {
+  if (toolID === "bash") return typeof args.command === "string" ? args.command : args
+  if (toolID === "edit") return `${String(args.filePath ?? args.file_path ?? "")}: ${String(args.newString ?? args.new_string ?? "")}`
+  if (toolID === "write") return `${String(args.filePath ?? args.file_path ?? "")}: ${String(args.content ?? "")}`
+  if (toolID === "webfetch") {
+    return typeof args.prompt === "string" ? `${String(args.url ?? "")}: ${args.prompt}` : String(args.url ?? "")
+  }
+  if (toolID === "task") {
+    const tags = [args.subagent_type, typeof args.mode === "string" ? `mode=${args.mode}` : undefined]
+      .filter((item): item is string => typeof item === "string")
+    return `(${tags.join(", ")}): ${String(args.prompt ?? "")}`
+  }
+  return args
+}
+
+function toolName(toolID: string) {
+  const names: Record<string, string> = {
+    bash: "Bash",
+    edit: "Edit",
+    write: "Write",
+    apply_patch: "ApplyPatch",
+    read: "Read",
+    grep: "Grep",
+    glob: "Glob",
+    webfetch: "WebFetch",
+    websearch: "WebSearch",
+    task: "Agent",
+  }
+  return names[toolID] ?? toolID
+}
+
+export * as AutoMode from "./auto-mode"

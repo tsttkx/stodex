@@ -33,14 +33,21 @@ export const Path = paths
 Flock.setGlobal({ state })
 
 await Promise.all([
-  fs.mkdir(Path.data, { recursive: true }),
-  fs.mkdir(Path.config, { recursive: true }),
-  fs.mkdir(Path.state, { recursive: true }),
-  fs.mkdir(Path.tmp, { recursive: true }),
-  fs.mkdir(Path.log, { recursive: true }),
-  fs.mkdir(Path.bin, { recursive: true }),
-  fs.mkdir(Path.repos, { recursive: true }),
+  mkdir(Path.data),
+  mkdir(Path.config),
+  mkdir(Path.state),
+  mkdir(Path.tmp),
+  mkdir(Path.log),
+  mkdir(Path.bin),
+  mkdir(Path.repos),
 ])
+
+async function mkdir(directory: string) {
+  await fs.mkdir(directory, { recursive: true }).catch((error) => {
+    // Bun/Windows can throw EEXIST for an existing directory whose READONLY attribute is set.
+    if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "EEXIST") throw error
+  })
+}
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Global") {}
 

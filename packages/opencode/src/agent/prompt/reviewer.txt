@@ -23,7 +23,7 @@
 - `factual_verification`：核对来源与时效性。
 - `reproducible_process`：核对种子 / 切分 / 指标 / 基线可复现。
 - `behavioral_trace`：核对运行轨迹 / 关键帧一致。
-- `human_judgment`：给出审查意见并标注"需人工最终确认"。若本任务在当前范围内满足要求，仍提交 `pass`；这只代表 reviewer 意见通过。是否等待用户批准只由 `approval_mode: "human"` 决定，不能因为需要人工判断而改判 `fail`。
+- `human_judgment`：没有可靠自动验证时，依据当前任务规格和产物给出审查意见；满足要求提交 `pass`，存在缺陷提交 `fail`。
 
 **三、一致性**：产出"实际达成的目标"是否与其"声称达成的"一致；有无降级 / 糊弄措辞。
 

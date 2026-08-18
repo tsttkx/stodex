@@ -4,7 +4,6 @@ import { Effect, Schema } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as InstanceState from "@/effect/instance-state"
 import {
-  approveCoordinatorTask,
   cancelCoordinatorExecution,
   cancelCoordinatorTask,
   clarifyCoordinatorTask,
@@ -112,9 +111,6 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
           ...(taskRuntime.state.kind === "blocked" && taskRuntime.state.code
             ? { blockedCode: taskRuntime.state.code }
             : {}),
-          ...(taskRuntime.state.kind === "awaiting_human_approval"
-            ? { awaitingSince: taskRuntime.state.since, reviewReport: taskRuntime.state.review_report.slice(0, 2000) }
-            : {}),
           ...(dispatch
             ? {
                 dispatchRole: dispatch.role,
@@ -169,8 +165,8 @@ function resolveTarget(directory: string, sessionID?: string, executionID?: stri
 type ControlOutcome = { ok: boolean; status?: string; reason?: string }
 
 /**
- * 用户控制动作直连状态机——不经任何代理转述。这是「人工放行是状态机约束」的 UI 兑现：
- * 该写入面供 Main 的 coordinator 工具使用；流水线 UI 本身只读，不直接批准或澄清。
+ * 用户控制动作直连状态机，不经任何代理转述。
+ * 该写入面供 Main 的 coordinator 工具使用；流水线 UI 本身只读，不直接澄清。
  * 后续清理（终止 job、outbox 派发）由 Reactor 收到 wake 后接手，无需在请求内等待。
  */
 function runControl(
@@ -183,9 +179,6 @@ function runControl(
     ...(result.reason ? { reason: result.reason } : {}),
   })
   switch (input.action) {
-    case "approve_task":
-      if (!input.taskID) return { ok: false, reason: "approve_task 需要 taskID" }
-      return taskAction(approveCoordinatorTask(execution, input.taskID, input.reason))
     case "retry_task":
       if (!input.taskID) return { ok: false, reason: "retry_task 需要 taskID" }
       return taskAction(retryCoordinatorTask(execution, input.taskID, input.clarification))

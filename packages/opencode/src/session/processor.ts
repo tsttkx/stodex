@@ -193,7 +193,14 @@ const layer = Layer.effect(
             input: match.part.state.input,
             error: errorMessage(error),
             // Keep metadata streamed while running so failures retain progress detail (e.g. execute's child calls).
-            metadata: match.part.state.metadata,
+            metadata: {
+              ...match.part.state.metadata,
+              ...(error instanceof PermissionV1.RejectedError || error instanceof PermissionV1.CorrectedError
+                ? { permissionDecision: "rejected" }
+                : error instanceof PermissionV1.DeniedError
+                  ? { permissionDecision: "denied" }
+                  : {}),
+            },
             time: { start: match.part.state.time.start, end: Date.now() },
           },
         })

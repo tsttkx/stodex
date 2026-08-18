@@ -22,7 +22,7 @@ export const VERIFICATION_MODES = [
   "factual_verification", // 事实核查：能查资料核实（权威来源+时效）
   "reproducible_process", // 结构化复现：能重走流程复现（种子/切分/指标/基线）
   "behavioral_trace", // 行为轨迹：看过程而非最终值（运行轨迹/关键帧/事件序列）
-  "human_judgment", // 兜底：无可靠自动验证 → 强制人工门禁
+  "human_judgment", // 兜底：无可靠自动验证 → reviewer 按规格与产物判断
 ] as const
 
 export type VerificationMode = (typeof VERIFICATION_MODES)[number]
@@ -64,14 +64,6 @@ export interface ModeGate {
   evidenceSignals: RegExp[]
   /** 缺证据时的返工指引。 */
   reworkHint: string
-  /**
-   * 仅用于**审查提示词措辞**：提醒 reviewer 此类无可靠自动验证、结论需标注待人工确认。
-   * 它**不构成门禁**——真正的人工放行由任务的 `approval_mode: "human"` 显式声明，
-   * 走 awaiting_human_approval 状态 + approve_task 控制动作。
-   * （不要把它接回门禁：human_judgment 同时是 verification_mode 的兜底默认值，
-   * 挂门禁会让所有漏标任务都需要人工逐个批准。）
-   */
-  requiresHuman?: boolean
 }
 
 const MODE_GATES: Record<VerificationMode, ModeGate> = {
@@ -104,8 +96,7 @@ const MODE_GATES: Record<VerificationMode, ModeGate> = {
   human_judgment: {
     label: "人工判定",
     evidenceSignals: [],
-    reworkHint: "此类无可靠自动验证，需人工最终确认。",
-    requiresHuman: true,
+    reworkHint: "此类无可靠自动验证，请按当前任务规格与产物给出审查判断。",
   },
 }
 

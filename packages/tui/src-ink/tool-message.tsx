@@ -6,6 +6,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path"
 import React, { useMemo } from "react"
 import { ColorFile } from "../src-ccb/_packages/color-diff-napi/src/index"
 import { renderTruncatedContent } from "./ccb/terminal"
+import { Markdown } from "./markdown"
 import { MessageResponse } from "./message-response"
 import type { MessageBundle } from "./state"
 import { StructuredDiff } from "./structured-diff"
@@ -26,6 +27,10 @@ type FileChange = {
 const maxCommandDisplayLines = 2
 const maxCommandDisplayChars = 160
 const maxWriteLines = 10
+const maxMcpFlatJsonKeys = 12
+const maxMcpFlatJsonChars = 5_000
+const maxMcpJsonChars = 200_000
+const mcpUnwrapMinStringLength = 200
 
 export function ToolMessage({
   part,
@@ -37,7 +42,18 @@ export function ToolMessage({
   suppressExpandHint: boolean
 }) {
   const state = part.state
+  const tool = normalizeTool(part.tool)
+  if (tool === "todowrite") return null
+  if (tool === "question" && state.status !== "error") {
+    return state.status === "completed" ? <QuestionResult state={state} /> : null
+  }
+  if (tool === "question" && questionRejected(state)) return <QuestionRejected />
+  if (tool === "planexit" && state.status !== "error") {
+    return state.status === "completed" ? <PlanExitResult state={state} /> : null
+  }
+  if (tool === "planexit" && questionRejected(state)) return <PlanExitRejected />
   const presentation = toolPresentation(part, contentExpanded)
+  const permissionDecision = state.status === "error" ? permissionFailure(state) : undefined
   return (
     <Box flexDirection="column" marginTop={1} width="100%">
       <Box flexDirection="row" flexWrap="nowrap" minWidth={stringWidth(presentation.name) + 2}>
@@ -65,8 +81,12 @@ export function ToolMessage({
           <Text dimColor>Waiting…</Text>
         </MessageResponse>
       ) : null}
-      {state.status === "running" ? <ToolProgress tool={part.tool} /> : null}
-      {state.status === "error" ? (
+      {state.status === "running" ? <ToolProgress part={part} /> : null}
+      {state.status === "error" && permissionDecision ? (
+        <MessageResponse height={1}>
+          <Text dimColor>{permissionDecision === "rejected" ? "Tool use rejected" : "Tool use denied"}</Text>
+        </MessageResponse>
+      ) : state.status === "error" ? (
         <OutputLine
           content={state.error}
           contentExpanded={contentExpanded}
@@ -83,6 +103,14 @@ export function ToolMessage({
       ) : null}
     </Box>
   )
+}
+
+function permissionFailure(state: Extract<ToolState, { status: "error" }>) {
+  if (state.metadata?.permissionDecision === "rejected") return "rejected"
+  if (state.metadata?.permissionDecision === "denied") return "denied"
+  if (state.error.startsWith("The user rejected permission to use this specific tool call")) return "rejected"
+  if (state.error.startsWith("The user has specified a rule which prevents you from using this specific tool call"))
+    return "denied"
 }
 
 export function isToolResultTruncated(part: ToolPart) {
@@ -119,16 +147,34 @@ export function toolPresentation(part: ToolPart, verbose = false) {
   }
   if (tool === "read" || tool === "list") return { name: "Read", summary: readSummary(input, verbose) }
   if (tool === "glob" || tool === "grep") return { name: "Search", summary: searchSummary(input, verbose) }
-  if (tool === "webfetch") return { name: "WebFetch", summary: stringValue(input.url) }
-  if (tool === "websearch") return { name: "WebSearch", summary: stringValue(input.query) ? `"${input.query}"` : undefined }
+  if (tool === "webfetch") return { name: "Fetch", summary: stringValue(input.url) }
+  if (tool === "websearch") return { name: "Web Search", summary: stringValue(input.query) ? `"${input.query}"` : undefined }
   if (tool === "task") {
+    const type = stringValue(input.subagent_type) ?? stringValue(input.subagentType)
     return {
-      name: stringValue(input.subagent_type) ?? stringValue(input.subagentType) ?? "Agent",
+      name: !type || type === "worker" || type === "general-purpose" ? "Agent" : type,
       summary: stringValue(input.description),
     }
   }
   if (tool === "skill") return { name: "Skill", summary: stringValue(input.name) }
   if (tool === "question") return { name: "AskUserQuestion", summary: undefined }
+  if (tool === "lsp") return { name: "LSP", summary: lspSummary(input, verbose) }
+  if (tool === "planexit") return { name: "ExitPlanMode", summary: undefined }
+  if (tool === "workflow") {
+    return {
+      name: "Workflow",
+      summary:
+        stringValue(input.description) ??
+        stringValue(input.title) ??
+        stringValue(input.name) ??
+        stringValue(input.scriptPath),
+    }
+  }
+  if (tool === "execute") return { name: "Execute", summary: codeSummary(input.code, verbose) }
+  if (tool.startsWith("coordinator")) {
+    const title = "title" in part.state && part.state.title ? part.state.title : part.tool
+    return { name: title, summary: coordinatorSummary(input) }
+  }
   if (tool === "localmemoryrecall") {
     const action = stringValue(input.action) ?? "list_stores"
     const store = stringValue(input.store) ? ` ${input.store}` : ""
@@ -137,10 +183,11 @@ export function toolPresentation(part: ToolPart, verbose = false) {
     return { name: "LocalMemoryRecall", summary: `${action}${store}${key}${full}` }
   }
   const title = "title" in part.state && part.state.title ? part.state.title : part.tool
-  return { name: title, summary: undefined }
+  return { name: title, summary: mcpInputSummary(input, verbose) }
 }
 
-function ToolProgress({ tool }: { tool: string }) {
+function ToolProgress({ part }: { part: ToolPart }) {
+  const tool = normalizeTool(part.tool)
   if (isBash(tool)) {
     return (
       <MessageResponse height={1}>
@@ -148,14 +195,32 @@ function ToolProgress({ tool }: { tool: string }) {
       </MessageResponse>
     )
   }
-  if (normalizeTool(tool) === "webfetch") {
+  if (tool === "webfetch") {
     return (
       <MessageResponse height={1}>
         <Text dimColor>Fetching…</Text>
       </MessageResponse>
     )
   }
+  if (tool === "websearch") return <ProgressLine>Searching…</ProgressLine>
+  if (tool === "task" || tool === "skill") return <ProgressLine>Initializing…</ProgressLine>
+  if (tool === "workflow") return <ProgressLine>Launching…</ProgressLine>
+  if (tool === "execute") {
+    const calls = toolCalls("metadata" in part.state ? part.state.metadata : undefined)
+    const latest = calls.at(-1)
+    return <ProgressLine>{latest ? `${latest.tool} · ${latest.status}` : "Running…"}</ProgressLine>
+  }
+  if (tool === "lsp" || tool.startsWith("coordinator")) return <ProgressLine>Running…</ProgressLine>
+  if (isMcpTool(part.tool)) return <ProgressLine>Running…</ProgressLine>
   return null
+}
+
+function ProgressLine({ children }: { children: React.ReactNode }) {
+  return (
+    <MessageResponse height={1}>
+      <Text dimColor>{children}</Text>
+    </MessageResponse>
+  )
 }
 
 function ToolResult({
@@ -209,9 +274,74 @@ function ToolResult({
       />
     )
   }
+  if (tool === "webfetch") {
+    return (
+      <WebFetchResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (tool === "websearch") return <WebSearchResult state={part.state} />
+  if (tool === "skill") return <SkillResult />
+  if (tool === "lsp") {
+    return (
+      <LspResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (tool === "task") {
+    return (
+      <TaskResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (tool === "workflow") {
+    return (
+      <BackgroundWorkflowResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (tool === "execute") {
+    return (
+      <ExecuteResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (tool.startsWith("coordinator")) {
+    return (
+      <CoordinatorResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
   if (tool === "localmemoryrecall") {
     return (
       <LocalMemoryRecallResult
+        state={part.state}
+        contentExpanded={contentExpanded}
+        suppressExpandHint={suppressExpandHint}
+      />
+    )
+  }
+  if (isMcpTool(part.tool)) {
+    return (
+      <McpResult
         state={part.state}
         contentExpanded={contentExpanded}
         suppressExpandHint={suppressExpandHint}
@@ -225,6 +355,333 @@ function ToolResult({
       contentExpanded={contentExpanded}
       suppressExpandHint={suppressExpandHint}
     />
+  )
+}
+
+function McpResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const images = state.attachments?.filter((item) => item.mime.startsWith("image/")) ?? []
+  if (!state.output && images.length === 0) {
+    return (
+      <MessageResponse height={1}>
+        <Text dimColor>(No content)</Text>
+      </MessageResponse>
+    )
+  }
+  return (
+    <Box flexDirection="column" width="100%">
+      {images.map((item, index) => (
+        <MessageResponse key={`${item.mime}:${index}`} height={1}>
+          <Text>[Image]</Text>
+        </MessageResponse>
+      ))}
+      {state.output ? (
+        <McpTextOutput
+          content={state.output}
+          contentExpanded={contentExpanded}
+          suppressExpandHint={suppressExpandHint}
+        />
+      ) : null}
+    </Box>
+  )
+}
+
+function McpTextOutput({
+  content,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  content: string
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const unwrapped = unwrapMcpTextPayload(content)
+  if (unwrapped) {
+    return (
+      <Box flexDirection="column">
+        {unwrapped.extras.length > 0 ? (
+          <MessageResponse height={1}>
+            <Text dimColor>{unwrapped.extras.map(([key, value]) => `${key}: ${value}`).join(" · ")}</Text>
+          </MessageResponse>
+        ) : null}
+        <OutputLine
+          content={unwrapped.body}
+          contentExpanded={contentExpanded}
+          suppressExpandHint={suppressExpandHint}
+        />
+      </Box>
+    )
+  }
+  const flat = flattenMcpJson(content)
+  if (flat) {
+    const width = Math.max(...flat.map(([key]) => stringWidth(key)))
+    return (
+      <MessageResponse>
+        <Box flexDirection="column">
+          {flat.map(([key, value], index) => (
+            <Text key={`${key}:${index}`}>
+              <Text dimColor>{key.padEnd(width)}: </Text>
+              <Ansi>{value}</Ansi>
+            </Text>
+          ))}
+        </Box>
+      </MessageResponse>
+    )
+  }
+  return <OutputLine content={content} contentExpanded={contentExpanded} suppressExpandHint={suppressExpandHint} />
+}
+
+function WebFetchResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const image = state.attachments?.some((item) => item.mime.startsWith("image/"))
+  const summary = image ? "Received image" : `Received ${formatFileSize(Buffer.byteLength(state.output))}`
+  return (
+    <Box flexDirection="column">
+      <MessageResponse height={1}>
+        <Text>{summary}</Text>
+      </MessageResponse>
+      {contentExpanded && state.output ? (
+        <OutputLine content={state.output} contentExpanded suppressExpandHint={suppressExpandHint} />
+      ) : null}
+    </Box>
+  )
+}
+
+function WebSearchResult({ state }: { state: Extract<ToolState, { status: "completed" }> }) {
+  const duration = state.time.end - state.time.start
+  return (
+    <MessageResponse height={1}>
+      <Text>Did 1 search in {formatDuration(duration)}</Text>
+    </MessageResponse>
+  )
+}
+
+function SkillResult() {
+  return (
+    <MessageResponse height={1}>
+      <Text>Successfully loaded skill</Text>
+    </MessageResponse>
+  )
+}
+
+function QuestionResult({ state }: { state: Extract<ToolState, { status: "completed" }> }) {
+  const questions = Array.isArray(state.input.questions) ? state.input.questions : []
+  const answers = Array.isArray(state.metadata.answers) ? state.metadata.answers : []
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="row">
+        <NoSelect fromLeftEdge minWidth={2}><Text>●</Text></NoSelect>
+        <Text>User answered Stodex&apos;s questions:</Text>
+      </Box>
+      <MessageResponse>
+        <Box flexDirection="column">
+          {questions.map((item, index) => {
+            const question = isRecord(item) ? stringValue(item.question) : undefined
+            const answer = Array.isArray(answers[index])
+              ? answers[index].filter((value): value is string => typeof value === "string").join(", ")
+              : stringValue(answers[index])
+            return question ? <Text key={`${index}:${question}`} dimColor>· {question} → {answer || "Unanswered"}</Text> : null
+          })}
+        </Box>
+      </MessageResponse>
+    </Box>
+  )
+}
+
+function QuestionRejected() {
+  return (
+    <Box flexDirection="row" marginTop={1}>
+      <NoSelect fromLeftEdge minWidth={2}><Text>●</Text></NoSelect>
+      <Text>User declined to answer questions</Text>
+    </Box>
+  )
+}
+
+function PlanExitResult({ state }: { state: Extract<ToolState, { status: "completed" }> }) {
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="row">
+        <NoSelect fromLeftEdge minWidth={2}><Text color="planMode">●</Text></NoSelect>
+        <Text>User approved Stodex&apos;s plan</Text>
+      </Box>
+      <MessageResponse height={1}><Text dimColor>{state.title}</Text></MessageResponse>
+    </Box>
+  )
+}
+
+function PlanExitRejected() {
+  return (
+    <Box flexDirection="row" marginTop={1}>
+      <NoSelect fromLeftEdge minWidth={2}><Text color="planMode">●</Text></NoSelect>
+      <Text>User declined to exit plan mode</Text>
+    </Box>
+  )
+}
+
+const lspLabels: Record<string, { singular: string; plural: string; special?: string }> = {
+  goToDefinition: { singular: "definition", plural: "definitions" },
+  findReferences: { singular: "reference", plural: "references" },
+  documentSymbol: { singular: "symbol", plural: "symbols" },
+  workspaceSymbol: { singular: "symbol", plural: "symbols" },
+  hover: { singular: "hover info", plural: "hover info", special: "available" },
+  goToImplementation: { singular: "implementation", plural: "implementations" },
+  prepareCallHierarchy: { singular: "call item", plural: "call items" },
+  incomingCalls: { singular: "caller", plural: "callers" },
+  outgoingCalls: { singular: "callee", plural: "callees" },
+}
+
+function LspResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const operation = stringValue(state.input.operation) ?? "operation"
+  const results = Array.isArray(state.metadata.result) ? state.metadata.result : undefined
+  if (!results) {
+    return <OutputLine content={state.output} contentExpanded suppressExpandHint={suppressExpandHint} />
+  }
+  const files = new Set(
+    results.flatMap((item) => {
+      if (!isRecord(item)) return []
+      const uri = stringValue(item.uri) ?? stringValue(item.targetUri)
+      return uri ? [uri] : []
+    }),
+  ).size
+  const label = lspLabels[operation] ?? { singular: "result", plural: "results" }
+  const noun = results.length === 1 ? label.singular : label.plural
+  const summary = operation === "hover" && results.length > 0 && label.special
+    ? `Hover info ${label.special}`
+    : `Found ${results.length} ${noun}`
+  return (
+    <Box flexDirection="column">
+      <MessageResponse height={contentExpanded ? undefined : 1}>
+        <Box flexDirection="column">
+          <Text>
+            {summary}{files > 1 ? ` across ${files} files` : ""}
+            {!contentExpanded && results.length > 0 && !suppressExpandHint ? " (ctrl+o to expand)" : ""}
+          </Text>
+          {contentExpanded ? <Ansi>{state.output}</Ansi> : null}
+        </Box>
+      </MessageResponse>
+    </Box>
+  )
+}
+
+function TaskResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const output = taskOutput(state.output)
+  const background = state.metadata.background === true || output?.state === "running"
+  const prompt = stringValue(state.input.prompt)
+  if (background) {
+    return (
+      <Box flexDirection="column">
+        <MessageResponse height={1}>
+          <Text>
+            Backgrounded agent
+            {!contentExpanded && !suppressExpandHint ? <Text dimColor> (ctrl+o to expand)</Text> : null}
+          </Text>
+        </MessageResponse>
+        {contentExpanded && prompt ? <MessageResponse><Markdown>{prompt}</Markdown></MessageResponse> : null}
+      </Box>
+    )
+  }
+  const duration = state.time.end - state.time.start
+  return (
+    <Box flexDirection="column">
+      {contentExpanded && prompt ? <MessageResponse><Markdown>{prompt}</Markdown></MessageResponse> : null}
+      {contentExpanded && output?.body ? (
+        <OutputLine content={output.body} contentExpanded suppressExpandHint={suppressExpandHint} />
+      ) : null}
+      <MessageResponse height={1}><Text>Done ({formatDuration(duration)})</Text></MessageResponse>
+      {!contentExpanded && !suppressExpandHint ? <Text dimColor>  (ctrl+o to expand)</Text> : null}
+    </Box>
+  )
+}
+
+function BackgroundWorkflowResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  return (
+    <Box flexDirection="column">
+      <MessageResponse height={1}>
+        <Text>
+          Backgrounded workflow
+          {!contentExpanded && !suppressExpandHint ? <Text dimColor> (ctrl+o to expand)</Text> : null}
+        </Text>
+      </MessageResponse>
+      {contentExpanded ? <OutputLine content={state.output} contentExpanded suppressExpandHint /> : null}
+    </Box>
+  )
+}
+
+function ExecuteResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  const count = toolCalls(state.metadata).length
+  const duration = formatDuration(state.time.end - state.time.start)
+  return (
+    <Box flexDirection="column">
+      <MessageResponse height={1}>
+        <Text>Done ({count} tool {count === 1 ? "use" : "uses"} · {duration})</Text>
+      </MessageResponse>
+      {contentExpanded && state.output ? <OutputLine content={state.output} contentExpanded suppressExpandHint /> : null}
+      {!contentExpanded && state.output && !suppressExpandHint ? <Text dimColor>  (ctrl+o to expand)</Text> : null}
+    </Box>
+  )
+}
+
+function CoordinatorResult({
+  state,
+  contentExpanded,
+  suppressExpandHint,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+  suppressExpandHint: boolean
+}) {
+  if (contentExpanded) return <OutputLine content={state.output} contentExpanded suppressExpandHint />
+  const summary = state.output.split(/\r?\n/, 1)[0]?.trim() || "Done"
+  return (
+    <MessageResponse height={1}>
+      <Text>{summary}{!suppressExpandHint && state.output.includes("\n") ? " (ctrl+o to expand)" : ""}</Text>
+    </MessageResponse>
   )
 }
 
@@ -547,6 +1004,133 @@ function searchSummary(input: ToolInput, verbose: boolean) {
   return path ? `pattern: "${pattern}", path: "${path}"` : `pattern: "${pattern}"`
 }
 
+function lspSummary(input: ToolInput, verbose: boolean) {
+  const operation = stringValue(input.operation)
+  if (!operation) return undefined
+  const path = stringValue(input.filePath)
+  if (!path) return `operation: "${operation}"`
+  const shown = verbose ? path : displayPath(path)
+  const line = numberValue(input.line)
+  const character = numberValue(input.character)
+  return line !== undefined && character !== undefined
+    ? `operation: "${operation}", file: "${shown}", position: ${line}:${character}`
+    : `operation: "${operation}", file: "${shown}"`
+}
+
+function codeSummary(value: unknown, verbose: boolean) {
+  const code = stringValue(value)
+  if (!code) return undefined
+  if (verbose) return code
+  const line = code.split(/\r?\n/, 1)[0] ?? code
+  return line.length > 80 ? `${line.slice(0, 80).trimEnd()}…` : line
+}
+
+function coordinatorSummary(input: ToolInput) {
+  const action = stringValue(input.action)
+  const task = stringValue(input.task_id)
+  const execution = stringValue(input.execution_id)
+  return [action, task, execution].filter((value): value is string => Boolean(value)).join(" · ") || undefined
+}
+
+function mcpInputSummary(input: ToolInput, verbose: boolean) {
+  const entries = Object.entries(input)
+  if (entries.length === 0) return undefined
+  return entries.map(([key, value]) => {
+    const rendered = JSON.stringify(value) ?? String(value)
+    return `${key}: ${!verbose && rendered.length > 80 ? `${rendered.slice(0, 80).trimEnd()}…` : rendered}`
+  }).join(", ")
+}
+
+function flattenMcpJson(content: string): [string, string][] | undefined {
+  const entries = mcpJsonEntries(content, maxMcpFlatJsonChars, maxMcpFlatJsonKeys)
+  if (!entries) return
+  const result: [string, string][] = []
+  for (const [key, value] of entries) {
+    if (typeof value === "string") {
+      result.push([key, value])
+      continue
+    }
+    if (value === null || typeof value === "number" || typeof value === "boolean") {
+      result.push([key, String(value)])
+      continue
+    }
+    if (typeof value !== "object") return
+    const compact = JSON.stringify(value)
+    if (compact.length > 120) return
+    result.push([key, compact])
+  }
+  return result
+}
+
+function unwrapMcpTextPayload(content: string): { body: string; extras: [string, string][] } | undefined {
+  const entries = mcpJsonEntries(content, maxMcpJsonChars, 4)
+  if (!entries) return
+  const dominant = entries.flatMap(([key, value]) => {
+    if (typeof value !== "string") return []
+    const text = value.trimEnd()
+    return text.length > mcpUnwrapMinStringLength || (text.includes("\n") && text.length > 50)
+      ? [[key, text] as const]
+      : []
+  })
+  if (dominant.length !== 1) return
+  const extras = entries.flatMap(([key, value]): [string, string][] => {
+    if (key === dominant[0]![0]) return []
+    if (typeof value === "string") {
+      const text = value.trimEnd()
+      return text.length <= 150 ? [[key, text.replace(/\s+/g, " ")]] : []
+    }
+    if (value === null || typeof value === "number" || typeof value === "boolean") return [[key, String(value)]]
+    return []
+  })
+  if (extras.length !== entries.length - 1) return
+  return { body: dominant[0]![1], extras }
+}
+
+function mcpJsonEntries(content: string, maxChars: number, maxKeys: number) {
+  const trimmed = content.trim()
+  if (!trimmed || trimmed.length > maxChars || !trimmed.startsWith("{")) return
+  const value = parseJson(trimmed)
+  if (!isRecord(value)) return
+  const entries = Object.entries(value)
+  return entries.length > 0 && entries.length <= maxKeys ? entries : undefined
+}
+
+function taskOutput(value: string) {
+  const task = value.trim().match(/^<task id="([^"]+)" state="([^"]+)">\r?\n([\s\S]*)\r?\n<\/task>$/)
+  if (!task) return
+  const summary = task[3]!.match(/^<summary>([\s\S]*?)<\/summary>\r?\n/)
+  const content = summary ? task[3]!.slice(summary[0].length) : task[3]!
+  const result = content.match(/^<(task_result|task_error)>\r?\n?([\s\S]*?)\r?\n?<\/\1>$/)
+  if (!result) return
+  return { state: task[2]!, body: result[2]!.trim() }
+}
+
+function questionRejected(state: ToolState) {
+  return state.status === "error" && /reject|declin|cancel/i.test(state.error)
+}
+
+function toolCalls(metadata: Record<string, unknown> | undefined) {
+  if (!Array.isArray(metadata?.toolCalls)) return []
+  return metadata.toolCalls.filter(
+    (item): item is { tool: string; status: string } =>
+      isRecord(item) && typeof item.tool === "string" && typeof item.status === "string",
+  )
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1_000) return `${bytes} B`
+  if (bytes < 1_000_000) return `${(bytes / 1_000).toFixed(bytes < 10_000 ? 1 : 0)} KB`
+  return `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`
+}
+
+function formatDuration(milliseconds: number) {
+  if (milliseconds < 1_000) return `${Math.max(0, Math.round(milliseconds))}ms`
+  if (milliseconds < 60_000) return `${Math.round(milliseconds / 1_000)}s`
+  const minutes = Math.floor(milliseconds / 60_000)
+  const seconds = Math.round((milliseconds % 60_000) / 1_000)
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+}
+
 function inputPath(input: ToolInput, verbose = false) {
   const value = stringValue(input.file_path) ?? stringValue(input.filePath) ?? stringValue(input.path)
   return value ? (verbose ? value : displayPath(value)) : undefined
@@ -592,6 +1176,10 @@ function parseJson(value: string): unknown {
 
 function normalizeTool(tool: string) {
   return tool.toLowerCase().replaceAll("_", "").replaceAll("-", "")
+}
+
+function isMcpTool(tool: string) {
+  return tool.includes("_") || tool.includes(":")
 }
 
 function isBash(tool: string) {

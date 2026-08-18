@@ -29,6 +29,8 @@ import { MemoryShellReadOnly } from "@/memory/shell-read-only"
 export { Parameters } from "./shell/prompt"
 
 const MAX_METADATA_LENGTH = 30_000
+const DEFAULT_TIMEOUT_MS = 2 * 60 * 1000
+const MAX_TIMEOUT_MS = 10 * 60 * 1000
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
 const FILES = new Set([
   ...CWD,
@@ -296,7 +298,7 @@ const ask = Effect.fn("ShellTool.ask")(function* (ctx: Tool.Context, scan: Scan,
 
 function cmd(shell: string, command: string, cwd: string, env: NodeJS.ProcessEnv) {
   if (process.platform === "win32" && Shell.ps(shell)) {
-    return ChildProcess.make(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
+    return ChildProcess.make(shell, Shell.args(shell, command, cwd), {
       cwd,
       env,
       stdin: "ignore",
@@ -348,10 +350,8 @@ export const ShellTool = Tool.define(
     const trunc = yield* Truncate.Service
     const plugin = yield* Plugin.Service
     const flags = yield* RuntimeFlags.Service
-    // 默认 10 分钟（上游为 2 分钟）：worker 常跑下载/编译/装依赖，2 分钟频繁误杀长命令
-    // （真实事故：下载预训练权重 2 分钟被掐 → worker 当失败返工 → 烧光重试预算）。
-    // 模型仍可按需传更大的显式 timeout；OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS 可覆盖。
-    const defaultTimeoutMs = flags.bashDefaultTimeoutMs ?? 10 * 60 * 1000
+    const defaultTimeoutMs = flags.bashDefaultTimeoutMs ?? DEFAULT_TIMEOUT_MS
+    const maxTimeoutMs = Math.max(MAX_TIMEOUT_MS, defaultTimeoutMs)
 
     const cygpath = Effect.fn("ShellTool.cygpath")(function* (shell: string, text: string) {
       const lines = yield* spawner
@@ -648,7 +648,7 @@ export const ShellTool = Tool.define(
               if (params.timeout !== undefined && params.timeout < 0) {
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
               }
-              const timeout = params.timeout ?? defaultTimeoutMs
+              const timeout = Math.min(params.timeout ?? defaultTimeoutMs, maxTimeoutMs)
               const ps = Shell.ps(shell)
               yield* Effect.scoped(
                 Effect.gen(function* () {

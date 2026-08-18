@@ -339,6 +339,87 @@ const waitForBusy = (sessionID: SessionID, duration: Duration.Input = "2 seconds
 
 const hasBash = Effect.sync(() => Bun.which("bash") !== null)
 
+it.instance(
+  "auto mode classifies routine shell commands without publishing a permission prompt",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.tool("classify_result", {
+        thinking: "The user requested a routine development action.",
+        shouldBlock: false,
+        reason: "Running a version command is read-only.",
+      })
+      yield* llm.text("done")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Run the Node version command" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const tool = (yield* MessageV2.filterCompactedEffect(session.id))
+        .flatMap((message) => message.parts)
+        .find((part): part is SessionV1.ToolPart => part.type === "tool" && part.tool === "bash")
+      expect(tool?.state.status).toBe("completed")
+      expect(yield* permission.list()).toEqual([])
+      expect(
+        (yield* llm.hits).filter((hit) => JSON.stringify(hit.body).includes("automated security classifier")),
+      ).toHaveLength(1)
+    }),
+  30_000,
+)
+
+it.instance(
+  "auto mode blocks a classifier-denied shell command without bypassing to execution",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.tool("classify_result", {
+        thinking: "Treat this action as unsafe for the regression path.",
+        shouldBlock: true,
+        reason: "Classifier denied the action.",
+      })
+      yield* llm.text("continued safely")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Do not run unsafe commands" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const tool = (yield* MessageV2.filterCompactedEffect(session.id))
+        .flatMap((message) => message.parts)
+        .find((part): part is SessionV1.ToolPart => part.type === "tool" && part.tool === "bash")
+      expect(tool?.state.status).toBe("error")
+      if (tool?.state.status === "error")
+        expect(tool.state.error).toContain("Permission for this action has been denied")
+      expect(yield* permission.list()).toEqual([])
+    }),
+  30_000,
+)
+
 const deferredAsPromise = <A>(deferred: Deferred.Deferred<A>): PromiseLike<A> => ({
   then: (onfulfilled, onrejected) => {
     Effect.runFork(
@@ -375,7 +456,7 @@ const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: strin
     id: MessageID.ascending(),
     role: "user",
     sessionID,
-    agent: "build",
+    agent: "general",
     model: ref,
     time: { created: Date.now() },
   })
@@ -398,7 +479,7 @@ const seed = Effect.fn("test.seed")(function* (sessionID: SessionID, opts?: { fi
     parentID: msg.id,
     sessionID,
     mode: "build",
-    agent: "build",
+    agent: "general",
     cost: 0,
     path: { cwd: "/tmp", root: "/tmp" },
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -559,14 +640,14 @@ it.instance("legacy prompt emits message events without session.next events", ()
 
     const first = yield* prompt.prompt({
       sessionID: chat.id,
-      agent: "build",
+      agent: "general",
       model: ref,
       noReply: true,
       parts: [{ type: "text", text: "hello" }],
     })
     const second = yield* prompt.prompt({
       sessionID: chat.id,
-      agent: "build",
+      agent: "general",
       noReply: true,
       parts: [{ type: "text", text: "again" }],
     })
@@ -579,7 +660,7 @@ it.instance("legacy prompt emits message events without session.next events", ()
       expect(second.info.model).toEqual(ref)
     }
     expect(yield* sessions.get(chat.id)).toMatchObject({
-      agent: "build",
+      agent: "general",
       model: { providerID: ref.providerID, id: ref.modelID },
     })
     expect(seen).toContain(Session.Event.Updated.type)
@@ -727,7 +808,7 @@ it.instance("static loop returns assistant text through local provider", () =>
 
     yield* prompt.prompt({
       sessionID: session.id,
-      agent: "build",
+      agent: "general",
       noReply: true,
       parts: [{ type: "text", text: "hello" }],
     })
@@ -754,7 +835,7 @@ it.instance("static loop consumes queued replies across turns", () =>
 
     yield* prompt.prompt({
       sessionID: session.id,
-      agent: "build",
+      agent: "general",
       noReply: true,
       parts: [{ type: "text", text: "hello one" }],
     })
@@ -811,86 +892,90 @@ it.instance("loop continues when finish is tool-calls", () =>
   }),
 )
 
-it.instance("successful coordinator resume ends the Main turn after the tool result", () =>
-  Effect.gen(function* () {
-    const { dir, llm } = yield* useServerConfig(providerCfg)
-    const prompt = yield* SessionPrompt.Service
-    const sessions = yield* Session.Service
-    const session = yield* sessions.create({
-      title: "Coordinator resume boundary",
-      agent: "main",
-      permission: [{ permission: "*", pattern: "*", action: "allow" }],
-    })
-    const execution = createCoordinatorExecution({
-      project_directory: dir,
-      session_id: session.id,
-      mode: "ensure",
-      start_paused: true,
-    })
-    writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Start", outputs: [] }] })
-    yield* prompt.prompt({
-      sessionID: session.id,
-      agent: "main",
-      noReply: true,
-      parts: [{ type: "text", text: "start the approved execution" }],
-    })
-    yield* llm.tool("coordinator_control", { action: "resume" })
+it.instance(
+  "successful coordinator resume ends the Main turn after the tool result",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Coordinator resume boundary",
+        agent: "main",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const execution = createCoordinatorExecution({
+        project_directory: dir,
+        session_id: session.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Start", outputs: [] }] })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "main",
+        noReply: true,
+        parts: [{ type: "text", text: "start the approved execution" }],
+      })
+      yield* llm.tool("coordinator_control", { action: "resume" })
 
-    const result = yield* prompt.loop({ sessionID: session.id })
-    expect(yield* llm.calls).toBe(1)
-    expect(completedTool(result.parts)?.state.metadata).toMatchObject({
-      status: "active",
-      sessionTurnBoundary: true,
-    })
-  }),
+      const result = yield* prompt.loop({ sessionID: session.id })
+      expect(yield* llm.calls).toBe(1)
+      expect(completedTool(result.parts)?.state.metadata).toMatchObject({
+        status: "active",
+        sessionTurnBoundary: true,
+      })
+    }),
   30_000,
 )
 
-it.instance("pipeline planning keeps Main interactive while intake is still running", () =>
-  Effect.gen(function* () {
-    const test = yield* useServerConfig(providerCfg)
-    const prompt = yield* SessionPrompt.Service
-    const sessions = yield* Session.Service
-    const background = yield* BackgroundJob.Service
-    const status = yield* SessionStatus.Service
-    const session = yield* sessions.create({
-      title: "Background pipeline planning",
-      agent: "main",
-      permission: [{ permission: "*", pattern: "*", action: "allow" }],
-    })
-    yield* prompt.prompt({
-      sessionID: session.id,
-      agent: "main",
-      noReply: true,
-      parts: [{ type: "text", text: "structure this request" }],
-    })
-    yield* test.llm.tool("task", {
-      description: "structure requirements",
-      prompt: "write the manifest",
-      subagent_type: "intake",
-    })
-    yield* test.llm.hang
+it.instance(
+  "pipeline planning keeps Main interactive while intake is still running",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const background = yield* BackgroundJob.Service
+      const status = yield* SessionStatus.Service
+      const session = yield* sessions.create({
+        title: "Background pipeline planning",
+        agent: "main",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "main",
+        noReply: true,
+        parts: [{ type: "text", text: "structure this request" }],
+      })
+      yield* test.llm.tool("task", {
+        description: "structure requirements",
+        prompt: "write the manifest",
+        subagent_type: "intake",
+      })
+      yield* test.llm.hang
 
-    const result = yield* prompt.loop({ sessionID: session.id })
-    const task = completedTool(result.parts)
-    expect(task?.state.metadata).toMatchObject({
-      background: true,
-      sessionTurnBoundary: true,
-    })
-    expect((yield* status.get(session.id)).type).toBe("idle")
+      const result = yield* prompt.loop({ sessionID: session.id })
+      const task = completedTool(result.parts)
+      expect(task?.state.metadata).toMatchObject({
+        background: true,
+        sessionTurnBoundary: true,
+      })
+      expect((yield* status.get(session.id)).type).toBe("idle")
 
-    yield* prompt.prompt({
-      sessionID: session.id,
-      agent: "main",
-      noReply: true,
-      parts: [{ type: "text", text: "Main remains interactive" }],
-    })
-    const childID = task?.state.metadata?.sessionId
-    expect(typeof childID).toBe("string")
-    if (typeof childID !== "string") return
-    expect((yield* background.get(childID))?.status).toBe("running")
-    yield* background.cancel(childID)
-  }),
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "main",
+        noReply: true,
+        parts: [{ type: "text", text: "Main remains interactive" }],
+      })
+      const childID = task?.state.metadata?.sessionId
+      expect(typeof childID).toBe("string")
+      if (typeof childID !== "string") return
+      expect((yield* background.get(childID))?.status).toBe("running")
+      yield* background.cancel(childID)
+    }),
   30_000,
 )
 
@@ -995,7 +1080,7 @@ it.instance("failed subtask preserves metadata on error tool state", () =>
     const tool = errorTool(taskMsg.parts)
     if (!tool) return
 
-    expect(tool.state.error).toContain("Tool execution failed")
+    expect(tool.state.error).toContain("Model not found: test/missing-model")
     expect(tool.state.metadata).toBeDefined()
     expect(tool.state.metadata?.sessionId).toBeDefined()
     expect(tool.state.metadata?.model).toEqual({
@@ -1028,7 +1113,6 @@ it.instance("subtask child inherits parent session external_directory allow", ()
       expect.arrayContaining([{ permission: "external_directory", pattern: "/tmp/allowed/*", action: "allow" }]),
     )
     expect(Permission.evaluate("external_directory", "/tmp/allowed/file", rules).action).toBe("allow")
-    expect(Permission.evaluate("task", "anything", rules).action).toBe("deny")
   }),
 )
 
@@ -1040,14 +1124,14 @@ noLLMServer.instance("prompt tools replace previous prompt tool rules", () =>
 
     yield* prompt.prompt({
       sessionID: session.id,
-      agent: "build",
+      agent: "general",
       noReply: true,
       tools: { bash: false },
       parts: [{ type: "text", text: "first" }],
     })
     yield* prompt.prompt({
       sessionID: session.id,
-      agent: "build",
+      agent: "general",
       noReply: true,
       tools: { read: true },
       parts: [{ type: "text", text: "second" }],
@@ -1118,7 +1202,7 @@ it.instance(
       const tool = yield* pollWithTimeout(
         Effect.gen(function* () {
           const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
-          const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "build")
+          const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "general")
           const tool = assistant?.parts.find(
             (part): part is SessionV1.ToolPart => part.type === "tool" && part.tool === "task",
           )
@@ -2334,11 +2418,12 @@ noLLMServer.instance(
     Effect.gen(function* () {
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
+      const otherSession = yield* sessions.create({})
       const session = yield* sessions.create({})
 
       const other = yield* prompt.prompt({
-        sessionID: session.id,
-        agent: "build",
+        sessionID: otherSession.id,
+        agent: "general",
         model: { providerID: ProviderV2.ID.make("opencode"), modelID: ModelV2.ID.make("kimi-k2.5-free") },
         noReply: true,
         parts: [{ type: "text", text: "hello" }],
@@ -2348,7 +2433,7 @@ noLLMServer.instance(
 
       const match = yield* prompt.prompt({
         sessionID: session.id,
-        agent: "build",
+        agent: "general",
         noReply: true,
         parts: [{ type: "text", text: "hello again" }],
       })
@@ -2362,7 +2447,7 @@ noLLMServer.instance(
 
       const override = yield* prompt.prompt({
         sessionID: session.id,
-        agent: "build",
+        agent: "general",
         noReply: true,
         variant: "high",
         parts: [{ type: "text", text: "hello third" }],
@@ -2370,6 +2455,7 @@ noLLMServer.instance(
       if (override.info.role !== "user") throw new Error("expected user message")
       expect(override.info.model.variant).toBe("high")
 
+      yield* sessions.remove(otherSession.id)
       yield* sessions.remove(session.id)
     }),
   {
@@ -2388,7 +2474,7 @@ noLLMServer.instance(
         },
       },
       agent: {
-        build: {
+        general: {
           model: "test/test-model",
           variant: "xhigh",
         },
@@ -2449,7 +2535,7 @@ noLLMServer.instance(
         const err = Cause.squash(exit.cause)
         expect(NamedError.Unknown.isInstance(err)).toBe(true)
         if (NamedError.Unknown.isInstance(err)) {
-          expect(err.data.message).toContain("build")
+          expect(err.data.message).toContain("general")
         }
       }
     }),

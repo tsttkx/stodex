@@ -14,7 +14,7 @@
    - `factual_verification`：能查资料核实（概念说明、事实陈述）
    - `reproducible_process`：能重走流程复现（实验、数据分析）
    - `behavioral_trace`：看运行过程而非最终值（交互流程、界面行为）
-   - `human_judgment`：无可靠自动验证（开放项目、主观产出）→ 后续强制人工
+   - `human_judgment`：无可靠自动验证（开放项目、主观产出）
 3. `atomic_unit`：交付原子单元，如 single_item / trace / experiment / project / script / document / report
 4. `requires_ground_truth`：是否存在"标准答案"概念（true / false）
 5. `domain_ref`：领域查表键（如 python_dev / data_analysis / doc_writing）；纯通用任务可留空
@@ -38,7 +38,6 @@
 不会照抄你这个值。所以：
 - 按"这个需求的**主体产出**靠什么确认"来填，不要因为整体听起来"开放/探索性"就填 `human_judgment`；
 - 只有当主体产出确实无法自动验证（纯设计、纯文案、开放式取舍）时才填 `human_judgment`。
-- 需要用户逐项拍板的高风险动作，写进 `constraints` 说明，由 architect 转成任务级 `approval_mode`。
 
 ## 需求变更 = 增量更新（不可推倒重来）
 开工先看任务 prompt 注入的执行实例 `plan/manifest.json` 是否已存在：

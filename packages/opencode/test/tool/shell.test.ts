@@ -1041,6 +1041,47 @@ describe("tool.shell permissions", () => {
 })
 
 describe("tool.shell abort", () => {
+  if (process.platform === "win32") {
+    it.live(
+      "preserves UTF-8 through PowerShell pipelines",
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const expected = "✔ 中文：失败状态渲染错误信息行"
+          const script = path.join(tmp, "unicode-output.cjs")
+          yield* Effect.promise(() => Bun.write(script, `process.stdout.write(${JSON.stringify(expected)})`))
+          yield* Effect.forEach(
+            ps,
+            (item) =>
+              withShell(
+                item,
+                runIn(
+                  tmp,
+                  Effect.gen(function* () {
+                    const result = yield* run({
+                      command: `& ${bin} ${quote(script.replaceAll("\\", "/"))} 2>&1 | Select-Object -Last 5`,
+                    })
+                    expect(result.output).toContain(expected)
+                  }),
+                ),
+              ),
+            { concurrency: 1, discard: true },
+          )
+        }),
+      15_000,
+    )
+  }
+
+  it.effect("uses the CCB two-minute timeout by default", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const tool = yield* initShell()
+        expect(tool.description).toContain("commands will time out after 120000ms")
+      }),
+    ),
+  )
+
   it.live(
     "preserves output when aborted",
     () =>

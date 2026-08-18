@@ -2,6 +2,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import type {
   Agent,
   Command,
+  ConsoleState,
   CoordinatorControlPayload,
   CoordinatorState,
   DynamicWorkflowControlPayload,
@@ -13,6 +14,8 @@ import type {
   PermissionRequest,
   PermissionRuleset,
   Provider,
+  ProviderAuthAuthorization,
+  ProviderAuthMethod,
   QuestionAnswer,
   QuestionRequest,
   Session,
@@ -36,6 +39,13 @@ export type ModelChoice = {
   modelID: string
   providerName: string
   model: Model
+}
+
+export type ProviderConnectData = {
+  providers: Provider[]
+  connected: string[]
+  auth: Record<string, ProviderAuthMethod[]>
+  console: ConsoleState
 }
 
 export type MessageBundle = {
@@ -116,6 +126,18 @@ type AppActions = {
     memory?: "user" | "project" | "local"
   }) => Promise<void>
   refreshAgents: () => Promise<void>
+  loadProviderConnectData: () => Promise<ProviderConnectData>
+  connectProviderApiKey: (
+    providerID: string,
+    key: string,
+    metadata?: Record<string, string>,
+  ) => Promise<Provider[]>
+  authorizeProviderOauth: (
+    providerID: string,
+    method: number,
+    inputs?: Record<string, string>,
+  ) => Promise<ProviderAuthAuthorization | undefined>
+  completeProviderOauth: (providerID: string, method: number, code?: string) => Promise<Provider[]>
   setVariant: (variant?: string) => void
   cyclePermissionMode: () => void
   openSession: (sessionID?: string) => Promise<void>
@@ -126,7 +148,11 @@ type AppActions = {
   abortSession: (sessionID: string) => Promise<void>
   refreshSessions: () => Promise<void>
   searchFiles: (query: string) => Promise<string[]>
-  replyPermission: (request: PermissionRequest, reply: "once" | "always" | "reject") => Promise<void>
+  replyPermission: (
+    request: PermissionRequest,
+    reply: "once" | "always" | "reject",
+    message?: string,
+  ) => Promise<void>
   replyQuestion: (request: QuestionRequest, answers: QuestionAnswer[]) => Promise<void>
   rejectQuestion: (request: QuestionRequest) => Promise<void>
   coordinatorControl: (payload: Omit<CoordinatorControlPayload, "sessionID">) => Promise<void>
@@ -203,6 +229,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         .update(
           {
             sessionID: target,
+            metadata: {
+              ...(state.sessions.find((session) => session.id === target)?.metadata ?? {}),
+              permissionMode: state.permissionMode,
+            },
             permission: withPermissionModeRules(
               baseSessionPermissions.current.get(target) ?? [],
               state.permissionMode,
@@ -318,6 +348,80 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     })
     store.setState((current) => ({ ...current, agents: result.data ?? [] }))
   }, [client, store])
+
+  const refreshProviders = useCallback(async () => {
+    const result = await client.config.providers({}, { throwOnError: true })
+    const providers = result.data?.providers ?? []
+    store.setState((current) => ({
+      ...current,
+      providers,
+      models: providers.flatMap((provider) =>
+        Object.values(provider.models).map((model) => ({
+          providerID: provider.id,
+          modelID: model.id,
+          providerName: provider.name,
+          model,
+        })),
+      ),
+    }))
+    return providers
+  }, [client, store])
+
+  const reloadAfterProviderConnect = useCallback(async () => {
+    await client.instance.dispose({}, { throwOnError: true })
+    const [providers] = await Promise.all([refreshProviders(), refreshAgents()])
+    return providers
+  }, [client, refreshAgents, refreshProviders])
+
+  const loadProviderConnectData = useCallback(async () => {
+    const [providers, auth, console] = await Promise.all([
+      client.provider.list({}, { throwOnError: true }),
+      client.provider.auth({}, { throwOnError: true }),
+      client.experimental.console.get({}, { throwOnError: true }),
+    ])
+    return {
+      providers: providers.data?.all ?? [],
+      connected: providers.data?.connected ?? [],
+      auth: auth.data ?? {},
+      console: console.data ?? { consoleManagedProviders: [], switchableOrgCount: 0 },
+    }
+  }, [client])
+
+  const connectProviderApiKey = useCallback(
+    async (providerID: string, key: string, metadata?: Record<string, string>) => {
+      await client.auth.set(
+        {
+          providerID,
+          auth: { type: "api", key, ...(metadata ? { metadata } : {}) },
+        },
+        { throwOnError: true },
+      )
+      return reloadAfterProviderConnect()
+    },
+    [client, reloadAfterProviderConnect],
+  )
+
+  const authorizeProviderOauth = useCallback(
+    async (providerID: string, method: number, inputs?: Record<string, string>) => {
+      const result = await client.provider.oauth.authorize(
+        { providerID, method, ...(inputs ? { inputs } : {}) },
+        { throwOnError: true },
+      )
+      return result.data
+    },
+    [client],
+  )
+
+  const completeProviderOauth = useCallback(
+    async (providerID: string, method: number, code?: string) => {
+      await client.provider.oauth.callback(
+        { providerID, method, ...(code ? { code } : {}) },
+        { throwOnError: true },
+      )
+      return reloadAfterProviderConnect()
+    },
+    [client, reloadAfterProviderConnect],
+  )
 
   const getMemoryPanelData = useCallback(() => {
     if (memoryPanelData.current) return memoryPanelData.current
@@ -702,6 +806,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             {
               agent: agent.name,
               model: { providerID: model.providerID, id: model.modelID, variant },
+              metadata: { permissionMode: current.permissionMode },
               permission: permissionModeRules(
                 current.permissionMode,
                 current.agents.some((candidate) => candidate.name === "plan" && !candidate.hidden),
@@ -804,13 +909,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const replyPermission = useCallback(
-    async (request: PermissionRequest, reply: "once" | "always" | "reject") => {
+    async (request: PermissionRequest, reply: "once" | "always" | "reject", message?: string) => {
       if (!store.getState().permissions.some((item) => item.id === request.id)) return
       store.setState((current) => ({
         ...current,
         permissions: current.permissions.filter((item) => item.id !== request.id),
       }))
-      await client.permission.reply({ requestID: request.id, reply }, { throwOnError: true }).catch((error) => {
+      await client.permission.reply({ requestID: request.id, reply, message }, { throwOnError: true }).catch((error) => {
         if (errorMessage(error).includes(`Permission request not found: ${request.id}`)) return
         store.setState((current) => ({
           ...current,
@@ -886,6 +991,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ...(input.memory ? { memory: input.memory } : {}),
         }),
       refreshAgents,
+      loadProviderConnectData,
+      connectProviderApiKey,
+      authorizeProviderOauth,
+      completeProviderOauth,
       setVariant: (variant) => store.setState((current) => ({ ...current, variant })),
       cyclePermissionMode: () => {
         const current = store.getState()
@@ -925,11 +1034,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     [
       abort,
       abortSession,
+      authorizeProviderOauth,
       client,
+      completeProviderOauth,
+      connectProviderApiKey,
       coordinatorControl,
       dynamicWorkflowControl,
       getMemoryPanelData,
       loadSession,
+      loadProviderConnectData,
       openSession,
       refreshAgents,
       refreshCoordinator,

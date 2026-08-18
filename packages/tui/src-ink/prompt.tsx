@@ -25,6 +25,7 @@ export function PromptInput({
   onInterrupt,
   onCyclePermissionMode,
   onDownFromEmpty,
+  hasSuppressedDialogs,
 }: {
   value: string
   active: boolean
@@ -38,6 +39,7 @@ export function PromptInput({
   onInterrupt: () => void
   onCyclePermissionMode: () => void
   onDownFromEmpty?: () => void
+  hasSuppressedDialogs?: boolean
 }) {
   const { columns, rows } = useTerminalSize()
   const [cursorOffset, setCursorOffset] = useState(0)
@@ -80,6 +82,11 @@ export function PromptInput({
 
   return (
     <Box flexDirection="column" marginTop={1} width={columns}>
+      {hasSuppressedDialogs ? (
+        <Box marginTop={1} marginLeft={2}>
+          <Text dimColor>Waiting for permission…</Text>
+        </Box>
+      ) : null}
       <Box
         flexDirection="row"
         alignItems="flex-start"

@@ -56,7 +56,6 @@ import {
   setPhaseSatisfied,
   setTaskBlocked,
   setTaskCachedReviewPassed,
-  setTaskAwaitingApproval,
   setTaskCompleted,
   setTaskGatesOnlyCompleted,
   setTaskInvalidSpecBlocked,
@@ -503,19 +502,12 @@ export const CoordinatorStatusTool = Tool.define(
               pending_review: "🔍",
               blocked: "⛔",
               cancelled: "🚫",
-              awaiting_approval: "🖐",
             }
             const count = (status: PublicTaskStatus) =>
               tasks.filter((task) => taskPublicStatus(task.runtime) === status).length
             lines.push(
-              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待容量 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("awaiting_approval") > 0 ? ` · 待人工批准 ${count("awaiting_approval")}` : ""}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
+              `## 任务运行进度（task-runtime）：完成 ${count("completed")}/${graph.tasks.length} · 运行 ${count("running")} · 等待容量 ${waitingCapacity.size} · 审查中 ${count("pending_review")} · 待调度 ${count("pending")} · 阻塞 ${count("blocked")}${count("cancelled") > 0 ? ` · 已取消 ${count("cancelled")}` : ""}`,
             )
-            if (count("awaiting_approval") > 0) {
-              lines.push(
-                `> 🖐 有 ${count("awaiting_approval")} 个任务审查已通过、等待**人工批准**：把审查结论呈现给用户，用户明确同意后调用 ` +
-                  `coordinator_control({action:"approve_task", task_id:"..."})。代理不得代替用户批准。`,
-              )
-            }
             for (const task of tasks) {
               const status = taskPublicStatus(task.runtime)
               const dispatch = taskDispatch(task.runtime)
@@ -785,10 +777,6 @@ function normalizeTaskGraph(graph: TaskGraph): string[] {
     if (t.verification_mode !== undefined && !isValidVerificationMode(t.verification_mode)) {
       fixes.push(`${t.id}: verification_mode「${t.verification_mode}」不在五枚举内，已清除（按 human_judgment 兜底）`)
       t.verification_mode = undefined
-    }
-    if (t.approval_mode !== undefined && t.approval_mode !== "automatic" && t.approval_mode !== "human") {
-      fixes.push(`${t.id}: approval_mode「${t.approval_mode}」非法，已清除（按 automatic 兜底）`)
-      t.approval_mode = undefined
     }
     if (
       t.review_mode !== undefined &&
@@ -1105,7 +1093,7 @@ function buildReviewPrompt(
         : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
       SHELL_WORKDIR_CONTRACT,
       "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
-      "human_judgment 任务满足当前规格时仍可 pass；是否等待人工批准由 approval_mode 单独决定。",
+      "human_judgment 任务仍由 reviewer 按当前规格与产物判定 pass 或 fail。",
       `Worker 摘要：${workerResultRef.slice(0, 1200)}`,
       "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context。",
       "",
@@ -1180,12 +1168,6 @@ function buildReviewPrompt(
     lines.push("")
     lines.push(`### 审查报告必须包含（本领域要求）：${domain.review_report_must_include.join("、")}`)
   }
-  if (gate.requiresHuman) {
-    lines.push("")
-    lines.push(
-      "⚠️ human_judgment：给出审查意见并标注「需人工最终确认」；若当前任务满足要求仍提交 pass。pass 仅代表 reviewer 意见，是否等待用户批准只由 approval_mode 决定。",
-    )
-  }
   lines.push("")
   lines.push("### 报告提交")
   lines.push("交付物在项目真实路径上，可直接 import/运行/pytest 验证；验证证据与提交清单在执行实例内。")
@@ -1259,32 +1241,15 @@ function fatalErrorAdvice(text: string): string {
   ].join("\n")
 }
 
-/**
- * 是否需要人工放行——**只认显式声明**，绝不从 verification_mode 推导。
- *
- * 曾让 verification_mode === "human_judgment" 隐含要求人工批准（"保留其原本意图"），
- * 但那条规则有两处致命问题：
- * ① human_judgment 同时是 `verification_mode ?? "human_judgment"` 的兜底默认值，
- *    architect 漏标或标错的任务全落在这里 → 等于"忘了标注就要人逐个点头"，流水线卡死；
- * ② 从 verification_mode 推导 approval，等于根本没把两个轴拆开，只是给同一件事加了第二种说法。
- * approval 是独立的轴：要人工放行就显式写 approval_mode:"human"，由 architect 为高风险/
- * 不可逆动作主动声明。
- */
-function requiresHumanApproval(task: ScheduledTask): boolean {
-  return task.approval_mode === "human"
-}
-
 type ReviewTier = "gates_only" | "light" | "full"
 
 /**
  * 分级审查的生效档位（调度器强制，非提示词自觉）：
- * ① approval_mode:"human" → full——给人拍板的材料必须由全强度审查产出；
- * ② 出过质量类失败（review_escalated）→ full——升格不可逆，出过问题不再享受轻审；
- * ③ 其余按图声明；省略 = light——默认仍有一双独立的眼睛，只是不强制独立重跑。
+ * ① 出过质量类失败（review_escalated）→ full——升格不可逆，出过问题不再享受轻审；
+ * ② 其余按图声明；省略 = light——默认仍有一双独立的眼睛，只是不强制独立重跑。
  * gates_only 的「工具记录缺失自动按 light 派审」在 ingestWorker 决策点处理（那里才读得到记录）。
  */
 function effectiveReviewMode(task: ScheduledTask): ReviewTier {
-  if (requiresHumanApproval(task)) return "full"
   if (task.runtime.review_escalated === true) return "full"
   if (task.runtime.review_context_escalated === true) return "full"
   return task.review_mode ?? "light"
@@ -1417,9 +1382,9 @@ function checkWorkerEvidence(
     /* 无 evidence.md，仅按消息文本判 */
   }
   // 未声明证据信号的模式（human_judgment）：模式层没有可自动判定的信号，视为该层无要求——
-  // 但**不再豁免整个证据门禁**。此前这里对 requiresHuman 直接 return ok，而 human_judgment
+  // 但**不再豁免整个证据门禁**。此前 human_judgment 会直接跳过，而它
   // 又是 `verification_mode ?? "human_judgment"` 的默认兜底，等于「architect 没分类的任务」
-  // 拿到全系统最宽松的处理：不查领域必需证据、也没有真正的人工批准（后者见 approval 状态改造）。
+  // 拿到全系统最宽松的处理，不查领域必需证据。
   const hasModeEvidence =
     trustedModeEvidence || gate.evidenceSignals.length === 0 || gate.evidenceSignals.some((re) => re.test(evidenceText))
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
@@ -1442,7 +1407,7 @@ function checkWorkerEvidence(
  * 解析审查结论。模板回显「PASS / FAIL」不算结论（负向前瞻排除）；两词并存或都缺 → null（无效报告，退回重审）。
  *
  * 裸词兜底**只允许判 FAIL**，绝不判 PASS：这是全流水线唯一一处散文解析能造成不可逆推进的地方
- * （approval_mode 未显式声明时 PASS 直接把任务判 completed）。错杀的 FAIL 只多花一轮返工/重审，
+ * （PASS 会直接把任务判 completed）。错杀的 FAIL 只多花一轮返工/重审，
  * 错放的 PASS 会把没经过有效审查的产物直接交付——代价不对称，规则也必须不对称。
  * PASS 只认规范结论行；报告里散落一句「所有断言 pass」不构成放行依据。
  */
@@ -1836,10 +1801,8 @@ export function runCoordinatorTick(
       const actions: CoordinatorDispatchAction[] = listCoordinatorDispatchActions(execution)
       const durableActionKeys = new Set(actions.map((action) => action.dispatch_key))
       const escalations: Array<{ task_id: string; title: string; detail: string; code?: TaskBlockCode }> = []
+      const advisories: Array<{ task_id: string; title: string; detail: string }> = []
       const invalidSpecRepairs: Array<{ task_id: string; title: string; reason: string; spec_hash: string }> = []
-      // 本轮新进入 awaiting_human_approval 的任务：单独 durable 上报（不混进 blocked 措辞）。
-      // Reactor 驱动的 tick 输出没人看，不发通知的话 Main 只能等到全局停滞才知道有任务在等人批准。
-      const approvals: Array<{ task_id: string; title: string; since: number }> = []
       const events: CoordinatorEventInput[] = []
       const outbox: CoordinatorOutboxInput[] = []
 
@@ -1874,6 +1837,7 @@ export function runCoordinatorTick(
       // 致命错误（余额/凭据/模型级）→ 本轮收尾后暂停整个执行，防止后续任务排队撞同一堵墙
       let fatalStop = false
       const ingestNotes: string[] = []
+      const transientIngestNotes = new Set<string>()
       const jobs = observedCoordinatorJobs(execution, yield* background.list()).filter(
         (job) => job.metadata?.coordinator_execution === execution.id,
       )
@@ -1895,17 +1859,7 @@ export function runCoordinatorTick(
           const identity = inspectionIdentity(task, execution)
           const cached = identity ? readCoordinatorInspectionCache(execution, identity) : null
           if (cached) {
-            if (requiresHumanApproval(task)) {
-              setTaskCachedReviewPassed(task.runtime, cached.report)
-              const state = task.runtime.state
-              approvals.push({
-                task_id: task.id,
-                title: task.title,
-                since: state.kind === "awaiting_human_approval" ? state.since : Date.now(),
-              })
-            } else {
-              setTaskCachedReviewPassed(task.runtime, null)
-            }
+            setTaskCachedReviewPassed(task.runtime)
             events.push({
               type: "inspection_cache_hit",
               task_id: task.id,
@@ -1960,6 +1914,48 @@ export function runCoordinatorTick(
           description,
           workdir: effectiveTaskWorkdir(task),
           spec_hash: taskSpecHash(task),
+        })
+        return key
+      }
+
+      const notifyRecovery = (
+        task: ScheduledTask,
+        role: "worker" | "reviewer",
+        via: "transient_error" | "owner_epoch" | "external_cancel" | "reissue",
+        dispatchKey: string | undefined,
+      ) => {
+        if (!dispatchKey) return
+        const reason = {
+          transient_error: {
+            summary: "a transient provider error",
+            detail: "限流、过载或瞬时网络故障",
+          },
+          owner_epoch: {
+            summary: "an agent owner lease expired",
+            detail: "job owner lease 失效，原 job 已成为 orphan/superseded",
+          },
+          external_cancel: {
+            summary: "its agent was cancelled",
+            detail: "后台 job 被外部取消",
+          },
+          reissue: {
+            summary: "dispatch registration was lost",
+            detail: "派发凭据未注册对应后台 job",
+          },
+        }[via]
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:recovery:${via}:${dispatchKey}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "warning",
+          summary: `Workflow "${execution.label ?? execution.id}" recovered task ${task.id} after ${reason.summary}`,
+          text: [
+            `<coordinator-event execution="${execution.id}" status="warning">`,
+            `任务 ${task.id}「${task.title}」的 ${role === "worker" ? "worker" : "reviewer"} 遭遇${reason.detail}。`,
+            `系统已自动签发新凭据 ${dispatchKey} 并继续运行；未消耗任务返工预算，无需人工批准。`,
+            "</coordinator-event>",
+          ].join("\n"),
         })
       }
 
@@ -2027,7 +2023,7 @@ export function runCoordinatorTick(
               return
             }
             task.runtime.dispatch_recovery_count = recoveryStreak + 1
-            dispatchAction(
+            const recoveryKey = dispatchAction(
               task,
               "worker",
               "dispatch_worker",
@@ -2041,6 +2037,7 @@ export function runCoordinatorTick(
               `瞬时故障恢复: ${task.title}`,
             )
             events.push({ type: "recover", task_id: task.id, via: "transient_error", role: "worker" })
+            notifyRecovery(task, "worker", "transient_error", recoveryKey)
             ingestNotes.push(`${task.id}: worker job 因瞬时故障（限流/网络）中断，已换新凭据重派（不计入重试预算）`)
             return
           }
@@ -2331,7 +2328,7 @@ export function runCoordinatorTick(
             return
           }
           task.runtime.dispatch_recovery_count = recoveryCount + 1
-          dispatchAction(
+          const recoveryKey = dispatchAction(
             task,
             "reviewer",
             "dispatch_reviewer",
@@ -2346,6 +2343,7 @@ export function runCoordinatorTick(
             `审查瞬时故障恢复: ${task.title}`,
           )
           events.push({ type: "recover", task_id: task.id, via: "transient_error", role: "reviewer" })
+          notifyRecovery(task, "reviewer", "transient_error", recoveryKey)
           return
         }
         task.runtime.dispatch_recovery_count = 0
@@ -2538,21 +2536,6 @@ export function runCoordinatorTick(
             path: path.join(taskArtifactDir(executionDir, task), "scratch"),
           })
         }
-        // 人工放行：审查 PASS 只能把任务送到"等人批准"，真正完成必须经 approve_task。
-        // 这是把「机器判不了」从提示词文案变成状态机约束——此前 human_judgment 只是在
-        // 审查提示词里写一句"需人工最终确认"，reviewer 照样能 PASS 直接把任务判完成。
-        if (requiresHumanApproval(task)) {
-          setTaskAwaitingApproval(task.runtime, reportText)
-          const state = task.runtime.state
-          approvals.push({
-            task_id: task.id,
-            title: task.title,
-            since: state.kind === "awaiting_human_approval" ? state.since : Date.now(),
-          })
-          events.push({ type: "awaiting_human_approval", task_id: task.id })
-          ingestNotes.push(`${task.id}: 审查通过，但本任务要求人工批准，已停在 awaiting_human_approval`)
-          return
-        }
         setTaskCompleted(task.runtime)
       }
 
@@ -2594,7 +2577,7 @@ export function runCoordinatorTick(
             }
             task.runtime.dispatch_recovery_count = recoveryCount + 1
             if (role === "worker") {
-              dispatchAction(
+              const recoveryKey = dispatchAction(
                 task,
                 "worker",
                 "dispatch_worker",
@@ -2607,8 +2590,9 @@ export function runCoordinatorTick(
                   ].join("\n"),
                 `Owner 恢复: ${task.title}`,
               )
+              notifyRecovery(task, "worker", "owner_epoch", recoveryKey)
             } else {
-              dispatchAction(
+              const recoveryKey = dispatchAction(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
@@ -2622,6 +2606,7 @@ export function runCoordinatorTick(
                 ),
                 `Owner 恢复重审: ${task.title}`,
               )
+              notifyRecovery(task, "reviewer", "owner_epoch", recoveryKey)
             }
             events.push({ type: "recover", task_id: task.id, via: "owner_epoch", role })
             ingestNotes.push(`${task.id}: ${role} owner lease 失效，已用新凭据接管`)
@@ -2643,7 +2628,7 @@ export function runCoordinatorTick(
             }
             task.runtime.dispatch_recovery_count = recoveryCount + 1
             if (role === "worker") {
-              dispatchAction(
+              const recoveryKey = dispatchAction(
                 task,
                 "worker",
                 "dispatch_worker",
@@ -2656,8 +2641,9 @@ export function runCoordinatorTick(
                   ].join("\n"),
                 `外部取消恢复: ${task.title}`,
               )
+              notifyRecovery(task, "worker", "external_cancel", recoveryKey)
             } else {
-              dispatchAction(
+              const recoveryKey = dispatchAction(
                 task,
                 "reviewer",
                 "dispatch_reviewer",
@@ -2671,6 +2657,7 @@ export function runCoordinatorTick(
                 ),
                 `外部取消恢复重审: ${task.title}`,
               )
+              notifyRecovery(task, "reviewer", "external_cancel", recoveryKey)
             }
             events.push({ type: "recover", task_id: task.id, via: "external_cancel", role })
             ingestNotes.push(`${task.id}: ${role} job 被外部取消，已换新凭据重派（不计入重试预算）`)
@@ -2699,7 +2686,9 @@ export function runCoordinatorTick(
         }
         if (match.some((j) => j.status === "running")) continue // 在跑，等 listen 叫醒
         if (d.state === "issued" && durableActionKeys.has(d.key)) {
-          ingestNotes.push(`${task.id}: 重投尚未领取的 durable dispatch ${d.key}`)
+          const note = `${task.id}: 重投尚未领取的 durable dispatch ${d.key}`
+          ingestNotes.push(note)
+          transientIngestNotes.add(note)
           continue
         }
 
@@ -2725,7 +2714,7 @@ export function runCoordinatorTick(
         }
         task.runtime.dispatch_recovery_count = recoveryCount + 1
         if (role === "worker") {
-          dispatchAction(
+          const recoveryKey = dispatchAction(
             task,
             "worker",
             "dispatch_worker",
@@ -2738,10 +2727,11 @@ export function runCoordinatorTick(
               ].join("\n"),
             `中断恢复: ${task.title}`,
           )
+          notifyRecovery(task, "worker", "reissue", recoveryKey)
           ingestNotes.push(`${task.id}: worker 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
           events.push({ type: "recover", task_id: task.id, via: "reissue", role: "worker" })
         } else {
-          dispatchAction(
+          const recoveryKey = dispatchAction(
             task,
             "reviewer",
             "dispatch_reviewer",
@@ -2755,6 +2745,7 @@ export function runCoordinatorTick(
             ),
             `重审（派发恢复）: ${task.title}`,
           )
+          notifyRecovery(task, "reviewer", "reissue", recoveryKey)
           ingestNotes.push(`${task.id}: reviewer 凭据 ${d?.key ?? "无"} 未注册，已签发新凭据`)
           events.push({ type: "recover", task_id: task.id, via: "reissue", role: "reviewer" })
         }
@@ -2779,7 +2770,7 @@ export function runCoordinatorTick(
               const milestoneVerdict = parseReviewVerdict(report)
               setPhaseSatisfied(phaseRuntime)
               if (milestoneVerdict === "FAIL") {
-                escalations.push({
+                advisories.push({
                   task_id: `phase-${phase.id}`,
                   title: `阶段 ${phase.id} 里程碑审查发现问题（顾问意见，不阻塞后续阶段）`,
                   detail: [
@@ -2803,7 +2794,9 @@ export function runCoordinatorTick(
               status: phaseFinished.status,
             })
           } else if (pd.state === "issued" && durableActionKeys.has(pd.key)) {
-            ingestNotes.push(`phase-${phase.id}: 重投尚未领取的 durable dispatch ${pd.key}`)
+            const note = `phase-${phase.id}: 重投尚未领取的 durable dispatch ${pd.key}`
+            ingestNotes.push(note)
+            transientIngestNotes.add(note)
           } else if (
             phaseMatch.length === 0 &&
             Date.now() - (pd.started_at ?? pd.claimed_at ?? pd.issued_at) >= DISPATCH_GRACE_MS
@@ -2923,6 +2916,7 @@ export function runCoordinatorTick(
                 "",
                 `本阶段共 ${phaseTasks.length} 个任务，全部已完成。`,
                 "请执行里程碑审查，检查跨任务的一致性、质量与目标对齐；若本领域有具体标准，按领域标准核对。",
+                `审查报告只写入：${path.join(executionDir, "plan", `milestone-review-phase-${phase.id}.md`)}。禁止写入 log/ 或 artifacts/。`,
                 "",
                 "### 本阶段任务",
                 ...phaseTasks.map((t) => `- ${t.id}: ${t.title}`),
@@ -2968,11 +2962,12 @@ export function runCoordinatorTick(
       // then copied into structured job metadata for reconciliation.
       for (const a of actions) {
         if (!a.description.startsWith(`[${a.dispatch_key}]`)) a.description = `[${a.dispatch_key}] ${a.description}`
-        a.prompt = `<!--dispatch:${a.dispatch_key}-->\n${a.prompt}`
+        const sentinel = `<!--dispatch:${a.dispatch_key}-->`
+        a.prompt = [sentinel, ...a.prompt.split("\n").filter((line) => line !== sentinel)].join("\n")
       }
 
       // Events commit with the runtime revision. JSONL is no longer a recovery authority.
-      for (const a of actions)
+      for (const a of actions.filter((action) => !durableActionKeys.has(action.dispatch_key)))
         events.push({
           type: "dispatch",
           action: a.action,
@@ -2982,7 +2977,12 @@ export function runCoordinatorTick(
           description: a.description,
         })
       for (const e of escalations) events.push({ type: "escalate", task_id: e.task_id, detail: e.detail.slice(0, 300) })
-      for (const n of ingestNotes) events.push({ type: "reconcile", note: n })
+      for (const advisory of advisories)
+        events.push({ type: "advisory", task_id: advisory.task_id, detail: advisory.detail.slice(0, 300) })
+      for (const n of ingestNotes) {
+        if (transientIngestNotes.has(n)) continue
+        events.push({ type: "reconcile", note: n })
+      }
       events.push({
         type: "tick",
         total: graph.tasks.length,
@@ -2992,31 +2992,6 @@ export function runCoordinatorTick(
         blocked: blockedCount,
         actions: actions.length,
       })
-      // 进入等待批准 → 立刻 durable 通知（独立于下面的完成/升级/停滞三分支）：
-      // 这是"等用户拍板"，不是故障；不通知的话 Main 要等到全局停滞才发现，且措辞会是误导性的"停滞/failed"。
-      // notification_id 带 since 指纹：同一批只发一次，规格变更复审后再次进入会产生新通知。
-      if (approvals.length > 0 && mode === "active") {
-        const fingerprint = createHash("sha256")
-          .update(approvals.map((item) => `${item.task_id}:${item.since}`).join("|"))
-          .digest("hex")
-          .slice(0, 16)
-        outbox.push({
-          kind: "notify_main",
-          notification_id: `${execution.id}:approval:${fingerprint}`,
-          message_id: MessageID.ascending(),
-          session_id: execution.root_session_id,
-          status: "blocked",
-          text: [
-            `<coordinator-event execution="${execution.id}" status="blocked">`,
-            `${approvals.length} 个任务审查已通过，停在 awaiting_human_approval 等待**用户**批准（批准前其下游依赖不会被调度；其余在途任务不受影响）：`,
-            ...approvals.map((item) => `- ${item.task_id} ${item.title}`),
-            "请先 coordinator_status 查看审查结论并原文呈现给用户；用户明确同意后调用 " +
-              'coordinator_control({action:"approve_task", task_id:"..."})。',
-            '代理不得代替用户批准。用户若否决：coordinator_control({action:"retry_task"}) 按意见返工，或 cancel_task 放弃。',
-            "</coordinator-event>",
-          ].join("\n"),
-        })
-      }
       if (invalidSpecRepairs.length > 0 && canProgress && mode === "active") {
         const fingerprint = createHash("sha256")
           .update(invalidSpecRepairs.map((item) => `${item.task_id}:${item.spec_hash}`).join("|"))
@@ -3034,6 +3009,28 @@ export function runCoordinatorTick(
             ...invalidSpecRepairs.map((item) => `- ${item.task_id} ${item.title}: ${item.reason}`),
             "请让 Architect 修订这些任务的验收范围或依赖并重新发布任务图。只有本任务规格实际变化才会自动解冻；clarify/resume/retry_task 不会解冻 invalid_spec。",
             "请先调用 coordinator_status 核验当前状态。",
+            "</coordinator-event>",
+          ].join("\n"),
+        })
+      }
+      if (advisories.length > 0 && mode === "active") {
+        const fingerprint = createHash("sha256")
+          .update(advisories.map((item) => `${item.task_id}:${item.detail}`).join("|"))
+          .digest("hex")
+          .slice(0, 16)
+        outbox.push({
+          kind: "notify_main",
+          notification_id: `${execution.id}:advisory:${fingerprint}`,
+          message_id: MessageID.ascending(),
+          session_id: execution.root_session_id,
+          status: "warning",
+          text: [
+            `<coordinator-event execution="${execution.id}" status="warning">`,
+            `本轮有 ${advisories.length} 条非阻塞里程碑顾问意见，调度继续推进。`,
+            ...advisories.map(
+              (item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
+            ),
+            "请先 coordinator_status 核验；如需处理，可暂停后让 Architect 增量修订任务图。",
             "</coordinator-event>",
           ].join("\n"),
         })
@@ -3126,17 +3123,12 @@ export function runCoordinatorTick(
         const dependencyTasks = blockedTasks.filter(
           (task) => task.runtime.state.kind === "blocked" && task.runtime.state.code === "dependency_cancelled",
         )
-        // awaiting_human_approval 不是故障：无事可做但有任务在等用户批准时，必须说清"等的是人、等的是批准"。
-        // 此前这种局面走到 else 分支被上报成 status:"failed"+「执行已停滞」且正文为空——
-        // 弱 Main 拿到只会盲目 cancel/重试（真实设计缺陷）。
-        const awaitingTasks = tasks.filter((task) => task.runtime.state.kind === "awaiting_human_approval")
-        const detail = [
-          ...blockedTasks.map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`),
-          ...awaitingTasks.map((task) => `${task.id} ${task.title}: 审查已通过，等待用户人工批准（approve_task）`),
-        ].join("\n")
+        const detail = blockedTasks
+          .map((task) => `${task.id} ${task.title}: ${taskBlockedReason(task.runtime) ?? "原因未记录"}`)
+          .join("\n")
         const incident = tasks.map((task) => `${task.id}:${task.runtime.revision}:${task.runtime.state.kind}`).join("|")
         const fingerprint = createHash("sha256").update(`${incident}\n${detail}`).digest("hex").slice(0, 16)
-        const status = blockedTasks.length > 0 || awaitingTasks.length > 0 ? "blocked" : "failed"
+        const status = blockedTasks.length > 0 ? "blocked" : "failed"
         outbox.push({
           kind: "notify_main",
           notification_id: `${execution.id}:${status}:${fingerprint}`,
@@ -3146,10 +3138,8 @@ export function runCoordinatorTick(
           text: [
             `<coordinator-event execution="${execution.id}" status="${status}">`,
             blockedTasks.length > 0
-              ? `执行当前无法继续推进，存在 ${blockedTasks.length} 个 blocked 任务（${clarificationTasks.length} 个待补充信息、${retryableTasks.length} 个可重试故障、${invalidSpecTasks.length} 个规格越界、${dependencyTasks.length} 个依赖已取消）${awaitingTasks.length > 0 ? `；另有 ${awaitingTasks.length} 个任务等待用户人工批准` : ""}。`
-              : awaitingTasks.length > 0
-                ? `执行当前无事可做：${awaitingTasks.length} 个任务审查已通过、停在 awaiting_human_approval 等待用户批准，其余任务均已终态或依赖其结果。这不是故障。`
-                : "执行已停滞，当前没有可派发任务或在途任务。",
+              ? `执行当前无法继续推进，存在 ${blockedTasks.length} 个 blocked 任务（${clarificationTasks.length} 个待补充信息、${retryableTasks.length} 个可重试故障、${invalidSpecTasks.length} 个规格越界、${dependencyTasks.length} 个依赖已取消）。`
+              : "执行已停滞，当前没有可派发任务或在途任务。",
             detail,
             clarificationTasks.length > 0
               ? "needs_input / 遗留无代码任务：本回合直接调用 question，把任务标题、具体问题和阻塞原因一起问用户；答复后调用 coordinator_control clarify_task 恢复。禁止让用户去面板点击澄清。"
@@ -3162,9 +3152,6 @@ export function runCoordinatorTick(
               : "",
             invalidSpecTasks.length > 0
               ? "invalid_spec 任务不能用 clarify/resume/retry_task 解冻；请让 Architect 修订任务的验收范围或依赖并重新发布任务图。规格实际变化后会自动复审或重产。"
-              : "",
-            awaitingTasks.length > 0
-              ? '等待批准的任务：把审查结论原文呈现给用户，用户明确同意后调用 coordinator_control({action:"approve_task", task_id:"..."})；代理不得代替用户批准。'
               : "",
             "请先调用 coordinator_status 核验当前状态。禁止绕过状态机直接派 worker/reviewer。",
             "</coordinator-event>",
@@ -3320,21 +3307,9 @@ export function runCoordinatorTick(
             }
             lines.push("")
           }
-          // 等待批准 ≠ 无法推进：单列并给出批准动作，不进"停滞诊断"吓唬 Main
-          const awaitingApproval = tasks.filter((task) => task.runtime.state.kind === "awaiting_human_approval")
-          if (awaitingApproval.length > 0) {
-            lines.push(`### 🖐 等待人工批准（${awaitingApproval.length} 个，审查已通过）`)
-            lines.push(
-              '把审查结论呈现给用户；用户明确同意后调用 coordinator_control({action:"approve_task", task_id:"..."})。代理不得代替用户批准。',
-            )
-            for (const task of awaitingApproval) lines.push(`- ${task.id} — ${task.title}`)
-            lines.push("")
-          }
           const stuck = tasks.filter((task) => {
             const status = taskPublicStatus(task.runtime)
-            return (
-              status !== "completed" && status !== "blocked" && status !== "cancelled" && status !== "awaiting_approval"
-            )
+            return status !== "completed" && status !== "blocked" && status !== "cancelled"
           })
           if (stuck.length > 0) {
             lines.push(`### 停滞诊断（${stuck.length} 个任务无法推进）`)

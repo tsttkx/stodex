@@ -1,15 +1,17 @@
-import { createRoot, KeybindingSetup, parseBindings, ThemeProvider } from "@anthropic/ink"
+import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, ThemeProvider } from "@anthropic/ink"
 import { Effect } from "effect"
 import React from "react"
 import { TuiApp } from "./app"
 import { AppStateProvider } from "./state"
 import type { TuiInput } from "./types"
+import { updateLastInteractionTime } from "./interaction"
 
 export type { TuiInput } from "./types"
 
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   yield* Effect.tryPromise({
     try: async () => {
+      setAppCallbacks({ updateLastInteractionTime })
       const root = await createRoot({ exitOnCtrlC: false, patchConsole: true })
       const exit = () => root.unmount()
       root.render(
@@ -44,6 +46,15 @@ const loadBindings = () => ({
         "ctrl+p": "select:previous",
         enter: "select:accept",
         escape: "select:cancel",
+      },
+    },
+    {
+      context: "Tabs",
+      bindings: {
+        tab: "tabs:next",
+        "shift+tab": "tabs:previous",
+        right: "tabs:next",
+        left: "tabs:previous",
       },
     },
   ]),

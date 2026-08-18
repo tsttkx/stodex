@@ -1,11 +1,15 @@
 import { describe, expect } from "bun:test"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
+import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Effect, Layer } from "effect"
 import { CoordinatorMainNotifier } from "../../src/tool/coordinator-main-notifier"
 import { Session } from "../../src/session/session"
+import { MessageV2 } from "../../src/session/message-v2"
 import { SessionPrompt } from "../../src/session/prompt"
+import { renderTaskNotification } from "../../src/session/task-notification"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { testEffect } from "../lib/effect"
 
@@ -88,5 +92,51 @@ describe("coordinator Main notifier", () => {
       expect(prompted).toBe(0)
       expect(loops).toBe(0)
     }),
+  )
+})
+
+describe("coordinator Main notifier integration", () => {
+  const it = testEffect(
+    LayerNode.compile(
+      LayerNode.group([CoordinatorMainNotifier.node, Session.node, SessionProjector.node, MessageV2.node]),
+    ),
+  )
+
+  it.instance(
+    "persists one synthetic notification in the real Main session without a provider turn",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const notifier = yield* CoordinatorMainNotifier.Service
+        const session = yield* sessions.create({
+          title: "Main",
+          agent: "general",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("model") },
+        })
+        const messageID = MessageID.make("msg_workflow_notification")
+        const text = renderTaskNotification({
+          taskID: "exe_notification",
+          taskType: "local_workflow",
+          status: "blocked",
+          summary: 'Workflow "code-review" reported blocked',
+        })
+        const notification = {
+          notification_id: "notification-integration",
+          message_id: messageID,
+          session_id: session.id,
+          status: "blocked" as const,
+          text,
+        }
+
+        yield* notifier.notify(notification)
+        yield* notifier.notify(notification)
+
+        const messages = yield* sessions.messages({ sessionID: session.id })
+        expect(messages).toHaveLength(1)
+        expect(messages[0]?.info).toMatchObject({ id: messageID, role: "user", agent: "general" })
+        expect(messages[0]?.parts).toEqual([expect.objectContaining({ type: "text", synthetic: true, text })])
+        expect(messages.some((message) => message.info.role === "assistant")).toBe(false)
+      }),
+    15_000,
   )
 })

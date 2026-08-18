@@ -63,6 +63,13 @@ describe("shell", () => {
     expect(zsh.at(-1)).toBe("/tmp")
   })
 
+  test("configures PowerShell subprocesses for UTF-8 output", () => {
+    const args = Shell.args("C:/tools/pwsh.exe", "node --test", "C:/project")
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-Command"])
+    expect(args[3]).toContain("$OutputEncoding = [Console]::OutputEncoding")
+    expect(args[3]).toEndWith("; node --test")
+  })
+
   if (process.platform === "win32") {
     test("rejects blacklisted shells case-insensitively", async () => {
       await withShell("NU.EXE", async () => {

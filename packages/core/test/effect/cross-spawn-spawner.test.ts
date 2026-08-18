@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Effect, Exit, Stream } from "effect"
+import { Deferred, Effect, Exit, Stream } from "effect"
 import type * as PlatformError from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -254,6 +254,28 @@ describe("cross-spawn spawner", () => {
         )
         const done = yield* Effect.promise(() => gone(pid))
         expect(done).toBe(true)
+      }),
+    )
+
+    fx.effect(
+      "kills the complete child process tree",
+      Effect.gen(function* () {
+        const handle = yield* js(
+          'const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 10_000)"], { stdio: "ignore" }); console.log(child.pid); setInterval(() => {}, 10_000)',
+        )
+        const childPID = yield* Deferred.make<number>()
+        yield* handle.stdout.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.runForEach((line) => Deferred.succeed(childPID, Number(line))),
+          Effect.forkScoped,
+        )
+        const pid = yield* Deferred.await(childPID)
+        expect(alive(pid)).toBe(true)
+
+        yield* handle.kill({ forceKillAfter: 100 })
+
+        expect(yield* Effect.promise(() => gone(pid))).toBe(true)
       }),
     )
 

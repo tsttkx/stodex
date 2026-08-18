@@ -21,6 +21,18 @@ export const WORKFLOW_STATUS_COLOR: Record<WorkflowStatus, keyof Theme> = {
   stopped: "subtle",
 }
 
+export function staticWorkflowStatus(
+  status: string,
+  graphRevision: number | string,
+  hasRunningAgent: boolean,
+): WorkflowStatus {
+  if (status === "paused") return Number(graphRevision) === 0 && hasRunningAgent ? "running" : "paused"
+  if (["active", "pausing"].includes(status)) return "running"
+  if (["completed", "succeeded"].includes(status)) return "completed"
+  if (["failed", "blocked"].includes(status)) return "failed"
+  return "stopped"
+}
+
 export const STATUS_DOT: Record<DynamicWorkflowRun["status"], string> = {
   running: "●",
   completed: "✓",

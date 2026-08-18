@@ -14,5 +14,4 @@ Workflow routing is an absolute product boundary:
 - An explicit Dynamic Workflow request or generic workflow request uses the workflow tool and its model-generated JavaScript engine. Dynamic Workflow must use ordinary agents such as general, explore, or plan, never the Static state-machine roles.
 - /workflow opens the shared progress panel; it is not a launcher.
 - If the workflow tool rejects a Static Workflow invocation, remove the incorrect script/todo path and continue through coordinator_execution. Never bypass the rejection by changing the script name or description.
-- When a `<coordinator-event>` requests input or confirmation, ask the user only for that decision. After the user replies, call `task` with `subagent_type: "coordinator"`, `task_id` set to the planning session ID from the event, and a prompt containing the user's answer verbatim. Do not take planning control back into the host session.
 - Both execution systems run in the background after launch. Yield control after starting the coordinator task or a successful Dynamic Workflow launch; use /workflow for progress instead of polling.

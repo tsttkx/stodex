@@ -19,7 +19,7 @@ export const CoordinatorStateQuery = Schema.Struct({
 export const CoordinatorTaskSnapshot = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
-  /** 公开状态（pending/running/pending_review/awaiting_approval/completed/blocked/cancelled） */
+  /** 公开状态（pending/running/pending_review/completed/blocked/cancelled） */
   status: Schema.String,
   /** 细粒度状态机状态（worker_running / reviewer_issued / …） */
   stateKind: Schema.String,
@@ -43,10 +43,6 @@ export const CoordinatorTaskSnapshot = Schema.Struct({
       "invalid_spec",
     ]),
   ),
-  /** awaiting_human_approval 的进入时间（毫秒） */
-  awaitingSince: Schema.optional(Schema.Number),
-  /** awaiting_human_approval 携带的审查结论（截断），供审批卡展示 */
-  reviewReport: Schema.optional(Schema.String),
   dispatchRole: Schema.optional(Schema.String),
   dispatchSince: Schema.optional(Schema.Number),
 }).annotate({ identifier: "CoordinatorTaskSnapshot" })
@@ -89,15 +85,7 @@ export const CoordinatorControlPayload = Schema.Struct({
   sessionID: Schema.optional(Schema.String),
   /** 直接指定执行实例（优先于 sessionID）。 */
   executionID: Schema.optional(Schema.String),
-  action: Schema.Literals([
-    "approve_task",
-    "retry_task",
-    "cancel_task",
-    "clarify_task",
-    "pause",
-    "resume",
-    "cancel_execution",
-  ]),
+  action: Schema.Literals(["retry_task", "cancel_task", "clarify_task", "pause", "resume", "cancel_execution"]),
   taskID: Schema.optional(Schema.String),
   /** clarify_task 的用户答复，或 retry_task 的可选补充说明。 */
   clarification: Schema.optional(Schema.String),
@@ -138,7 +126,7 @@ export const CoordinatorApi = HttpApi.make("coordinator").add(
           identifier: "experimental.coordinator.control",
           summary: "Coordinator control action",
           description:
-            "User-initiated control actions on the coordinator state machine: approve/retry/cancel/clarify a task, pause/resume/cancel the execution. Approval and clarification go straight into the state machine — no agent relays the user's decision.",
+            "User-initiated control actions on the coordinator state machine: retry/cancel/clarify a task, pause/resume/cancel the execution. Clarification goes straight into the state machine — no agent relays the user's decision.",
         }),
       ),
     )

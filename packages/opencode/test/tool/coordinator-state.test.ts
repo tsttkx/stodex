@@ -22,6 +22,7 @@ import {
   importLegacyCoordinatorExecution,
   issuePhaseDispatch,
   issueTaskDispatch,
+  listCoordinatorDispatchActions,
   listCoordinatorExecutions,
   listCoordinatorJobs,
   listCoordinatorJobUsage,
@@ -154,6 +155,43 @@ describe("coordinator task state", () => {
     expect(readTaskRuntime(execution, storedGraph!).tasks["t-002"]?.state.kind).toBe("reviewer_claimed")
   })
 
+  test("upgrades the removed post-review wait state to completed", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "session-removed-review-wait",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Lesson", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    runtime.tasks["t-001"]!.state = {
+      kind: "awaiting_human_approval",
+      review_report: "PASS",
+      since: 123,
+    } as unknown as (typeof runtime.tasks)[string]["state"]
+    writeTaskRuntime(execution, runtime)
+
+    const upgraded = readTaskRuntime(execution, graph)
+    expect(upgraded.tasks["t-001"]!.state).toEqual({
+      kind: "completed",
+      completed_at: 123,
+    })
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    const normalized = database
+      .query("SELECT state_kind, data FROM coordinator_task_runtime WHERE execution_id = ? AND task_id = ?")
+      .get(execution.id, "t-001") as { state_kind: string; data: string }
+    const aggregate = database
+      .query("SELECT data FROM coordinator_runtime WHERE execution_id = ?")
+      .get(execution.id) as { data: string }
+    database.close()
+
+    expect(normalized.state_kind).toBe("completed")
+    expect(JSON.parse(normalized.data).state).toEqual({ kind: "completed", completed_at: 123 })
+    expect(JSON.parse(aggregate.data).tasks["t-001"].state).toEqual({ kind: "completed", completed_at: 123 })
+    expect(readTaskRuntime(execution, graph).revision).toBe(upgraded.revision)
+  })
+
   test("enforces task transition order and terminal completion", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
@@ -251,22 +289,6 @@ describe("coordinator task state", () => {
       }),
     ).toEqual(["任务 t-001: dependencies 只能包含非空任务 ID 或带非空 task_id 的对象"])
 
-    // approval_mode 非法值必须在发布关拦下：入库后 tick 归一化会改变图内容，
-    // 与发布哈希失配会让调度器永久停摆（verification_mode 曾出过这个真实事故）
-    expect(
-      validateTaskGraph({
-        tasks: [
-          {
-            id: "t-001",
-            type: "lesson",
-            title: "A",
-            outputs: [],
-            approval_mode: "manual" as unknown as "human",
-          },
-        ],
-      }),
-    ).toEqual(["任务 t-001: approval_mode「manual」非法（只能是 automatic / human；省略则按 automatic）"])
-
     // review_mode 同理：非法值在发布关拦下
     expect(
       validateTaskGraph({
@@ -281,15 +303,13 @@ describe("coordinator task state", () => {
         ],
       }),
     ).toEqual(["任务 t-001: review_mode「none」非法（只能是 gates_only / light / full；省略则按 light）"])
-    // 合法值与省略都不报错
+    // review_mode 合法值与省略都不报错
     expect(
       validateTaskGraph({
         tasks: [
-          { id: "t-001", type: "lesson", title: "A", outputs: [], approval_mode: "human" as const },
-          { id: "t-002", type: "lesson", title: "B", outputs: [], approval_mode: "automatic" as const },
-          { id: "t-003", type: "lesson", title: "C", outputs: [] },
-          { id: "t-004", type: "lesson", title: "D", outputs: [], review_mode: "gates_only" as const },
-          { id: "t-005", type: "lesson", title: "E", outputs: [], review_mode: "full" as const },
+          { id: "t-001", type: "lesson", title: "A", outputs: [] },
+          { id: "t-002", type: "lesson", title: "B", outputs: [], review_mode: "gates_only" as const },
+          { id: "t-003", type: "lesson", title: "C", outputs: [], review_mode: "full" as const },
         ],
       }),
     ).toEqual([])
@@ -300,6 +320,54 @@ describe("coordinator task state", () => {
     expect(runtimeGraphConflicts({ tasks: [] }, runtime)).toEqual([
       "运行中的任务 t-001 已从静态任务图删除（state=worker_issued）",
     ])
+  })
+
+  test("requires acceptance criteria task references to point to upstream dependencies", () => {
+    const t005 = { id: "t-005", type: "verification", title: "Run integration", outputs: [] }
+    const t006 = {
+      id: "t-006",
+      type: "document",
+      title: "Write instructions",
+      outputs: [],
+      acceptance_criteria: ["安装命令与 t-005 实测结果一致"],
+    }
+
+    expect(validateTaskGraphForPublish({ tasks: [t005, t006] })).toEqual([
+      "任务 t-006: acceptance_criteria 引用了未通过 dependencies 依赖的任务 t-005；请补 dependencies 或移除跨任务验收条件",
+    ])
+    expect(validateTaskGraphForPublish({ tasks: [t005, { ...t006, dependencies: ["t-005"] }] })).toEqual([])
+    expect(
+      validateTaskGraphForPublish({
+        tasks: [
+          {
+            id: "t-004",
+            type: "code",
+            title: "Register command",
+            outputs: [],
+            acceptance_criteria: ["命令可被 t-005 直接调用"],
+          },
+          { ...t005, dependencies: ["t-004"] },
+        ],
+      }),
+    ).toEqual([
+      "任务 t-004: acceptance_criteria 引用了未通过 dependencies 依赖的任务 t-005；请补 dependencies 或移除跨任务验收条件",
+    ])
+    expect(
+      validateTaskGraphForPublish({
+        tasks: [
+          t005,
+          { id: "t-006", type: "adapter", title: "Adapt output", outputs: [], dependencies: ["t-005"] },
+          {
+            id: "t-007",
+            type: "document",
+            title: "Document result",
+            outputs: [],
+            dependencies: ["t-006"],
+            acceptance_criteria: ["说明与 t-005 的实测结果一致"],
+          },
+        ],
+      }),
+    ).toEqual([])
   })
 
   test("isolates graphs, runtime, task ids, and session bindings between executions", async () => {
@@ -961,6 +1029,29 @@ describe("coordinator task state", () => {
     expect(readTaskGraphSnapshot(execution)).toMatchObject({ revision: 1, graph_hash: first.graph_hash })
   })
 
+  test("keeps SQLite task graph reads available and cleans temporary projections after replacement failure", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "graph-projection-failure",
+      mode: "ensure",
+    })
+    const published = publishTaskGraph(
+      execution,
+      { tasks: [{ id: "t-001", type: "lesson", title: "Projection", outputs: [] }] },
+      0,
+    )
+    const projection = path.join(execution.directory, "plan", "task-graph.json")
+    fs.rmSync(projection)
+    fs.mkdirSync(projection)
+
+    expect(readTaskGraphSnapshot(execution)).toMatchObject({
+      revision: published.revision,
+      graph_hash: published.graph_hash,
+    })
+    expect(fs.readdirSync(path.dirname(projection)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  })
+
   test("binds every schema 2 task output to the planning manifest deliverables", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({
@@ -1481,12 +1572,7 @@ describe("coordinator task state", () => {
     }
     writeTaskGraph(execution, graph)
     const runtime = readTaskRuntime(execution, graph)
-    const workerDispatch = issueTaskDispatch(
-      execution.id,
-      "t-worker",
-      runtime.tasks["t-worker"]!,
-      "worker",
-    )
+    const workerDispatch = issueTaskDispatch(execution.id, "t-worker", runtime.tasks["t-worker"]!, "worker")
     const reviewer = runtime.tasks["t-reviewer"]!
     issueTaskDispatch(execution.id, "t-reviewer", reviewer, "worker")
     observeTaskDispatch(reviewer, "reviewer-artifact", Date.now())
@@ -1675,11 +1761,11 @@ describe("coordinator task state", () => {
       outbox: [
         {
           kind: "notify_main",
-          notification_id: `${execution.id}:planning:call-1`,
+          notification_id: `${execution.id}:planning:started`,
           message_id: "msg_planning",
           session_id: execution.root_session_id,
-          status: "completed",
-          text: `<coordinator-event execution="${execution.id}" status="completed">planning ready</coordinator-event>`,
+          status: "running",
+          text: `<coordinator-event execution="${execution.id}" status="running">planning ready</coordinator-event>`,
         },
         {
           kind: "notify_main",
@@ -1705,6 +1791,23 @@ describe("coordinator task state", () => {
           status: "cancelled",
           text: `<coordinator-event execution="${execution.id}" status="cancelled">cancelled</coordinator-event>`,
         },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:advisory:test`,
+          message_id: "msg_advisory",
+          session_id: execution.root_session_id,
+          status: "warning",
+          text: `<coordinator-event execution="${execution.id}" status="warning">advisory</coordinator-event>`,
+        },
+        {
+          kind: "notify_main",
+          notification_id: `${execution.id}:recovery:transient_error:${execution.id}/t-001#2`,
+          message_id: "msg_recovery",
+          session_id: execution.root_session_id,
+          status: "warning",
+          summary: 'Workflow "code-review" recovered task t-001 after a transient provider error',
+          text: `<coordinator-event execution="${execution.id}" status="warning">recovered</coordinator-event>`,
+        },
       ],
     })
     const deliveries: string[] = []
@@ -1723,14 +1826,18 @@ describe("coordinator task state", () => {
       ),
     )
 
-    expect(deliveries).toHaveLength(4)
-    expect(deliveries[0]).toContain('Workflow "code-review" reported completed')
+    expect(deliveries).toHaveLength(6)
+    expect(deliveries[0]).toContain('Workflow "code-review" started in the background')
+    expect(deliveries[0]).toContain("<status>running</status>")
     expect(deliveries[0]).not.toContain('Workflow "code-review" completed successfully')
     expect(deliveries[0]).toContain("<result><coordinator-event")
     expect(deliveries[1]).toContain('Workflow "code-review" reported blocked')
     expect(deliveries[2]).toContain('Workflow "code-review" was paused')
     expect(deliveries[3]).toContain("<status>killed</status>")
     expect(deliveries[3]).toContain('Workflow "code-review" was stopped')
+    expect(deliveries[4]).toContain("<status>warning</status>")
+    expect(deliveries[4]).toContain('Workflow "code-review" reported a non-blocking advisory')
+    expect(deliveries[5]).toContain('Workflow "code-review" recovered task t-001 after a transient provider error')
     expect(listCoordinatorOutbox(execution)).toHaveLength(0)
   })
 
@@ -1789,6 +1896,97 @@ describe("coordinator task state", () => {
     expect(second[0]!.revision).toBeGreaterThan(first[0]!.revision)
     expect(completeCoordinatorWake(first[0]!, "reactor-a")).toBe(false)
     expect(completeCoordinatorWake(second[0]!, "reactor-b")).toBe(true)
+  })
+
+  test("updates a durable dispatch action without reopening its completed wake", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "durable-action-wake",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Wake once", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const setup = claimCoordinatorWakes(directory.path, "reactor-setup")
+    expect(setup).toHaveLength(1)
+    expect(completeCoordinatorWake(setup[0]!, "reactor-setup")).toBe(true)
+
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "t-001", runtime.tasks["t-001"]!, "worker")
+    const action = {
+      action: "dispatch_worker",
+      task_id: "t-001",
+      dispatch_key: dispatch,
+      subagent_type: "worker",
+      prompt: "first prompt",
+      description: "first description",
+      workdir: ".",
+    }
+    writeTaskRuntime(execution, runtime, undefined, { dispatch_actions: [action] })
+    const issued = claimCoordinatorWakes(directory.path, "reactor-issued")
+    expect(issued).toHaveLength(1)
+    expect(issued[0]!.reason).toBe("runtime_mutation")
+    expect(completeCoordinatorWake(issued[0]!, "reactor-issued")).toBe(true)
+
+    writeTaskRuntime(execution, runtime, undefined, {
+      dispatch_actions: [{ ...action, prompt: "updated prompt", description: "updated description" }],
+    })
+    expect(listCoordinatorDispatchActions(execution)).toEqual([
+      expect.objectContaining({ prompt: "updated prompt", description: "updated description" }),
+    ])
+    expect(claimCoordinatorWakes(directory.path, "reactor-replay")).toHaveLength(0)
+
+    expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", "wake-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({
+      execution,
+      id: "wake-job",
+      dispatch_key: dispatch,
+      task_id: "t-001",
+      role: "worker",
+    })
+    expect(finishCoordinatorJob(execution, "wake-job", "completed", "done", ownership.owner_epoch)).toBe(true)
+    const completed = claimCoordinatorWakes(directory.path, "reactor-completed")
+    expect(completed).toHaveLength(1)
+    expect(completed[0]!.reason).toBe("job_completed")
+  })
+
+  test("does not reopen a wake for an idempotent outbox replay", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "durable-outbox-wake",
+      mode: "ensure",
+    })
+    const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Outbox once", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const setup = claimCoordinatorWakes(directory.path, "outbox-setup")
+    expect(setup).toHaveLength(1)
+    expect(completeCoordinatorWake(setup[0]!, "outbox-setup")).toBe(true)
+
+    const runtime = readTaskRuntime(execution, graph)
+    const item = { kind: "cancel_job" as const, job_id: "missing-job" }
+    writeTaskRuntime(execution, runtime, undefined, { outbox: [item] })
+    const inserted = claimCoordinatorWakes(directory.path, "outbox-inserted")
+    expect(inserted).toHaveLength(1)
+    const cancelled: string[] = []
+    await Effect.runPromise(
+      drainCoordinatorOutbox(execution, {
+        cancel: (id) =>
+          Effect.sync(() => {
+            cancelled.push(id)
+            return undefined
+          }),
+      }),
+    )
+    expect(cancelled).toEqual(["missing-job"])
+    expect(completeCoordinatorWake(inserted[0]!, "outbox-inserted")).toBe(false)
+    const completed = claimCoordinatorWakes(directory.path, "outbox-completed")
+    expect(completed).toHaveLength(1)
+    expect(completed[0]!.reason).toBe("outbox_completed")
+    expect(completeCoordinatorWake(completed[0]!, "outbox-completed")).toBe(true)
+
+    writeTaskRuntime(execution, runtime, undefined, { outbox: [item] })
+    expect(claimCoordinatorWakes(directory.path, "outbox-replay")).toHaveLength(0)
   })
 })
 

@@ -7,6 +7,7 @@ import { OffscreenFreeze } from "./ccb/OffscreenFreeze"
 import { renderTruncatedContent } from "./ccb/terminal"
 import { Markdown } from "./markdown"
 import { MessageResponse } from "./message-response"
+import { UserAgentNotificationMessage } from "./messages/UserAgentNotificationMessage"
 import { useAppState } from "./state"
 import type { MessageBundle } from "./state"
 import { isToolResultTruncated, ToolMessage } from "./tool-message"
@@ -404,7 +405,10 @@ function ToolView({
   if (part.tool === "todowrite") return null
   const state = part.state
   const title = "title" in state && state.title ? state.title : part.tool
-  const output = state.status === "completed" ? parseProgrammaticOutput(state.output) : undefined
+  const output =
+    state.status === "completed" && part.tool.toLowerCase().replaceAll("_", "").replaceAll("-", "") !== "task"
+      ? parseProgrammaticOutput(state.output)
+      : undefined
   if (!output)
     return (
       <ToolMessage
@@ -413,7 +417,7 @@ function ToolView({
         suppressExpandHint={suppressExpandHint}
       />
     )
-  const status = output?.kind === "task" ? output.state : output?.kind === "coordinator" ? output.status : state.status
+  const status = output.kind === "task" ? output.state : output.status
   return (
     <Box flexDirection="column" marginTop={1} width="100%">
       <Box flexDirection="row" flexWrap="nowrap">
@@ -470,9 +474,23 @@ type ProgrammaticOutput =
       status: string
       body: string
     }
+  | {
+      kind: "notification"
+      id: string
+      status: string
+      summary: string
+    }
 
 export function parseProgrammaticOutput(value: string): ProgrammaticOutput | undefined {
   const text = value.trim()
+  const notification = text.match(/^<task-notification>\r?\n([\s\S]*)\r?\n<\/task-notification>$/)
+  if (notification) {
+    const id = notification[1]!.match(/<task-id>([\s\S]*?)<\/task-id>/)?.[1]
+    const status = notification[1]!.match(/<status>([\s\S]*?)<\/status>/)?.[1]
+    const summary = notification[1]!.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
+    if (!id || !status || !summary) return
+    return { kind: "notification", id, status, summary }
+  }
   const task = text.match(/^<task id="([^"]+)" state="([^"]+)">\r?\n([\s\S]*)\r?\n<\/task>$/)
   if (task) {
     const summary = task[3]!.match(/^<summary>([\s\S]*?)<\/summary>\r?\n/)
@@ -501,6 +519,7 @@ export function parseProgrammaticOutput(value: string): ProgrammaticOutput | und
 }
 
 function programmaticContent(output: ProgrammaticOutput) {
+  if (output.kind === "notification") return output.summary
   return `${output.kind === "task" ? (output.summary ?? "") : ""}\n${output.body}`
 }
 
@@ -514,6 +533,8 @@ function ProgrammaticPart({
   suppressExpandHint: boolean
 }) {
   const { columns } = useTerminalSize()
+  if (output.kind === "notification")
+    return <UserAgentNotificationMessage addMargin summary={output.summary} status={output.status} />
   const error = output.kind === "task" ? output.error || output.state === "error" : output.status === "failed"
   const title = output.kind === "task" ? (output.summary ?? `Task ${output.state}`) : `Static Workflow ${output.status}`
   return (
@@ -539,6 +560,7 @@ function ProgrammaticDetails({
   suppressExpandHint: boolean
 }) {
   const { columns } = useTerminalSize()
+  if (output.kind === "notification") return null
   const running = output.kind === "task" && output.state === "running"
   const error = output.kind === "task" ? output.error || output.state === "error" : output.status === "failed"
   const heading =
@@ -608,7 +630,9 @@ function ExpandablePart({
 function toolContent(part: Extract<MessageBundle["parts"][number], { type: "tool" }>) {
   if (part.state.status === "error") return part.state.error
   if (part.state.status !== "completed") return ""
-  return parseProgrammaticOutput(part.state.output)?.body ?? part.state.output
+  const output = parseProgrammaticOutput(part.state.output)
+  if (!output) return part.state.output
+  return output.kind === "notification" ? output.summary : output.body
 }
 
 function displayPrompt(value: string, expanded: boolean) {

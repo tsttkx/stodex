@@ -195,7 +195,10 @@ export function args(file: string, command: string, cwd: string) {
     ]
   }
   if (n === "cmd") return ["/c", command]
-  if (ps(file)) return ["-NoProfile", "-Command", command]
+  if (ps(file)) {
+    const encoding = "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)"
+    return ["-NoProfile", "-NonInteractive", "-Command", `${encoding}; ${command}`]
+  }
   return ["-c", command]
 }
 

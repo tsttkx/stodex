@@ -53,8 +53,8 @@ export function permissionModeRules(mode: PermissionMode, hasPlanAgent = true): 
       ...(hasPlanAgent ? [] : [{ permission: "edit", pattern: "*", action: "deny" as const }]),
     ]
   }
-  // Stodex has no CCB safety-classifier service. Keep shell and out-of-workspace
-  // actions interactive while allowing routine in-workspace edits.
+  // The backend applies CCB's classifier to these ask rules when the session
+  // metadata identifies Auto Mode.
   return [
     { permission: "edit", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "ask" },

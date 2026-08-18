@@ -38,14 +38,17 @@ import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask 
 import { LocalMemoryPanel } from "./memory/LocalMemoryPanel"
 import { MemoryPanel } from "./memory/MemoryPanel"
 import { buildMergePrompt, SnapshotUpdateDialog } from "./memory/SnapshotUpdateDialog"
+import { useAttentionNotifications } from "./attention-notifications"
+import { ConnectPanel } from "./connect/ConnectPanel"
 
-type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks" | "memory" | "localMemory"
+type Overlay = "models" | "connect" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks" | "memory" | "localMemory"
 
 export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void }) {
   const selection = useSelection()
   useCopyOnSelect(selection, true)
   useSelectionBgColor(selection)
   const actions = useAppActions()
+  useAttentionNotifications(input.config.attention)
   const taskState = useAppState((state) => state)
   const [viewingAgentID, setViewingAgentID] = useState<string>()
   const [taskSelection, setTaskSelection] = useState<number>()
@@ -96,7 +99,14 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     const target = viewingAgentID ?? state.sessionID
     return target ? (state.todos[target]?.length ?? 0) > 0 : false
   })
-  const [prompt, setPrompt] = useState("")
+  const [prompt, setPromptState] = useState("")
+  const [isPromptInputActive, setIsPromptInputActive] = useState(false)
+  const promptRef = useRef("")
+  const setPrompt = useCallback((value: string) => {
+    promptRef.current = value
+    setPromptState(value)
+    setIsPromptInputActive(value.trim().length > 0)
+  }, [])
   const [overlay, setOverlay] = useState<Overlay>()
   const [workflowPage, setWorkflowPage] = useState<WorkflowPanelPage>("list")
   const [selectedWorkflow, setSelectedWorkflow] = useState(0)
@@ -113,7 +123,9 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const snapshot = agentSnapshot(mainAgent)
   const snapshotKey = snapshot ? `${mainAgent?.name}:${snapshot.snapshotTimestamp}` : undefined
   const pendingSnapshot = snapshotKey && !handledSnapshots.has(snapshotKey) ? snapshot : undefined
-  const dialogOpen = Boolean(permission || question || overlay || pendingSnapshot)
+  const focusedInputDialog = isPromptInputActive ? undefined : permission ? "permission" : question ? "question" : undefined
+  const hasSuppressedDialogs = isPromptInputActive && Boolean(permission || question)
+  const dialogOpen = Boolean(focusedInputDialog || overlay || pendingSnapshot)
   if (busy && (!wasBusyRef.current || timedSessionRef.current !== viewedSession?.id)) {
     loadingStartTimeRef.current = Date.now()
     timedSessionRef.current = viewedSession?.id
@@ -124,6 +136,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     () => [
       { name: "new", description: "Start a new session", run: actions.newSession },
       { name: "models", description: "Choose a model", run: () => setOverlay("models") },
+      { name: "connect", description: "Connect a provider", run: () => setOverlay("connect") },
       { name: "agents", description: "Manage agents", run: () => setOverlay("agents") },
       { name: "sessions", description: "Open a session", run: () => setOverlay("sessions") },
       {
@@ -154,6 +167,11 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     const interval = setInterval(() => setTaskNow(Date.now()), 1000)
     return () => clearInterval(interval)
   }, [hasTaskSelection])
+  useEffect(() => {
+    if (!prompt.trim()) return
+    const timer = setTimeout(() => setIsPromptInputActive(false), 1_500)
+    return () => clearTimeout(timer)
+  }, [prompt])
   useEffect(() => {
     if (taskSelection === undefined) return
     if (!hasTaskSelection) {
@@ -203,8 +221,8 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
 
   useEffect(() => {
     if (!promptAppend) return
-    setPrompt((value) => value + promptAppend.text)
-  }, [promptAppend])
+    setPrompt(promptRef.current + promptAppend.text)
+  }, [promptAppend, setPrompt])
   useEffect(() => {
     if (loading || initialPromptSent.current || pendingSnapshot) return
     const initialPrompt = [snapshotPrompt, input.args.prompt].filter((value): value is string => Boolean(value)).join("\n\n")
@@ -362,10 +380,18 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
     )
   }
 
-  const approval = permission ? (
-    <PermissionDialog request={permission} />
-  ) : question ? (
-    <QuestionDialog key={question.id} request={question} />
+  const approval = focusedInputDialog === "permission" && permission ? (
+    <PermissionDialog
+      key={permission.id}
+      request={permission}
+      notifications={input.config.attention.enabled && input.config.attention.notifications}
+    />
+  ) : focusedInputDialog === "question" && question ? (
+    <QuestionDialog
+      key={question.id}
+      request={question}
+      notifications={input.config.attention.enabled && input.config.attention.notifications}
+    />
   ) : undefined
   const closeOverlay = () => {
     setOverlay(undefined)
@@ -498,6 +524,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
               onDownFromEmpty={() => {
                 if (hasTaskSelection) setTaskSelection(minTaskSelection)
               }}
+              hasSuppressedDialogs={hasSuppressedDialogs}
             />
         </>
       )}
@@ -656,6 +683,9 @@ function OverlayView({
         }}
       />
     )
+  }
+  if (overlay === "connect") {
+    return <ConnectPanel onDone={close} />
   }
   if (overlay === "agents") {
     return <React.Suspense fallback={null}><AgentsPanel onDone={close} /></React.Suspense>

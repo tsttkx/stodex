@@ -1,5 +1,6 @@
 import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle } from "../state"
+import { staticWorkflowStatus } from "../workflow/status"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
 
 export const PANEL_GRACE_MS = 30_000
@@ -50,44 +51,55 @@ export function buildTaskViewModel(
 }
 
 function dreamTasks(state: AppState, now: number, retainedTaskID?: string): LocalDreamTask[] {
-  return (state.dreamSessions ?? []).flatMap((session): LocalDreamTask[] => {
-    const metadata = recordValue(session.metadata?.memoryDream)
-    if (!metadata) return []
-    const status = dreamStatus(stringValue(metadata.status), state.status[session.id])
-    if (!status) return []
-    const endTime = status === "running" ? undefined : numberValue(metadata.endTime) || session.time.updated
-    if (session.id !== retainedTaskID && endTime && now - endTime > PANEL_GRACE_MS) return []
-    const messages = state.messages[session.id] ?? []
-    const turns = messages
-      .flatMap((message) => {
-        if (message.info.role !== "assistant") return []
-        const text = message.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("").trim()
-        const toolUseCount = message.parts.filter((part) => part.type === "tool").length
-        if (!text && toolUseCount === 0) return []
-        return [{ text, toolUseCount }]
-      })
-      .slice(-30)
-    const filesTouched = Array.from(new Set(messages.flatMap((message) =>
-      message.parts.flatMap((part) => {
-        if (part.type !== "tool" || !["edit", "write"].includes(normalizeTool(part.tool))) return []
-        const filePath = stringValue(part.state.input.filePath) ?? stringValue(part.state.input.file_path)
-        return filePath ? [filePath] : []
-      }),
-    )))
-    return [{
-      type: "dream",
-      id: session.id,
-      description: "dreaming",
-      status,
-      phase: filesTouched.length > 0 ? "updating" : "starting",
-      sessionsReviewing: numberValue(metadata.sessionsReviewing),
-      filesTouched,
-      turns,
-      startTime: numberValue(metadata.startTime) || session.time.created,
-      endTime,
-      ...(stringValue(metadata.error) ? { error: stringValue(metadata.error) } : {}),
-    }]
-  }).toSorted((left, right) => left.startTime - right.startTime)
+  return (state.dreamSessions ?? [])
+    .flatMap((session): LocalDreamTask[] => {
+      const metadata = recordValue(session.metadata?.memoryDream)
+      if (!metadata) return []
+      const status = dreamStatus(stringValue(metadata.status), state.status[session.id])
+      if (!status) return []
+      const endTime = status === "running" ? undefined : numberValue(metadata.endTime) || session.time.updated
+      if (session.id !== retainedTaskID && endTime && now - endTime > PANEL_GRACE_MS) return []
+      const messages = state.messages[session.id] ?? []
+      const turns = messages
+        .flatMap((message) => {
+          if (message.info.role !== "assistant") return []
+          const text = message.parts
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("")
+            .trim()
+          const toolUseCount = message.parts.filter((part) => part.type === "tool").length
+          if (!text && toolUseCount === 0) return []
+          return [{ text, toolUseCount }]
+        })
+        .slice(-30)
+      const filesTouched = Array.from(
+        new Set(
+          messages.flatMap((message) =>
+            message.parts.flatMap((part) => {
+              if (part.type !== "tool" || !["edit", "write"].includes(normalizeTool(part.tool))) return []
+              const filePath = stringValue(part.state.input.filePath) ?? stringValue(part.state.input.file_path)
+              return filePath ? [filePath] : []
+            }),
+          ),
+        ),
+      )
+      return [
+        {
+          type: "dream",
+          id: session.id,
+          description: "dreaming",
+          status,
+          phase: filesTouched.length > 0 ? "updating" : "starting",
+          sessionsReviewing: numberValue(metadata.sessionsReviewing),
+          filesTouched,
+          turns,
+          startTime: numberValue(metadata.startTime) || session.time.created,
+          endTime,
+          ...(stringValue(metadata.error) ? { error: stringValue(metadata.error) } : {}),
+        },
+      ]
+    })
+    .toSorted((left, right) => left.startTime - right.startTime)
 }
 
 function localAgent(
@@ -148,12 +160,23 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
       ? [{ execution: state.coordinator.execution, tasks: state.coordinator.tasks, jobs: state.coordinator.jobs }]
       : []
   const statics = staticRuns.flatMap((run): LocalWorkflowTask[] => {
-    const status = staticStatus(run.execution.status)
-    if (!status) return []
     const jobIDs = new Set(run.jobs.map((job) => job.id))
     const sessions = state.sessions.filter(
       (session) => staticWorkflowExecutionID(session) === run.execution.id && !jobIDs.has(session.id),
     )
+    const status = staticWorkflowStatus(
+      run.execution.status,
+      run.execution.graphRevision,
+      run.jobs.some(
+        (job) => ["claimed", "running"].includes(job.status) || isSessionRunning(state.status[job.id]),
+      ) ||
+        sessions.some(
+          (session) =>
+            isSessionRunning(state.status[session.id]) ||
+            (isRecord(session.metadata?.staticWorkflow) && session.metadata.staticWorkflow.status === "running"),
+        ),
+    )
+    if (status !== "running" && status !== "paused") return []
     const completed =
       run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
       sessions.filter((session) => !isSessionRunning(state.status[session.id])).length
@@ -197,13 +220,6 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
     ]
   })
   return [...statics, ...dynamics]
-}
-
-function staticStatus(status: string): TaskStatus | undefined {
-  if (["active", "pausing"].includes(status)) return "running"
-  if (status === "paused") return "paused"
-  if (status === "awaiting_approval") return "permission"
-  return undefined
 }
 
 function rootSessionID(state: AppState) {

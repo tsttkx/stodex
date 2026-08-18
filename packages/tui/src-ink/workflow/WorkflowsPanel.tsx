@@ -7,7 +7,7 @@ import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle 
 import { useAppActions, useAppState } from "../state"
 import { AgentList } from "./AgentList"
 import { filterActiveRuns, formatDuration } from "./selectors"
-import { WORKFLOW_STATUS_COLOR, WORKFLOW_STATUS_GLYPH } from "./status"
+import { staticWorkflowStatus, WORKFLOW_STATUS_COLOR, WORKFLOW_STATUS_GLYPH } from "./status"
 import type { WorkflowStatus } from "./status"
 
 type WorkflowItem = {
@@ -640,9 +640,14 @@ function workflowItems(
       ? [{ execution: coordinator.execution, tasks: coordinator.tasks, jobs: coordinator.jobs }]
       : []
   const staticItems = staticRuns.flatMap((run): WorkflowItem[] => {
-    const status = staticStatus(run.execution.status)
+    const actualAgents = staticWorkflowAgents(run, sessions, messages, sessionStatus)
+    const status = staticWorkflowStatus(
+      run.execution.status,
+      run.execution.graphRevision,
+      actualAgents.some((agent) => agent.status === "running"),
+    )
     if (!["running", "paused", "permission"].includes(status)) return []
-    const agents = staticWorkflowAgents(run, sessions, messages, sessionStatus).map((agent) =>
+    const agents = actualAgents.map((agent) =>
       status === "paused" && agent.status === "running"
         ? { ...agent, status: "paused" as const, state: "paused" }
         : agent,
@@ -716,9 +721,7 @@ function staticWorkflowAgents(
       state: job.status,
       phase: typeof task?.phase === "number" ? `Phase ${task.phase}` : undefined,
       task: task?.title ?? metrics.task ?? `${job.role} Agent for ${job.taskID}`,
-      result: readableAgentResult(
-        metrics.error ?? metrics.result ?? task?.reviewReport ?? task?.blockedReason ?? statusResult(job.status),
-      ),
+      result: readableAgentResult(metrics.error ?? metrics.result ?? task?.blockedReason ?? statusResult(job.status)),
       activities: metrics.activities.length
         ? metrics.activities
         : [
@@ -1009,7 +1012,7 @@ function taskSummary(value: string) {
 
 function readableAgentResult(value: string) {
   const output = parseProgrammaticOutput(value)
-  const text = (output?.body ?? value)
+  const text = (output ? (output.kind === "notification" ? output.summary : output.body) : value)
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(
@@ -1083,14 +1086,6 @@ function summary(items: WorkflowItem[]) {
   ].join(" · ")
 }
 
-function staticStatus(status: string): WorkflowStatus {
-  if (status === "paused") return "paused"
-  if (["active", "pausing"].includes(status)) return "running"
-  if (["completed", "succeeded"].includes(status)) return "completed"
-  if (["failed", "blocked"].includes(status)) return "failed"
-  return "stopped"
-}
-
 function dynamicStatus(status: DynamicWorkflowRun["status"]): WorkflowStatus {
   if (status === "completed") return "completed"
   if (status === "failed") return "failed"
@@ -1103,7 +1098,6 @@ function agentStatus(status: string): WorkflowStatus {
   if (["failed", "blocked", "error", "orphaned"].includes(status)) return "failed"
   if (["cancelled", "superseded"].includes(status)) return "stopped"
   if (["paused", "pending", "pending_review", "waiting"].includes(status)) return "paused"
-  if (status === "awaiting_approval") return "permission"
   return "running"
 }
 
@@ -1119,7 +1113,6 @@ function statusResult(status: string) {
   if (["completed", "done"].includes(status)) return "Completed successfully."
   if (["failed", "blocked", "error", "orphaned"].includes(status)) return "The Agent did not complete successfully."
   if (["cancelled", "killed", "superseded"].includes(status)) return "Stopped by the user."
-  if (status === "awaiting_approval") return "Waiting for approval."
   if (status === "running") return "Agent is running."
   return "Waiting to run."
 }

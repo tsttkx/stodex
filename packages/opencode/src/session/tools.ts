@@ -32,6 +32,7 @@ import {
   evaluateDynamicWorkflowToolPermission,
   readDynamicWorkflowSessionPermission,
 } from "@/dynamic-workflow/permission"
+import { AutoMode } from "./auto-mode"
 
 const MCP_RESOURCE_TOOLS = {
   list: "list_mcp_resources",
@@ -59,6 +60,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const tools: Record<string, AITool> = {}
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
+  const provider = yield* Provider.Service
   const permission = yield* Permission.Service
   const registry = yield* ToolRegistry.Service
   const mcp = yield* MCP.Service
@@ -69,6 +71,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     typeof input.session.metadata?.["memoryInternal"] === "string"
       ? input.session.metadata["memoryInternal"]
       : undefined
+  const autoApprovedCalls = new Set<string>()
 
   const context = (toolID: string, args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
@@ -99,14 +102,49 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       }),
     ask: (req) => {
       if (!dynamicWorkflow) {
-        return permission
-          .ask({
+        return Effect.gen(function* () {
+          const request = {
             ...req,
             sessionID: input.session.id,
             tool: { messageID: input.processor.message.id, callID: options.toolCallId },
             ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
+          }
+          const action = yield* permission.check(request)
+          if (
+            !AutoMode.enabled(input.session.metadata) ||
+            req.permission === "workflow.start" ||
+            AutoMode.staticWorkflowTool(toolID, args) ||
+            action !== "ask"
+          ) {
+            yield* permission.ask(request)
+            if (action === "allow") AutoMode.recordSuccess(input.session.id)
+            return
+          }
+          if (AutoMode.safeTool(toolID)) {
+            AutoMode.recordSuccess(input.session.id)
+            return
+          }
+          if (autoApprovedCalls.has(options.toolCallId)) return
+          const decision = AutoMode.decide(
+            input.session.id,
+            yield* AutoMode.classify({
+              language: yield* provider.getLanguage(input.model),
+              messages: input.messages,
+              toolID,
+              args,
+              abort: options.abortSignal!,
+            }),
+          )
+          if (decision.action === "allow") {
+            autoApprovedCalls.add(options.toolCallId)
+            return
+          }
+          if (decision.action === "deny") return yield* Effect.die(new Error(AutoMode.rejectionMessage(decision.reason)))
+          yield* permission.ask({
+            ...request,
+            metadata: { ...request.metadata, autoModeReason: decision.reason },
           })
-          .pipe(Effect.orDie)
+        }).pipe(Effect.orDie)
       }
       if (!dynamicWorkflowToolAllowed(dynamicWorkflow, toolID)) {
         return Effect.fail(new PermissionV1.DeniedError({
@@ -178,6 +216,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               { args },
             )
             const result = yield* item.execute(args, ctx)
+            if (AutoMode.enabled(input.session.metadata)) AutoMode.recordSuccess(input.session.id)
             const output = {
               ...result,
               attachments: result.attachments?.map((attachment) => ({

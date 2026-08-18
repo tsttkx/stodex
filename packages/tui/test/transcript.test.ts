@@ -33,3 +33,48 @@ test("parses coordinator event envelopes", () => {
     body: "Execution completed.\n- 4/4 tasks passed",
   })
 })
+
+test("parses CCB task notification envelopes without exposing result markup", () => {
+  expect(
+    parseProgrammaticOutput(
+      [
+        "<task-notification>",
+        "<task-id>exe_123</task-id>",
+        "<task-type>local_workflow</task-type>",
+        "<status>completed</status>",
+        '<summary>Workflow "code-review" completed successfully</summary>',
+        "<result>",
+        '<coordinator-event execution="exe_123" status="completed">',
+        "Execution completed.",
+        "</coordinator-event>",
+        "</result>",
+        "</task-notification>",
+      ].join("\n"),
+    ),
+  ).toEqual({
+    kind: "notification",
+    id: "exe_123",
+    status: "completed",
+    summary: 'Workflow "code-review" completed successfully',
+  })
+})
+
+test("preserves running status for Static Workflow start notifications", () => {
+  expect(
+    parseProgrammaticOutput(
+      [
+        "<task-notification>",
+        "<task-id>exe_123</task-id>",
+        "<task-type>local_workflow</task-type>",
+        "<status>running</status>",
+        '<summary>Workflow "code-review" started in the background</summary>',
+        "</task-notification>",
+      ].join("\n"),
+    ),
+  ).toEqual({
+    kind: "notification",
+    id: "exe_123",
+    status: "running",
+    summary: 'Workflow "code-review" started in the background',
+  })
+})

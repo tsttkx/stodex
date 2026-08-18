@@ -11,6 +11,7 @@ import { dynamicWorkflowApprovalScope } from "@/dynamic-workflow/permission"
 export const Event = PermissionV1.Event
 
 export interface Interface {
+  readonly check: (input: PermissionV1.AskInput) => Effect.Effect<PermissionV1.Action>
   readonly ask: (input: PermissionV1.AskInput) => Effect.Effect<void, PermissionV1.Error>
   readonly reply: (input: PermissionV1.ReplyInput) => Effect.Effect<void, PermissionV1.NotFoundError>
   readonly list: () => Effect.Effect<ReadonlyArray<PermissionV1.Request>>
@@ -69,33 +70,19 @@ const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
       const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
-      const { ruleset, ...request } = input
-      const approvalScope = dynamicWorkflowApprovalScope(request.metadata)
-      const approvals = approvalScope ? sessionApproved.get(approvalScope) ?? [] : approved
-      let needsAsk = false
-
-      for (const pattern of request.patterns) {
-        const configured = evaluate(request.permission, pattern, ruleset)
-        const remembered = evaluate(request.permission, pattern, approvals)
-        const rule = approvalScope && configured.action === "deny"
-          ? configured
-          : approvalScope && remembered.action === "allow"
-            ? remembered
-            : approvalScope
-              ? configured
-              : evaluate(request.permission, pattern, ruleset, approved)
-        yield* Effect.logInfo("evaluated", { permission: request.permission, pattern, action: rule })
-        if (rule.action === "deny") {
+      const checked = checkRequest(input, approved, sessionApproved)
+      for (const item of checked.items) {
+        yield* Effect.logInfo("evaluated", { permission: input.permission, pattern: item.pattern, action: item.rule })
+        if (item.rule.action === "deny") {
           return yield* new PermissionV1.DeniedError({
-            ruleset: ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
+            ruleset: input.ruleset.filter((rule) => Wildcard.match(input.permission, rule.permission)),
           })
         }
-        if (rule.action === "allow") continue
-        needsAsk = true
       }
 
-      if (!needsAsk) return
+      if (checked.action === "allow") return
 
+      const { ruleset: _, ...request } = input
       const id = request.id ?? PermissionV1.ID.ascending()
       const info: PermissionV1.Request = {
         id,
@@ -190,9 +177,41 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.info)
     })
 
-    return Service.of({ ask, reply, list })
+    const check = Effect.fn("Permission.check")(function* (input: PermissionV1.AskInput) {
+      const { approved, sessionApproved } = yield* InstanceState.get(state)
+      return checkRequest(input, approved, sessionApproved).action
+    })
+
+    return Service.of({ check, ask, reply, list })
   }),
 )
+
+function checkRequest(
+  input: PermissionV1.AskInput,
+  approved: PermissionV1.Rule[],
+  sessionApproved: Map<string, PermissionV1.Rule[]>,
+) {
+  const approvalScope = dynamicWorkflowApprovalScope(input.metadata)
+  const approvals = approvalScope ? sessionApproved.get(approvalScope) ?? [] : approved
+  const items = input.patterns.map((pattern) => {
+    const configured = evaluate(input.permission, pattern, input.ruleset)
+    const remembered = evaluate(input.permission, pattern, approvals)
+    const rule = approvalScope && configured.action === "deny"
+      ? configured
+      : approvalScope && remembered.action === "allow"
+        ? remembered
+        : approvalScope
+          ? configured
+          : evaluate(input.permission, pattern, input.ruleset, approved)
+    return { pattern, rule }
+  })
+  const action = items.some((item) => item.rule.action === "deny")
+    ? "deny" as const
+    : items.some((item) => item.rule.action === "ask")
+      ? "ask" as const
+      : "allow" as const
+  return { action, items }
+}
 
 function expand(pattern: string): string {
   if (pattern.startsWith("~/")) return os.homedir() + pattern.slice(1)

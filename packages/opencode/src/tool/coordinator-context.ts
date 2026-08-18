@@ -10,6 +10,7 @@ import {
   type TaskRuntime,
 } from "./coordinator-state"
 import { readToolExecutions, type ToolExecution } from "./coordinator-evidence"
+import { loadDomainProfile } from "./domain-profile"
 
 export const CAPSULE_VERSION = "capsule-v1"
 const CAPSULE_TOKEN_BUDGET = 3_000
@@ -30,13 +31,22 @@ export interface TaskContextCapsule {
     type: string
     description?: string
     prompt?: string
+    domain_ref?: string
     verification_mode?: TaskGraphTask["verification_mode"]
-    approval_mode?: TaskGraphTask["approval_mode"]
     review_mode?: TaskGraphTask["review_mode"]
     acceptance_criteria: string[]
     outputs: string[]
     workdir: string
     verifiers: string[]
+  }
+  domain_profile?: {
+    ref: string
+    available: boolean
+    display_name?: string
+    production_checklist?: string[]
+    evidence_required?: string[]
+    review_checklist?: string[]
+    review_report_must_include?: string[]
   }
   artifact_revision?: string
   files: Array<{
@@ -91,14 +101,44 @@ export function buildTaskContextCapsule(input: {
     type: input.task.type.slice(0, 100),
     ...(input.task.description ? { description: input.task.description.slice(0, 800) } : {}),
     ...(input.task.prompt ? { prompt: input.task.prompt.slice(0, 1_200) } : {}),
+    ...(input.task.domain_ref ? { domain_ref: input.task.domain_ref.slice(0, 200) } : {}),
     ...(input.task.verification_mode ? { verification_mode: input.task.verification_mode } : {}),
-    ...(input.task.approval_mode ? { approval_mode: input.task.approval_mode } : {}),
     ...(input.task.review_mode ? { review_mode: input.task.review_mode } : {}),
     acceptance_criteria: (input.task.acceptance_criteria ?? []).slice(0, 12).map((item) => item.slice(0, 300)),
     outputs: (input.task.outputs ?? []).slice(0, 32).map((item) => item.slice(0, 300)),
     workdir: effectiveTaskWorkdir(input.task),
     verifiers: (input.task.constraints?.verifiers ?? []).slice(0, 8).map((item) => item.slice(0, 200)),
   }
+  const domain = input.task.domain_ref ? loadDomainProfile(input.execution.project_directory, input.task.domain_ref) : null
+  const domainSources = domain
+    ? input.role === "worker"
+      ? [domain.production_checklist, domain.evidence_spec.required]
+      : [domain.review_checklist, domain.review_report_must_include ?? []]
+    : []
+  const domainTruncated = domainSources.some(
+    (rules) => rules.length > 8 || rules.some((rule) => String(rule).length > 240),
+  )
+  const domainProfile: TaskContextCapsule["domain_profile"] = input.task.domain_ref
+    ? domain
+      ? {
+          ref: domain.ref,
+          available: true,
+          display_name: domain.display_name.slice(0, 200),
+          ...(input.role === "worker" && domain.production_checklist.length > 0
+            ? { production_checklist: ruleExcerpts(domain.production_checklist) }
+            : {}),
+          ...(input.role === "worker" && domain.evidence_spec.required.length > 0
+            ? { evidence_required: ruleExcerpts(domain.evidence_spec.required) }
+            : {}),
+          ...(input.role === "reviewer" && domain.review_checklist.length > 0
+            ? { review_checklist: ruleExcerpts(domain.review_checklist) }
+            : {}),
+          ...(input.role === "reviewer" && (domain.review_report_must_include?.length ?? 0) > 0
+            ? { review_report_must_include: ruleExcerpts(domain.review_report_must_include ?? []) }
+            : {}),
+        }
+      : { ref: input.task.domain_ref.slice(0, 200), available: false }
+    : undefined
   const anchors = [
     "package.json",
     "tsconfig.json",
@@ -164,6 +204,7 @@ export function buildTaskContextCapsule(input: {
       spec_hash: input.spec_hash,
       project_root: input.execution.project_directory,
       task,
+      domain_profile: domainProfile,
       allowed_paths: allowed,
       upstream_contracts: upstream,
       downstream_contracts: downstream,
@@ -172,6 +213,7 @@ export function buildTaskContextCapsule(input: {
     }),
   )
   let truncated =
+    domainTruncated ||
     verificationTruncated ||
     allowed.length < candidates.length ||
     dependencies.length > upstream.length ||
@@ -184,6 +226,7 @@ export function buildTaskContextCapsule(input: {
     (input.task.prompt?.length ?? 0) > 1_200 ||
     input.task.title.length > 200 ||
     input.task.type.length > 100 ||
+    (input.task.domain_ref?.length ?? 0) > 200 ||
     (input.task.acceptance_criteria?.length ?? 0) > 12 ||
     (input.task.outputs?.length ?? 0) > 32 ||
     (input.task.constraints?.verifiers?.length ?? 0) > 8
@@ -222,6 +265,7 @@ export function buildTaskContextCapsule(input: {
       "<execution_root>": "执行命令前替换为 dispatch 声明的当前执行实例产物根目录",
     },
     task,
+    ...(domainProfile ? { domain_profile: domainProfile } : {}),
     ...(input.runtime.artifact_revision ? { artifact_revision: input.runtime.artifact_revision } : {}),
     files,
     allowed_paths: allowed,
@@ -303,6 +347,10 @@ export function buildTaskContextCapsule(input: {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify(capsule, null, 2), "utf-8")
   return capsule
+}
+
+function ruleExcerpts(rules: string[]) {
+  return rules.slice(0, 8).map((rule) => String(rule).slice(0, 240))
 }
 
 function redactKnownRoots(value: string, roots: ReadonlyArray<readonly [string, string]>) {

@@ -29,12 +29,13 @@ import { CoordinatorReviewVerdictTool } from "../../src/tool/coordinator-review-
 import { buildTaskContextCapsule } from "../../src/tool/coordinator-context"
 import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
-  approveCoordinatorTask,
   bindCoordinatorSession,
   cancelCoordinatorExecution,
   cancelCoordinatorTask,
   claimCoordinatorDispatch,
+  claimCoordinatorWakes,
   commitTaskArtifact,
+  completeCoordinatorWake,
   confirmCoordinatorDispatch,
   coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
@@ -54,12 +55,12 @@ import {
   listCoordinatorOutbox,
   observeTaskDispatch,
   observePhaseDispatch,
+  orphanStaleCoordinatorJobs,
   issuePhaseDispatch,
   setPhaseFailed,
   setPhaseSatisfied,
   clearPhaseDispatch,
   resetFailedPhase,
-  setTaskAwaitingApproval,
   readTaskGraph,
   recordCoordinatorEvent,
   readCoordinatorReviewDecision,
@@ -1526,6 +1527,153 @@ describe("tool.task", () => {
     }),
   )
 
+  background.instance("tolerates only a matching redundant execution_id from a bound coordinator planner", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+        start_paused: true,
+      })
+      const controller = yield* sessions.create({
+        parentID: chat.id,
+        title: "Static Workflow coordinator",
+        agent: "coordinator",
+        metadata: {
+          staticWorkflow: {
+            executionID: execution.id,
+            hostSessionID: chat.id,
+            role: "coordinator",
+            status: "running",
+          },
+        },
+      })
+      bindCoordinatorSession(execution, controller.id)
+      setCoordinatorSessionScope({ execution, session_id: controller.id, role: "coordinator" })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const context = (sessionID: SessionID) => ({
+        sessionID,
+        messageID: assistant.id,
+        agent: sessionID === controller.id ? "coordinator" : "general",
+        abort: new AbortController().signal,
+        extra: {
+          promptOps: stubOps(),
+          coordinatorModel: { modelID: assistant.modelID, providerID: assistant.providerID },
+        },
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      })
+      const direct = yield* def
+        .execute(
+          {
+            description: "direct intake",
+            prompt: "Clarify the requirement",
+            subagent_type: "intake",
+            execution_id: execution.id,
+          },
+          context(chat.id),
+        )
+        .pipe(Effect.exit)
+      const mismatched = yield* def
+        .execute(
+          {
+            description: "misrouted intake",
+            prompt: "Clarify the requirement",
+            subagent_type: "intake",
+            execution_id: "exe_other",
+          },
+          context(controller.id),
+        )
+        .pipe(Effect.exit)
+      const nested = yield* def.execute(
+        {
+          description: "bound intake",
+          prompt: "Clarify the requirement",
+          subagent_type: "intake",
+          execution_id: execution.id,
+        },
+        context(controller.id),
+      )
+      const finished = yield* jobs.wait({ id: nested.metadata.sessionId, timeout: 1_000 })
+
+      expect(Exit.isFailure(direct)).toBe(true)
+      expect(Exit.isFailure(mismatched)).toBe(true)
+      expect(nested.metadata.coordinator_execution).toBe(execution.id)
+      expect(finished.info?.status).toBe("completed")
+    }),
+  )
+
+  background.instance(
+    "notifies Main automatically after the coordinator's first planning resume",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+          start_paused: true,
+        })
+        publishTaskGraph(
+          execution,
+          { tasks: [{ id: "t-001", type: "code", title: "Run after confirmation", outputs: [] }] },
+          0,
+          "user",
+        )
+        const controller = yield* sessions.create({
+          parentID: chat.id,
+          title: "Static Workflow coordinator",
+          agent: "coordinator",
+          metadata: {
+            staticWorkflow: {
+              executionID: execution.id,
+              hostSessionID: chat.id,
+              role: "coordinator",
+              status: "running",
+            },
+          },
+        })
+        bindCoordinatorSession(execution, controller.id)
+        setCoordinatorSessionScope({ execution, session_id: controller.id, role: "coordinator" })
+        const tool = yield* CoordinatorControlTool
+        const result = yield* (yield* tool.init()).execute(
+          { action: "resume" },
+          {
+            sessionID: controller.id,
+            messageID: assistant.id,
+            agent: "coordinator",
+            abort: new AbortController().signal,
+            extra: {},
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+        const notifications = listCoordinatorOutbox(execution).flatMap((record) =>
+          record.payload.kind === "notify_main" ? [record.payload] : [],
+        )
+
+        expect(result.metadata.status).toBe("active")
+        expect(notifications).toEqual([
+          expect.objectContaining({
+            notification_id: `${execution.id}:planning:started`,
+            session_id: chat.id,
+            status: "running",
+          }),
+        ])
+        expect(notifications[0]?.text).toContain(execution.id)
+      }),
+    30_000,
+  )
+
   background.instance("launches two explicitly bound Static Workflow coordinators in parallel", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -2113,6 +2261,13 @@ describe("tool.task", () => {
       expect(task?.state).toMatchObject({ key: `${execution.id}/t-001#2` })
       expect(graph?.tasks[0]?.status).toBeUndefined()
       expect(graph?.tasks[0]?.active_dispatch).toBeUndefined()
+      const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.payload).toMatchObject({
+        status: "warning",
+        summary: expect.stringContaining("dispatch registration was lost"),
+      })
+      expect(JSON.stringify(notifications[0]?.payload)).toContain("派发凭据未注册对应后台 job")
 
       const retried = yield* def.execute(
         {},
@@ -2130,6 +2285,7 @@ describe("tool.task", () => {
       const retriedTask = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]
       expect(retried.output).toContain(`${execution.id}/t-001#2`)
       expect(retriedTask?.state).toMatchObject({ key: `${execution.id}/t-001#2` })
+      expect(listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")).toHaveLength(1)
     }),
   )
 
@@ -2476,121 +2632,105 @@ describe("tool.task", () => {
     }),
   )
 
-  background.instance(
-    "approval_mode human: reviewer PASS parks the task for human approval and blocks dependents",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const jobs = yield* BackgroundJob.Service
-        const { chat, assistant } = yield* seed("E2E human approval")
-        const execution = createCoordinatorExecution({
-          project_directory: test.directory,
-          session_id: chat.id,
-          mode: "ensure",
-        })
-        const ctx = {
-          sessionID: chat.id,
-          messageID: assistant.id,
-          agent: "main",
-          abort: new AbortController().signal,
-          extra: {},
-          messages: [],
-          metadata: () => Effect.void,
-          ask: () => Effect.void,
-        }
-        const tickTool = yield* CoordinatorTickTool
-        const tickDef = yield* tickTool.init()
-        // t-002 依赖 t-001；t-001 要求人工批准
-        writeTaskGraph(execution, {
-          tasks: [
-            {
-              id: "t-001",
-              type: "code",
-              title: "高风险变更",
-              outputs: ["src/mod.py"],
-              verification_mode: "executable_check" as const,
-              approval_mode: "human" as const,
-            },
-            {
-              id: "t-002",
-              type: "code",
-              title: "下游",
-              outputs: ["src/downstream.py"],
-              verification_mode: "executable_check" as const,
-              dependencies: ["t-001"],
-            },
-          ],
-        })
-
-        // 1) worker 交付
-        yield* tickDef.execute({}, ctx)
-        const workerAction = listCoordinatorDispatchActions(execution).find(
-          (a) => a.subagent_type === "worker" && a.task_id === "t-001",
-        )!
-        expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
-        expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
-        fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
-        fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
-        const attempt = path.join(execution.directory, "artifacts", "t-001")
-        fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
-        fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
-        writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
-        yield* jobs.start({
-          id: "w-job",
-          type: "task",
-          metadata: {
-            coordinator_execution: execution.id,
-            coordinator_dispatch: workerAction.dispatch_key,
-            coordinator_task: "t-001",
-            coordinator_role: "worker",
-            coordinator_artifact_revision: "current",
+  background.instance("reviewer PASS completes the task and immediately releases dependents", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed("E2E PASS releases dependency")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const tickTool = yield* CoordinatorTickTool
+      const tickDef = yield* tickTool.init()
+      // t-002 依赖 t-001；只有 reviewer PASS 后才能派发
+      writeTaskGraph(execution, {
+        tasks: [
+          {
+            id: "t-001",
+            type: "code",
+            title: "高风险变更",
+            outputs: ["src/mod.py"],
+            verification_mode: "executable_check" as const,
           },
-          run: Effect.succeed("完成，已写 src/mod.py"),
-        })
-        yield* jobs.wait({ id: "w-job", timeout: 1_000 })
-        yield* tickDef.execute({}, ctx)
-
-        // 2) reviewer 给出 PASS
-        const reviewAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
-        expect(claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "r-job").ok).toBe(true)
-        expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
-        yield* jobs.start({
-          id: "r-job",
-          type: "task",
-          metadata: {
-            coordinator_execution: execution.id,
-            coordinator_dispatch: reviewAction.dispatch_key,
-            coordinator_task: "t-001",
-            coordinator_role: "reviewer",
+          {
+            id: "t-002",
+            type: "code",
+            title: "下游",
+            outputs: ["src/downstream.py"],
+            verification_mode: "executable_check" as const,
+            dependencies: ["t-001"],
           },
-          run: Effect.succeed("独立运行 f()=1，与声称一致\n**审查结论：PASS**"),
-        })
-        yield* jobs.wait({ id: "r-job", timeout: 1_000 })
-        yield* tickDef.execute({}, ctx)
+        ],
+      })
 
-        // 3) 关键：PASS 不等于完成——停在等待人工批准，且下游被挡住
-        const afterReview = readTaskRuntime(execution, readTaskGraph(execution)!)
-        expect(afterReview.tasks["t-001"]!.state.kind).toBe("awaiting_human_approval")
-        expect(afterReview.tasks["t-002"]!.state.kind).toBe("waiting")
-        expect(listCoordinatorDispatchActions(execution).some((a) => a.task_id === "t-002")).toBe(false)
+      // 1) worker 交付
+      yield* tickDef.execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find(
+        (a) => a.subagent_type === "worker" && a.task_id === "t-001",
+      )!
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "w-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "w-job")).toBe(true)
+      fs.mkdirSync(path.join(test.directory, "src"), { recursive: true })
+      fs.writeFileSync(path.join(test.directory, "src", "mod.py"), "def f():\n    return 1\n", "utf-8")
+      const attempt = path.join(execution.directory, "artifacts", "t-001")
+      fs.mkdirSync(path.join(attempt, "evidence"), { recursive: true })
+      fs.writeFileSync(path.join(attempt, "evidence", "evidence.md"), "编译并运行输出：f()=1，1/1 全部通过", "utf-8")
+      writeWorkerToolEvidence(execution, workerAction.dispatch_key, "w-job")
+      yield* jobs.start({
+        id: "w-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: workerAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "worker",
+          coordinator_artifact_revision: "current",
+        },
+        run: Effect.succeed("完成，已写 src/mod.py"),
+      })
+      yield* jobs.wait({ id: "w-job", timeout: 1_000 })
+      yield* tickDef.execute({}, ctx)
 
-        // 3b) 进入等待批准必须**立刻** durable 通知 Main——此前只有全局停滞时才上报，
-        // 且措辞是误导性的 status:"failed"+「执行已停滞」（真实设计缺陷：弱 Main 会盲目 cancel/重试）
-        const approvalNotify = listCoordinatorOutbox(execution)
-          .flatMap((record) => (record.payload.kind === "notify_main" ? [record.payload] : []))
-          .find((payload) => payload.notification_id.startsWith(`${execution.id}:approval:`))
-        expect(approvalNotify).toBeDefined()
-        expect(approvalNotify!.status).toBe("blocked")
-        expect(approvalNotify!.text).toContain("approve_task")
-        expect(approvalNotify!.text).toContain("t-001")
+      // 2) reviewer 给出 PASS
+      const reviewAction = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "reviewer")!
+      expect(claimCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "reviewer", "r-job").ok).toBe(true)
+      expect(confirmCoordinatorDispatch(test.directory, reviewAction.dispatch_key, "r-job")).toBe(true)
+      yield* jobs.start({
+        id: "r-job",
+        type: "task",
+        metadata: {
+          coordinator_execution: execution.id,
+          coordinator_dispatch: reviewAction.dispatch_key,
+          coordinator_task: "t-001",
+          coordinator_role: "reviewer",
+        },
+        run: Effect.succeed("独立运行 f()=1，与声称一致\n**审查结论：PASS**"),
+      })
+      yield* jobs.wait({ id: "r-job", timeout: 1_000 })
+      yield* tickDef.execute({}, ctx)
 
-        // 4) 显式人工批准 → completed，下游随即可调度
-        const approved = approveCoordinatorTask(execution, "t-001", "用户已确认")
-        expect(approved.ok).toBe(true)
-        expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.state.kind).toBe("completed")
-        yield* tickDef.execute({}, ctx)
-        expect(listCoordinatorDispatchActions(execution).some((a) => a.task_id === "t-002")).toBe(true)
-      }),
+      // 3) PASS 直接完成任务，同一轮释放并派发下游，不再要求额外用户输入
+      const afterReview = readTaskRuntime(execution, readTaskGraph(execution)!)
+      expect(afterReview.tasks["t-001"]!.state.kind).toBe("completed")
+      expect(listCoordinatorDispatchActions(execution).some((a) => a.task_id === "t-002")).toBe(true)
+      expect(
+        listCoordinatorOutbox(execution).flatMap((record) =>
+          record.payload.kind === "notify_main" ? [record.payload] : [],
+        ),
+      ).toEqual([])
+    }),
   )
 
   background.instance("structured review ignores a textual PASS when the reviewer omits its decision", () =>
@@ -3144,69 +3284,6 @@ describe("tool.task", () => {
       }),
   )
 
-  background.instance("human_judgment alone does not imply human approval (only explicit approval_mode does)", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const { chat } = yield* seed("E2E approval not implied")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-      })
-      const graph = {
-        tasks: [
-          // human_judgment 是 verification_mode 的兜底默认值：architect 漏标的任务都落在这里。
-          // 若它隐含人工批准，等于"忘了标注就要人逐个点头"，流水线会卡死。
-          {
-            id: "t-001",
-            type: "code",
-            title: "未标注放行策略",
-            outputs: [],
-            verification_mode: "human_judgment" as const,
-          },
-          { id: "t-002", type: "code", title: "显式要求人工放行", outputs: [], approval_mode: "human" as const },
-        ],
-      }
-      writeTaskGraph(execution, graph)
-      const runtime = readTaskRuntime(execution, graph)
-      // 直接驱动到 reviewer_running，再走审查通过路径
-      for (const id of ["t-001", "t-002"]) {
-        const task = runtime.tasks[id]!
-        issueTaskDispatch(execution.id, id, task, "worker")
-        observeTaskDispatch(task, `${id}-job`, Date.now())
-        commitTaskArtifact(task, `${id}-job`)
-        issueTaskDispatch(execution.id, id, task, "reviewer")
-        observeTaskDispatch(task, `${id}-rjob`, Date.now())
-      }
-      expect(runtime.tasks["t-001"]!.state.kind).toBe("reviewer_running")
-
-      // 只有显式 approval_mode:"human" 的才停在等待批准
-      setTaskCompleted(runtime.tasks["t-001"]!)
-      setTaskAwaitingApproval(runtime.tasks["t-002"]!, "**审查结论：PASS**")
-      expect(runtime.tasks["t-001"]!.state.kind).toBe("completed")
-      expect(runtime.tasks["t-002"]!.state.kind).toBe("awaiting_human_approval")
-    }),
-  )
-
-  background.instance("approve_task is rejected for tasks that are not awaiting human approval", () =>
-    Effect.gen(function* () {
-      const test = yield* TestInstance
-      const { chat } = yield* seed("E2E approve guard")
-      const execution = createCoordinatorExecution({
-        project_directory: test.directory,
-        session_id: chat.id,
-        mode: "ensure",
-      })
-      writeTaskGraph(execution, {
-        tasks: [{ id: "t-001", type: "code", title: "普通任务", outputs: [] }],
-      })
-      // 还在 waiting 就想批准 → 必须被拒，不能借批准通道跳过生产与审查
-      const result = approveCoordinatorTask(execution, "t-001")
-      expect(result.ok).toBe(false)
-      expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!.state.kind).toBe("waiting")
-    }),
-  )
-
   background.instance(
     // phase_failed 状态与 reset 原语保留给"用户显式要求停某阶段"的场景（里程碑不再自动置 failed）；
     // 本测试锁其状态机语义：failed 是稳定态、不被例行清理抹掉、只能重新发布蓝图复位。
@@ -3312,9 +3389,46 @@ describe("tool.task", () => {
         expect(milestoneAction).toBeDefined()
         expect(milestoneAction!.prompt).toContain("审查结论：PASS")
         expect(milestoneAction!.prompt).toContain("审查结论：FAIL")
+        expect(milestoneAction!.prompt).toContain(path.join(execution.directory, "plan", "milestone-review-phase-1.md"))
         // 关键：里程碑是**顾问**，不阻塞——阶段 1 任务完成后，阶段 2 任务照常派发，
         // 不等里程碑 satisfied（此前硬屏障就是在这里把弱模型漏格式变成死锁的）
         expect(actions.some((a) => a.task_id === "t-002" && a.subagent_type === "worker")).toBe(true)
+
+        expect(claimCoordinatorDispatch(test.directory, milestoneAction!.dispatch_key, "architect", "a1").ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution,
+          id: "a1",
+          dispatch_key: milestoneAction!.dispatch_key,
+          task_id: "phase-1",
+          role: "architect",
+          provider_id: "test",
+        })
+        expect(confirmCoordinatorDispatch(test.directory, milestoneAction!.dispatch_key, "a1")).toBe(true)
+        startCoordinatorJob(execution, "a1", ownership.owner_epoch)
+        finishCoordinatorJob(
+          execution,
+          "a1",
+          "completed",
+          "发现跨任务一致性问题\n审查结论：FAIL",
+          ownership.owner_epoch,
+        )
+        yield* (yield* tickTool.init()).execute({}, ctx)
+
+        const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+        expect(notifications).toHaveLength(1)
+        expect(notifications[0]?.payload).toMatchObject({ status: "warning", session_id: chat.id })
+        expect(JSON.stringify(notifications[0]?.payload)).toContain("非阻塞里程碑顾问意见")
+        expect(readTaskRuntime(execution, readTaskGraph(execution)!).phases["1"]?.state.kind).toBe("satisfied")
+        expect(
+          readCoordinatorEvents(execution).filter(
+            (event) => event.type === "advisory" && event.payload.task_id === "phase-1",
+          ),
+        ).toHaveLength(1)
+        expect(
+          readCoordinatorEvents(execution).filter(
+            (event) => event.type === "escalate" && event.payload.task_id === "phase-1",
+          ),
+        ).toHaveLength(0)
       }),
   )
 
@@ -3721,6 +3835,73 @@ describe("tool.task", () => {
       const recovery = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
       expect(recovery.dispatch_key).toBe(`${execution.id}/t-001#2`)
       expect(recovery.prompt).toContain("外部取消恢复")
+      const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.payload).toMatchObject({
+        status: "warning",
+        summary: expect.stringContaining("its agent was cancelled"),
+      })
+      expect(JSON.stringify(notifications[0]?.payload)).toContain("后台 job 被外部取消")
+    }),
+  )
+
+  background.instance("orphaned worker owner re-dispatches and notifies Main", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { chat, assistant } = yield* seed("E2E owner recovery")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      const ctx = {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "main",
+        abort: new AbortController().signal,
+        extra: {},
+        messages: [],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      }
+      const tickTool = yield* CoordinatorTickTool
+      const tickDef = yield* tickTool.init()
+      writeTaskGraph(execution, {
+        tasks: [{ id: "t-001", type: "code", title: "模块", outputs: ["src/mod.py"] }],
+      })
+
+      yield* tickDef.execute({}, ctx)
+      const workerAction = listCoordinatorDispatchActions(execution).find(
+        (action) => action.subagent_type === "worker",
+      )!
+      expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "orphan-job").ok).toBe(true)
+      const ownership = registerCoordinatorJob({
+        execution,
+        id: "orphan-job",
+        dispatch_key: workerAction.dispatch_key,
+        task_id: "t-001",
+        role: "worker",
+        artifact_revision: "current",
+      })
+      expect(confirmCoordinatorDispatch(test.directory, workerAction.dispatch_key, "orphan-job")).toBe(true)
+      startCoordinatorJob(execution, "orphan-job", ownership.owner_epoch)
+      const database = openCoordinatorDatabase(path.join(test.directory, ".stodex", "local", "coordinator.sqlite"))
+      database.statement("UPDATE coordinator_job SET lease_expires_at = 0 WHERE id = ?").run("orphan-job")
+      database.close()
+      expect(orphanStaleCoordinatorJobs(execution)).toBe(1)
+
+      yield* tickDef.execute({}, ctx)
+
+      const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+      expect(runtime.dispatch_recovery_count).toBe(1)
+      expect(runtime.state).toMatchObject({ kind: "worker_issued", key: `${execution.id}/t-001#2` })
+      const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.payload).toMatchObject({
+        status: "warning",
+        summary: expect.stringContaining("an agent owner lease expired"),
+      })
+      expect(JSON.stringify(notifications[0]?.payload)).toContain("orphan/superseded")
     }),
   )
 
@@ -3900,6 +4081,13 @@ describe("tool.task", () => {
       expect(getCoordinatorExecution(test.directory, execution.id)!.status).toBe("active") // 不熔断
       const recovery = listCoordinatorDispatchActions(execution).find((a) => a.subagent_type === "worker")!
       expect(recovery.prompt).toContain("瞬时故障恢复")
+      const notifications = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.payload).toMatchObject({
+        status: "warning",
+        summary: expect.stringContaining("a transient provider error"),
+      })
+      expect(JSON.stringify(notifications[0]?.payload)).toContain("限流、过载或瞬时网络故障")
     }),
   )
 
@@ -4440,13 +4628,33 @@ describe("tool.task", () => {
         mode: "ensure",
       })
       writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Direct", outputs: [] }] })
+      const setup = claimCoordinatorWakes(test.directory, "direct-engine-setup")
+      expect(setup).toHaveLength(1)
+      expect(completeCoordinatorWake(setup[0]!, "direct-engine-setup")).toBe(true)
 
       const result = yield* runCoordinatorTick(execution, {}, jobs, "direct-engine-test")
 
       expect(result.metadata.actions).toBe(1)
-      expect(listCoordinatorDispatchActions(execution)).toEqual([
-        expect.objectContaining({ task_id: "t-001", subagent_type: "worker" }),
-      ])
+      const first = listCoordinatorDispatchActions(execution)
+      expect(first).toEqual([expect.objectContaining({ task_id: "t-001", subagent_type: "worker" })])
+      expect(readCoordinatorEvents(execution).filter((event) => event.type === "dispatch")).toHaveLength(1)
+      const issued = claimCoordinatorWakes(test.directory, "direct-engine-issued")
+      expect(issued).toHaveLength(1)
+      expect(completeCoordinatorWake(issued[0]!, "direct-engine-issued")).toBe(true)
+
+      const replay = yield* runCoordinatorTick(execution, {}, jobs, "direct-engine-test")
+
+      const second = listCoordinatorDispatchActions(execution)
+      expect(second[0]!.prompt).toBe(first[0]!.prompt)
+      expect(second[0]!.prompt.match(/<!--dispatch:/g)).toHaveLength(1)
+      expect(replay.output).toContain("重投尚未领取的 durable dispatch")
+      expect(readCoordinatorEvents(execution).filter((event) => event.type === "dispatch")).toHaveLength(1)
+      expect(
+        readCoordinatorEvents(execution).filter(
+          (event) => event.type === "reconcile" && String(event.payload.note).includes("重投尚未领取"),
+        ),
+      ).toHaveLength(0)
+      expect(claimCoordinatorWakes(test.directory, "direct-engine-replay")).toHaveLength(0)
     }),
   )
 
@@ -5075,6 +5283,63 @@ describe("tool.task", () => {
       const rejected = yield* fetchDef.execute({ requests: [{ path: "secret.txt" }] }, fetchContext).pipe(Effect.exit)
       expect((JSON.parse(allowed.output) as Array<{ content: string }>)[0]?.content).toBe('{"name":"capsule"}')
       expect(Exit.isFailure(rejected)).toBe(true)
+    }),
+  )
+
+  background.instance("capsule injects role-scoped domain rules within its token budget", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: "capsule-domain-rules",
+        mode: "ensure",
+        context_protocol: "capsule_v1",
+      })
+      fs.mkdirSync(path.join(test.directory, ".stodex", "domains"), { recursive: true })
+      fs.writeFileSync(
+        path.join(test.directory, ".stodex", "domains", "probe.json"),
+        JSON.stringify({
+          ref: "probe",
+          display_name: "探针领域",
+          default_verification_mode: "human_judgment",
+          production_checklist: Array.from({ length: 10 }, (_, index) => `生产规则 ${index} ${"x".repeat(300)}`),
+          evidence_spec: { required: ["运行输出"] },
+          review_checklist: ["独立核对产物"],
+          review_report_must_include: ["逐条验收结论"],
+        }),
+        "utf-8",
+      )
+      const graph = {
+        tasks: [{ id: "t-001", type: "code", title: "Apply domain rules", domain_ref: "probe", outputs: [] }],
+      }
+      const runtime = readTaskRuntime(execution, graph)
+      const input = {
+        execution,
+        task: graph.tasks[0]!,
+        runtime: runtime.tasks["t-001"]!,
+        taskMap: new Map(graph.tasks.map((task) => [task.id, task])),
+        spec_hash: "spec",
+      }
+      const worker = buildTaskContextCapsule({ ...input, role: "worker" })
+      const reviewer = buildTaskContextCapsule({ ...input, role: "reviewer" })
+
+      expect(worker.domain_profile).toMatchObject({
+        ref: "probe",
+        available: true,
+        evidence_required: ["运行输出"],
+      })
+      expect(worker.domain_profile?.production_checklist).toHaveLength(8)
+      expect(worker.domain_profile).not.toHaveProperty("review_checklist")
+      expect(worker.estimated_tokens).toBeLessThanOrEqual(3_000)
+      expect(worker.truncated).toBe(true)
+      expect(reviewer.domain_profile).toMatchObject({
+        ref: "probe",
+        available: true,
+        review_checklist: ["独立核对产物"],
+        review_report_must_include: ["逐条验收结论"],
+      })
+      expect(reviewer.domain_profile).not.toHaveProperty("production_checklist")
+      expect(reviewer.estimated_tokens).toBeLessThanOrEqual(3_000)
     }),
   )
 

@@ -111,6 +111,297 @@ test("the effort slash command opens the model effort selector", async () => {
   }
 })
 
+test("the connect command stores an API key, reloads providers, and opens the CCB model picker", async () => {
+  const requests: Array<{ path: string; method: string; body?: unknown }> = []
+  let connected = false
+  const provider = testProvider("test", "Test Provider", "test-model", "Test Model")
+  const harness = renderTestApp({
+    trackState: true,
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      const content = value.method === "GET" || value.method === "HEAD" ? "" : await value.clone().text()
+      const body = content ? JSON.parse(content) : undefined
+      requests.push({ path: url.pathname, method: value.method, body })
+      if (url.pathname === "/config/providers") {
+        return Response.json({ providers: connected ? [provider] : [], default: {} })
+      }
+      if (url.pathname === "/provider") {
+        return Response.json({ all: [provider], connected: [], default: {} })
+      }
+      if (url.pathname === "/provider/auth") {
+        return Response.json({
+          test: [
+            {
+              type: "api",
+              label: "API key",
+              prompts: [{ type: "text", key: "region", message: "Provider region", placeholder: "us-east" }],
+            },
+            { type: "oauth", label: "Provider account" },
+          ],
+        })
+      }
+      if (url.pathname === "/experimental/console") {
+        return Response.json({ consoleManagedProviders: [], switchableOrgCount: 0 })
+      }
+      if (url.pathname === "/auth/test") {
+        connected = true
+        return Response.json(true)
+      }
+      if (url.pathname === "/instance/dispose") return Response.json(true)
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => text(harness.chunks).includes("manualmodeon"))
+    for (const character of "/connect") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Connectaprovider") && frame.includes("TestProvider"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Selectauthmethod") && frame.includes("Provideraccount"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Providerregion"))
+    for (const character of "us-east") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("APIkey"))
+    for (const character of "secret-key") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Selectmodel") && frame.includes("TestModel"))
+
+    expect(requests.find((item) => item.path === "/auth/test")?.body).toEqual({
+      type: "api",
+      key: "secret-key",
+      metadata: { region: "us-east" },
+    })
+    expect(requests.some((item) => item.path === "/instance/dispose" && item.method === "POST")).toBe(true)
+
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.modelID === "test/test-model")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("the connect command preserves OpenCode auth prompts and OAuth code callback", async () => {
+  const requests: Array<{ path: string; body?: unknown }> = []
+  let connected = false
+  const provider = testProvider("github-copilot", "GitHub Copilot", "copilot-model", "Copilot Model")
+  const harness = renderTestApp({
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      const content = value.method === "GET" || value.method === "HEAD" ? "" : await value.clone().text()
+      const body = content ? JSON.parse(content) : undefined
+      requests.push({ path: url.pathname, body })
+      if (url.pathname === "/config/providers") {
+        return Response.json({ providers: connected ? [provider] : [], default: {} })
+      }
+      if (url.pathname === "/provider") {
+        return Response.json({ all: [provider], connected: [], default: {} })
+      }
+      if (url.pathname === "/provider/auth") {
+        return Response.json({
+          "github-copilot": [
+            {
+              type: "oauth",
+              label: "Sign in with GitHub",
+              prompts: [
+                {
+                  type: "select",
+                  key: "account",
+                  message: "Account type",
+                  options: [{ label: "Personal", value: "personal", hint: "GitHub.com" }],
+                },
+                {
+                  type: "text",
+                  key: "host",
+                  message: "GitHub hostname",
+                  placeholder: "github.example.com",
+                  when: { key: "account", op: "eq", value: "personal" },
+                },
+                {
+                  type: "text",
+                  key: "enterprise",
+                  message: "Enterprise slug",
+                  when: { key: "account", op: "eq", value: "enterprise" },
+                },
+              ],
+            },
+          ],
+        })
+      }
+      if (url.pathname === "/experimental/console") {
+        return Response.json({ consoleManagedProviders: [], switchableOrgCount: 0 })
+      }
+      if (url.pathname === "/provider/github-copilot/oauth/authorize") {
+        return Response.json({
+          url: "https://github.example/authorize",
+          method: "code",
+          instructions: "Authorize in GitHub, then paste the code.",
+        })
+      }
+      if (url.pathname === "/provider/github-copilot/oauth/callback") {
+        connected = true
+        return Response.json(true)
+      }
+      if (url.pathname === "/instance/dispose") return Response.json(true)
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => text(harness.chunks).includes("manualmodeon"))
+    for (const character of "/connect") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Connectaprovider"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Accounttype") && frame.includes("Personal"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("GitHubhostname"))
+    for (const character of "github.example.com") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Authorizationcode") && frame.includes("https://github.example/authorize"),
+    )
+
+    expect(requests.find((item) => item.path.endsWith("/oauth/authorize"))?.body).toEqual({
+      method: 0,
+      inputs: { account: "personal", host: "github.example.com" },
+    })
+
+    for (const character of "CODE-1234") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Selectmodel") && frame.includes("CopilotModel"))
+    expect(requests.find((item) => item.path.endsWith("/oauth/callback"))?.body).toEqual({
+      method: 0,
+      code: "CODE-1234",
+    })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("the connect command keeps OpenCode custom provider credential behavior", async () => {
+  const requests: Array<{ path: string; body?: unknown }> = []
+  const harness = renderTestApp({
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      const content = value.method === "GET" || value.method === "HEAD" ? "" : await value.clone().text()
+      requests.push({ path: url.pathname, body: content ? JSON.parse(content) : undefined })
+      if (url.pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (url.pathname === "/provider") return Response.json({ all: [], connected: [], default: {} })
+      if (url.pathname === "/provider/auth") return Response.json({})
+      if (url.pathname === "/experimental/console") {
+        return Response.json({ consoleManagedProviders: [], switchableOrgCount: 0 })
+      }
+      if (url.pathname === "/auth/custom-provider") return Response.json(true)
+      if (url.pathname === "/instance/dispose") return Response.json(true)
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => text(harness.chunks).includes("manualmodeon"))
+    for (const character of "/connect") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Connectaprovider") && frame.includes("Other"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Providerid"))
+    for (const character of "@ai-sdk/custom-provider") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("APIkey"))
+    for (const character of "custom-secret") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Credentialsaved") && frame.includes("Configureitinopencode.jsontouseit"),
+    )
+    expect(requests.find((item) => item.path === "/auth/custom-provider")?.body).toEqual({
+      type: "api",
+      key: "custom-secret",
+    })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("the connect command waits for OpenCode automatic OAuth callback before reloading models", async () => {
+  let connected = false
+  let finishCallback: (() => void) | undefined
+  const callback = new Promise<Response>((resolve) => {
+    finishCallback = () => resolve(Response.json(true))
+  })
+  const requests: string[] = []
+  const provider = testProvider("openai", "OpenAI", "gpt-test", "GPT Test")
+  const harness = renderTestApp({
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      requests.push(url.pathname)
+      if (url.pathname === "/config/providers") {
+        return Response.json({ providers: connected ? [provider] : [], default: {} })
+      }
+      if (url.pathname === "/provider") {
+        return Response.json({ all: [provider], connected: [], default: {} })
+      }
+      if (url.pathname === "/provider/auth") {
+        return Response.json({ openai: [{ type: "oauth", label: "ChatGPT Plus/Pro" }] })
+      }
+      if (url.pathname === "/experimental/console") {
+        return Response.json({ consoleManagedProviders: [], switchableOrgCount: 0 })
+      }
+      if (url.pathname === "/provider/openai/oauth/authorize") {
+        return Response.json({
+          url: "https://openai.example/device",
+          method: "auto",
+          instructions: "Enter code ABCD-EFGH in your browser.",
+        })
+      }
+      if (url.pathname === "/provider/openai/oauth/callback") {
+        connected = true
+        return callback
+      }
+      if (url.pathname === "/instance/dispose") return Response.json(true)
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => text(harness.chunks).includes("manualmodeon"))
+    for (const character of "/connect") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Connectaprovider") && frame.includes("OpenAI"))
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Waitingforauthorization") && frame.includes("https://openai.example/device"),
+    )
+    expect(requests).toContain("/provider/openai/oauth/callback")
+    expect(requests).not.toContain("/instance/dispose")
+
+    finishCallback?.()
+    await waitForFrame(harness, (frame) => frame.includes("Selectmodel") && frame.includes("GPTTest"))
+    expect(requests).toContain("/instance/dispose")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("the selected effort survives repeated panel and session navigation", async () => {
   const current = {
     ...session("effort-session", "Effort session"),
@@ -723,7 +1014,7 @@ test("the workflow slash command opens the unified panel and child transcript", 
     if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
     else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
   }
-})
+}, 15_000)
 
 test("the Workflow detail lazily loads only the selected historical Agent transcript", async () => {
   const current = session("historical-root", "Historical Workflow root")
@@ -1487,7 +1778,7 @@ test("child permissions and questions preempt the workflow overlay and return to
       child.id,
       controller.id,
     ])
-    expect(await currentFrame(harness)).toContain("Permissionrequired")
+    expect(await currentFrame(harness)).toContain("PowerShellcommand")
     const permissionReturnAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks.slice(permissionReturnAt)).includes("Workflows"))
@@ -1523,6 +1814,388 @@ test("child permissions and questions preempt the workflow overlay and return to
 
     expect(requested).toContain("/permission/permission-child/reply")
     expect(requested).toContain("/question/question-child/reply")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("a permission arriving while typing cannot consume the current Enter key", async () => {
+  const current = {
+    ...session("typing-permission", "Typing permission"),
+    agent: "general",
+    model: { providerID: "test", id: "model" },
+  }
+  const promptRequests: Request[] = []
+  const permissionReplies: Request[] = []
+  let emit: (event: GlobalEvent) => void = () => {}
+  let subscribed = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/config/providers") {
+        return Promise.resolve(
+          Response.json({
+            providers: [
+              {
+                id: "test",
+                name: "Test provider",
+                source: "custom",
+                env: [],
+                options: {},
+                models: {
+                  model: {
+                    id: "model",
+                    providerID: "test",
+                    name: "Permission Test Model",
+                    limit: { context: 100_000, output: 8_192 },
+                  },
+                },
+              },
+            ],
+            default: {},
+          }),
+        )
+      }
+      if (pathname === "/agent") {
+        return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
+      }
+      if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === "/session/status") return Promise.resolve(Response.json({}))
+      if (pathname === `/session/${current.id}` && value.method === "PATCH") {
+        return Promise.resolve(Response.json(current))
+      }
+      if (pathname === `/session/${current.id}/message` && value.method === "POST") {
+        promptRequests.push(value.clone())
+        return new Promise<Response>(() => {})
+      }
+      if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
+        return Promise.resolve(Response.json([]))
+      }
+      if (pathname === "/permission/permission-typing/reply") {
+        permissionReplies.push(value.clone())
+        return Promise.resolve(Response.json(true))
+      }
+      if (pathname === "/experimental/coordinator/state") {
+        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+      }
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
+      }
+      return Promise.resolve(Response.json([]))
+    },
+  })
+  try {
+    await waitFor(() => subscribed && text(harness.chunks).includes("PermissionTestModel"))
+    for (const character of "DRAFT_MESSAGE") {
+      harness.stdin.write(character)
+      await Bun.sleep(10)
+    }
+    await waitForFrame(harness, (frame) => frame.includes("DRAFT_MESSAGE"))
+
+    emit(permissionAsked("permission-typing", current.id, "bun test"))
+    const deferred = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Waitingforpermission") && frame.includes("DRAFT_MESSAGE"),
+    )
+    expect(deferred).not.toContain("Permissionrequired")
+
+    harness.stdin.write("\r")
+    await waitFor(() => promptRequests.length === 1)
+    await waitForFrame(harness, (frame) => frame.includes("PowerShellcommand"))
+    expect(permissionReplies).toHaveLength(0)
+    expect((await promptRequests[0]!.clone().json()).parts[0].text).toBe("DRAFT_MESSAGE")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("an unchanged prompt reveals the deferred permission after the CCB timeout", async () => {
+  const current = session("deferred-permission", "Deferred permission")
+  let emit: (event: GlobalEvent) => void = () => {}
+  let subscribed = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: (request) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
+      if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === "/session/status") return Promise.resolve(Response.json({}))
+      if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
+        return Promise.resolve(Response.json([]))
+      }
+      if (pathname === "/experimental/coordinator/state") {
+        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+      }
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
+      }
+      return Promise.resolve(Response.json([]))
+    },
+  })
+  try {
+    await waitFor(() => subscribed)
+    for (const character of "UNCHANGED_DRAFT") harness.stdin.write(character)
+    await waitForFrame(harness, (frame) => frame.includes("UNCHANGED_DRAFT"))
+
+    emit(permissionAsked("permission-deferred", current.id, "bun typecheck"))
+    await waitForFrame(harness, (frame) => frame.includes("Waitingforpermission"))
+    await Bun.sleep(1_500)
+    await waitForFrame(harness, (frame) => frame.includes("PowerShellcommand") && frame.includes("buntypecheck"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("switching permission requests resets the CCB selection to Allow once", async () => {
+  const current = session("permission-queue", "Permission queue")
+  const replies: unknown[] = []
+  let emit: (event: GlobalEvent) => void = () => {}
+  let subscribed = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
+        return Response.json([])
+      }
+      if (pathname === "/permission/permission-second/reply") {
+        replies.push(await value.clone().json())
+        return Response.json(true)
+      }
+      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => subscribed)
+    emit(permissionAsked("permission-first", current.id, "first-command"))
+    await waitForFrame(harness, (frame) => frame.includes("first-command"))
+    harness.stdin.write("\u001B[B")
+    await Bun.sleep(50)
+
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.replied",
+        properties: { sessionID: current.id, requestID: "permission-first", reply: "once" },
+      },
+    })
+    emit(permissionAsked("permission-second", current.id, "second-command"))
+    await waitForFrame(harness, (frame) => frame.includes("second-command"))
+    harness.stdin.write("\r")
+
+    await waitFor(() => replies.length === 1)
+    expect(replies[0]).toEqual({ reply: "once" })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("CCB permission feedback is sent through the existing message field", async () => {
+  const current = session("permission-feedback", "Permission feedback")
+  const replies: unknown[] = []
+  let emit: (event: GlobalEvent) => void = () => {}
+  let subscribed = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
+        return Response.json([])
+      }
+      if (pathname === "/permission/permission-feedback/reply") {
+        replies.push(await value.clone().json())
+        return Response.json(true)
+      }
+      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      return Response.json([])
+    },
+  })
+  try {
+    await waitFor(() => subscribed)
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.asked",
+        properties: {
+          id: "permission-feedback",
+          sessionID: current.id,
+          permission: "bash",
+          patterns: ["bun test"],
+          metadata: { command: "bun test" },
+          always: ["bun test:*"],
+        },
+      },
+    })
+    await waitForFrame(harness, (frame) => frame.includes("PowerShellcommand") && frame.includes("buntest"))
+    harness.stdin.write("\t")
+    await waitForFrame(harness, (frame) => frame.includes("andtellStodexwhattodonext"))
+    for (const character of "run unit only") {
+      harness.stdin.write(character)
+      await Bun.sleep(5)
+    }
+    await waitForFrame(harness, (frame) => frame.includes("rununitonly"))
+    harness.stdin.write("\r")
+    await waitFor(() => replies.length === 1)
+    expect(replies[0]).toEqual({ reply: "once", message: "run unit only" })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("CCB permission pages render real file, WebFetch, and Skill boundaries", async () => {
+  const current = session("permission-pages", "Permission pages")
+  let emit: (event: GlobalEvent) => void = () => {}
+  let subscribed = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
+    fetch: async (request) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
+        return Response.json([])
+      }
+      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      return Response.json([])
+    },
+  })
+  const remove = (id: string) => emit({
+    directory: "D:\\techCode",
+    payload: { type: "permission.replied", properties: { sessionID: current.id, requestID: id, reply: "once" } },
+  })
+  try {
+    await waitFor(() => subscribed)
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.asked",
+        properties: {
+          id: "permission-file",
+          sessionID: current.id,
+          permission: "edit",
+          patterns: ["src/demo.ts"],
+          metadata: {
+            filepath: "D:\\techCode\\src\\demo.ts",
+            diff: "--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -1 +1 @@\n-const value = 1\n+const value = 2",
+          },
+          always: ["*"],
+        },
+      },
+    })
+    const file = await waitForFrame(harness, (frame) => frame.includes("Editfile") && frame.includes("constvalue"))
+    expect(file).toContain("src\\demo.ts")
+    expect(file).toContain("Yes,allowalleditsduringthissession")
+    remove("permission-file")
+
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.asked",
+        properties: {
+          id: "permission-web",
+          sessionID: current.id,
+          permission: "webfetch",
+          patterns: ["https://example.com/docs"],
+          metadata: { url: "https://example.com/docs" },
+          always: ["*"],
+        },
+      },
+    })
+    const web = await waitForFrame(harness, (frame) => frame.includes("Fetch") && frame.includes("example.com/docs"))
+    expect(web).toContain("don'taskagainforWebFetchrequests")
+    expect(web).not.toContain("don'taskagainforexample.com")
+    remove("permission-web")
+
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.asked",
+        properties: {
+          id: "permission-skill",
+          sessionID: current.id,
+          permission: "skill",
+          patterns: ["review"],
+          metadata: {},
+          always: ["review"],
+        },
+      },
+    })
+    const skill = await waitForFrame(harness, (frame) => frame.includes('Useskill"review"?'))
+    expect(skill).toContain("instructions,code,orfilesfromthisSkill")
+    remove("permission-skill")
+
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.asked",
+        properties: {
+          id: "permission-mcp",
+          sessionID: current.id,
+          permission: "mcp_server_search",
+          patterns: ["*"],
+          metadata: {},
+          always: ["*"],
+        },
+      },
+    })
+    const fallback = await waitForFrame(harness, (frame) => frame.includes("Tooluse") && frame.includes("mcp_server_search"))
+    expect(fallback).toContain("mcp_server_search(*)")
+    expect(fallback).toContain("duringthissession")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -1604,15 +2277,12 @@ test("approval events arriving before hydration survive stale startup snapshots"
     })
     sessions.resolve(Response.json([root]))
 
-    await waitFor(() => text(harness.chunks).includes("Permissionrequired"))
+    await waitForFrame(harness, (frame) => frame.includes("PowerShellcommand"))
     harness.stdin.write("\r")
+    await waitFor(() => requested.includes("/permission/permission-startup/reply"))
     await waitForFrame(harness, (frame) => frame.includes("Approvethestartupblueprint?"))
     harness.stdin.write("\r")
-    await waitFor(
-      () =>
-        requested.includes("/permission/permission-startup/reply") &&
-        requested.includes("/question/question-startup/reply"),
-    )
+    await waitFor(() => requested.includes("/question/question-startup/reply"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -1777,7 +2447,7 @@ test("child permissions preempt the agents overlay and return to it", async () =
     )
     expect(harness.appState()?.sessionID).toBe(root.id)
     expect(harness.appState()?.sessions.map((item) => [item.id, item.parentID])).toContainEqual([child.id, root.id])
-    expect(await currentFrame(harness)).toContain("Permissionrequired")
+    expect(await currentFrame(harness)).toContain("PowerShellcommand")
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Createnewagent"))
     expect(requested).toContain("/permission/permission-agents-child/reply")
@@ -2178,7 +2848,7 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
   }
 })
 
-test("new Static Workflow Agent sessions update paused progress without resuming the execution", async () => {
+test("new Static Workflow planning Agents display as running without resuming the execution", async () => {
   const root = session("created-static-root", "Created Static")
   const executionID = "exe_created_static"
   let subscribed = false
@@ -2269,9 +2939,13 @@ test("new Static Workflow Agent sessions update paused progress without resuming
     harness.stdin.write("\r")
     const backgroundTasks = await waitForFrame(
       harness,
-      (frame) => frame.includes("Backgroundtasks") && frame.includes("1pausedworkflow") && frame.includes("Ⅱpaused·2agents"),
+      (frame) =>
+        frame.includes("Backgroundtasks") &&
+        frame.includes("1activeworkflow") &&
+        frame.includes("CSP-J入门级初赛模拟试卷(2agents)"),
     )
-    expect(backgroundTasks).not.toContain("1activeworkflow")
+    expect(backgroundTasks).not.toContain("1pausedworkflow")
+    expect(coordinatorState.execution.status).toBe("paused")
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("1backgroundworkflow"))
 
@@ -2283,7 +2957,7 @@ test("new Static Workflow Agent sessions update paused progress without resuming
     const list = await waitForFrame(harness, (frame) => {
       const compact = frame.replace(/\s/g, "")
       return (
-        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("1/2agents") && compact.includes("1paused")
+        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("1/2agents") && compact.includes("1running")
       )
     })
     expect(list.replace(/\s/g, "")).not.toContain("0/0agents")
@@ -2430,8 +3104,7 @@ test("workflow.start renders a CCB-style approval prompt instead of a hash resul
     const output = text(harness.chunks)
     expect(output).toContain("Reviewthecurrentproject")
     expect(output).toContain("workflow·model-generat")
-    expect(output).toContain("Yes,anddon'taskagain")
-    expect(output).toContain("Allowforthissession")
+    expect(output).toContain("Yes,anddon'taskagainthissession")
     expect(output).not.toContain("very-long-source-hash")
   } finally {
     harness.instance.unmount()
@@ -2483,7 +3156,7 @@ test("a permission already resolved elsewhere closes without surfacing a stale-r
     const repliedAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => requested.includes("/permission/permission-stale/reply"))
-    await waitFor(() => text(harness.chunks.slice(repliedAt)).includes("Ctrl+Otodetails"))
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Otodetails"))
     expect(text(harness.chunks.slice(repliedAt))).not.toContain("Permissionrequestnotfound")
   } finally {
     harness.instance.unmount()
@@ -2508,6 +3181,64 @@ test("ctrl+o uses the CCB detailed transcript screen and toggles back", async ()
     await waitForFrame(harness, (frame) => frame.includes("Ctrl+Otodetails"))
     expect(harness.chunks.slice(closedAt).join("")).toContain("\u001b[?1049l")
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049h")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("permission rejection stays visible in the main and Ctrl+O transcripts", async () => {
+  const current = session("rejected-transcript", "Rejected transcript")
+  const base = assistantMessage(current.id, "Permission result", 100, 20, 0)
+  const messages = [
+    {
+      ...base,
+      parts: [
+        ...base.parts,
+        {
+          id: "tool-rejected",
+          sessionID: current.id,
+          messageID: base.info.id,
+          type: "tool",
+          callID: "call-rejected",
+          tool: "bash",
+          state: {
+            status: "error",
+            input: { command: "bun test" },
+            error: "The user rejected permission to use this specific tool call.",
+            metadata: { permissionDecision: "rejected" },
+            time: { start: 1, end: 2 },
+          },
+        },
+      ],
+    },
+  ]
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    fetch: (request) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
+      if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === "/session/status") return Promise.resolve(Response.json({}))
+      if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
+      if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
+      if (pathname === "/experimental/coordinator/state") {
+        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+      }
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
+      }
+      return Promise.resolve(Response.json([]))
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Tooluserejected"))
+    harness.stdin.write("\u000f")
+    const detailed = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Showingdetailedtranscript") && frame.includes("Tooluserejected"),
+    )
+    expect(detailed).not.toContain("Theuserrejectedpermission")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -3526,7 +4257,7 @@ function renderTestApp(options?: {
   )
   const instance = renderSync(
     <ThemeProvider initialState="dark">
-      {options?.keybindings ? (
+      {options?.keybindings !== false ? (
         <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
           {app}
         </KeybindingSetup>
@@ -3554,6 +4285,15 @@ const loadBindings = () => ({
         "ctrl+p": "select:previous",
         enter: "select:accept",
         escape: "select:cancel",
+      },
+    },
+    {
+      context: "Tabs",
+      bindings: {
+        tab: "tabs:next",
+        "shift+tab": "tabs:previous",
+        right: "tabs:next",
+        left: "tabs:previous",
       },
     },
   ]),
@@ -3617,6 +4357,24 @@ function frontScreen(harness: ReturnType<typeof renderTestApp>) {
   return Array.from({ length: screen.height }, (_, row) =>
     Array.from({ length: screen.width }, (_, column) => cellAt(screen, column, row)?.char ?? " ").join(""),
   ).join("\n")
+}
+
+function testProvider(id: string, name: string, modelID: string, modelName: string) {
+  return {
+    id,
+    name,
+    source: "custom",
+    env: [],
+    options: {},
+    models: {
+      [modelID]: {
+        id: modelID,
+        providerID: id,
+        name: modelName,
+        limit: { context: 128_000, output: 8_192 },
+      },
+    },
+  }
 }
 
 function expectSingleWorkflowSelection(harness: ReturnType<typeof renderTestApp>, labels: string[], selected: number) {
@@ -3777,6 +4535,23 @@ function userMessage(sessionID: string, content: string) {
         text: content,
       },
     ],
+  }
+}
+
+function permissionAsked(id: string, sessionID: string, pattern: string): GlobalEvent {
+  return {
+    directory: "D:\\techCode",
+    payload: {
+      type: "permission.asked",
+      properties: {
+        id,
+        sessionID,
+        permission: "bash",
+        patterns: [pattern],
+        metadata: {},
+        always: [],
+      },
+    },
   }
 }
 

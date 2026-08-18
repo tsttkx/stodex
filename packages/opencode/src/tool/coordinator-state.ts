@@ -13,14 +13,7 @@ import { signalCoordinatorProject } from "./coordinator-signal"
 import { clampMaxConcurrency } from "@opencode-ai/workflow-engine"
 
 export type DispatchRole = "worker" | "reviewer" | "architect"
-export type PublicTaskStatus =
-  | "pending"
-  | "running"
-  | "pending_review"
-  | "awaiting_approval"
-  | "completed"
-  | "blocked"
-  | "cancelled"
+export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked" | "cancelled"
 
 type LegacyTaskStatus = PublicTaskStatus | "failed"
 type LegacyDispatchRecord = {
@@ -44,17 +37,9 @@ export interface TaskGraphTask {
   dependencies?: Array<string | { task_id: string; type?: string }>
   verification_mode?: VerificationMode
   /**
-   * 放行策略——与 verification_mode 正交的**另一个轴**。
-   * verification_mode 管「要什么证据」，approval_mode 管「谁放行」：
-   * 一个安全敏感的编码任务完全可能既要可执行证据、又要人工批准，两者不该二选一。
-   * "human" → 审查 PASS 后停在 awaiting_human_approval，必须经 approve_task 才完成。
-   * 省略 = automatic。verification_mode 不隐含人工批准；需要用户放行必须显式声明。
-   */
-  approval_mode?: "automatic" | "human"
-  /**
-   * 审查深度——第三根正交轴（verification_mode 管「要什么证据」、approval_mode 管「谁放行」、这里管「审多深」）。
+   * 审查深度——与 verification_mode 正交：verification_mode 管「要什么证据」，这里管「审多深」。
    * - 省略 = "light"：一次审查，以阅读核对为主、不强制独立重跑——质量/速度的均衡默认。
-   * - "full"：审查者必须独立重跑取证（G3 探测门禁生效）；approval_mode:"human" 的任务由调度器强制按 full。
+   * - "full"：审查者必须独立重跑取证（G3 探测门禁生效）。
    * - "gates_only"：不派审查，机械门禁通过即完成——只能显式声明（永不默认、永不推断），
    *   且要求有运行时工具调用记录兜底，缺了自动按 light 派审。
    * 任务发生任何质量类失败后由运行时**永久升格 full**（review_escalated，不看本声明）。
@@ -173,13 +158,6 @@ export type TaskState =
       claimed_at: number
       started_at: number
     }
-  /**
-   * 审查已通过，但本任务要求人工批准 → 停在这里等人拍板。
-   * 工作已完成（产物已提交、审查 PASS），区别于 blocked（出了问题卡住）。
-   * 调度上等同 blocked：下游依赖只认 completed，阶段屏障也只放行 completed/cancelled，
-   * 所以停在此处不会让未批准的产物流向下游。只能由显式的人工批准动作转 completed。
-   */
-  | { kind: "awaiting_human_approval"; review_report: string; since: number }
   | { kind: "completed"; completed_at: number }
   | { kind: "blocked"; reason: string; code?: TaskBlockCode; spec_hash?: string }
   | { kind: "cancelled"; reason: string; cancelled_at: number }
@@ -428,7 +406,8 @@ export type CoordinatorOutboxInput =
       notification_id: string
       message_id: string
       session_id: string
-      status: "completed" | "blocked" | "failed" | "paused" | "cancelled"
+      status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
+      summary?: string
       text: string
     }
 
@@ -936,7 +915,7 @@ export function pauseCoordinatorExecution(execution: CoordinatorExecution): Coor
 
 export function resumeCoordinatorExecution(
   execution: CoordinatorExecution,
-  options: { allow_unchanged?: boolean; reason?: string } = {},
+  options: { allow_unchanged?: boolean; reason?: string; notify_main_started?: boolean } = {},
 ): CoordinatorControlResult {
   const result = withDatabase(execution.project_directory, (database) =>
     transaction(database, (): CoordinatorControlResult => {
@@ -952,7 +931,11 @@ export function resumeCoordinatorExecution(
         }
       }
       if (current.status === "pausing") {
-        return controlFailure(execution, "执行仍在停止旧 job，不能恢复；等待进入 paused，或 cancel_execution 终止", current)
+        return controlFailure(
+          execution,
+          "执行仍在停止旧 job，不能恢复；等待进入 paused，或 cancel_execution 终止",
+          current,
+        )
       }
       if (current.status !== "paused") {
         return controlFailure(execution, `状态 ${current.status} 的执行不能恢复`, current)
@@ -967,7 +950,11 @@ export function resumeCoordinatorExecution(
         )
       }
       if (current.graph_revision <= current.last_resumed_revision && !reason) {
-        return controlFailure(execution, "allow_unchanged=true 时必须填写非空 reason，说明为何确认按原任务图继续", current)
+        return controlFailure(
+          execution,
+          "allow_unchanged=true 时必须填写非空 reason，说明为何确认按原任务图继续",
+          current,
+        )
       }
       const updated = database
         .statement(
@@ -989,7 +976,25 @@ export function resumeCoordinatorExecution(
             ...(reason ? { reason: reason.slice(0, 500) } : {}),
           },
         ],
-        outbox: [{ kind: "sync_manifest" }],
+        outbox: [
+          { kind: "sync_manifest" },
+          ...(options.notify_main_started && current.last_resumed_revision === 0
+            ? [
+                {
+                  kind: "notify_main" as const,
+                  notification_id: `${execution.id}:planning:started`,
+                  message_id: MessageID.ascending(),
+                  session_id: execution.root_session_id,
+                  status: "running" as const,
+                  text: [
+                    `<coordinator-event execution="${execution.id}" status="running">`,
+                    `Static Workflow 已在后台启动，执行实例 ${execution.id}。`,
+                    "</coordinator-event>",
+                  ].join("\n"),
+                },
+              ]
+            : []),
+        ],
       })
       persistWake(database, execution.project_directory, execution.id, "control_resume", Date.now())
       return {
@@ -1211,51 +1216,6 @@ export function retryCoordinatorTask(
 }
 
 /**
- * approve_task：人工批准停在 awaiting_human_approval 的任务 → completed。
- * 这是把"机器判不了"从提示词文案变成状态机约束的兑现点：审查 PASS 只能把任务送到
- * 等待批准，真正放行必须由人经此显式动作。note 记入事件供审计。
- */
-export function approveCoordinatorTask(
-  execution: CoordinatorExecution,
-  taskID: string,
-  note?: string,
-): CoordinatorTaskControlResult {
-  const graph = readTaskGraph(execution)
-  const result = withDatabase(execution.project_directory, (database) =>
-    transaction(database, (): CoordinatorTaskControlResult => {
-      const control = readControlRow(database, execution.id)
-      if (!control) return taskControlFailure("执行实例不存在")
-      if (control.status === "cancelling" || control.status === "cancelled") {
-        return taskControlFailure(`执行状态 ${control.status} 下不能批准任务`)
-      }
-      const runtime =
-        readRuntimeFile(database, execution) ??
-        readLegacyRuntime(execution) ??
-        (graph ? migrateRuntime(graph, execution) : null)
-      const task = runtime?.tasks[taskID]
-      if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
-      if (task.state.kind === "completed") return taskControlFailure(`任务 ${taskID} 已完成，无需批准`)
-      if (task.state.kind !== "awaiting_human_approval") {
-        return taskControlFailure(
-          `任务 ${taskID} 当前状态 ${task.state.kind}，不在等待人工批准；只有审查通过且要求人工批准的任务才需要 approve_task`,
-        )
-      }
-      setTaskHumanApproved(task)
-      writeRuntime(database, execution, runtime)
-      persistMutation(database, execution, {
-        events: [
-          { type: "control", action: "approve_task", task_id: taskID, ...(note ? { note: note.slice(0, 500) } : {}) },
-        ],
-      })
-      persistWake(database, execution.project_directory, execution.id, "control_approve_task", Date.now())
-      return { ok: true, state: "completed", killed: 0 }
-    }),
-  )
-  signalCoordinatorProject(execution.project_directory)
-  return result
-}
-
-/**
  * clarify_task：给任务追加用户澄清（与 coordinator_tick 的 HITL resume 同语义）：
  * needs_input / legacy blocked → 解冻回 waiting 并清零重试预算；其余 blocked 只追加说明，
  * 必须由 retry_task、修订规格或修复基础设施来恢复。不能把“缺产物/缺证据”伪装成用户没说清楚。
@@ -1317,8 +1277,6 @@ export function clarifyCoordinatorTask(
 export function parkTaskForQuiesce(task: TaskRuntime) {
   const kind = task.state.kind
   if (kind === "waiting" || kind === "review_ready" || kind === "completed" || kind === "blocked") return
-  // 等人批准本身就是稳定态：产物已提交、审查已过，回退成 waiting 会白扔已完成的工作
-  if (kind === "awaiting_human_approval") return
   if (kind === "cancelled") return
   setTaskState(task, task.artifact_committed_at !== undefined ? { kind: "review_ready" } : { kind: "waiting" })
 }
@@ -2218,7 +2176,11 @@ export function resolveCoordinatorDeadLetter(execution: CoordinatorExecution, id
 /** 独立向 Main 发一条 durable 通知（走 outbox，幂等键 = notification_id）：Reactor 用它上报引擎级故障。 */
 export function enqueueCoordinatorMainNotification(
   execution: CoordinatorExecution,
-  input: { notification_id: string; status: "completed" | "blocked" | "failed" | "paused" | "cancelled"; text: string },
+  input: {
+    notification_id: string
+    status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
+    text: string
+  },
 ) {
   withDatabase(execution.project_directory, (database) =>
     transaction(database, () =>
@@ -2364,7 +2326,7 @@ export function readTaskGraphSnapshot(execution: CoordinatorExecution): Coordina
     const graph = JSON.parse(stored.data) as TaskGraph
     const projection = taskGraphPath(execution)
     const projectedHash = readJsonHash(projection)
-    if (projectedHash !== stored.graph_hash) writeJson(projection, graph)
+    if (projectedHash !== stored.graph_hash) writeTaskGraphProjection(projection, graph)
     execution.graph_revision = stored.revision
     execution.graph_hash = stored.graph_hash
     return { revision: stored.revision, graph_hash: stored.graph_hash, graph, published_at: stored.published_at }
@@ -2534,7 +2496,7 @@ export function publishTaskGraph(
       return { revision: next, published_at: requestedAt, changed: true }
     }),
   )
-  writeJson(taskGraphPath(execution), JSON.parse(data))
+  writeTaskGraphProjection(taskGraphPath(execution), JSON.parse(data))
   execution.graph_revision = published.revision
   execution.graph_hash = graphHash
   const cost = estimateTaskGraphCost(graph)
@@ -2561,6 +2523,7 @@ export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGrap
   }
   const stored = withDatabase(execution.project_directory, (database) => readRuntimeFile(database, execution))
   const runtime = stored ?? readLegacyRuntime(execution) ?? migrateRuntime(graph, execution)
+  const approvalStateUpgraded = upgradeRemovedApprovalState(runtime)
   const needsGraphAdoption = runtime.graph_revision === 0 && execution.graph_revision > 0
 
   if (
@@ -2590,13 +2553,20 @@ export function readTaskRuntime(execution: CoordinatorExecution, graph: TaskGrap
     .forEach(([taskID]) => delete runtime.tasks[taskID])
   withDatabase(execution.project_directory, (database) =>
     transaction(database, () => {
-      if (stored && needsGraphAdoption) {
+      if (stored && (needsGraphAdoption || approvalStateUpgraded)) {
         writeRuntime(database, execution, runtime)
+        if (approvalStateUpgraded) {
+          persistWake(database, execution.project_directory, execution.id, "removed_approval_state", Date.now())
+        }
         return
       }
       initializeNormalizedRuntime(database, execution, runtime)
+      if (approvalStateUpgraded) {
+        persistWake(database, execution.project_directory, execution.id, "removed_approval_state", Date.now())
+      }
     }),
   )
+  if (approvalStateUpgraded) signalCoordinatorProject(execution.project_directory)
   return runtime
 }
 
@@ -2695,10 +2665,7 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
       issues.push(`任务 ${id}: acceptance_criteria 必须是非空字符串数组`)
     }
     const constraints = (raw as { constraints?: unknown }).constraints
-    if (
-      constraints !== undefined &&
-      (!constraints || typeof constraints !== "object" || Array.isArray(constraints))
-    ) {
+    if (constraints !== undefined && (!constraints || typeof constraints !== "object" || Array.isArray(constraints))) {
       issues.push(`任务 ${id}: constraints 必须是 JSON 对象`)
     }
     if (constraints && typeof constraints === "object" && !Array.isArray(constraints)) {
@@ -2763,16 +2730,6 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
         (task) =>
           `任务 ${(task as { id?: unknown }).id}: verification_mode「${task.verification_mode}」不在五枚举内（${VERIFICATION_MODES.join("/")}；省略则按 human_judgment 兜底）`,
       ),
-    // 同理：非法 approval_mode 若入库后被 tick 归一化会改变图内容 → 与发布哈希失配
-    ...graph.tasks
-      .filter(
-        (task) =>
-          task.approval_mode !== undefined && task.approval_mode !== "automatic" && task.approval_mode !== "human",
-      )
-      .map(
-        (task) =>
-          `任务 ${(task as { id?: unknown }).id}: approval_mode「${task.approval_mode}」非法（只能是 automatic / human；省略则按 automatic）`,
-      ),
     // 同理：非法 review_mode 也在发布关拦下
     ...graph.tasks
       .filter(
@@ -2800,6 +2757,21 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
 export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?: string): string[] {
   const graphIssues = validateTaskGraph(graph, projectDirectory)
   if (graphIssues.length > 0) return graphIssues
+  const taskMap = new Map(graph.tasks.map((task) => [task.id, task]))
+  const acceptanceDependencyIssues = graph.tasks.flatMap((task) => {
+    const references = new Set(
+      (task.acceptance_criteria ?? [])
+        .flatMap((criterion) => criterion.match(/[A-Za-z0-9][A-Za-z0-9._-]*/g) ?? [])
+        .filter((taskID) => taskID !== task.id && taskMap.has(taskID)),
+    )
+    return [...references].flatMap((taskID) =>
+      taskGraphDependsOn(taskMap, task.id, taskID)
+        ? []
+        : [
+            `任务 ${task.id}: acceptance_criteria 引用了未通过 dependencies 依赖的任务 ${taskID}；请补 dependencies 或移除跨任务验收条件`,
+          ],
+    )
+  })
   const workdirIssues = graph.tasks.flatMap((task) => {
     const id = (task as { id?: unknown }).id
     const raw = (task.constraints as { workdir?: unknown } | undefined)?.workdir
@@ -2826,7 +2798,24 @@ export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?:
   const promptPathIssues = projectDirectory
     ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory, effectiveTaskWorkdir(task)))
     : []
-  return [...workdirIssues, ...verifierIssues, ...promptPathIssues]
+  return [...acceptanceDependencyIssues, ...workdirIssues, ...verifierIssues, ...promptPathIssues]
+}
+
+function taskGraphDependsOn(
+  taskMap: Map<string, TaskGraphTask>,
+  taskID: string,
+  dependencyID: string,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(taskID)) return false
+  const task = taskMap.get(taskID)
+  if (!task) return false
+  const dependencies = (task.dependencies ?? []).map((dependency) =>
+    typeof dependency === "string" ? dependency : dependency.task_id,
+  )
+  if (dependencies.includes(dependencyID)) return true
+  seen.add(taskID)
+  return dependencies.some((candidate) => taskGraphDependsOn(taskMap, candidate, dependencyID, seen))
 }
 
 function validateManifestOutputContract(execution: CoordinatorExecution, graph: TaskGraph): string[] {
@@ -2926,7 +2915,10 @@ export function effectiveTaskWorkdir(task: Pick<TaskGraphTask, "constraints">): 
   if (typeof value !== "string") return "."
   const raw = value.trim()
   if (!raw || raw === ".") return "."
-  const normalized = raw.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/\/+$/, "")
+  const normalized = raw
+    .replaceAll("\\", "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "")
   return normalized || "."
 }
 
@@ -2967,7 +2959,9 @@ function validatePromptPaths(task: TaskGraphTask, projectDirectory: string, work
         /^[A-Za-z]:[\\/]|^\//.test(claimed) ? claimed : resolveProjectPath(expectedWorkdir, claimed),
       )
       if (resolved !== expectedWorkdir) {
-        issues.push(`任务 ${task.id}: cd「${claimed}」会离开 workdir「${workdir}」；请用 constraints.workdir 声明工作目录`)
+        issues.push(
+          `任务 ${task.id}: cd「${claimed}」会离开 workdir「${workdir}」；请用 constraints.workdir 声明工作目录`,
+        )
       }
     }
 
@@ -3035,8 +3029,6 @@ export function taskSpecHash(task: TaskGraphTask): string {
         phase: task.phase,
         dependencies: task.dependencies,
         verification_mode: task.verification_mode,
-        // 放行策略属于任务规格：从自动改成需人工（或反之）必须触发复审
-        approval_mode: task.approval_mode,
         // 审查深度同属规格：升档（light→full）意味着现有产物需要更强的核验 → 触发复审
         review_mode: task.review_mode,
         domain_ref: task.domain_ref,
@@ -3109,7 +3101,6 @@ export function taskPublicStatus(task: TaskRuntime): PublicTaskStatus {
   if (task.state.kind === "waiting") return "pending"
   if (task.state.kind.startsWith("worker_")) return "running"
   if (task.state.kind === "review_ready" || task.state.kind.startsWith("reviewer_")) return "pending_review"
-  if (task.state.kind === "awaiting_human_approval") return "awaiting_approval"
   if (task.state.kind === "completed") return "completed"
   if (task.state.kind === "cancelled") return "cancelled"
   return "blocked"
@@ -3224,7 +3215,7 @@ export function setTaskCompleted(task: TaskRuntime) {
 /**
  * gates_only 审查档的完成转换：产物过全部机械门禁后直接完成，不派 reviewer。
  * 唯一入口是 tick 的分级审查决策（前置：任务显式声明 gates_only、无质量失败史、
- * 且运行时工具调用记录存在）。其余档位必须走 reviewer_running → completed / awaiting_human_approval。
+ * 且运行时工具调用记录存在）。其余档位必须走 reviewer_running → completed。
  */
 export function setTaskGatesOnlyCompleted(task: TaskRuntime) {
   assertTaskTransition(task, task.state.kind === "review_ready", "completed")
@@ -3232,40 +3223,8 @@ export function setTaskGatesOnlyCompleted(task: TaskRuntime) {
 }
 
 /** 精确审查缓存从 review_ready 直接复用既有 PASS，不伪造 reviewer_running。 */
-export function setTaskCachedReviewPassed(task: TaskRuntime, reviewReport: string | null) {
-  assertTaskTransition(
-    task,
-    task.state.kind === "review_ready",
-    reviewReport !== null ? "awaiting_human_approval" : "completed",
-  )
-  if (reviewReport !== null) {
-    setTaskState(task, {
-      kind: "awaiting_human_approval",
-      review_report: reviewReport.slice(0, 2000),
-      since: Date.now(),
-    })
-    return
-  }
-  setTaskState(task, { kind: "completed", completed_at: Date.now() })
-}
-
-/** 审查 PASS 但本任务要求人工批准：停在 awaiting_human_approval，等显式批准动作。 */
-export function setTaskAwaitingApproval(task: TaskRuntime, reviewReport: string) {
-  assertTaskTransition(task, task.state.kind === "reviewer_running", "awaiting_human_approval")
-  setTaskState(task, {
-    kind: "awaiting_human_approval",
-    review_report: reviewReport.slice(0, 2000),
-    since: Date.now(),
-  })
-}
-
-/**
- * 人工批准 → completed。**唯一**能离开 awaiting_human_approval 走向完成的路径，
- * 且只由 coordinator_control({action:"approve_task"}) 这个显式控制动作调用——
- * 任何代理生成的文本（审查报告、worker 自述）都不能替代它。
- */
-export function setTaskHumanApproved(task: TaskRuntime) {
-  assertTaskTransition(task, task.state.kind === "awaiting_human_approval", "completed")
+export function setTaskCachedReviewPassed(task: TaskRuntime) {
+  assertTaskTransition(task, task.state.kind === "review_ready", "completed")
   setTaskState(task, { kind: "completed", completed_at: Date.now() })
 }
 
@@ -3510,6 +3469,21 @@ function migrateRuntime(graph: TaskGraph, execution?: CoordinatorExecution): Tas
     phases: Object.fromEntries((graph.phases ?? []).map((phase) => [String(phase.id), migratePhase(phase)])),
     architect_dispatch_total: graph.architect_dispatch_total ?? 0,
   }
+}
+
+function upgradeRemovedApprovalState(runtime: TaskRuntimeFile) {
+  return Object.values(runtime.tasks)
+    .map((task) => {
+      const state = task.state as TaskRuntime["state"] | { kind: "awaiting_human_approval"; since?: unknown }
+      if (state.kind !== "awaiting_human_approval") return false
+      task.state = {
+        kind: "completed",
+        completed_at: typeof state.since === "number" && Number.isFinite(state.since) ? state.since : Date.now(),
+      }
+      task.revision++
+      return true
+    })
+    .some(Boolean)
 }
 
 function migrateTask(task: TaskGraphTask): TaskRuntime {
@@ -4414,26 +4388,35 @@ function persistMutation(
       .statement("UPDATE coordinator_execution SET status = ? WHERE id = ?")
       .run(mutation.execution_status, execution.id)
   }
-  mutation?.dispatch_actions?.forEach((action) => {
-    database
-      .statement(
-        "INSERT INTO coordinator_dispatch_action " +
-          "(dispatch_key, action, subagent_type, prompt, description, workdir, spec_hash, created_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
-          "ON CONFLICT(dispatch_key) DO UPDATE SET action = excluded.action, subagent_type = excluded.subagent_type, " +
-          "prompt = excluded.prompt, description = excluded.description",
-      )
-      .run(
-        action.dispatch_key,
-        action.action,
-        action.subagent_type,
-        action.prompt,
-        action.description,
-        action.workdir,
-        action.spec_hash ?? null,
-        Date.now(),
-      )
-  })
+  const dispatchActionInserted =
+    mutation?.dispatch_actions
+      ?.map((action) => {
+        const inserted = database
+          .statement(
+            "INSERT INTO coordinator_dispatch_action " +
+              "(dispatch_key, action, subagent_type, prompt, description, workdir, spec_hash, created_at) " +
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dispatch_key) DO NOTHING",
+          )
+          .run(
+            action.dispatch_key,
+            action.action,
+            action.subagent_type,
+            action.prompt,
+            action.description,
+            action.workdir,
+            action.spec_hash ?? null,
+            Date.now(),
+          )
+        if (inserted.changes > 0) return true
+        database
+          .statement(
+            "UPDATE coordinator_dispatch_action SET action = ?, subagent_type = ?, prompt = ?, description = ? " +
+              "WHERE dispatch_key = ?",
+          )
+          .run(action.action, action.subagent_type, action.prompt, action.description, action.dispatch_key)
+        return false
+      })
+      .some(Boolean) ?? false
   mutation?.events?.forEach((event) => {
     const id = `evt_${ulid().toLowerCase()}`
     database
@@ -4446,41 +4429,44 @@ function persistMutation(
       ? [{ kind: "sync_manifest" as const }]
       : []),
   ]
-  outbox.forEach((item) => {
-    const id = `out_${ulid().toLowerCase()}`
-    const idempotencyKey =
-      item.kind === "cancel_job"
-        ? `cancel:${item.job_id}`
-        : item.kind === "sync_manifest"
-          ? (() => {
-              const current = database
-                .statement("SELECT status, control_epoch, graph_revision FROM coordinator_execution WHERE id = ?")
-                .get<{ status: string; control_epoch: number; graph_revision: number }>(execution.id)
-              return `manifest:${current?.status}:${current?.control_epoch}:${current?.graph_revision}`
-            })()
-          : item.kind === "publish_file"
-            ? `publish:${item.target}:${item.expected_sha256}`
-            : item.kind === "cleanup_scratch"
-              ? `cleanup:${item.task_id}:${item.artifact_revision}`
-              : `notify:${item.notification_id}`
-    const now = Date.now()
-    database
-      .statement(
-        "INSERT OR IGNORE INTO coordinator_outbox " +
-          "(id, execution_id, kind, payload, idempotency_key, created_at, attempts, next_attempt_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
-      )
-      .run(id, execution.id, item.kind, JSON.stringify(item), idempotencyKey, now, now)
-    if (item.kind === "cancel_job") {
-      database
+  const outboxInserted = outbox
+    .map((item) => {
+      const id = `out_${ulid().toLowerCase()}`
+      const idempotencyKey =
+        item.kind === "cancel_job"
+          ? `cancel:${item.job_id}`
+          : item.kind === "sync_manifest"
+            ? (() => {
+                const current = database
+                  .statement("SELECT status, control_epoch, graph_revision FROM coordinator_execution WHERE id = ?")
+                  .get<{ status: string; control_epoch: number; graph_revision: number }>(execution.id)
+                return `manifest:${current?.status}:${current?.control_epoch}:${current?.graph_revision}`
+              })()
+            : item.kind === "publish_file"
+              ? `publish:${item.target}:${item.expected_sha256}`
+              : item.kind === "cleanup_scratch"
+                ? `cleanup:${item.task_id}:${item.artifact_revision}`
+                : `notify:${item.notification_id}`
+      const now = Date.now()
+      const inserted = database
         .statement(
-          "UPDATE coordinator_job SET cancel_requested_at = COALESCE(cancel_requested_at, ?) " +
-            "WHERE id = ? AND execution_id = ? AND status IN ('claimed', 'running')",
+          "INSERT OR IGNORE INTO coordinator_outbox " +
+            "(id, execution_id, kind, payload, idempotency_key, created_at, attempts, next_attempt_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
         )
-        .run(Date.now(), item.job_id, execution.id)
-    }
-  })
-  if (outbox.length || mutation?.dispatch_actions?.length) {
+        .run(id, execution.id, item.kind, JSON.stringify(item), idempotencyKey, now, now)
+      if (item.kind === "cancel_job") {
+        database
+          .statement(
+            "UPDATE coordinator_job SET cancel_requested_at = COALESCE(cancel_requested_at, ?) " +
+              "WHERE id = ? AND execution_id = ? AND status IN ('claimed', 'running')",
+          )
+          .run(Date.now(), item.job_id, execution.id)
+      }
+      return inserted.changes > 0
+    })
+    .some(Boolean)
+  if (outboxInserted || dispatchActionInserted) {
     persistWake(database, execution.project_directory, execution.id, "runtime_mutation", Date.now())
     signalCoordinatorProject(execution.project_directory)
   }
@@ -4489,8 +4475,20 @@ function persistMutation(
 function writeJson(filePath: string, value: unknown) {
   if (!fs.existsSync(path.dirname(filePath))) fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const temporary = `${filePath}.${process.pid}.${ulid().toLowerCase()}.tmp`
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
-  fs.renameSync(temporary, filePath)
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf-8")
+    fs.renameSync(temporary, filePath)
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
+}
+
+function writeTaskGraphProjection(filePath: string, value: unknown) {
+  try {
+    writeJson(filePath, value)
+  } catch {
+    // SQLite is authoritative; projection repair failure must not make a committed graph publication appear to fail.
+  }
 }
 
 function unsafeWorkdirPath(raw: unknown): string | undefined {
