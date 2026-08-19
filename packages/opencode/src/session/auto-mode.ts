@@ -2,6 +2,8 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Effect, Schema } from "effect"
 import { jsonSchema, streamText, tool } from "ai"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
+import { Provider } from "@/provider/provider"
+import { ProviderTransform } from "@/provider/transform"
 import BASE_PROMPT from "./prompt/auto-mode-classifier.txt"
 import PERMISSIONS_PROMPT from "./prompt/auto-mode-permissions.txt"
 
@@ -102,6 +104,7 @@ export function decide(sessionID: string, result: Result): Decision {
 
 export const classify = Effect.fn("AutoMode.classify")(function* (input: {
   language: LanguageModelV3
+  model: Provider.Model
   messages: SessionV1.WithParts[]
   toolID: string
   args: Record<string, unknown>
@@ -110,6 +113,9 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
   return yield* Effect.gen(function* () {
     const result = yield* Effect.tryPromise({
       try: async () => {
+        const disableDeepSeekThinking = input.model.api.id.toLowerCase().includes("deepseek-v4")
+        const disableAnthropicThinking =
+          input.model.api.npm === "@ai-sdk/anthropic" || input.model.api.npm === "@ai-sdk/google-vertex/anthropic"
         const result = streamText({
           model: input.language,
           maxOutputTokens: 4096,
@@ -138,6 +144,19 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
             }),
           },
           toolChoice: { type: "tool", toolName: "classify_result" },
+          // CCB's yolo classifier sends `thinking: false`. Its Anthropic side-query
+          // transport serializes that as `{ type: "disabled" }`.
+          providerOptions:
+            disableAnthropicThinking ||
+            (disableDeepSeekThinking && input.model.api.npm === "@ai-sdk/openai-compatible")
+              ? ProviderTransform.providerOptions(input.model, { thinking: { type: "disabled" } })
+              : undefined,
+          // @ai-sdk/openai strips DeepSeek's non-OpenAI `thinking` field. Mark this
+          // one side query so the provider fetch boundary can restore the CCB value.
+          headers:
+            disableDeepSeekThinking && input.model.api.npm === "@ai-sdk/openai"
+              ? { [Provider.SIDE_QUERY_THINKING_HEADER]: "disabled" }
+              : undefined,
         })
         for await (const part of result.fullStream) {
           if (part.type === "error") throw part.error

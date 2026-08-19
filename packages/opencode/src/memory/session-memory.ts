@@ -4,6 +4,7 @@ import { Token } from "@/util/token"
 import type { InstanceContext } from "@/project/instance-context"
 import { MemoryPaths } from "@/memory/paths"
 import { SessionMemoryPrompt } from "@/memory/session-prompt"
+import type { CanUseToolFn } from "@/session/forked-agent"
 
 export interface Config {
   minimumMessageTokensToInit: number
@@ -136,6 +137,25 @@ export function record(sessionID: string, messages: SessionV1.WithParts[]) {
   const state = get(sessionID)
   state.tokensAtLastExtraction = tokenCount(messages)
   if (!lastAssistantHasToolCalls(messages)) state.lastSummarizedMessageID = messages.at(-1)?.info.id
+}
+
+/** CCB createMemoryFileCanUseTool, adapted to Stodex's filePath field. */
+export function canUseTool(memoryPath: string): CanUseToolFn {
+  return async (tool, input) => {
+    const value =
+      typeof input.filePath === "string"
+        ? input.filePath
+        : typeof input.file_path === "string"
+          ? input.file_path
+          : undefined
+    if (
+      tool.name === "edit" &&
+      value === memoryPath
+    ) {
+      return { behavior: "allow", updatedInput: input }
+    }
+    return { behavior: "deny", message: `only edit on ${memoryPath} is allowed` }
+  }
 }
 
 export function lastSummarizedMessageID(sessionID: string) {

@@ -4,6 +4,9 @@ import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import { MemoryPaths } from "@/memory/paths"
 import type { InstanceContext } from "@/project/instance-context"
 import type { SessionID } from "@/session/schema"
+import { MemoryShellReadOnly } from "@/memory/shell-read-only"
+import type { CanUseToolFn } from "@/session/forked-agent"
+import type { CacheSafeParams } from "@/session/forked-agent"
 
 export interface Input {
   sessionID: SessionID
@@ -16,6 +19,7 @@ export interface Context {
   extraction: Input
   instance: InstanceContext
   user: SessionV1.User
+  cacheSafeParams: CacheSafeParams
 }
 
 interface State {
@@ -108,6 +112,29 @@ export function permissions(worktree: string, memoryDir: string): PermissionV1.R
     { permission: "edit", pattern: "*", action: "deny" },
     { permission: "edit", pattern: relative, action: "allow" },
   ]
+}
+
+/** CCB createAutoMemCanUseTool, adapted to Stodex tool names and paths. */
+export function canUseTool(worktree: string, memoryDir: string): CanUseToolFn {
+  return async (tool, input) => {
+    if (["read", "grep", "glob"].includes(tool.name)) return { behavior: "allow", updatedInput: input }
+    if (tool.name === "bash" && typeof input.command === "string" && MemoryShellReadOnly.check(input.command)) {
+      return { behavior: "allow", updatedInput: input }
+    }
+    if (["edit", "write"].includes(tool.name)) {
+      const target = filePath(input)
+      if (
+        target &&
+        MemoryPaths.contains(memoryDir, path.isAbsolute(target) ? target : path.resolve(worktree, target))
+      ) {
+        return { behavior: "allow", updatedInput: input }
+      }
+    }
+    return {
+      behavior: "deny",
+      message: `only read, grep, glob, read-only bash, and edit/write within ${memoryDir} are allowed`,
+    }
+  }
 }
 
 export function reset(sessionID?: string) {

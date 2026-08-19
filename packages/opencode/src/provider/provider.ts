@@ -36,6 +36,8 @@ import { ProviderError } from "./error"
 // 重新排到队尾，越挤越慢。放宽到 1 小时=安心排队；可用 provider options 里的 headerTimeout 覆盖。
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 3_600_000
 
+export const SIDE_QUERY_THINKING_HEADER = "x-opencode-side-query-thinking"
+
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
   if (!res.body) return res
@@ -1699,6 +1701,21 @@ const layer = Layer.effect(
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
+          const headers = new Headers(opts.headers)
+          const sideQueryThinking = headers.get(SIDE_QUERY_THINKING_HEADER)
+          if (sideQueryThinking) {
+            headers.delete(SIDE_QUERY_THINKING_HEADER)
+            opts.headers = headers
+          }
+          if (
+            sideQueryThinking === "disabled" &&
+            model.api.npm === "@ai-sdk/openai" &&
+            model.api.id.toLowerCase().includes("deepseek-v4") &&
+            typeof opts.body === "string"
+          ) {
+            const body = JSON.parse(opts.body)
+            if (isRecord(body)) opts.body = JSON.stringify({ ...body, thinking: { type: "disabled" } })
+          }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
           const headerTimeoutMs = headerTimeout === false ? undefined : headerTimeout
           const headerTimeoutCtl = typeof headerTimeoutMs === "number" ? timeoutController(headerTimeoutMs) : undefined

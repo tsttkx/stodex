@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { MemoryExtraction } from "@/memory/extraction"
 import { SessionID } from "@/session/schema"
+import path from "node:path"
 
 function context(label: string) {
   return {
@@ -34,5 +35,27 @@ describe("MemoryExtraction queue", () => {
     expect(MemoryExtraction.enqueue(first)).toBe(true)
     expect(MemoryExtraction.next(first.extraction.sessionID)).toBeUndefined()
     expect(MemoryExtraction.enqueue(context("next"))).toBe(true)
+  })
+})
+
+describe("MemoryExtraction CCB tool permissions", () => {
+  const worktree = path.resolve("worktree")
+  const memoryDir = path.join(worktree, "memory")
+  const decide = MemoryExtraction.canUseTool(worktree, memoryDir)
+
+  test("keeps read tools and read-only shell available", async () => {
+    expect((await decide({ name: "read" }, { filePath: path.join(worktree, "file.ts") })).behavior).toBe("allow")
+    expect((await decide({ name: "grep" }, { pattern: "memory" })).behavior).toBe("allow")
+    expect((await decide({ name: "glob" }, { pattern: "*.md" })).behavior).toBe("allow")
+    expect((await decide({ name: "bash" }, { command: "rg -n memory ." })).behavior).toBe("allow")
+  })
+
+  test("allows memory writes and denies every other side effect", async () => {
+    const memoryFile = path.join(memoryDir, "feedback.md")
+    expect((await decide({ name: "write" }, { filePath: memoryFile })).behavior).toBe("allow")
+    expect((await decide({ name: "edit" }, { filePath: memoryFile })).behavior).toBe("allow")
+    expect((await decide({ name: "write" }, { filePath: path.join(worktree, "outside.md") })).behavior).toBe("deny")
+    expect((await decide({ name: "bash" }, { command: "Set-Content outside.md nope" })).behavior).toBe("deny")
+    expect((await decide({ name: "task" }, {})).behavior).toBe("deny")
   })
 })

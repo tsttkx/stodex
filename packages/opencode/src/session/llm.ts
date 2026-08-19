@@ -50,9 +50,10 @@ export type StreamInput = {
   tools: Record<string, Tool>
   retries?: number
   toolChoice?: "auto" | "required" | "none"
+  abort?: AbortSignal
 }
 
-export type StreamRequest = StreamInput & {
+export type StreamRequest = Omit<StreamInput, "abort"> & {
   abort: AbortSignal
 }
 
@@ -513,11 +514,21 @@ const live: Layer.Layer<
         Stream.unwrap(
           Effect.gen(function* () {
             const ctrl = yield* Effect.acquireRelease(
-              Effect.sync(() => new AbortController()),
-              (ctrl) => Effect.sync(() => ctrl.abort()),
+              Effect.sync(() => {
+                const ctrl = new AbortController()
+                const abort = () => ctrl.abort(input.abort?.reason)
+                if (input.abort?.aborted) ctrl.abort(input.abort.reason)
+                else input.abort?.addEventListener("abort", abort, { once: true })
+                return { ctrl, abort }
+              }),
+              (request) =>
+                Effect.sync(() => {
+                  input.abort?.removeEventListener("abort", request.abort)
+                  request.ctrl.abort()
+                }),
             )
 
-            const result = yield* run({ ...input, abort: ctrl.signal })
+            const result = yield* run({ ...input, abort: ctrl.ctrl.signal })
 
             if (result.type === "native") return result.stream
 

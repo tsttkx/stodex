@@ -33,6 +33,7 @@ import {
   readDynamicWorkflowSessionPermission,
 } from "@/dynamic-workflow/permission"
 import { AutoMode } from "./auto-mode"
+import type { CanUseToolFn } from "./forked-agent"
 
 const MCP_RESOURCE_TOOLS = {
   list: "list_mcp_resources",
@@ -56,6 +57,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   bypassAgentCheck: boolean
   messages: SessionV1.WithParts[]
   promptOps: TaskPromptOps
+  canUseTool?: CanUseToolFn
 }) {
   const tools: Record<string, AITool> = {}
   const run = yield* EffectBridge.make()
@@ -72,6 +74,14 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       ? input.session.metadata["memoryInternal"]
       : undefined
   const autoApprovedCalls = new Set<string>()
+
+  const authorize = Effect.fn("SessionTools.authorizeForkedTool")(function* (toolID: string, args: unknown) {
+    const value = toRecord(args)
+    if (!input.canUseTool) return value
+    const decision = yield* Effect.promise(() => input.canUseTool!({ name: toolID }, value))
+    if (decision.behavior === "allow") return decision.updatedInput
+    return yield* Effect.fail(new Error(decision.message))
+  })
 
   const context = (toolID: string, args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
@@ -101,6 +111,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         }
       }),
     ask: (req) => {
+      if (input.canUseTool) return Effect.void
       if (!dynamicWorkflow) {
         return Effect.gen(function* () {
           const request = {
@@ -129,6 +140,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             input.session.id,
             yield* AutoMode.classify({
               language: yield* provider.getLanguage(input.model),
+              model: input.model,
               messages: input.messages,
               toolID,
               args,
@@ -209,13 +221,14 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, options) {
         return run.promise(
           Effect.gen(function* () {
-            const ctx = context(item.id, args, options)
+            const approved = yield* authorize(item.id, args)
+            const ctx = context(item.id, approved, options)
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
-              { args },
+              { args: approved },
             )
-            const result = yield* item.execute(args, ctx)
+            const result = yield* item.execute(approved, ctx)
             if (AutoMode.enabled(input.session.metadata)) AutoMode.recordSuccess(input.session.id)
             const output = {
               ...result,
@@ -228,7 +241,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             }
             yield* plugin.trigger(
               "tool.execute.after",
-              { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID, args },
+              { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID, args: approved },
               output,
             )
             if (options.abortSignal?.aborted) {
@@ -263,8 +276,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, opts) {
         return run.promise(
           Effect.gen(function* () {
-            const parsed = parseListMcpResourcesArgs(args)
-            const ctx = context(MCP_RESOURCE_TOOLS.list, toRecord(args), opts)
+            const approved = yield* authorize(MCP_RESOURCE_TOOLS.list, args)
+            const parsed = parseListMcpResourcesArgs(approved)
+            const ctx = context(MCP_RESOURCE_TOOLS.list, approved, opts)
             const clients = yield* mcp.clients()
             const resourceServers = Object.entries(clients)
               .filter((entry) => !!entry[1].getServerCapabilities()?.resources)
@@ -283,7 +297,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: MCP_RESOURCE_TOOLS.list, sessionID: ctx.sessionID, callID: opts.toolCallId },
-              { args },
+              { args: approved },
             )
             yield* ctx.ask({
               permission: "read",
@@ -315,7 +329,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             }
             yield* plugin.trigger(
               "tool.execute.after",
-              { tool: MCP_RESOURCE_TOOLS.list, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+              { tool: MCP_RESOURCE_TOOLS.list, sessionID: ctx.sessionID, callID: opts.toolCallId, args: approved },
               output,
             )
             if (opts.abortSignal?.aborted) {
@@ -346,8 +360,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, opts) {
         return run.promise(
           Effect.gen(function* () {
-            const parsed = parseListMcpResourcesArgs(args)
-            const ctx = context(MCP_RESOURCE_TOOLS.listTemplates, toRecord(args), opts)
+            const approved = yield* authorize(MCP_RESOURCE_TOOLS.listTemplates, args)
+            const parsed = parseListMcpResourcesArgs(approved)
+            const ctx = context(MCP_RESOURCE_TOOLS.listTemplates, approved, opts)
             const clients = yield* mcp.clients()
             const resourceServers = Object.entries(clients)
               .filter((entry) => !!entry[1].getServerCapabilities()?.resources)
@@ -366,7 +381,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: MCP_RESOURCE_TOOLS.listTemplates, sessionID: ctx.sessionID, callID: opts.toolCallId },
-              { args },
+              { args: approved },
             )
             yield* ctx.ask({
               permission: "read",
@@ -398,7 +413,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             }
             yield* plugin.trigger(
               "tool.execute.after",
-              { tool: MCP_RESOURCE_TOOLS.listTemplates, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+              {
+                tool: MCP_RESOURCE_TOOLS.listTemplates,
+                sessionID: ctx.sessionID,
+                callID: opts.toolCallId,
+                args: approved,
+              },
               output,
             )
             if (opts.abortSignal?.aborted) {
@@ -433,8 +453,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, opts) {
         return run.promise(
           Effect.gen(function* () {
-            const parsed = parseReadMcpResourceArgs(args)
-            const ctx = context(MCP_RESOURCE_TOOLS.read, toRecord(args), opts)
+            const approved = yield* authorize(MCP_RESOURCE_TOOLS.read, args)
+            const parsed = parseReadMcpResourceArgs(approved)
+            const ctx = context(MCP_RESOURCE_TOOLS.read, approved, opts)
             const clients = yield* mcp.clients()
             const client = clients[parsed.server]
             if (!client) {
@@ -446,7 +467,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: MCP_RESOURCE_TOOLS.read, sessionID: ctx.sessionID, callID: opts.toolCallId },
-              { args },
+              { args: approved },
             )
             yield* ctx.ask({
               permission: "read",
@@ -480,7 +501,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             }
             yield* plugin.trigger(
               "tool.execute.after",
-              { tool: MCP_RESOURCE_TOOLS.read, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+              { tool: MCP_RESOURCE_TOOLS.read, sessionID: ctx.sessionID, callID: opts.toolCallId, args: approved },
               output,
             )
             if (opts.abortSignal?.aborted) {
@@ -506,15 +527,16 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     item.execute = (args, opts) =>
       run.promise(
         Effect.gen(function* () {
-          const ctx = context(key, args, opts)
+          const approved = yield* authorize(key, args)
+          const ctx = context(key, approved, opts)
           yield* plugin.trigger(
             "tool.execute.before",
             { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
-            { args },
+            { args: approved },
           )
           const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
             yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
-            return yield* Effect.promise(() => execute(args, opts))
+            return yield* Effect.promise(() => execute(approved, opts))
           }).pipe(
             Effect.withSpan("Tool.execute", {
               attributes: {
@@ -527,7 +549,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           )
           yield* plugin.trigger(
             "tool.execute.after",
-            { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+            { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args: approved },
             result,
           )
 

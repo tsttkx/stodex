@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { AutoMode } from "@/session/auto-mode"
+import { Effect } from "effect"
+import { simulateReadableStream } from "ai"
+import { MockLanguageModelV3 } from "ai/test"
+import { ModelV2 } from "@opencode-ai/core/model"
+import { ProviderV2 } from "@opencode-ai/core/provider"
+import type { Provider } from "@/provider/provider"
 
 test("auto mode is limited to ordinary sessions", () => {
   expect(AutoMode.enabled({ permissionMode: "auto" })).toBe(true)
@@ -66,4 +72,77 @@ test("successful actions reset the consecutive denial count", () => {
   AutoMode.recordSuccess("session-reset")
   expect(AutoMode.decide("session-reset", { shouldBlock: true, reason: "blocked" }).action).toBe("deny")
   expect(AutoMode.decide("session-reset", { shouldBlock: true, reason: "blocked" }).action).toBe("deny")
+})
+
+test("classifier disables thinking only on CCB side-query transports that serialize it", async () => {
+  await Promise.all(
+    ([
+      ["@ai-sdk/anthropic", { anthropic: { thinking: { type: "disabled" } } }],
+      ["@ai-sdk/google-vertex/anthropic", { anthropic: { thinking: { type: "disabled" } } }],
+      ["@ai-sdk/openai", undefined],
+    ] as const).map(async ([npm, expected]) => {
+      const language = new MockLanguageModelV3({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: "tool-call" as const,
+                toolCallId: "call-1",
+                toolName: "classify_result",
+                input: JSON.stringify({
+                  thinking: "The command is read-only.",
+                  shouldBlock: false,
+                  reason: "Allowed by policy.",
+                }),
+              },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "tool-calls" as const, raw: undefined },
+                usage: {
+                  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+                  outputTokens: { total: 1, text: 1, reasoning: undefined },
+                },
+              },
+            ],
+          }),
+        }),
+      })
+      const model: Provider.Model = {
+        id: ModelV2.ID.make("classifier-model"),
+        providerID: ProviderV2.ID.make("classifier"),
+        api: { id: "classifier-model", url: "https://example.com", npm },
+        name: "Classifier Model",
+        capabilities: {
+          temperature: true,
+          reasoning: false,
+          attachment: false,
+          toolcall: true,
+          input: { text: true, audio: false, image: false, video: false, pdf: false },
+          output: { text: true, audio: false, image: false, video: false, pdf: false },
+          interleaved: false,
+        },
+        cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+        limit: { context: 0, input: 0, output: 0 },
+        status: "active",
+        options: {},
+        headers: {},
+        release_date: "2026-01-01",
+      }
+
+      const result = await Effect.runPromise(
+        AutoMode.classify({
+          language,
+          model,
+          messages: [],
+          toolID: "bash",
+          args: { command: "node --version" },
+          abort: new AbortController().signal,
+        }),
+      )
+
+      expect(result).toEqual({ shouldBlock: false, reason: "Allowed by policy." })
+      expect(language.doStreamCalls).toHaveLength(1)
+      expect(language.doStreamCalls[0]?.providerOptions).toEqual(expected)
+    }),
+  )
 })

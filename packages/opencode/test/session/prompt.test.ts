@@ -31,6 +31,7 @@ import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { SessionCompaction } from "../../src/session/compaction"
+import { CacheSafeParamsSlot } from "../../src/session/cache-safe-params-slot"
 import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
@@ -58,6 +59,9 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
 import { createCoordinatorExecution, writeTaskGraph } from "../../src/tool/coordinator-state"
+import { InstanceState } from "@/effect/instance-state"
+import { MemoryDream } from "@/memory/dream"
+import { MemoryPaths } from "@/memory/paths"
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -323,6 +327,63 @@ const useServerConfig = Effect.fn("test.useServerConfig")(function* (config: (ur
   return { dir, llm }
 })
 
+function withRemoteMemoryBase<A, E, R>(dir: string, fx: () => Effect.Effect<A, E, R>) {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous = process.env.STODEX_REMOTE_MEMORY_DIR
+      process.env.STODEX_REMOTE_MEMORY_DIR = dir
+      MemoryDream.reset()
+      return previous
+    }),
+    fx,
+    (previous) =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env.STODEX_REMOTE_MEMORY_DIR
+        else process.env.STODEX_REMOTE_MEMORY_DIR = previous
+        MemoryDream.reset()
+      }),
+  )
+}
+
+function dreamProviderCfg(url: string) {
+  const config = providerCfg(url)
+  return {
+    ...config,
+    autoMemoryEnabled: true,
+    autoDreamEnabled: true,
+    compaction: { auto: false },
+    provider: {
+      ...config.provider,
+      test: {
+        ...config.provider.test,
+        models: {
+          ...config.provider.test.models,
+          "dream-model": {
+            ...config.provider.test.models["test-model"],
+            id: "dream-model",
+            name: "Dream Model",
+            reasoning: true,
+            variants: { medium: { reasoningEffort: "medium" } },
+            options: { setCacheKey: true },
+          },
+        },
+      },
+    },
+    agent: {
+      "dream-mode": {
+        mode: "all",
+        model: "test/dream-model",
+        variant: "medium",
+        prompt: "DREAM_PARENT_MARKER",
+      },
+    },
+  } satisfies Partial<ConfigV1.Info>
+}
+
+function isDreamRequest(body: Record<string, unknown>) {
+  return JSON.stringify(body).includes("# Dream: Memory Consolidation")
+}
+
 // Wait for a session's runner to enter a busy state. SessionStatus is flipped
 // inside Runner.startShell's serialized transition, so cancel can't no-op once
 // we observe it.
@@ -376,6 +437,82 @@ it.instance(
       expect(
         (yield* llm.hits).filter((hit) => JSON.stringify(hit.body).includes("automated security classifier")),
       ).toHaveLength(1)
+    }),
+  30_000,
+)
+
+it.instance(
+  "auto mode disables DeepSeek V4 thinking only for the forced classifier request",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => {
+        const config = providerCfg(url)
+        return {
+          ...config,
+          provider: {
+            ...config.provider,
+            test: {
+              ...config.provider.test,
+              npm: "@ai-sdk/openai",
+              models: {
+                "deepseek-v4-flash": {
+                  ...config.provider.test.models["test-model"],
+                  id: "deepseek-v4-flash",
+                  name: "DeepSeek V4 Flash",
+                  reasoning: true,
+                  variants: { high: { reasoningEffort: "high" } },
+                },
+              },
+            },
+          },
+        }
+      })
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.tool("classify_result", {
+        thinking: "The user requested a routine development action.",
+        shouldBlock: false,
+        reason: "Running a version command is read-only.",
+      })
+      yield* llm.text("done")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        model: {
+          providerID: ProviderV2.ID.make("test"),
+          modelID: ModelV2.ID.make("deepseek-v4-flash"),
+        },
+        variant: "high",
+        noReply: true,
+        parts: [{ type: "text", text: "Run the Node version command" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const hits = yield* llm.hits
+      const classifier = hits.find((hit) => JSON.stringify(hit.body).includes("automated security classifier"))
+      const main = hits.filter(
+        (hit) => hit !== classifier && !JSON.stringify(hit.body).includes("Generate a title for this conversation"),
+      )
+      if (!classifier) throw new Error("expected DeepSeek auto mode classifier request")
+
+      expect(classifier.url.pathname).toBe("/v1/responses")
+      expect(classifier.body.thinking).toEqual({ type: "disabled" })
+      expect(classifier.body.tool_choice).toEqual({ type: "function", name: "classify_result" })
+      expect(classifier.headers[ProviderSvc.SIDE_QUERY_THINKING_HEADER]).toBeUndefined()
+      expect(main).toHaveLength(2)
+      expect(main.every((hit) => hit.body.thinking === undefined)).toBe(true)
+      expect(main.every((hit) => (hit.body.reasoning as { effort?: string } | undefined)?.effort === "high")).toBe(
+        true,
+      )
+      expect(yield* permission.list()).toEqual([])
     }),
   30_000,
 )
@@ -824,7 +961,7 @@ it.instance("static loop returns assistant text through local provider", () =>
 )
 
 it.instance(
-  "memory extraction reuses the selected agent prompt and model",
+  "memory extraction preserves the parent model, effort, cache prefix, tools, and session",
   () =>
     Effect.gen(function* () {
       const marker = "MEMORY_MODE_MARKER"
@@ -844,6 +981,9 @@ it.instance(
                   ...config.provider.test.models["test-model"],
                   id: "memory-model",
                   name: "Memory Model",
+                  reasoning: true,
+                  variants: { medium: { reasoningEffort: "medium" } },
+                  options: { setCacheKey: true },
                 },
               },
             },
@@ -852,17 +992,33 @@ it.instance(
             "memory-mode": {
               mode: "all",
               model: "test/memory-model",
+              variant: "medium",
               prompt: marker,
             },
           },
         }
       })
+      const instance = yield* InstanceState.context
+      const config = yield* Config.Service
+      const memoryFile = path.join(
+        MemoryPaths.auto({ instance, globalConfig: yield* config.getGlobal() }),
+        "behavior.md",
+      )
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const session = yield* sessions.create({
         title: "Pinned",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
+      const events = yield* EventV2Bridge.Service
+      const createdSessionIDs: string[] = []
+      const off = yield* events.listen((event) => {
+        if (event.type === Session.Event.Created.type) {
+          createdSessionIDs.push((event.data as typeof Session.Event.Created.data.Type).info.id)
+        }
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => off)
       yield* prompt.prompt({
         sessionID: session.id,
         agent: "memory-mode",
@@ -870,26 +1026,399 @@ it.instance(
         parts: [{ type: "text", text: "remember this behavior" }],
       })
       yield* llm.text("main response")
-      yield* llm.textMatch(
+      yield* llm.toolMatch(
         (hit) => JSON.stringify(hit.body).includes("memory extraction subagent"),
+        "write",
+        {
+          filePath: memoryFile,
+          content: "---\nname: Behavior\ndescription: Durable behavior\ntype: feedback\n---\nRemember this behavior.\n",
+        },
+      )
+      yield* llm.textMatch(
+        (hit) =>
+          JSON.stringify(hit.body).includes("memory extraction subagent") &&
+          JSON.stringify(hit.body).includes("Wrote file successfully"),
         "extraction complete",
       )
 
       yield* prompt.loop({ sessionID: session.id })
-      const extraction = yield* pollWithTimeout(
+      const hits = yield* pollWithTimeout(
         llm.hits.pipe(
-          Effect.map((hits) =>
-            hits.find((hit) => JSON.stringify(hit.body).includes("memory extraction subagent")),
-          ),
+          Effect.map((hits) => {
+            const extractionHits = hits.filter((hit) =>
+              JSON.stringify(hit.body).includes("memory extraction subagent"),
+            )
+            return extractionHits.length >= 2 ? hits : undefined
+          }),
         ),
-        "memory extraction request was not sent",
+        "memory extraction tool loop did not finish",
         "10 seconds",
       )
+      const extraction = hits.find((hit) => JSON.stringify(hit.body).includes("memory extraction subagent"))
+      const main = hits.find((hit) => !JSON.stringify(hit.body).includes("memory extraction subagent"))
+      if (!extraction || !main) throw new Error("expected main and memory extraction requests")
 
       expect(extraction.body.model).toBe("memory-model")
       expect(JSON.stringify(extraction.body)).toContain(marker)
+      expect(extraction.body.reasoning_effort).toBe("medium")
+      expect(extraction.body.reasoning_effort).toBe(main.body.reasoning_effort)
+      expect(extraction.body.promptCacheKey).toBe(session.id)
+      expect(extraction.body.promptCacheKey).toBe(main.body.promptCacheKey)
+      expect(extraction.headers["x-session-affinity"]).toBe(session.id)
+      expect(extraction.headers["x-session-affinity"]).toBe(main.headers["x-session-affinity"])
+      expect(extraction.body.tools).toEqual(main.body.tools)
+      if (!Array.isArray(main.body.messages) || !Array.isArray(extraction.body.messages)) {
+        throw new Error("expected chat completion message arrays")
+      }
+      expect(extraction.body.messages.slice(0, main.body.messages.length)).toEqual(main.body.messages)
+      expect(createdSessionIDs).toEqual([])
+      expect(yield* Effect.promise(() => Bun.file(memoryFile).text())).toContain("Remember this behavior.")
+      const saved = yield* pollWithTimeout(
+        sessions.messages({ sessionID: session.id }).pipe(
+          Effect.map((messages) =>
+            messages
+              .flatMap((message) => message.parts)
+              .find((part) => part.type === "text" && part.metadata?.memorySavedPaths !== undefined),
+          ),
+        ),
+        "memory saved notice was not attached to the parent session",
+        "10 seconds",
+      )
+      expect(saved.type === "text" ? saved.text : "").toBe("Saved 1 memory")
     }),
   { timeout: 30_000 },
+)
+
+it.instance(
+  "summary rebuilds the CCB fork context after a resumed session has no process snapshot",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      return yield* withRemoteMemoryBase(path.join(test.directory, "remote-memory"), () =>
+        Effect.gen(function* () {
+          const { llm } = yield* useServerConfig((url) => ({
+            ...dreamProviderCfg(url),
+            autoMemoryEnabled: false,
+            autoDreamEnabled: false,
+          }))
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const instance = yield* InstanceState.context
+          const session = yield* sessions.create({
+            title: "Resumed summary",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* prompt.prompt({
+            sessionID: session.id,
+            agent: "dream-mode",
+            noReply: true,
+            parts: [{ type: "text", text: "Preserve this resumed conversation context." }],
+          })
+          yield* llm.text("main complete")
+          yield* prompt.loop({ sessionID: session.id })
+          const main = (yield* llm.hits)[0]
+          if (!main) throw new Error("expected a parent provider request")
+
+          // CCB clears this process-local slot on resume and rebuilds the
+          // request boundary from the adopted Session when /summary runs.
+          CacheSafeParamsSlot.saveCacheSafeParams(session.id, null)
+          const summaryPath = MemoryPaths.sessionSummary({ instance, sessionID: session.id })
+          const oldString = [
+            "# Current State",
+            "_What is actively being worked on right now? Pending tasks not yet completed. Immediate next steps._",
+          ].join("\n")
+          const summaryRequest = (body: Record<string, unknown>) =>
+            JSON.stringify(body).includes("session notes file")
+          yield* llm.toolMatch((hit) => summaryRequest(hit.body), "edit", {
+            filePath: summaryPath,
+            oldString,
+            newString: `${oldString}\n\nResumed summary context was rebuilt.`,
+          })
+          yield* llm.textMatch((hit) => summaryRequest(hit.body), "summary complete")
+          const createdSessionIDs: SessionID[] = []
+          const events = yield* EventV2Bridge.Service
+          const off = yield* events.listen((event) => {
+            if (event.type === Session.Event.Created.type) {
+              createdSessionIDs.push((event.data as typeof Session.Event.Created.data.Type).info.id)
+            }
+            return Effect.void
+          })
+          yield* Effect.addFinalizer(() => off)
+
+          const result = yield* prompt.command({
+            sessionID: session.id,
+            command: Command.Default.SUMMARY,
+            arguments: "",
+          })
+          const summaryHits = (yield* llm.hits).filter((hit) => summaryRequest(hit.body))
+          const summary = summaryHits[0]
+          if (!summary) throw new Error("expected a session summary provider request")
+
+          expect(summaryHits).toHaveLength(2)
+          expect(summary.body.model).toBe("dream-model")
+          expect(summary.body.reasoning_effort).toBe("medium")
+          expect(JSON.stringify(summary.body)).toContain("DREAM_PARENT_MARKER")
+          expect(summary.body.promptCacheKey).toBe(session.id)
+          expect(summary.body.promptCacheKey).toBe(main.body.promptCacheKey)
+          expect(summary.headers["x-session-affinity"]).toBe(session.id)
+          expect(summary.headers["x-session-affinity"]).toBe(main.headers["x-session-affinity"])
+          expect(summary.body.tools).toEqual(main.body.tools)
+          if (!Array.isArray(main.body.messages) || !Array.isArray(summary.body.messages)) {
+            throw new Error("expected chat completion message arrays")
+          }
+          expect(summary.body.messages.slice(0, main.body.messages.length)).toEqual(main.body.messages)
+          expect(createdSessionIDs).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(summaryPath).text())).toContain(
+            "Resumed summary context was rebuilt.",
+          )
+          expect(result.parts.some((part) => part.type === "text" && part.text.includes("Session summary updated."))).toBe(
+            true,
+          )
+          expect(yield* llm.pending).toBe(0)
+        }),
+      )
+    }),
+  { timeout: 40_000 },
+)
+
+it.instance(
+  "auto dream reuses the parent cache context and publishes the CCB task lifecycle",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      return yield* withRemoteMemoryBase(path.join(test.directory, "remote-memory"), () =>
+        Effect.gen(function* () {
+          const { llm } = yield* useServerConfig(dreamProviderCfg)
+          const instance = yield* InstanceState.context
+          const config = yield* Config.Service
+          const memoryRoot = MemoryPaths.auto({ instance, globalConfig: yield* config.getGlobal() })
+          const seedFile = path.join(memoryRoot, "seed.md")
+          const dreamFile = path.join(memoryRoot, "dream.md")
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          yield* Effect.forEach(
+            Array.from({ length: 5 }, (_, index) => index),
+            (index) => sessions.create({ title: `Dream candidate ${index}` }),
+            { discard: true },
+          )
+          const session = yield* sessions.create({
+            title: "Dream parent",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          const lifecycle: string[] = []
+          const dreamIDs: SessionID[] = []
+          const dreamMessageRoles: string[] = []
+          const dreamToolStates: string[] = []
+          const dreamToolErrors: string[] = []
+          const dreamTexts: string[] = []
+          const deleted = yield* Deferred.make<{ id: SessionID; status: string }>()
+          const events = yield* EventV2Bridge.Service
+          const off = yield* events.listen((event) => {
+            if (event.type === Session.Event.Created.type) {
+              const info = (event.data as typeof Session.Event.Created.data.Type).info
+              if (info.metadata?.memoryInternal === "dream") {
+                dreamIDs.push(info.id)
+                lifecycle.push(String(info.metadata.memoryDream?.status))
+              }
+              return Effect.void
+            }
+            if (event.type === Session.Event.Updated.type) {
+              const info = (event.data as typeof Session.Event.Updated.data.Type).info
+              if (info.metadata?.memoryInternal === "dream") lifecycle.push(String(info.metadata.memoryDream?.status))
+              return Effect.void
+            }
+            if (event.type === MessageV2.Event.Updated.type) {
+              const info = (event.data as typeof MessageV2.Event.Updated.data.Type).info
+              if (dreamIDs.includes(info.sessionID)) dreamMessageRoles.push(info.role)
+              return Effect.void
+            }
+            if (event.type === MessageV2.Event.PartUpdated.type) {
+              const part = (event.data as typeof MessageV2.Event.PartUpdated.data.Type).part
+              if (!dreamIDs.includes(part.sessionID)) return Effect.void
+              if (part.type === "tool") dreamToolStates.push(part.state.status)
+              if (part.type === "tool" && part.state.status === "error") dreamToolErrors.push(part.state.error)
+              if (part.type === "text") dreamTexts.push(part.text)
+              return Effect.void
+            }
+            if (event.type !== Session.Event.Deleted.type) return Effect.void
+            const info = (event.data as typeof Session.Event.Deleted.data.Type).info
+            if (info.metadata?.memoryInternal !== "dream") return Effect.void
+            const status = String(info.metadata.memoryDream?.status)
+            lifecycle.push(status)
+            return Deferred.succeed(deleted, { id: info.id, status }).pipe(Effect.ignore)
+          })
+          yield* Effect.addFinalizer(() => off)
+
+          yield* prompt.prompt({
+            sessionID: session.id,
+            agent: "dream-mode",
+            noReply: true,
+            parts: [{ type: "text", text: "Write a durable memory, then consolidate prior sessions." }],
+          })
+          yield* llm.toolMatch(
+            (hit) => !isDreamRequest(hit.body),
+            "write",
+            { filePath: seedFile, content: "seed memory\n" },
+          )
+          yield* llm.textMatch(
+            (hit) => !isDreamRequest(hit.body) && JSON.stringify(hit.body).includes("Wrote file successfully"),
+            "main complete",
+          )
+          yield* llm.toolMatch(
+            (hit) => isDreamRequest(hit.body),
+            "write",
+            { filePath: dreamFile, content: "consolidated memory\n" },
+          )
+          yield* llm.textMatch(
+            (hit) => isDreamRequest(hit.body) && JSON.stringify(hit.body).includes("Wrote file successfully"),
+            "dream complete",
+          )
+
+          yield* prompt.loop({ sessionID: session.id })
+          const removed = yield* awaitWithTimeout(
+            Deferred.await(deleted),
+            "auto dream task was not completed and removed",
+            "15 seconds",
+          )
+          const hits = yield* llm.hits
+          const parentHits = hits.filter((hit) => !isDreamRequest(hit.body))
+          const dreamHits = hits.filter((hit) => isDreamRequest(hit.body))
+          const parent = parentHits.at(-1)
+          const dream = dreamHits[0]
+          if (!parent || !dream) throw new Error("expected parent and auto dream provider requests")
+
+          expect(lifecycle[0]).toBe("running")
+          expect(lifecycle).toContain("completed")
+          expect(removed.status).toBe("completed")
+          expect(dreamMessageRoles).toEqual(["assistant", "assistant"])
+          expect(dreamToolErrors).toEqual([])
+          expect(dreamToolStates).toContain("completed")
+          expect(dreamTexts).toContain("dream complete")
+          expect(dream.body.model).toBe("dream-model")
+          expect(dream.body.reasoning_effort).toBe("medium")
+          expect(dream.body.promptCacheKey).toBe(session.id)
+          expect(dream.body.promptCacheKey).toBe(parent.body.promptCacheKey)
+          expect(dream.headers["x-session-affinity"]).toBe(session.id)
+          expect(dream.headers["x-session-affinity"]).toBe(parent.headers["x-session-affinity"])
+          expect(dream.headers["x-session-affinity"]).not.toBe(removed.id)
+          expect(dream.body.tools).toEqual(parent.body.tools)
+          if (!Array.isArray(parent.body.messages) || !Array.isArray(dream.body.messages)) {
+            throw new Error("expected chat completion message arrays")
+          }
+          expect(dream.body.messages.slice(0, parent.body.messages.length)).toEqual(parent.body.messages)
+          expect(yield* Effect.promise(() => Bun.file(dreamFile).text())).toBe("consolidated memory\n")
+          const improved = yield* pollWithTimeout(
+            sessions.messages({ sessionID: session.id }).pipe(
+              Effect.map((messages) =>
+                messages
+                  .flatMap((message) => message.parts)
+                  .find(
+                    (part) =>
+                      part.type === "text" &&
+                      part.metadata?.memorySavedVerb === "Improved" &&
+                      part.metadata.memorySavedPaths?.includes(dreamFile),
+                  ),
+              ),
+            ),
+            "auto dream completion was not attached to the parent session",
+            "10 seconds",
+          )
+          expect(improved.type === "text" ? improved.text : "").toBe("Improved 1 memory")
+          expect(yield* llm.pending).toBe(0)
+        }),
+      )
+    }),
+  { timeout: 40_000 },
+)
+
+it.instance(
+  "stopping the CCB auto dream task aborts the provider stream and rolls back the lock",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      return yield* withRemoteMemoryBase(path.join(test.directory, "remote-memory"), () =>
+        Effect.gen(function* () {
+          const { llm } = yield* useServerConfig(dreamProviderCfg)
+          const instance = yield* InstanceState.context
+          const config = yield* Config.Service
+          const memoryRoot = MemoryPaths.auto({ instance, globalConfig: yield* config.getGlobal() })
+          const seedFile = path.join(memoryRoot, "seed.md")
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          yield* Effect.forEach(
+            Array.from({ length: 5 }, (_, index) => index),
+            (index) => sessions.create({ title: `Dream cancellation candidate ${index}` }),
+            { discard: true },
+          )
+          const session = yield* sessions.create({
+            title: "Dream cancellation parent",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          const created = yield* Deferred.make<SessionID>()
+          const deleted = yield* Deferred.make<{ id: SessionID; status: string }>()
+          const events = yield* EventV2Bridge.Service
+          const off = yield* events.listen((event) => {
+            if (event.type === Session.Event.Created.type) {
+              const info = (event.data as typeof Session.Event.Created.data.Type).info
+              if (info.metadata?.memoryInternal === "dream") return Deferred.succeed(created, info.id).pipe(Effect.ignore)
+              return Effect.void
+            }
+            if (event.type !== Session.Event.Deleted.type) return Effect.void
+            const info = (event.data as typeof Session.Event.Deleted.data.Type).info
+            if (info.metadata?.memoryInternal !== "dream") return Effect.void
+            return Deferred.succeed(deleted, {
+              id: info.id,
+              status: String(info.metadata.memoryDream?.status),
+            }).pipe(Effect.ignore)
+          })
+          yield* Effect.addFinalizer(() => off)
+
+          yield* prompt.prompt({
+            sessionID: session.id,
+            agent: "dream-mode",
+            noReply: true,
+            parts: [{ type: "text", text: "Write a durable memory, then start consolidation." }],
+          })
+          yield* llm.toolMatch(
+            (hit) => !isDreamRequest(hit.body),
+            "write",
+            { filePath: seedFile, content: "seed memory\n" },
+          )
+          yield* llm.textMatch(
+            (hit) => !isDreamRequest(hit.body) && JSON.stringify(hit.body).includes("Wrote file successfully"),
+            "main complete",
+          )
+          yield* llm.pushMatch((hit) => isDreamRequest(hit.body), reply().text("reviewing sessions").hang())
+
+          yield* prompt.loop({ sessionID: session.id })
+          const dreamID = yield* awaitWithTimeout(
+            Deferred.await(created),
+            "auto dream task was not registered",
+            "10 seconds",
+          )
+          yield* pollWithTimeout(
+            llm.hits.pipe(Effect.map((hits) => hits.find((hit) => isDreamRequest(hit.body)))),
+            "auto dream provider stream did not start",
+            "10 seconds",
+          )
+          yield* prompt.cancel(dreamID)
+          const removed = yield* awaitWithTimeout(
+            Deferred.await(deleted),
+            "aborted auto dream task was not removed",
+            "10 seconds",
+          )
+          const dreamHit = (yield* llm.hits).find((hit) => isDreamRequest(hit.body))
+          if (!dreamHit) throw new Error("expected an auto dream provider request")
+
+          expect(removed.status).toBe("killed")
+          expect(dreamHit.headers["x-session-affinity"]).toBe(session.id)
+          expect(dreamHit.headers["x-session-affinity"]).not.toBe(dreamID)
+          expect(yield* Effect.promise(() => Bun.file(path.join(memoryRoot, ".consolidate-lock")).exists())).toBe(false)
+          expect(yield* sessions.get(session.id)).toMatchObject({ id: session.id })
+        }),
+      )
+    }),
+  { timeout: 40_000 },
 )
 
 it.instance("static loop consumes queued replies across turns", () =>
@@ -901,6 +1430,8 @@ it.instance("static loop consumes queued replies across turns", () =>
       title: "Prompt provider turns",
       permission: [{ permission: "*", pattern: "*", action: "allow" }],
     })
+    const mainRequest = (hit: { body: Record<string, unknown> }) =>
+      !JSON.stringify(hit.body).includes("memory extraction subagent")
 
     yield* prompt.prompt({
       sessionID: session.id,
@@ -909,7 +1440,7 @@ it.instance("static loop consumes queued replies across turns", () =>
       parts: [{ type: "text", text: "hello one" }],
     })
 
-    yield* llm.text("world one")
+    yield* llm.textMatch(mainRequest, "world one")
 
     const first = yield* prompt.loop({ sessionID: session.id })
     expect(first.info.role).toBe("assistant")
@@ -922,13 +1453,13 @@ it.instance("static loop consumes queued replies across turns", () =>
       parts: [{ type: "text", text: "hello two" }],
     })
 
-    yield* llm.text("world two")
+    yield* llm.textMatch(mainRequest, "world two")
 
     const second = yield* prompt.loop({ sessionID: session.id })
     expect(second.info.role).toBe("assistant")
     expect(second.parts.some((part) => part.type === "text" && part.text === "world two")).toBe(true)
 
-    expect(yield* llm.hits).toHaveLength(2)
+    expect((yield* llm.hits).filter(mainRequest)).toHaveLength(2)
     expect(yield* llm.pending).toBe(0)
   }),
 )

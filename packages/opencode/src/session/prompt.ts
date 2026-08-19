@@ -43,7 +43,7 @@ import { Truncate } from "@/tool/truncate"
 import { Image } from "@/image/image"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
-import { Cause, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
@@ -74,6 +74,9 @@ import { MemoryDreamPrompt } from "@/memory/dream-prompt"
 import { MemoryDreamTranscripts } from "@/memory/dream-transcripts"
 import { MemoryRememberPrompt } from "@/memory/remember-prompt"
 import { MemoryLocalCommand } from "@/memory/local-command"
+import { EffectBridge } from "@/effect/bridge"
+import { ForkedAgent } from "./forked-agent"
+import { CacheSafeParamsSlot } from "./cache-safe-params-slot"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -176,9 +179,19 @@ const layer = Layer.effect(
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
       } satisfies TaskPromptOps
     })
+    const dreamAbortControllers = new Map<
+      SessionID,
+      { abortController: AbortController; completed: Deferred.Deferred<void> }
+    >()
 
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
       yield* Effect.logInfo("cancel", { "session.id": sessionID })
+      const dream = dreamAbortControllers.get(sessionID)
+      if (dream) {
+        dream.abortController.abort()
+        yield* Deferred.await(dream.completed)
+        return
+      }
       yield* state.cancel(sessionID)
     })
 
@@ -1216,46 +1229,40 @@ const layer = Layer.effect(
       extraction: MemoryExtraction.Input
       instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
       user: SessionV1.User
+      cacheSafeParams: ForkedAgent.CacheSafeParams
     }) {
       if (MemoryExtraction.hasDirectWrite(input.extraction)) {
         MemoryExtraction.advance(input.extraction)
         return
       }
       const headers = yield* Effect.promise(() => MemoryScan.files(input.extraction.memoryDir, new AbortController().signal))
-      const fork = yield* sessions.fork({ sessionID: input.extraction.sessionID }).pipe(Effect.orDie)
-      yield* sessions.setMetadata({
-        sessionID: fork.id,
-        metadata: { ...(fork.metadata ?? {}), memoryInternal: "extract", memoryMaxSteps: 5 },
-      })
-      yield* sessions.setPermission({
-        sessionID: fork.id,
-        permission: MemoryExtraction.permissions(input.instance.worktree, input.extraction.memoryDir),
-      })
-      yield* Effect.gen(function* () {
-        yield* prompt({
-          sessionID: fork.id,
-          model: input.user.model,
-          agent: input.user.agent,
-          parts: [
-            {
-              type: "text",
-              text: MemoryExtractionPrompt.autoOnly(
+      const result = yield* Effect.promise(() =>
+        ForkedAgent.runForkedAgent({
+          promptMessages: [
+            ForkedAgent.createUserMessage({
+              content: MemoryExtractionPrompt.autoOnly(
                 MemoryExtraction.count(input.extraction),
                 MemoryScan.manifest(headers),
                 MemoryPrompt.SKIP_MEMORY_INDEX,
               ),
-            },
+              cacheSafeParams: input.cacheSafeParams,
+            }),
           ],
-        })
-        const forkMessages = yield* sessions.messages({ sessionID: fork.id }).pipe(Effect.orDie)
-        yield* attachMemorySaved(
-          input.extraction.messages,
-          MemoryExtraction.writtenPaths(forkMessages).filter(
-            (writtenPath) => path.basename(writtenPath) !== MemoryPaths.ENTRYPOINT_NAME,
-          ),
-        )
-        MemoryExtraction.advance(input.extraction)
-      }).pipe(Effect.ensuring(sessions.remove(fork.id).pipe(Effect.ignore)))
+          cacheSafeParams: input.cacheSafeParams,
+          canUseTool: MemoryExtraction.canUseTool(input.instance.worktree, input.extraction.memoryDir),
+          querySource: "extract_memories",
+          forkLabel: "extract_memories",
+          skipTranscript: true,
+          maxTurns: 5,
+        }),
+      )
+      yield* attachMemorySaved(
+        input.extraction.messages,
+        MemoryExtraction.writtenPaths(result.messages).filter(
+          (writtenPath) => path.basename(writtenPath) !== MemoryPaths.ENTRYPOINT_NAME,
+        ),
+      )
+      MemoryExtraction.advance(input.extraction)
     })
 
     const runMemoryExtraction = Effect.fn("SessionPrompt.runMemoryExtraction")(function* (
@@ -1287,6 +1294,7 @@ const layer = Layer.effect(
       messages: SessionV1.WithParts[]
       user: SessionV1.User
       instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
+      cacheSafeParams: ForkedAgent.CacheSafeParams
       force?: boolean
     }) {
       const release = yield* Effect.promise(() => SessionMemory.acquire(input.session.id))
@@ -1309,33 +1317,17 @@ const layer = Layer.effect(
               cwd: input.instance.directory,
             }),
           )
-          const fork = yield* sessions.fork({ sessionID: input.session.id }).pipe(Effect.orDie)
-          yield* sessions.setMetadata({
-            sessionID: fork.id,
-            metadata: { ...(fork.metadata ?? {}), memoryInternal: "session" },
-          })
-          yield* sessions.setPermission({
-            sessionID: fork.id,
-            permission: [
-              { permission: "*", pattern: "*", action: "deny" },
-              {
-                permission: "external_directory",
-                pattern: path.join(path.dirname(current.memoryPath), "*"),
-                action: "allow",
-              },
-              {
-                permission: "edit",
-                pattern: path.relative(input.instance.worktree, current.memoryPath),
-                action: "allow",
-              },
-            ],
-          })
-          yield* prompt({
-            sessionID: fork.id,
-            model: input.user.model,
-            agent: input.user.agent,
-            parts: [{ type: "text", text: update }],
-          }).pipe(Effect.ensuring(sessions.remove(fork.id).pipe(Effect.ignore)))
+          yield* Effect.promise(() =>
+            ForkedAgent.runForkedAgent({
+              promptMessages: [
+                ForkedAgent.createUserMessage({ content: update, cacheSafeParams: input.cacheSafeParams }),
+              ],
+              cacheSafeParams: input.cacheSafeParams,
+              canUseTool: SessionMemory.canUseTool(current.memoryPath),
+              querySource: "session_memory",
+              forkLabel: "session_memory",
+            }),
+          )
           SessionMemory.record(input.session.id, input.messages)
           return { success: true as const, memoryPath: current.memoryPath }
         }).pipe(
@@ -1423,6 +1415,7 @@ const layer = Layer.effect(
       user: SessionV1.User
       instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
       globalConfig: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["globalConfig"]
+      cacheSafeParams: ForkedAgent.CacheSafeParams
     }) {
       if (!MemoryPaths.enabled(input.globalConfig) || !MemoryPaths.dreamEnabled(input.globalConfig)) return
       const memoryRoot = MemoryPaths.auto({ instance: input.instance, globalConfig: input.globalConfig })
@@ -1439,6 +1432,35 @@ const layer = Layer.effect(
       )
       if (!acquired) return
 
+      const abortController = new AbortController()
+      const completed = yield* Deferred.make<void>()
+      const dream = yield* sessions.create({
+        parentID: input.session.id,
+        title: "dreaming",
+        agent: input.user.agent,
+        model: {
+          id: input.user.model.modelID,
+          providerID: input.user.model.providerID,
+          variant: input.user.model.variant,
+        },
+        metadata: {
+          memoryInternal: "dream",
+          memoryDream: {
+            status: "running",
+            sessionsReviewing: acquired.sessionIDs.length,
+            priorMtime: acquired.priorMtime,
+            startTime: Date.now(),
+          },
+        },
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime)).pipe(
+            Effect.andThen(Effect.failCause(cause)),
+          ),
+        ),
+      )
+      dreamAbortControllers.set(dream.id, { abortController, completed })
+      const dreamBridge = yield* EffectBridge.make()
       yield* Effect.gen(function* () {
         const transcriptDir = MemoryPaths.transcripts(input.instance)
         yield* writeDreamTranscripts({
@@ -1449,64 +1471,83 @@ const layer = Layer.effect(
 
 Sessions since last consolidation (${acquired.sessionIDs.length}):
 ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
-        const fork = yield* sessions.fork({ sessionID: input.session.id }).pipe(Effect.orDie)
+        const result = yield* Effect.promise(() =>
+          ForkedAgent.runForkedAgent({
+            promptMessages: [
+              ForkedAgent.createUserMessage({
+                content: MemoryDreamPrompt.build(memoryRoot, transcriptDir, extra),
+                cacheSafeParams: input.cacheSafeParams,
+              }),
+            ],
+            cacheSafeParams: input.cacheSafeParams,
+            canUseTool: MemoryExtraction.canUseTool(input.instance.worktree, memoryRoot),
+            querySource: "auto_dream",
+            forkLabel: "auto_dream",
+            maxTurns: 20,
+            skipTranscript: true,
+            overrides: { abortController },
+            onMessage: (message) =>
+              dreamBridge.promise(
+                Effect.gen(function* () {
+                  yield* sessions.updateMessage({ ...message.info, sessionID: dream.id })
+                  yield* Effect.forEach(
+                    message.parts,
+                    (part) => sessions.updatePart({ ...part, sessionID: dream.id }),
+                    { discard: true },
+                  )
+                }),
+              ),
+          }),
+        )
         yield* sessions.setMetadata({
-          sessionID: fork.id,
+          sessionID: dream.id,
           metadata: {
-            ...(fork.metadata ?? {}),
+            ...dream.metadata,
             memoryInternal: "dream",
-            memoryMaxSteps: 20,
             memoryDream: {
-              status: "running",
+              status: "completed",
               sessionsReviewing: acquired.sessionIDs.length,
               priorMtime: acquired.priorMtime,
-              startTime: Date.now(),
-            },
-          },
-        })
-        yield* sessions.setPermission({
-          sessionID: fork.id,
-          permission: MemoryDream.permissions(input.instance.worktree, memoryRoot, transcriptDir),
-        })
-        const result = yield* prompt({
-          sessionID: fork.id,
-          model: input.user.model,
-          agent: input.user.agent,
-          parts: [{ type: "text", text: MemoryDreamPrompt.build(memoryRoot, transcriptDir, extra) }],
-        }).pipe(Effect.exit)
-        const forkMessages = yield* sessions.messages({ sessionID: fork.id }).pipe(Effect.orDie)
-        const failed = Exit.isFailure(result)
-        const killed = failed && Cause.hasInterrupts(result.cause)
-        yield* sessions.setMetadata({
-          sessionID: fork.id,
-          metadata: {
-            ...(fork.metadata ?? {}),
-            memoryInternal: "dream",
-            memoryMaxSteps: 20,
-            memoryDream: {
-              status: killed ? "killed" : failed ? "failed" : "completed",
-              sessionsReviewing: acquired.sessionIDs.length,
-              priorMtime: acquired.priorMtime,
-              startTime: fork.time.created,
+              startTime: dream.time.created,
               endTime: Date.now(),
-              ...(failed ? { error: String(Cause.squash(result.cause)) } : {}),
             },
           },
         })
-        if (!failed) {
-          yield* attachMemorySaved(
-            yield* sessions.messages({ sessionID: input.session.id }).pipe(Effect.orDie),
-            MemoryExtraction.writtenPaths(forkMessages),
-            "Improved",
-          )
-        }
-        yield* sessions.remove(fork.id).pipe(Effect.ignore)
-        if (failed) return yield* Effect.failCause(result.cause)
+        yield* attachMemorySaved(
+          yield* sessions.messages({ sessionID: input.session.id }).pipe(Effect.orDie),
+          MemoryExtraction.writtenPaths(result.messages),
+          "Improved",
+        )
+        yield* sessions.remove(dream.id).pipe(Effect.ignore)
       }).pipe(
         Effect.catchCause((cause) =>
-          Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime)).pipe(
-            Effect.andThen(Effect.logWarning("auto dream failed", { sessionID: input.session.id, cause })),
-          ),
+          Effect.gen(function* () {
+            const killed = abortController.signal.aborted
+            yield* sessions.setMetadata({
+              sessionID: dream.id,
+              metadata: {
+                ...dream.metadata,
+                memoryInternal: "dream",
+                memoryDream: {
+                  status: killed ? "killed" : "failed",
+                  sessionsReviewing: acquired.sessionIDs.length,
+                  priorMtime: acquired.priorMtime,
+                  startTime: dream.time.created,
+                  endTime: Date.now(),
+                  ...(killed ? {} : { error: String(Cause.squash(cause)) }),
+                },
+              },
+            })
+            yield* sessions.remove(dream.id).pipe(Effect.ignore)
+            yield* Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime))
+            if (!killed) yield* Effect.logWarning("auto dream failed", { sessionID: input.session.id, cause })
+          }),
+        ),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            dreamAbortControllers.delete(dream.id)
+            yield* Deferred.succeed(completed, undefined)
+          }),
         ),
       )
     })
@@ -1532,9 +1573,132 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       )
     })
 
+    // CCB queryContext fallback: rebuild the main request boundary when a
+    // resumed Session has not completed a provider turn in this process yet.
+    const rebuildCacheSafeParams = Effect.fn("SessionPrompt.rebuildCacheSafeParams")(function* (input: {
+      session: Session.Info
+      messages: SessionV1.WithParts[]
+      user: SessionV1.User
+    }) {
+      const ctx = yield* InstanceState.context
+      const globalConfig = yield* config.getGlobal()
+      const model = yield* getModel(input.user.model.providerID, input.user.model.modelID, input.session.id)
+      const baseAgent = yield* agents.get(input.user.agent)
+      if (!baseAgent) {
+        const available = (yield* agents.list()).filter((agent) => !agent.hidden).map((agent) => agent.name)
+        const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
+        throw new NamedError.Unknown({ message: `Agent not found: "${input.user.agent}".${hint}` })
+      }
+      const mainMemory =
+        !input.session.parentID &&
+        input.session.metadata?.["memoryInternal"] === undefined &&
+        MemoryPaths.enabled(globalConfig)
+      const agent = yield* Effect.promise(() =>
+        AgentMemory.enrich({ agent: baseAgent, instance: ctx, globalConfig, main: mainMemory }),
+      )
+      const lastMessage = input.messages.at(-1)
+      const forkContextMessages =
+        lastMessage?.info.role === "assistant" && !lastMessage.info.time.completed
+          ? input.messages.slice(0, -1)
+          : input.messages
+      const lastUserMessage = forkContextMessages.findLast((message) => message.info.role === "user")
+      const bypassAgentCheck = lastUserMessage?.parts.some((part) => part.type === "agent") ?? false
+      const promptOps = yield* ops()
+      const assistant: SessionV1.Assistant = {
+        id: MessageID.ascending(),
+        parentID: input.user.id,
+        role: "assistant",
+        mode: agent.name,
+        agent: agent.name,
+        variant: input.user.model.variant,
+        path: { cwd: ctx.directory, root: ctx.worktree },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: model.id,
+        providerID: model.providerID,
+        time: { created: Date.now() },
+        sessionID: input.session.id,
+      }
+      const forkBridge = yield* EffectBridge.make()
+      const tools = yield* SessionTools.resolve({
+        agent,
+        session: input.session,
+        model,
+        processor: {
+          message: assistant,
+          updateToolCall: () => Effect.succeed(undefined),
+          completeToolCall: () => Effect.void,
+        },
+        bypassAgentCheck,
+        messages: forkContextMessages,
+        promptOps,
+      }).pipe(
+        Effect.provideService(Plugin.Service, plugin),
+        Effect.provideService(Permission.Service, permission),
+        Effect.provideService(ToolRegistry.Service, registry),
+        Effect.provideService(MCP.Service, mcp),
+        Effect.provideService(Truncate.Service, truncate),
+        Effect.provideService(RuntimeFlags.Service, flags),
+        Effect.provideService(Provider.Service, provider),
+      )
+      const [skills, env, instructions, mcpInstructions] = yield* Effect.all([
+        sys.skills(agent),
+        sys.environment(model),
+        instruction.system(mainMemory ? { instance: ctx, globalConfig } : undefined).pipe(Effect.orDie),
+        sys.mcp(agent, input.session.permission),
+      ])
+      return ForkedAgent.createCacheSafeParams({
+        system: [
+          ...env,
+          ...instructions,
+          ...(mcpInstructions ? [mcpInstructions] : []),
+          ...(skills ? [skills] : []),
+        ],
+        toolUseContext: {
+          session: input.session,
+          user: input.user,
+          agent,
+          model,
+          tools,
+          abortController: new AbortController(),
+          toModelMessages: (messages) => forkBridge.promise(MessageV2.toModelMessagesEffect(messages, model)),
+          resolveTools: (fork) =>
+            forkBridge.promise(
+              SessionTools.resolve({
+                agent,
+                session: input.session,
+                model,
+                processor: fork.processor,
+                bypassAgentCheck,
+                messages: fork.messages,
+                promptOps,
+                canUseTool: fork.canUseTool,
+              }).pipe(
+                Effect.provideService(Plugin.Service, plugin),
+                Effect.provideService(Permission.Service, permission),
+                Effect.provideService(ToolRegistry.Service, registry),
+                Effect.provideService(MCP.Service, mcp),
+                Effect.provideService(Truncate.Service, truncate),
+                Effect.provideService(RuntimeFlags.Service, flags),
+                Effect.provideService(Provider.Service, provider),
+              ),
+            ),
+          stream: (streamInput) =>
+            forkBridge.promise(
+              llm.stream(streamInput).pipe(
+                Stream.runCollect,
+                Effect.map((events) => Array.from(events)),
+              ),
+            ),
+        },
+        forkContextMessages,
+      })
+    })
+
     const runLoop: (sessionID: SessionID) => Effect.Effect<SessionV1.WithParts> = Effect.fn("SessionPrompt.run")(
       function* (sessionID: SessionID) {
         const ctx = yield* InstanceState.context
+        const forkBridge = yield* EffectBridge.make()
         let structured: unknown
         let step = 0
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
@@ -1546,6 +1710,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         const enrichedAgents = new Map<string, Agent.Info>()
         let relevantStarted = false
         let relevantFiber: Fiber.Fiber<MemoryRelevance.Surfaced[], never> | undefined
+        let cacheSafeParams: ForkedAgent.CacheSafeParams | undefined
 
         const consumeRelevantMemories = Effect.fnUntraced(function* (messages: SessionV1.WithParts[]) {
           if (!relevantFiber) return
@@ -1772,6 +1937,47 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               ...(mcpInstructions ? [mcpInstructions] : []),
               ...(skills ? [skills] : []),
             ]
+            cacheSafeParams = ForkedAgent.createCacheSafeParams({
+              system,
+              toolUseContext: {
+                session,
+                user: lastUser,
+                agent,
+                model,
+                tools,
+                abortController: new AbortController(),
+                toModelMessages: (messages) => forkBridge.promise(MessageV2.toModelMessagesEffect(messages, model)),
+                resolveTools: (fork) =>
+                  forkBridge.promise(
+                    SessionTools.resolve({
+                      agent,
+                      session,
+                      model,
+                      processor: fork.processor,
+                      bypassAgentCheck,
+                      messages: fork.messages,
+                      promptOps,
+                      canUseTool: fork.canUseTool,
+                    }).pipe(
+                      Effect.provideService(Plugin.Service, plugin),
+                      Effect.provideService(Permission.Service, permission),
+                      Effect.provideService(ToolRegistry.Service, registry),
+                      Effect.provideService(MCP.Service, mcp),
+                      Effect.provideService(Truncate.Service, truncate),
+                      Effect.provideService(RuntimeFlags.Service, flags),
+                      Effect.provideService(Provider.Service, provider),
+                    ),
+                  ),
+                stream: (streamInput) =>
+                  forkBridge.promise(
+                    llm.stream(streamInput).pipe(
+                      Stream.runCollect,
+                      Effect.map((events) => Array.from(events)),
+                    ),
+                  ),
+              },
+              forkContextMessages: msgs,
+            })
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             if (ContextProfile.active(sessionID)) {
@@ -1884,7 +2090,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           Effect.provideService(Database.Service, database),
         )
         const finalUser = MessageV2.latest(finalMessages).user
-        if (finalUser && !session.parentID && session.metadata?.["memoryInternal"] === undefined) {
+        const finalCacheSafeParams = cacheSafeParams
+          ? ForkedAgent.createCacheSafeParams({ ...cacheSafeParams, forkContextMessages: finalMessages })
+          : undefined
+        if (finalCacheSafeParams) CacheSafeParamsSlot.saveCacheSafeParams(sessionID, finalCacheSafeParams)
+        if (
+          finalUser &&
+          finalCacheSafeParams &&
+          !session.parentID &&
+          session.metadata?.["memoryInternal"] === undefined
+        ) {
           if (MemoryPaths.enabled(globalConfig)) {
             yield* runMemoryExtraction({
               extraction: {
@@ -1895,6 +2110,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               },
               instance: ctx,
               user: finalUser,
+              cacheSafeParams: finalCacheSafeParams,
             }).pipe(Effect.forkIn(scope))
           }
           if ((yield* config.get()).compaction?.auto !== false) {
@@ -1903,6 +2119,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               messages: finalMessages,
               user: finalUser,
               instance: ctx,
+              cacheSafeParams: finalCacheSafeParams,
             }).pipe(Effect.forkIn(scope))
           }
           yield* runAutoDream({
@@ -1910,6 +2127,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             user: finalUser,
             instance: ctx,
             globalConfig,
+            cacheSafeParams: finalCacheSafeParams,
           }).pipe(Effect.forkIn(scope))
         }
         yield* compaction.prune({ sessionID }).pipe(Effect.ignore, Effect.forkIn(scope))
@@ -1968,11 +2186,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             text: "No messages to summarize.",
           })
         }
+        const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+        const cacheSafeParams =
+          CacheSafeParamsSlot.getLastCacheSafeParams(input.sessionID) ??
+          (yield* rebuildCacheSafeParams({ session, messages, user }))
         const result = yield* extractSessionMemory({
-          session: yield* sessions.get(input.sessionID).pipe(Effect.orDie),
+          session,
           messages,
           user,
           instance: ctx,
+          cacheSafeParams,
           force: true,
         })
         const content = result.success
