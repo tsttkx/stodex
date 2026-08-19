@@ -80,6 +80,7 @@ function applyModel(
     readonly name?: string
     readonly cost?: ModelV2Info["cost"]
     readonly request?: NonNullable<NonNullable<ModelsDev.Model["experimental"]>["modes"]>[string]["provider"]
+    readonly package?: string
   } = {},
 ) {
   draft.name = input.name ?? model.name
@@ -102,7 +103,19 @@ function applyModel(
     input: [...(model.modalities?.input ?? [])],
     output: [...(model.modalities?.output ?? [])],
   }
-  draft.variants = []
+  draft.variants =
+    model.reasoning_options
+      ?.filter((item): item is Extract<typeof item, { type: "effort" }> => item.type === "effort")
+      .flatMap((item) => item.values)
+      .filter((id): id is string => id !== null)
+      .map((id) => ({
+        id,
+        headers: {},
+        body:
+          (model.provider?.npm ?? input.package) === "@ai-sdk/anthropic"
+            ? { output_config: { effort: id } }
+            : { reasoning_effort: id },
+      })) ?? []
   draft.time.released = released(model.release_date)
   draft.cost = input.cost ?? cost(model.cost)
   draft.status = model.status ?? "active"
@@ -161,13 +174,16 @@ export const ModelsDevPlugin = define({
 
           for (const model of Object.values(item.models)) {
             const baseCost = cost(model.cost)
-            catalog.model.update(providerID, model.id, (draft) => applyModel(draft, model, { cost: baseCost }))
+            catalog.model.update(providerID, model.id, (draft) =>
+              applyModel(draft, model, { cost: baseCost, package: item.npm }),
+            )
             for (const [mode, options] of Object.entries(model.experimental?.modes ?? {})) {
               catalog.model.update(providerID, `${model.id}-${mode}`, (draft) =>
                 applyModel(draft, model, {
                   name: modeName(model, mode),
                   cost: mergeCost(baseCost, options.cost),
                   request: options.provider,
+                  package: item.npm,
                 }),
               )
             }

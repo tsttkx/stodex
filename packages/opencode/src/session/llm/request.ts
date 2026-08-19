@@ -84,17 +84,21 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
   }
 
   const variant =
-    !input.small && input.model.variants && input.user.model.variant
+    (!input.small || input.model.api.npm === "@ai-sdk/openai") && input.model.variants && input.user.model.variant
       ? input.model.variants[input.user.model.variant]
       : {}
-  const base = input.small
-    ? ProviderTransform.smallOptions(input.model)
-    : ProviderTransform.options({
-        model: input.model,
-        sessionID: input.sessionID,
-        providerOptions: input.provider.options,
-      })
+  const transformed = ProviderTransform.options({
+    model: input.model,
+    sessionID: input.sessionID,
+    providerOptions: {
+      ...input.provider.options,
+      ...(input.model.options.setCacheKey === undefined ? {} : { setCacheKey: input.model.options.setCacheKey }),
+    },
+  })
+  const base = input.small ? ProviderTransform.smallOptions(input.model) : transformed
   const options = mergeOptions(mergeOptions(mergeOptions(base, input.model.options), input.agent.options), variant)
+  if (input.small && transformed.promptCacheKey !== undefined) options.promptCacheKey = transformed.promptCacheKey
+  delete options.setCacheKey
   if (
     input.model.api.npm === "@ai-sdk/azure" &&
     (input.provider.options.useCompletionUrls || input.model.options.useCompletionUrls || options.useCompletionUrls)

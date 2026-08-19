@@ -52,17 +52,6 @@ function providerByID(input: unknown, key: "all" | "providers", id: string) {
   return providerList(input, key).find((provider) => isRecord(provider) && provider.id === id)
 }
 
-function hasNonZeroModelCost(input: unknown, key: "all" | "providers", id: string) {
-  const provider = providerByID(input, key, id)
-  if (!isRecord(provider) || !isRecord(provider.models)) return false
-  return Object.values(provider.models).some((model) => {
-    if (!isRecord(model) || !isRecord(model.cost) || !isRecord(model.cost.cache)) return false
-    return [model.cost.input, model.cost.output, model.cost.cache.read, model.cost.cache.write].some(
-      (cost) => typeof cost === "number" && cost > 0,
-    )
-  })
-}
-
 function hasProviderMutationMarker(input: unknown, key: "all" | "providers", id: string) {
   const provider = providerByID(input, key, id)
   if (!isRecord(provider)) return false
@@ -352,7 +341,7 @@ describe("provider HttpApi", () => {
   )
 
   it.instance(
-    "serves provider lists when auth loaders add runtime fetch options",
+    "auth loaders do not create unconfigured providers or expose runtime fetch options",
     Effect.gen(function* () {
       const directory = (yield* TestInstance).directory
       yield* setEnvScoped(
@@ -372,14 +361,15 @@ describe("provider HttpApi", () => {
       const configBody = yield* configResponse.json
       expect(hasProviderWithFetch(providerBody, "all")).toBe(false)
       expect(hasProviderWithFetch(configBody, "providers")).toBe(false)
-      expect(hasNonZeroModelCost(providerBody, "all", "google")).toBe(true)
-      expect(hasNonZeroModelCost(configBody, "providers", "google")).toBe(true)
+      expect(providerByID(providerBody, "all", "google")).toBeUndefined()
+      expect(providerByID(configBody, "providers", "google")).toBeUndefined()
     }),
     { ...projectOptions, init: writeFunctionOptionsPlugin },
+    30000,
   )
 
   it.instance(
-    "keeps provider.models hook input mutations out of provider state",
+    "provider.models hooks do not create providers or persist input mutations",
     Effect.gen(function* () {
       const directory = (yield* TestInstance).directory
 
@@ -394,8 +384,10 @@ describe("provider HttpApi", () => {
       const configBody = yield* configResponse.json
       expect(hasProviderMutationMarker(providerBody, "all", "google")).toBe(false)
       expect(hasProviderMutationMarker(configBody, "providers", "google")).toBe(false)
-      expect(hasNonZeroModelCost(providerBody, "all", "google")).toBe(true)
+      expect(providerByID(providerBody, "all", "google")).toBeUndefined()
+      expect(providerByID(configBody, "providers", "google")).toBeUndefined()
     }),
     { ...projectOptions, init: writeProviderModelsMutationPlugin },
+    30000,
   )
 })

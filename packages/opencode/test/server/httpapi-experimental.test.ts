@@ -1,4 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
+import path from "node:path"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
@@ -18,6 +19,7 @@ import { httpApiLayer, requestInDirectory } from "./httpapi-layer"
 
 const it = testEffect(Layer.mergeAll(LayerNode.compile(LayerNode.group([Session.node, Database.node])), httpApiLayer))
 const testWorktreeMutations = process.platform === "win32" ? it.instance.skip : it.instance
+const mcpFixture = path.join(import.meta.dir, "../fixture/mcp-lifecycle-stdio.ts")
 
 function request(path: string, directory: string, init: RequestInit = {}) {
   return requestInDirectory(path, directory, init)
@@ -191,6 +193,39 @@ describe("experimental HttpApi", () => {
             type: "local",
             command: ["echo", "demo"],
             enabled: false,
+          },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "includes connected MCP definitions and exact server ownership in the tool list",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* TestInstance
+        const response = yield* request(`${ExperimentalPaths.tool}?provider=opencode&model=gpt-5`, tmp.directory)
+
+        expect(response.status).toBe(200)
+        expect(yield* json<unknown[]>(response)).toContainEqual({
+          id: "context-server_current_directory",
+          description: tmp.directory,
+          parameters: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+          server: "context-server",
+        })
+      }),
+    {
+      config: {
+        formatter: false,
+        lsp: false,
+        mcp: {
+          "context-server": {
+            type: "local",
+            command: [process.execPath, mcpFixture],
           },
         },
       },

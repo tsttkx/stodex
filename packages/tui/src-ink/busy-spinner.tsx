@@ -4,17 +4,18 @@ import { MessageResponse } from "./message-response"
 import { useAppState } from "./state"
 import type { AppState } from "./state"
 
-/** 当前 session 最后一条 assistant 消息已产出的字符数 —— ccb 用它估算 token。 */
+/** 当前用户请求以来的 assistant 输出字符数；CCB 同时累计正文、thinking 和工具输入 JSON。 */
 function selectResponseLength(state: AppState) {
   const messages = state.sessionID ? state.messages[state.sessionID] : undefined
-  const last = messages?.findLast((message) => message.info.role === "assistant")
-  if (!last) return 0
-  let total = 0
-  for (const part of last.parts) {
-    if (part.type === "text" && part.text) total += part.text.length
-    else if (part.type === "reasoning" && part.text) total += part.text.length
-  }
-  return total
+  if (!messages) return 0
+  return messages
+    .slice(messages.findLastIndex((message) => message.info.role === "user") + 1)
+    .flatMap((message) => (message.info.role === "assistant" ? message.parts : []))
+    .reduce((total, part) => {
+      if (part.type === "text" || part.type === "reasoning") return total + (part.text?.length ?? 0)
+      if (part.type === "tool") return total + (JSON.stringify(part.state.input)?.length ?? 0)
+      return total
+    }, 0)
 }
 
 /** 有工具正在跑时 ccb 会换一套动画节奏。 */

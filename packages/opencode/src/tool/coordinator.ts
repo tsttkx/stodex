@@ -1232,7 +1232,7 @@ function fatalErrorAdvice(text: string): string {
   const actions = money
     ? '(a) 充值后 coordinator_control({action:"resume"}) 恢复，再 coordinator_control({action:"retry_task"}) 重派本任务；(b) 用 /models 换其他模型后同上；(c) coordinator_control({action:"cancel_execution"}) 放弃。'
     : auth
-      ? "(a) /connect 重新认证后 resume + retry_task；(b) /models 换模型后同上；(c) cancel_execution 放弃。"
+      ? "(a) 修正 stodex.json 中的 Provider 凭据后 resume + retry_task；(b) /models 换模型后同上；(c) cancel_execution 放弃。"
       : "(a) /models 换可用模型后 resume + retry_task；(b) cancel_execution 放弃。"
   return [
     `致命错误（重试无用）：${what}。已暂停整个执行——继续派发只会让每个任务撞同一堵墙。`,

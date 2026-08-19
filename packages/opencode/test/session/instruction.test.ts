@@ -20,6 +20,7 @@ import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
 import { InstanceStore } from "@/project/instance-store"
 import { InstanceBootstrap } from "@/project/bootstrap"
 import { Config } from "@/config/config"
+import { InstanceState } from "@/effect/instance-state"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem, InstanceStore.node]), [
@@ -112,12 +113,12 @@ function loaded(filepath: string): SessionV1.WithParts[] {
 }
 
 describe("Instruction.resolve", () => {
-  it.live("returns empty when AGENTS.md is at project root (already in systemPaths)", () =>
-    withFiles({ "AGENTS.md": "# Root Instructions", "src/file.ts": "const x = 1" }, (dir) =>
+  it.live("returns empty when STODEX.md is at project root (already in systemPaths)", () =>
+    withFiles({ "STODEX.md": "# Root Instructions", "src/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const system = yield* svc.systemPaths()
-        expect(system.has(path.join(dir, "AGENTS.md"))).toBe(true)
+        expect(system.has(path.join(dir, "STODEX.md"))).toBe(true)
 
         const results = yield* svc.resolve([], path.join(dir, "src", "file.ts"), MessageID.make("msg_message-test-1"))
         expect(results).toEqual([])
@@ -125,12 +126,12 @@ describe("Instruction.resolve", () => {
     ),
   )
 
-  it.live("returns AGENTS.md from subdirectory (not in systemPaths)", () =>
-    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+  it.live("returns STODEX.md from subdirectory (not in systemPaths)", () =>
+    withFiles({ "subdir/STODEX.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const system = yield* svc.systemPaths()
-        expect(system.has(path.join(dir, "subdir", "AGENTS.md"))).toBe(false)
+        expect(system.has(path.join(dir, "subdir", "STODEX.md"))).toBe(false)
 
         const results = yield* svc.resolve(
           [],
@@ -138,16 +139,44 @@ describe("Instruction.resolve", () => {
           MessageID.make("msg_message-test-2"),
         )
         expect(results.length).toBe(1)
-        expect(results[0].filepath).toBe(path.join(dir, "subdir", "AGENTS.md"))
+        expect(results[0].filepath).toBe(path.join(dir, "subdir", "STODEX.md"))
       }),
     ),
   )
 
-  it.live("doesn't reload AGENTS.md when reading it directly", () =>
-    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+  it.live("returns both STODEX.md and STODEX.local.md from a nested directory", () =>
+    withFiles(
+      {
+        "subdir/STODEX.md": "# Shared Instructions",
+        "subdir/STODEX.local.md": "# Local Instructions",
+        "subdir/nested/file.ts": "const x = 1",
+      },
+      (dir) =>
+        Effect.gen(function* () {
+          const svc = yield* Instruction.Service
+          const results = yield* svc.resolve(
+            [],
+            path.join(dir, "subdir", "nested", "file.ts"),
+            MessageID.make("msg_message-test-local-1"),
+          )
+
+          expect(results.map((result) => result.filepath)).toEqual([
+            path.join(dir, "subdir", "STODEX.md"),
+            path.join(dir, "subdir", "STODEX.local.md"),
+          ])
+          expect(results.map((result) => result.content)).toEqual([
+            `Instructions from: ${path.join(dir, "subdir", "STODEX.md")}\n# Shared Instructions`,
+            `Instructions from: ${path.join(dir, "subdir", "STODEX.local.md")}\n# Local Instructions`,
+          ])
+        }),
+    ),
+  )
+
+  it.live("doesn't reload STODEX.md when reading it directly", () =>
+    withFiles({ "subdir/STODEX.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
-        const filepath = path.join(dir, "subdir", "AGENTS.md")
+        const filepath = path.join(dir, "subdir", "STODEX.md")
         const system = yield* svc.systemPaths()
         expect(system.has(filepath)).toBe(false)
 
@@ -158,7 +187,7 @@ describe("Instruction.resolve", () => {
   )
 
   it.live("does not reattach the same nearby instructions twice for one message", () =>
-    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+    withFiles({ "subdir/STODEX.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const filepath = path.join(dir, "subdir", "nested", "file.ts")
@@ -168,14 +197,14 @@ describe("Instruction.resolve", () => {
         const second = yield* svc.resolve([], filepath, id)
 
         expect(first).toHaveLength(1)
-        expect(first[0].filepath).toBe(path.join(dir, "subdir", "AGENTS.md"))
+        expect(first[0].filepath).toBe(path.join(dir, "subdir", "STODEX.md"))
         expect(second).toEqual([])
       }),
     ),
   )
 
   it.live("clear allows nearby instructions to be attached again for the same message", () =>
-    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+    withFiles({ "subdir/STODEX.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const filepath = path.join(dir, "subdir", "nested", "file.ts")
@@ -187,16 +216,16 @@ describe("Instruction.resolve", () => {
 
         expect(first).toHaveLength(1)
         expect(second).toHaveLength(1)
-        expect(second[0].filepath).toBe(path.join(dir, "subdir", "AGENTS.md"))
+        expect(second[0].filepath).toBe(path.join(dir, "subdir", "STODEX.md"))
       }),
     ),
   )
 
   it.live("skips instructions already reported by prior read metadata", () =>
-    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+    withFiles({ "subdir/STODEX.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
         const svc = yield* Instruction.Service
-        const agents = path.join(dir, "subdir", "AGENTS.md")
+        const agents = path.join(dir, "subdir", "STODEX.md")
         const filepath = path.join(dir, "subdir", "nested", "file.ts")
         const id = MessageID.make("msg_message-claim-3")
 
@@ -210,22 +239,60 @@ describe("Instruction.resolve", () => {
 })
 
 describe("Instruction.system", () => {
-  it.live("loads both project and global AGENTS.md when both exist", () =>
+  it.live("loads both project and global STODEX.md when both exist", () =>
     Effect.gen(function* () {
-      const globalTmp = yield* tmpWithFiles({ "AGENTS.md": "# Global Instructions" })
-      const projectTmp = yield* tmpWithFiles({ "AGENTS.md": "# Project Instructions" })
+      const globalTmp = yield* tmpWithFiles({ "STODEX.md": "# Global Instructions" })
+      const projectTmp = yield* tmpWithFiles({ "STODEX.md": "# Project Instructions" })
 
       yield* Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const paths = yield* svc.systemPaths()
-        expect(paths.has(path.join(projectTmp, "AGENTS.md"))).toBe(true)
-        expect(paths.has(path.join(globalTmp, "AGENTS.md"))).toBe(true)
+        expect(paths.has(path.join(projectTmp, "STODEX.md"))).toBe(true)
+        expect(paths.has(path.join(globalTmp, "STODEX.md"))).toBe(true)
 
         const rules = yield* svc.system()
         expect(rules).toHaveLength(2)
-        expect(rules[0]).toBe(`Instructions from: ${path.join(globalTmp, "AGENTS.md")}\n# Global Instructions`)
-        expect(rules[1]).toBe(`Instructions from: ${path.join(projectTmp, "AGENTS.md")}\n# Project Instructions`)
+        expect(rules[0]).toBe(`Instructions from: ${path.join(globalTmp, "STODEX.md")}\n# Global Instructions`)
+        expect(rules[1]).toBe(`Instructions from: ${path.join(projectTmp, "STODEX.md")}\n# Project Instructions`)
       }).pipe(provideInstance(projectTmp), provideInstruction({ home: globalTmp, config: globalTmp }))
+    }),
+  )
+
+  it.live("loads project STODEX.md and STODEX.local.md together", () =>
+    Effect.gen(function* () {
+      const globalTmp = yield* tmpdirScoped()
+      const projectTmp = yield* tmpWithFiles({
+        "STODEX.md": "# Project Instructions",
+        "STODEX.local.md": "# Personal Instructions",
+      })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* Instruction.Service
+        expect(yield* svc.system()).toEqual([
+          `Instructions from: ${path.join(projectTmp, "STODEX.md")}\n# Project Instructions`,
+          `Instructions from: ${path.join(projectTmp, "STODEX.local.md")}\n# Personal Instructions`,
+        ])
+      }).pipe(provideInstance(projectTmp), provideInstruction({ home: globalTmp, config: globalTmp }))
+    }),
+  )
+
+  it.live("loads the CCB auto-memory entrypoint into the main model context", () =>
+    Effect.gen(function* () {
+      const memoryTmp = yield* tmpWithFiles({ "MEMORY.md": "  persistent project memory  \n" })
+      const projectTmp = yield* tmpdirScoped()
+
+      yield* Effect.gen(function* () {
+        const svc = yield* Instruction.Service
+        const instance = yield* InstanceState.context
+        const rules = yield* svc.system({
+          instance,
+          globalConfig: { autoMemoryDirectory: memoryTmp },
+        })
+
+        expect(rules).toEqual([
+          `Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of ${path.join(memoryTmp, "MEMORY.md")} (user's auto-memory, persists across conversations):\n\npersistent project memory`,
+        ])
+      }).pipe(provideInstance(projectTmp), provideInstruction({ home: projectTmp, config: projectTmp }))
     }),
   )
 
@@ -249,15 +316,15 @@ describe("Instruction.system", () => {
 })
 
 describe("Instruction.systemPaths global config", () => {
-  it.live("uses Global.Service config AGENTS.md", () =>
+  it.live("uses Global.Service config STODEX.md", () =>
     Effect.gen(function* () {
-      const globalTmp = yield* tmpWithFiles({ "AGENTS.md": "# Global Instructions" })
+      const globalTmp = yield* tmpWithFiles({ "STODEX.md": "# Global Instructions" })
       const projectTmp = yield* tmpdirScoped()
 
       yield* Effect.gen(function* () {
         const svc = yield* Instruction.Service
         const paths = yield* svc.systemPaths()
-        expect(paths.has(path.join(globalTmp, "AGENTS.md"))).toBe(true)
+        expect(paths.has(path.join(globalTmp, "STODEX.md"))).toBe(true)
       }).pipe(provideInstance(projectTmp), provideInstruction({ home: globalTmp, config: globalTmp }))
     }),
   )

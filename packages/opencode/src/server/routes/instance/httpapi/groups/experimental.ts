@@ -52,6 +52,7 @@ const ToolListItem = Schema.Struct({
   id: Schema.String,
   description: Schema.String,
   parameters: Schema.Unknown,
+  server: Schema.optional(Schema.String),
 }).annotate({ identifier: "ToolListItem" })
 const ToolList = Schema.Array(ToolListItem).annotate({ identifier: "ToolList" })
 export const ToolListQuery = Schema.Struct({

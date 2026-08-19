@@ -51,6 +51,19 @@ export const Model = Schema.Struct({
   release_date: Schema.String,
   attachment: Schema.Boolean,
   reasoning: Schema.Boolean,
+  reasoning_options: Schema.optional(
+    Schema.Array(
+      Schema.Union([
+        Schema.Struct({ type: Schema.Literal("toggle") }),
+        Schema.Struct({ type: Schema.Literal("effort"), values: Schema.Array(Schema.NullOr(Schema.String)) }),
+        Schema.Struct({
+          type: Schema.Literal("budget_tokens"),
+          min: Schema.optional(Schema.Finite),
+          max: Schema.optional(Schema.Finite),
+        }),
+      ]),
+    ),
+  ),
   temperature: Schema.Boolean,
   tool_call: Schema.Boolean,
   interleaved: Schema.optional(

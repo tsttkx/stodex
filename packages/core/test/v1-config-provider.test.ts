@@ -1,0 +1,51 @@
+import { expect, test } from "bun:test"
+import { Schema } from "effect"
+import { ConfigModelAPI } from "@opencode-ai/core/config/model-api"
+import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
+
+test("model API effort accepts an ordered array of supported reasoning levels", () => {
+  const model = Schema.decodeUnknownSync(ConfigModelAPI.Info)({
+    providerName: "CodeMao",
+    catalogProvider: "openai",
+    model: "gpt-5.6",
+    apiFormat: "openai_chat",
+    baseUrl: "https://codemao.test/v1",
+    apiKey: "secret",
+    effort: ["low", "medium", "high", "xhigh", "max"],
+  })
+
+  expect(model.effort).toEqual(["low", "medium", "high", "xhigh", "max"])
+  expect(() => Schema.decodeUnknownSync(ConfigModelAPI.Info)({ ...model, effort: ["unsupported"] })).toThrow()
+})
+
+test("model APIs survive V1 config migration without becoming providers", () => {
+  const migrated = ConfigMigrateV1.migrate({
+    models: [
+      {
+        providerName: "CodeMao",
+        catalogProvider: "openai",
+        model: "gpt-5.6",
+        apiFormat: "openai_chat",
+        baseUrl: "https://codemao.test/v1",
+        apiKey: "secret",
+        effort: ["max", "low", "high"],
+      },
+    ],
+  })
+
+  expect(migrated.models?.[0]?.providerName).toBe("CodeMao")
+  expect(migrated.models?.[0]?.effort).toEqual(["max", "low", "high"])
+  expect(migrated.providers).toBeUndefined()
+})
+
+test("model API protocol routing is explicit", () => {
+  expect(ConfigModelAPI.packageName("openai_chat")).toBe("@ai-sdk/openai-compatible")
+  expect(ConfigModelAPI.packageName("openai_responses")).toBe("@ai-sdk/openai")
+  expect(ConfigModelAPI.packageName("anthropic_messages")).toBe("@ai-sdk/anthropic")
+  expect(ConfigModelAPI.variantBody("openai_responses", "high")).toEqual({
+    reasoning: { effort: "high" },
+  })
+  expect(ConfigModelAPI.variantBody("anthropic_messages", "high")).toEqual({
+    output_config: { effort: "high" },
+  })
+})

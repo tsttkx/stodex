@@ -1973,6 +1973,7 @@ export type Config = {
   provider?: {
     [key: string]: ProviderConfig
   }
+  models?: Array<ConfigModelApi>
   mcp?: {
     [key: string]:
       | McpLocalConfig
@@ -2285,6 +2286,7 @@ export type ToolListItem = {
   id: string
   description: string
   parameters: unknown
+  server?: string
 }
 
 export type ToolList = Array<ToolListItem>
@@ -3981,6 +3983,16 @@ export type ConfigV2ReferenceLocal = {
   path: string
   description?: string
   hidden?: boolean
+}
+
+export type ConfigModelApi = {
+  providerName: string
+  catalogProvider: string
+  model: string
+  apiFormat: "openai_chat" | "openai_responses" | "anthropic_messages"
+  baseUrl: string
+  apiKey: string
+  effort?: Array<"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">
 }
 
 export type PolicyEffect = "allow" | "deny"

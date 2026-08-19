@@ -1242,7 +1242,7 @@ const layer = Layer.effect(
               text: MemoryExtractionPrompt.autoOnly(
                 MemoryExtraction.count(input.extraction),
                 MemoryScan.manifest(headers),
-                true,
+                MemoryPrompt.SKIP_MEMORY_INDEX,
               ),
             },
           ],
@@ -1573,7 +1573,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
 
-          if (mainMemory) {
+          if (mainMemory && MemoryPrompt.SKIP_MEMORY_INDEX) {
             if (!relevantStarted) {
               relevantStarted = true
               relevantFiber = yield* prefetchRelevantMemories({
@@ -1755,14 +1755,14 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
 
             // CCB consumes settled memory prefetches at the attachment boundary
             // immediately before collecting the main model request.
-            if (mainMemory) yield* consumeRelevantMemories(msgs)
+            if (mainMemory && MemoryPrompt.SKIP_MEMORY_INDEX) yield* consumeRelevantMemories(msgs)
 
             yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
 
             const [skills, env, instructions, mcpInstructions, modelMsgs] = yield* Effect.all([
               sys.skills(agent),
               sys.environment(model),
-              instruction.system().pipe(Effect.orDie),
+              instruction.system(mainMemory ? { instance: ctx, globalConfig } : undefined).pipe(Effect.orDie),
               sys.mcp(agent, session.permission),
               MessageV2.toModelMessagesEffect(msgs, model),
             ])

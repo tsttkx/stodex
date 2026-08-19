@@ -20,7 +20,7 @@ import { SessionStatus } from "../../src/session/status"
 import { SessionSummary } from "../../src/session/summary"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
-import { testEffect } from "../lib/effect"
+import { pollWithTimeout, testEffect } from "../lib/effect"
 import { raw, reply, TestLLMServer } from "../lib/llm-server"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -252,12 +252,98 @@ const fragmentFailureLLM = Layer.succeed(
 const fragmentFailureEnv = LayerNode.compile(root, [...replacements, [LLM.node, fragmentFailureLLM]])
 const itFragmentFailure = testEffect(fragmentFailureEnv)
 
+const emptyUnknownLLM = Layer.mock(LLM.Service, {
+  stream: () =>
+    Stream.make(
+      LLMEvent.stepStart({ index: 0 }),
+      LLMEvent.stepFinish({ index: 0, reason: "unknown" }),
+      LLMEvent.finish({ reason: "unknown" }),
+    ),
+})
+const emptyUnknownEnv = LayerNode.compile(root, [...replacements, [LLM.node, emptyUnknownLLM]])
+const itEmptyUnknown = testEffect(emptyUnknownEnv)
+
+const emptyStopLLM = Layer.mock(LLM.Service, {
+  stream: () =>
+    Stream.make(
+      LLMEvent.stepStart({ index: 0 }),
+      LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+      LLMEvent.finish({ reason: "unknown" }),
+    ),
+})
+const emptyStopEnv = LayerNode.compile(root, [...replacements, [LLM.node, emptyStopLLM]])
+const itEmptyStop = testEffect(emptyStopEnv)
+
 const boot = Effect.fn("test.boot")(function* () {
   const processors = yield* SessionProcessor.Service
   const session = yield* Session.Service
   const provider = yield* Provider.Service
   return { processors, session, provider }
 })
+
+itEmptyUnknown.live("session.processor retries an empty stream with an unknown finish", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const status = yield* SessionStatus.Service
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "empty unknown")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const run = yield* handle
+          .process({
+            user: parent,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "empty unknown" }],
+            tools: {},
+          })
+          .pipe(Effect.forkChild)
+
+        const retry = yield* pollWithTimeout(
+          status.get(chat.id).pipe(Effect.map((value) => (value.type === "retry" ? value : undefined))),
+          "empty unknown stream did not enter retry state",
+        )
+        expect(retry.message).toBe("Stream ended without receiving any assistant output")
+        expect(handle.message.error).toBeUndefined()
+        yield* Fiber.interrupt(run)
+      }),
+    { config: cfg },
+  ),
+)
+
+itEmptyStop.live("session.processor preserves a known empty stop response", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "empty stop")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        expect(
+          yield* handle.process({
+            user: parent,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "empty stop" }],
+            tools: {},
+          }),
+        ).toBe("continue")
+        expect(handle.message.finish).toBe("stop")
+        expect(handle.message.error).toBeUndefined()
+      }),
+    { config: cfg },
+  ),
+)
 
 // ---------------------------------------------------------------------------
 // Tests

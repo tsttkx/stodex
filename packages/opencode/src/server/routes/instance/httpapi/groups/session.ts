@@ -273,7 +273,7 @@ export const SessionApi = HttpApi.make("session")
             identifier: "session.init",
             summary: "Initialize session",
             description:
-              "Analyze the current application and create an AGENTS.md file with project-specific agent configurations.",
+              "Analyze the current application and create a STODEX.md file with project-specific agent configurations.",
           }),
         ),
         HttpApiEndpoint.post("share", SessionPaths.share, {

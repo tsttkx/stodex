@@ -1,6 +1,7 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import os from "os"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
+import { ConfigModelAPI } from "@opencode-ai/core/config/model-api"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
@@ -11,7 +12,7 @@ import { Plugin } from "../plugin"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { type LanguageModelV3 } from "@ai-sdk/provider"
 import { ModelsDev } from "@opencode-ai/core/models-dev"
-import { Auth } from "../auth"
+import type { Auth } from "../auth"
 import { Env } from "../env"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { iife } from "@/util/iife"
@@ -19,7 +20,6 @@ import { Global } from "@opencode-ai/core/global"
 import path from "path"
 import { pathToFileURL } from "url"
 import { Effect, Layer, Context, Schema, Types } from "effect"
-import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { EffectPromise } from "@/effect/promise"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -187,7 +187,7 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
       const ok =
         hasKey ||
         Boolean(yield* dep.auth(input.id)) ||
-        Boolean((yield* dep.config()).provider?.["opencode"]?.options?.apiKey)
+        Boolean((yield* dep.config()).provider?.[input.id]?.options?.apiKey)
 
       if (!ok) {
         for (const [key, value] of Object.entries(input.models)) {
@@ -1305,12 +1305,24 @@ function modelSuggestions(provider: Info | undefined, modelID: ModelV2.ID, enabl
     .map((item) => item.id)
 }
 
+function configuredVariants(
+  variants: Record<string, Record<string, unknown> & { disabled?: boolean }>,
+  effort: readonly string[] | undefined,
+) {
+  const enabled = Object.fromEntries(
+    Object.entries(variants).flatMap(([id, options]) =>
+      options.disabled ? [] : [[id, omit(options, ["disabled"])] as const],
+    ),
+  )
+  if (!effort) return enabled
+  return Object.fromEntries(effort.flatMap((id) => (enabled[id] ? [[id, enabled[id]] as const] : [])))
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const config = yield* Config.Service
-    const auth = yield* Auth.Service
     const env = yield* Env.Service
     const plugin = yield* Plugin.Service
     const modelsDevSvc = yield* ModelsDev.Service
@@ -1318,7 +1330,7 @@ const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
-        const bridge = yield* EffectBridge.make()
+        yield* plugin.init()
         const cfg = yield* config.get()
         const modelsDev = yield* modelsDevSvc.get()
         const catalog = mapValues(modelsDev, fromModelsDevProvider)
@@ -1333,11 +1345,8 @@ const layer = Layer.effect(
           [providerID: string]: CustomVarsLoader
         } = {}
         const sdk = new Map<string, BundledSDK>()
-        const discoveryLoaders: {
-          [providerID: string]: CustomDiscoverModels
-        } = {}
         const dep = {
-          auth: (id: string) => auth.get(id).pipe(Effect.orDie),
+          auth: (_id: string) => Effect.succeed<Auth.Info | undefined>(undefined),
           config: () => config.get(),
           env: () => env.all(),
           get: (key: string) => env.get(key),
@@ -1356,10 +1365,6 @@ const layer = Layer.effect(
           providers[providerID] = mergeDeep(match, provider)
         }
 
-        // load plugins first so config() hook runs before reading cfg.provider
-        const plugins = yield* plugin.list()
-
-        // now read config providers - includes any modifications from plugin config() hook
         const configProviders = Object.entries(cfg.provider ?? {})
         const disabled = new Set(cfg.disabled_providers ?? [])
         const enabled = cfg.enabled_providers ? new Set(cfg.enabled_providers) : null
@@ -1370,38 +1375,11 @@ const layer = Layer.effect(
           return true
         }
 
-        for (const hook of plugins) {
-          const p = hook.provider
-          const models = p?.models
-          if (!p || !models) continue
-
-          const providerID = ProviderV2.ID.make(p.id)
-          if (disabled.has(providerID)) continue
-
-          const provider = database[providerID]
-          if (!provider) continue
-          const pluginAuth = yield* auth.get(providerID).pipe(Effect.orDie)
-
-          provider.models = yield* Effect.promise(async () => {
-            const next = await models(toPublicInfo(provider), { auth: pluginAuth })
-            return Object.fromEntries(
-              Object.entries(next).map(([id, model]) => [
-                id,
-                {
-                  ...model,
-                  id: ModelV2.ID.make(id),
-                  providerID,
-                },
-              ]),
-            )
-          })
-        }
-
-        // extend database from config
         for (const [providerID, provider] of configProviders) {
-          const existing = database[providerID]
+          const localID = ProviderV2.ID.make(providerID)
+          const existing = database[localID]
           const parsed: Info = {
-            id: ProviderV2.ID.make(providerID),
+            id: localID,
             name: provider.name ?? existing?.name ?? providerID,
             env: provider.env ?? existing?.env ?? [],
             options: mergeDeep(existing?.options ?? {}, provider.options ?? {}),
@@ -1416,7 +1394,7 @@ const layer = Layer.effect(
               model.provider?.npm ??
               provider.npm ??
               existingModel?.api.npm ??
-              modelsDev[providerID]?.npm ??
+              modelsDev[localID]?.npm ??
               "@ai-sdk/openai-compatible"
             const name = iife(() => {
               if (model.name) return model.name
@@ -1428,11 +1406,11 @@ const layer = Layer.effect(
               api: {
                 id: apiID,
                 npm: apiNpm,
-                url: model.provider?.api ?? provider?.api ?? existingModel?.api.url ?? modelsDev[providerID]?.api ?? "",
+                url: model.provider?.api ?? provider.api ?? existingModel?.api.url ?? modelsDev[localID]?.api ?? "",
               },
               status: model.status ?? existingModel?.status ?? "active",
               name,
-              providerID: ProviderV2.ID.make(providerID),
+              providerID: localID,
               capabilities: {
                 temperature: model.temperature ?? existingModel?.capabilities.temperature ?? false,
                 reasoning: model.reasoning ?? existingModel?.capabilities.reasoning ?? false,
@@ -1447,12 +1425,9 @@ const layer = Layer.effect(
                 },
                 output: {
                   text: model.modalities?.output?.includes("text") ?? existingModel?.capabilities.output.text ?? true,
-                  audio:
-                    model.modalities?.output?.includes("audio") ?? existingModel?.capabilities.output.audio ?? false,
-                  image:
-                    model.modalities?.output?.includes("image") ?? existingModel?.capabilities.output.image ?? false,
-                  video:
-                    model.modalities?.output?.includes("video") ?? existingModel?.capabilities.output.video ?? false,
+                  audio: model.modalities?.output?.includes("audio") ?? existingModel?.capabilities.output.audio ?? false,
+                  image: model.modalities?.output?.includes("image") ?? existingModel?.capabilities.output.image ?? false,
+                  video: model.modalities?.output?.includes("video") ?? existingModel?.capabilities.output.video ?? false,
                   pdf: model.modalities?.output?.includes("pdf") ?? existingModel?.capabilities.output.pdf ?? false,
                 },
                 interleaved:
@@ -1463,18 +1438,18 @@ const layer = Layer.effect(
                     : false),
               },
               cost: {
-                input: model?.cost?.input ?? existingModel?.cost?.input ?? 0,
-                output: model?.cost?.output ?? existingModel?.cost?.output ?? 0,
+                input: model.cost?.input ?? existingModel?.cost.input ?? 0,
+                output: model.cost?.output ?? existingModel?.cost.output ?? 0,
                 cache: {
-                  read: model?.cost?.cache_read ?? existingModel?.cost?.cache.read ?? 0,
-                  write: model?.cost?.cache_write ?? existingModel?.cost?.cache.write ?? 0,
+                  read: model.cost?.cache_read ?? existingModel?.cost.cache.read ?? 0,
+                  write: model.cost?.cache_write ?? existingModel?.cost.cache.write ?? 0,
                 },
               },
               options: mergeDeep(existingModel?.options ?? {}, model.options ?? {}),
               limit: {
-                context: model.limit?.context ?? existingModel?.limit?.context ?? 0,
-                input: model.limit?.input ?? existingModel?.limit?.input,
-                output: model.limit?.output ?? existingModel?.limit?.output ?? 0,
+                context: model.limit?.context ?? existingModel?.limit.context ?? 0,
+                input: model.limit?.input ?? existingModel?.limit.input,
+                output: model.limit?.output ?? existingModel?.limit.output ?? 0,
               },
               headers: mergeDeep(existingModel?.headers ?? {}, model.headers ?? {}),
               family: model.family ?? existingModel?.family ?? "",
@@ -1483,12 +1458,74 @@ const layer = Layer.effect(
             }
             const merged = mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
             parsedModel.variants = mapValues(
-              pickBy(merged, (v) => !v.disabled),
-              (v) => omit(v, ["disabled"]),
+              pickBy(merged, (variant) => !variant.disabled),
+              (variant) => omit(variant, ["disabled"]),
             )
             parsed.models[modelID] = parsedModel
           }
-          database[providerID] = parsed
+          database[localID] = parsed
+        }
+
+        const modelAPIs = ConfigModelAPI.deduplicate(cfg.models ?? [])
+        const modelAPIProviders: Record<ProviderV2.ID, Info> = {} as Record<ProviderV2.ID, Info>
+        const modelAPIProviderIDs = new Set<ProviderV2.ID>()
+        for (const item of modelAPIs) {
+          const catalogProvider = item.catalogProvider.trim()
+          const modelID = item.model.trim()
+          const sourceProvider = modelsDev[catalogProvider]
+          const sourceModel = sourceProvider?.models[modelID]
+          if (!sourceProvider || !sourceModel) {
+            yield* Effect.logWarning("Skipping model API because its exact catalog model was not found", {
+              catalogProvider,
+              modelID,
+            })
+            continue
+          }
+
+          const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
+          if (providerID === ProviderV2.ID.opencode) {
+            yield* Effect.logWarning("Skipping model API because providerName 'opencode' is reserved for OpenCode Zen", {
+              catalogProvider,
+              modelID,
+            })
+            continue
+          }
+
+          const provider = modelAPIProviders[providerID] ?? {
+            id: providerID,
+            name: ConfigModelAPI.name(item),
+            source: "config",
+            env: [],
+            options: {},
+            models: {},
+          }
+          provider.name = ConfigModelAPI.name(item)
+          const model = fromModelsDevModel(sourceProvider, sourceModel)
+          model.providerID = providerID
+          model.api = {
+            id: sourceModel.id,
+            npm: ConfigModelAPI.packageName(item.apiFormat),
+            url: item.baseUrl,
+          }
+          model.options = {
+            ...model.options,
+            baseURL: item.baseUrl,
+            apiKey: item.apiKey,
+            ...(item.apiFormat === "openai_responses" ? { setCacheKey: true } : {}),
+          }
+          model.variants = configuredVariants(ProviderTransform.variants(model), item.effort)
+          provider.models[modelID] = model
+          modelAPIProviders[providerID] = provider
+          modelAPIProviderIDs.add(providerID)
+        }
+        for (const [providerID, provider] of Object.entries(modelAPIProviders)) {
+          const localID = ProviderV2.ID.make(providerID)
+          database[localID] = provider
+          providers[localID] = toPublicInfo(provider)
+          modelLoaders[localID] = async (sdk, modelID, _options, model) => {
+            if (model?.api.npm === "@ai-sdk/openai" && sdk.responses) return sdk.responses(modelID)
+            return sdk.languageModel(modelID)
+          }
         }
 
         // load env
@@ -1496,6 +1533,7 @@ const layer = Layer.effect(
         for (const [id, provider] of Object.entries(database)) {
           const providerID = ProviderV2.ID.make(id)
           if (disabled.has(providerID)) continue
+          if (!cfg.provider?.[providerID]) continue
           const apiKey = provider.env.map((item) => envs[item]).find(Boolean)
           if (!apiKey) continue
           mergeProvider(providerID, {
@@ -1504,55 +1542,24 @@ const layer = Layer.effect(
           })
         }
 
-        // load apikeys
-        const auths = yield* auth.all().pipe(Effect.orDie)
-        for (const [id, provider] of Object.entries(auths)) {
-          const providerID = ProviderV2.ID.make(id)
-          if (disabled.has(providerID)) continue
-          if (provider.type === "api") {
-            mergeProvider(providerID, {
-              source: "api",
-              key: provider.key,
-            })
-          }
-        }
-
-        // plugin auth loader - database now has entries for config providers
-        for (const plugin of plugins) {
-          if (!plugin.auth) continue
-          const providerID = ProviderV2.ID.make(plugin.auth.provider)
-          if (disabled.has(providerID)) continue
-
-          const stored = yield* auth.get(providerID).pipe(Effect.orDie)
-          if (!stored) continue
-          if (!plugin.auth.loader) continue
-
-          const options = yield* Effect.promise(() =>
-            plugin.auth!.loader!(
-              () => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any,
-              toPublicInfo(database[plugin.auth!.provider]),
-            ),
-          )
-          const opts = options ?? {}
-          const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
-          mergeProvider(providerID, patch)
-        }
-
         for (const [id, fn] of Object.entries(custom(dep))) {
-          const providerID = ProviderV2.ID.make(id)
-          if (disabled.has(providerID)) continue
-          const data = database[providerID]
-          if (!data) {
-            continue
-          }
-          const result = yield* fn(data)
-          if (result && (result.autoload || providers[providerID])) {
-            if (result.getModel) modelLoaders[providerID] = result.getModel
-            if (result.vars) varsLoaders[providerID] = result.vars
-            if (result.discoverModels) discoveryLoaders[providerID] = result.discoverModels
-            const opts = result.options ?? {}
-            const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
-            mergeProvider(providerID, patch)
+          const targets = new Set([ProviderV2.ID.make(id)])
+          for (const providerID of targets) {
+            if (disabled.has(providerID)) continue
+            if (modelAPIProviderIDs.has(providerID)) continue
+            if (providerID !== ProviderV2.ID.opencode && !cfg.provider?.[providerID] && !providers[providerID]) continue
+            const data = database[providerID]
+            if (!data) continue
+            const result = yield* fn(data)
+            if (result && (result.autoload || providers[providerID] || cfg.provider?.[providerID])) {
+              if (result.getModel) modelLoaders[providerID] = result.getModel
+              if (result.vars) varsLoaders[providerID] = result.vars
+              const opts = result.options ?? {}
+              const patch: Partial<Info> = providers[providerID]
+                ? { options: opts }
+                : { source: "custom", options: opts }
+              mergeProvider(providerID, patch)
+            }
           }
         }
 
@@ -1566,20 +1573,6 @@ const layer = Layer.effect(
           mergeProvider(providerID, partial)
         }
 
-        const gitlab = ProviderV2.ID.make("gitlab")
-        if (discoveryLoaders[gitlab] && providers[gitlab] && isProviderAllowed(gitlab)) {
-          yield* Effect.promise(async () => {
-            try {
-              const discovered = await discoveryLoaders[gitlab]()
-              for (const [modelID, model] of Object.entries(discovered)) {
-                if (!providers[gitlab].models[modelID]) {
-                  providers[gitlab].models[modelID] = model
-                }
-              }
-            } catch (e) {}
-          })
-        }
-
         for (const [id, provider] of Object.entries(providers)) {
           const providerID = ProviderV2.ID.make(id)
           if (!isProviderAllowed(providerID)) {
@@ -1591,16 +1584,6 @@ const layer = Layer.effect(
 
           for (const [modelID, model] of Object.entries(provider.models)) {
             model.api.id = model.api.id ?? model.id ?? modelID
-            if (
-              // These chat aliases are invalid for the special handling in the
-              // built-in providers below, but custom providers may support them.
-              (modelID === "gpt-5-chat-latest" &&
-                (providerID === ProviderV2.ID.openai ||
-                  providerID === ProviderV2.ID.githubCopilot ||
-                  providerID === ProviderV2.ID.openrouter)) ||
-              (providerID === ProviderV2.ID.openrouter && modelID === "openai/gpt-5-chat")
-            )
-              delete provider.models[modelID]
             if (model.status === "alpha" && !runtimeFlags.enableExperimentalModels) delete provider.models[modelID]
             if (model.status === "deprecated") delete provider.models[modelID]
             if (
@@ -1617,8 +1600,8 @@ const layer = Layer.effect(
             if (configVariants && model.variants) {
               const merged = mergeDeep(model.variants, configVariants)
               model.variants = mapValues(
-                pickBy(merged, (v) => !v.disabled),
-                (v) => omit(v, ["disabled"]),
+                pickBy(merged, (variant) => !variant.disabled),
+                (variant) => omit(variant, ["disabled"]),
               )
             }
           }
@@ -1645,7 +1628,8 @@ const layer = Layer.effect(
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>) {
       try {
         const provider = s.providers[model.providerID]
-        const options = { ...provider.options }
+        const options = { ...provider.options, ...model.options }
+        delete options["setCacheKey"]
 
         if (
           model.providerID === "google-vertex" &&
@@ -1977,7 +1961,7 @@ export function parseModel(model: string) {
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [FSUtil.node, Config.node, Auth.node, Env.node, Plugin.node, ModelsDev.node, RuntimeFlags.node],
+  deps: [FSUtil.node, Config.node, Env.node, Plugin.node, ModelsDev.node, RuntimeFlags.node],
 })
 
 export * as Provider from "./provider"

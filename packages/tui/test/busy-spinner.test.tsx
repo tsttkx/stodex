@@ -68,3 +68,59 @@ test("busy progress uses the CCB TaskUpdate line and todo checklist", async () =
     instance.cleanup()
   }
 })
+
+test("busy token estimate follows CCB current-turn output boundaries", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const chunks: string[] = []
+  stdout.on("data", (chunk) => chunks.push(chunk.toString()))
+  const messages = [
+    { info: { role: "user" }, parts: [{ type: "text", text: "previous" }] },
+    { info: { role: "assistant" }, parts: [{ type: "text", text: "z".repeat(400) }] },
+    { info: { role: "user" }, parts: [{ type: "text", text: "run" }] },
+    { info: { role: "assistant" }, parts: [{ type: "text", text: "a".repeat(400) }] },
+    {
+      info: { role: "assistant" },
+      parts: [
+        { type: "reasoning", text: "b".repeat(400) },
+        {
+          type: "tool",
+          state: {
+            status: "completed",
+            input: { command: "c".repeat(400) },
+            output: "ignored tool output".repeat(400),
+          },
+        },
+      ],
+    },
+  ] as MessageBundle[]
+  const store = createStore({
+    loading: false,
+    commandsLoading: false,
+    sessionID: "session-1",
+    sessions: [],
+    messages: { "session-1": messages },
+    todos: {},
+    status: {},
+    providers: [],
+    models: [],
+    agents: [],
+    commands: [],
+    permissions: [],
+    questions: [],
+  } as AppState)
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <AppStoreContext.Provider value={store}>
+        <BusySpinner mode="responding" showTodos={false} loadingStartTimeRef={{ current: Date.now() }} />
+      </AppStoreContext.Provider>
+    </ThemeProvider>,
+    { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false },
+  )
+  try {
+    await Bun.sleep(120)
+    expect(stripAnsi(chunks.join("")).replace(/\s/g, "")).toContain("↓304tokens")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})

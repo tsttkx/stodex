@@ -823,6 +823,75 @@ it.instance("static loop returns assistant text through local provider", () =>
   }),
 )
 
+it.instance(
+  "memory extraction reuses the selected agent prompt and model",
+  () =>
+    Effect.gen(function* () {
+      const marker = "MEMORY_MODE_MARKER"
+      const { llm } = yield* useServerConfig((url) => {
+        const config = providerCfg(url)
+        return {
+          ...config,
+          autoDreamEnabled: false,
+          compaction: { auto: false },
+          provider: {
+            ...config.provider,
+            test: {
+              ...config.provider.test,
+              models: {
+                ...config.provider.test.models,
+                "memory-model": {
+                  ...config.provider.test.models["test-model"],
+                  id: "memory-model",
+                  name: "Memory Model",
+                },
+              },
+            },
+          },
+          agent: {
+            "memory-mode": {
+              mode: "all",
+              model: "test/memory-model",
+              prompt: marker,
+            },
+          },
+        }
+      })
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Pinned",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "memory-mode",
+        noReply: true,
+        parts: [{ type: "text", text: "remember this behavior" }],
+      })
+      yield* llm.text("main response")
+      yield* llm.textMatch(
+        (hit) => JSON.stringify(hit.body).includes("memory extraction subagent"),
+        "extraction complete",
+      )
+
+      yield* prompt.loop({ sessionID: session.id })
+      const extraction = yield* pollWithTimeout(
+        llm.hits.pipe(
+          Effect.map((hits) =>
+            hits.find((hit) => JSON.stringify(hit.body).includes("memory extraction subagent")),
+          ),
+        ),
+        "memory extraction request was not sent",
+        "10 seconds",
+      )
+
+      expect(extraction.body.model).toBe("memory-model")
+      expect(JSON.stringify(extraction.body)).toContain(marker)
+    }),
+  { timeout: 30_000 },
+)
+
 it.instance("static loop consumes queued replies across turns", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)

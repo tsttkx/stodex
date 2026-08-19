@@ -13,6 +13,7 @@ import {
 
 export const MAX_ENTRYPOINT_LINES = 200
 export const MAX_ENTRYPOINT_BYTES = 25_000
+export const SKIP_MEMORY_INDEX = false
 export const DIR_EXISTS_GUIDANCE =
   "This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence)."
 
@@ -156,7 +157,7 @@ export async function load(input: {
     "auto memory",
     memoryDir,
     extraGuidelines(input.extraGuidelines),
-    true,
+    SKIP_MEMORY_INDEX,
     MemoryPaths.transcripts(input.instance),
   ).join("\n")
 }

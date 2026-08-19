@@ -29,7 +29,7 @@ const instructionLayer = (input: {
   ])
 
 describe("InstructionContext", () => {
-  it.live("loads global and upward project AGENTS.md files as one aggregate context", () =>
+  it.live("loads global and upward project STODEX.md files as one aggregate context", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
@@ -39,10 +39,10 @@ describe("InstructionContext", () => {
           const global = path.join(tmp.path, "global")
           const project = path.join(tmp.path, "project")
           const directory = path.join(project, "packages", "core")
-          const outside = path.join(tmp.path, "AGENTS.md")
-          const globalFile = path.join(global, "AGENTS.md")
-          const projectFile = path.join(project, "AGENTS.md")
-          const packageFile = path.join(directory, "AGENTS.md")
+          const outside = path.join(tmp.path, "STODEX.md")
+          const globalFile = path.join(global, "STODEX.md")
+          const projectFile = path.join(project, "STODEX.md")
+          const packageFile = path.join(directory, "STODEX.md")
           yield* Effect.promise(async () => {
             await fs.mkdir(global, { recursive: true })
             await fs.mkdir(directory, { recursive: true })
@@ -109,14 +109,14 @@ describe("InstructionContext", () => {
     ),
   )
 
-  it.live("keeps an empty AGENTS.md as available context", () =>
+  it.live("keeps an empty STODEX.md as available context", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
-          const file = path.join(tmp.path, "AGENTS.md")
+          const file = path.join(tmp.path, "STODEX.md")
           yield* Effect.promise(() => fs.writeFile(file, ""))
           const context = yield* SystemContextRegistry.Service.pipe(
             Effect.flatMap((service) => service.load()),
@@ -137,13 +137,106 @@ describe("InstructionContext", () => {
     ),
   )
 
+  it.live("loads the CCB auto-memory entrypoint into model context", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const global = path.join(tmp.path, "global")
+          const project = path.join(tmp.path, "project")
+          const memory = path.join(tmp.path, "memory")
+          const entrypoint = path.join(memory, "MEMORY.md")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.mkdir(memory, { recursive: true })
+            await fs.writeFile(path.join(global, "stodex.json"), JSON.stringify({ autoMemoryDirectory: memory }))
+            await fs.writeFile(entrypoint, "  persistent project memory  \n")
+          })
+
+          const context = yield* SystemContextRegistry.Service.pipe(
+            Effect.flatMap((service) => service.load()),
+            Effect.provide(
+              instructionLayer({
+                config: global,
+                locationServiceLayer: Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(
+                    location(
+                      { directory: AbsolutePath.make(project) },
+                      { projectDirectory: AbsolutePath.make(project) },
+                    ),
+                  ),
+                ),
+              }),
+            ),
+          )
+
+          expect((yield* SystemContext.initialize(context)).baseline).toBe(
+            `Instructions from: ${entrypoint}\npersistent project memory`,
+          )
+        }),
+      ),
+    ),
+  )
+
+  it.effect("truncates auto-memory after resolving its canonical path", () =>
+    Effect.gen(function* () {
+      const content = Array.from({ length: 201 }, (_, index) => `line-${index + 1}`).join("\n")
+      const canonical = FSUtil.resolve("/canonical/MEMORY.md")
+      const filesystemLayer = Layer.effect(
+        FSUtil.Service,
+        FSUtil.Service.pipe(
+          Effect.map((fs) =>
+            FSUtil.Service.of({
+              ...fs,
+              resolve: (value) =>
+                path.basename(value) === "MEMORY.md" ? Effect.succeed(canonical) : fs.resolve(value),
+              up: () => Effect.succeed([]),
+              readFileStringSafe: (value) =>
+                value === canonical ? Effect.succeed(content) : fs.readFileStringSafe(value),
+            }),
+          ),
+        ),
+      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+      const context = yield* SystemContextRegistry.Service.pipe(
+        Effect.flatMap((service) => service.load()),
+        Effect.provide(
+          instructionLayer({
+            config: "/global",
+            filesystemLayer,
+            locationServiceLayer: Layer.succeed(
+              Location.Service,
+              Location.Service.of(
+                location({ directory: AbsolutePath.make("/repo") }, { projectDirectory: AbsolutePath.make("/repo") }),
+              ),
+            ),
+          }),
+        ),
+      )
+
+      const baseline = (yield* SystemContext.initialize(context)).baseline
+      expect(baseline).toContain(`Instructions from: ${canonical}\nline-1`)
+      expect(baseline).toContain("line-200\n\n> WARNING: MEMORY.md is 201 lines (limit: 200)")
+      expect(baseline).not.toContain("line-201")
+    }),
+  )
+
   it.effect("preserves admitted instructions while observation is unavailable", () =>
     Effect.gen(function* () {
       const failingFS = Layer.effect(
         FSUtil.Service,
         FSUtil.Service.pipe(
           Effect.map((fs) =>
-            FSUtil.Service.of({ ...fs, up: () => Effect.fail(new FSUtil.FileSystemError({ method: "up" })) }),
+            FSUtil.Service.of({
+              ...fs,
+              up: (options) =>
+                options.targets.includes("STODEX.md")
+                  ? Effect.fail(new FSUtil.FileSystemError({ method: "up" }))
+                  : fs.up(options),
+            }),
           ),
         ),
       ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
@@ -164,7 +257,7 @@ describe("InstructionContext", () => {
       expect(
         yield* SystemContext.reconcile(context, {
           "core/instructions": {
-            value: [{ path: "/repo/AGENTS.md", content: "old" }],
+            value: [{ path: "/repo/STODEX.md", content: "old" }],
             removed: "Previously loaded instructions no longer apply.",
           },
         }),
@@ -174,7 +267,7 @@ describe("InstructionContext", () => {
 
   it.effect("preserves admitted instructions when a discovered file disappears before read", () =>
     Effect.gen(function* () {
-      const file = AbsolutePath.make("/repo/AGENTS.md")
+      const file = AbsolutePath.make("/repo/STODEX.md")
       const racingFS = Layer.effect(
         FSUtil.Service,
         FSUtil.Service.pipe(
@@ -248,7 +341,7 @@ describe("InstructionContext", () => {
       )
 
       expect(observed).toEqual({
-        targets: ["AGENTS.md"],
+        targets: ["STODEX.md", "STODEX.local.md"],
         start: FSUtil.resolve("/repo"),
         stop: FSUtil.resolve("/repo"),
       })
@@ -269,7 +362,15 @@ describe("InstructionContext", () => {
             filesystemLayer: Layer.effect(
               FSUtil.Service,
               FSUtil.Service.pipe(
-                Effect.map((fs) => FSUtil.Service.of({ ...fs, up: () => Effect.sync(() => ((scanned = true), [])) })),
+                Effect.map((fs) =>
+                  FSUtil.Service.of({
+                    ...fs,
+                    up: (options) =>
+                      options.targets.includes("STODEX.md")
+                        ? Effect.sync(() => ((scanned = true), []))
+                        : fs.up(options),
+                  }),
+                ),
               ),
             ).pipe(Layer.provide(LayerNode.compile(FSUtil.node))),
             locationServiceLayer: Layer.succeed(
@@ -301,7 +402,15 @@ describe("InstructionContext", () => {
             filesystemLayer: Layer.effect(
               FSUtil.Service,
               FSUtil.Service.pipe(
-                Effect.map((fs) => FSUtil.Service.of({ ...fs, up: () => Effect.sync(() => ((scanned = true), [])) })),
+                Effect.map((fs) =>
+                  FSUtil.Service.of({
+                    ...fs,
+                    up: (options) =>
+                      options.targets.includes("STODEX.md")
+                        ? Effect.sync(() => ((scanned = true), []))
+                        : fs.up(options),
+                  }),
+                ),
               ),
             ).pipe(Layer.provide(LayerNode.compile(FSUtil.node))),
             locationServiceLayer: Layer.succeed(

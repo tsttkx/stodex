@@ -64,6 +64,57 @@ test("CCB long paste is collapsed in the input and expanded on submit", async ()
   }
 }, 20_000)
 
+test("CCB local commands receive arguments without sending them to the model", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  let args: string | undefined
+  let submitted = ""
+
+  function Harness() {
+    const [value, setValue] = useState("/context all")
+    return (
+      <PromptInput
+        value={value}
+        active
+        busy={false}
+        commands={[{ name: "context", argumentHint: "all", run: (value) => (args = value) }]}
+        footer={null}
+        searchFiles={async () => []}
+        onChange={setValue}
+        onSubmit={(text) => (submitted = text)}
+        onExit={() => {}}
+        onInterrupt={() => {}}
+        onCyclePermissionMode={() => {}}
+      />
+    )
+  }
+
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <Harness />
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  try {
+    stdin.write("\r")
+    await waitFor(() => args !== undefined)
+    expect(args).toBe("all")
+    expect(submitted).toBe("")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
 function compact(chunks: string[]) {
   return stripAnsi(chunks.join("")).replace(/\s/g, "")
 }

@@ -48,7 +48,6 @@ const TOP_LEVEL = [
   "attach",
   "run",
   "debug",
-  "providers", // aliased to `auth`
   "agent",
   "upgrade",
   "uninstall",
@@ -73,9 +72,6 @@ const SUBCOMMANDS = [
   ["mcp", "add"],
   ["mcp", "auth"],
   ["mcp", "logout"],
-  ["providers", "list"],
-  ["providers", "login"],
-  ["providers", "logout"],
   ["agent", "create"],
   ["agent", "list"],
   ["session", "list"],

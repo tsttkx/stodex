@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { resolveAutoMemoryEnabled } from "../src-ink/memory/data"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { buildMemoryPanelData, resolveAutoMemoryEnabled } from "../src-ink/memory/data"
 
 describe("resolveAutoMemoryEnabled", () => {
   test("uses the configured value when the environment is unset", () => {
@@ -17,4 +20,90 @@ describe("resolveAutoMemoryEnabled", () => {
     expect(resolveAutoMemoryEnabled(false, "0")).toBe(true)
     expect(resolveAutoMemoryEnabled(false, "False")).toBe(true)
   })
+})
+
+test("memory data reuses CCB discovery for STODEX.md and MEMORY.md", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "stodex-memory-"))
+  const config = path.join(root, "config")
+  const project = path.join(root, "project")
+  const directory = path.join(project, "src")
+  const autoMemory = path.join(root, "auto-memory")
+  await Promise.all([mkdir(config), mkdir(directory, { recursive: true }), mkdir(autoMemory)])
+  await Promise.all([
+    writeFile(path.join(config, "STODEX.md"), "global instructions"),
+    writeFile(path.join(project, "STODEX.md"), "project instructions"),
+    writeFile(path.join(directory, "STODEX.local.md"), "local instructions"),
+    writeFile(path.join(autoMemory, "MEMORY.md"), "  persistent project memory  \n"),
+  ])
+
+  try {
+    const data = await buildMemoryPanelData({
+      paths: { home: root, state: path.join(root, "state"), config, worktree: project, directory },
+      canonicalProjectRoot: project,
+      globalConfig: { autoMemoryDirectory: autoMemory },
+      projectConfig: {},
+      agents: [],
+    })
+
+    expect(data.files.filter((file) => file.exists).map((file) => [file.type, file.path, file.content])).toEqual([
+      ["User", path.join(config, "STODEX.md"), "global instructions"],
+      ["Project", path.join(project, "STODEX.md"), "project instructions"],
+      ["Local", path.join(directory, "STODEX.local.md"), "local instructions"],
+      ["AutoMem", path.join(autoMemory, "MEMORY.md"), "persistent project memory"],
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("disabled auto-memory is omitted even when MEMORY.md exists", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "stodex-memory-disabled-"))
+  const config = path.join(root, "config")
+  const project = path.join(root, "project")
+  const autoMemory = path.join(root, "auto-memory")
+  await Promise.all([mkdir(config), mkdir(project), mkdir(autoMemory)])
+  await writeFile(path.join(autoMemory, "MEMORY.md"), "must stay hidden")
+
+  try {
+    const data = await buildMemoryPanelData({
+      paths: { home: root, state: path.join(root, "state"), config, worktree: project, directory: project },
+      canonicalProjectRoot: project,
+      globalConfig: { autoMemoryEnabled: false, autoMemoryDirectory: autoMemory },
+      projectConfig: {},
+      agents: [],
+    })
+
+    expect(data.autoMemoryEnabled).toBe(false)
+    expect(data.files.some((file) => file.type === "AutoMem")).toBe(false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("memory data uses CCB's 200-line MEMORY.md truncation", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "stodex-memory-truncation-"))
+  const config = path.join(root, "config")
+  const project = path.join(root, "project")
+  const autoMemory = path.join(root, "auto-memory")
+  await Promise.all([mkdir(config), mkdir(project), mkdir(autoMemory)])
+  await writeFile(
+    path.join(autoMemory, "MEMORY.md"),
+    Array.from({ length: 201 }, (_, index) => `line-${index + 1}`).join("\n"),
+  )
+
+  try {
+    const data = await buildMemoryPanelData({
+      paths: { home: root, state: path.join(root, "state"), config, worktree: project, directory: project },
+      canonicalProjectRoot: project,
+      globalConfig: { autoMemoryDirectory: autoMemory },
+      projectConfig: {},
+      agents: [],
+    })
+    const content = data.files.find((file) => file.type === "AutoMem")?.content
+
+    expect(content).toContain("line-200\n\n> WARNING: MEMORY.md is 201 lines (limit: 200)")
+    expect(content).not.toContain("line-201")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

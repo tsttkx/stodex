@@ -53,13 +53,15 @@ export function PromptInput({
   const submit = useCallback((submitted: string) => {
     const expanded = expandPastedTextRefs(submitted, pastedContents)
     const [name, ...args] = expanded.trim().slice(1).split(/\s+/)
-    const local = expanded.trim().startsWith("/") && args.length === 0
-      ? commands.find((command) => command.name === name && command.run)
+    const local = expanded.trim().startsWith("/")
+      ? commands.find(
+          (command) => command.name === name && command.run && (args.length === 0 || command.argumentHint),
+        )
       : undefined
     if (local?.run) {
       queueMicrotask(() => {
         onChange("")
-        local.run?.()
+        local.run?.(args.join(" "))
       })
       return
     }

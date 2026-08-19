@@ -12,12 +12,19 @@ import { useAppState } from "./state"
 import type { MessageBundle } from "./state"
 import { isToolResultTruncated, ToolMessage } from "./tool-message"
 import { Welcome } from "./welcome"
-import { MemoryUpdateNotification } from "./memory/MemoryUpdateNotification"
 
 const emptyMessages: MessageBundle[] = []
+const emptyLocalOutputs: TranscriptLocalOutput[] = []
 const maxPromptChars = 10_000
 const promptHeadChars = 2_500
 const promptTailChars = 2_500
+const noReasoningID = "no-thinking"
+
+export type TranscriptLocalOutput = {
+  id: number
+  afterMessageID?: string
+  content: React.ReactNode
+}
 
 export const Transcript = React.memo(function Transcript({
   expanded,
@@ -25,23 +32,27 @@ export const Transcript = React.memo(function Transcript({
   collapseLongMessages = false,
   scrollRef,
   hidePastReasoning = false,
+  localOutputs = emptyLocalOutputs,
 }: {
   expanded: boolean
   sessionID?: string
   collapseLongMessages?: boolean
   scrollRef?: RefObject<ScrollBoxHandle | null>
   hidePastReasoning?: boolean
+  localOutputs?: TranscriptLocalOutput[]
 }) {
   const messages = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     return target ? (state.messages[target] ?? emptyMessages) : emptyMessages
   })
   const isContentExpanded = React.useCallback(() => expanded, [expanded])
-  if (messages.length === 0) return <Welcome />
+  if (messages.length === 0 && localOutputs.length === 0) return <Welcome />
+  const latestUserIndex = messages.findLastIndex((message) => message.info.role === "user")
   const latestReasoningID = hidePastReasoning
     ? messages
+        .slice(latestUserIndex + 1)
         .findLast((message) => message.parts.some((part) => part.type === "reasoning" && part.text))
-        ?.parts.findLast((part) => part.type === "reasoning" && part.text)?.id
+        ?.parts.findLast((part) => part.type === "reasoning" && part.text)?.id ?? noReasoningID
     : undefined
   if (scrollRef) {
     return (
@@ -51,22 +62,32 @@ export const Transcript = React.memo(function Transcript({
         collapseLongMessages={collapseLongMessages}
         latestReasoningID={latestReasoningID}
         scrollRef={scrollRef}
+        localOutputs={localOutputs}
       />
     )
   }
   return (
     <Box flexDirection="column" paddingY={1}>
-      {messages.map((message) => (
-        <OffscreenFreeze key={message.info.id}>
-          <MessageView
-            message={message}
-            expanded={expanded}
-            collapseLongMessages={collapseLongMessages}
-            isContentExpanded={isContentExpanded}
-            latestReasoningID={latestReasoningID}
-          />
-        </OffscreenFreeze>
-      ))}
+      {messages.length === 0 ? <Welcome /> : null}
+      {transcriptEntries(messages, localOutputs, expanded, latestReasoningID).map((entry) =>
+        entry.type === "local" ? (
+          <OffscreenFreeze key={`local:${entry.output.id}`}>
+            <MessageResponse>
+              <Box flexDirection="column" flexShrink={0}>{entry.output.content}</Box>
+            </MessageResponse>
+          </OffscreenFreeze>
+        ) : (
+          <OffscreenFreeze key={entry.message.info.id}>
+            <MessageView
+              message={entry.message}
+              expanded={expanded}
+              collapseLongMessages={collapseLongMessages}
+              isContentExpanded={isContentExpanded}
+              latestReasoningID={latestReasoningID}
+            />
+          </OffscreenFreeze>
+        ),
+      )}
     </Box>
   )
 })
@@ -77,12 +98,14 @@ function VirtualTranscript({
   collapseLongMessages,
   latestReasoningID,
   scrollRef,
+  localOutputs,
 }: {
   messages: MessageBundle[]
   expanded: boolean
   collapseLongMessages: boolean
   latestReasoningID?: string
   scrollRef: RefObject<ScrollBoxHandle | null>
+  localOutputs: TranscriptLocalOutput[]
 }) {
   const { columns } = useTerminalSize()
   const [expandedKeys, setExpandedKeys] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -98,28 +121,35 @@ function VirtualTranscript({
     (key: string) => expandedKeys.size > 0 && expandedKeys.has(key),
     [expandedKeys],
   )
-  const renderableMessages = React.useMemo(
-    () => messages.filter((message) => isRenderableMessage(message, latestReasoningID)),
-    [latestReasoningID, messages],
+  const entries = React.useMemo(
+    () => transcriptEntries(messages, localOutputs, expanded, latestReasoningID),
+    [expanded, latestReasoningID, localOutputs, messages],
   )
-  const keys = React.useMemo(() => renderableMessages.map((message) => message.info.id), [renderableMessages])
+  const keys = React.useMemo(
+    () => entries.map((entry) => entry.type === "local" ? `local:${entry.output.id}` : entry.message.info.id),
+    [entries],
+  )
   const virtual = useVirtualScroll(scrollRef, keys, columns)
   const [start, end] = virtual.range
   return (
     <>
       <Box ref={virtual.spacerRef} height={virtual.topSpacer} flexShrink={0} />
-      {renderableMessages.slice(start, end).map((message, index) => {
+      {entries.slice(start, end).map((entry, index) => {
         const key = keys[start + index]!
         return (
           <Box key={key} ref={virtual.measureRef(key)} flexDirection="column" flexShrink={0}>
-            <MessageView
-              message={message}
-              expanded={expanded}
-              collapseLongMessages={collapseLongMessages}
-              isContentExpanded={isContentExpanded}
-              onContentToggle={onContentToggle}
-              latestReasoningID={latestReasoningID}
-            />
+            {entry.type === "local" ? (
+              <MessageResponse>{entry.output.content}</MessageResponse>
+            ) : (
+              <MessageView
+                message={entry.message}
+                expanded={expanded}
+                collapseLongMessages={collapseLongMessages}
+                isContentExpanded={isContentExpanded}
+                onContentToggle={onContentToggle}
+                latestReasoningID={latestReasoningID}
+              />
+            )}
           </Box>
         )
       })}
@@ -128,7 +158,32 @@ function VirtualTranscript({
   )
 }
 
-function isRenderableMessage(message: MessageBundle, latestReasoningID?: string) {
+function transcriptEntries(
+  messages: MessageBundle[],
+  localOutputs: TranscriptLocalOutput[],
+  expanded: boolean,
+  latestReasoningID?: string,
+) {
+  const entries: Array<
+    | { type: "message"; message: MessageBundle }
+    | { type: "local"; output: TranscriptLocalOutput }
+  > = []
+  const inserted = new Set<number>()
+  messages.forEach((message) => {
+    if (isRenderableMessage(message, expanded, latestReasoningID)) entries.push({ type: "message", message })
+    localOutputs.forEach((output) => {
+      if (output.afterMessageID !== message.info.id) return
+      entries.push({ type: "local", output })
+      inserted.add(output.id)
+    })
+  })
+  localOutputs.forEach((output) => {
+    if (!inserted.has(output.id)) entries.push({ type: "local", output })
+  })
+  return entries
+}
+
+function isRenderableMessage(message: MessageBundle, expanded: boolean, latestReasoningID?: string) {
   if (message.info.role === "user") {
     return message.parts.some(
       (part) => part.type === "text" && (!part.synthetic || Boolean(parseProgrammaticOutput(part.text))),
@@ -138,10 +193,10 @@ function isRenderableMessage(message: MessageBundle, latestReasoningID?: string)
   return message.parts.some((part) => {
     if (part.type === "text") {
       if (part.synthetic) return Boolean(parseProgrammaticOutput(part.text))
-      return !part.ignored && Boolean(part.text)
+      return !part.ignored && Boolean(part.text) && !Array.isArray(part.metadata?.memorySavedPaths)
     }
     if (part.type === "reasoning") {
-      return Boolean(part.text) && (!latestReasoningID || part.id === latestReasoningID)
+      return expanded && Boolean(part.text) && (!latestReasoningID || part.id === latestReasoningID)
     }
     if (part.type === "tool") return part.tool !== "todowrite"
     return part.type === "subtask" || part.type === "file" || part.type === "retry" || part.type === "compaction"
@@ -217,18 +272,7 @@ const MessageView = React.memo(function MessageView({
     <Box flexDirection="column" width="100%">
       {message.parts.map((part) => {
         if (part.type === "text") {
-          const memorySavedPaths = Array.isArray(part.metadata?.memorySavedPaths)
-            ? part.metadata.memorySavedPaths.filter((item): item is string => typeof item === "string")
-            : []
-          if (memorySavedPaths.length > 0) {
-            return (
-              <Box key={part.id} flexDirection="column" marginTop={1}>
-                {memorySavedPaths.map((memoryPath) => (
-                  <MemoryUpdateNotification key={memoryPath} memoryPath={memoryPath} />
-                ))}
-              </Box>
-            )
-          }
+          if (Array.isArray(part.metadata?.memorySavedPaths)) return null
           const output = part.synthetic ? parseProgrammaticOutput(part.text) : undefined
           const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
           if (output)
@@ -280,24 +324,17 @@ const MessageView = React.memo(function MessageView({
           )
         }
         if (part.type === "reasoning") {
+          if (!expanded) return null
           if (latestReasoningID && part.id !== latestReasoningID) return null
           return part.text ? (
-            expanded ? (
-              <Box key={part.id} flexDirection="column" gap={1} marginTop={1} width="100%">
-                <Text dimColor italic>
-                  ∴ Thinking…
-                </Text>
-                <Box paddingLeft={2}>
-                  <Markdown dimColor>{part.text}</Markdown>
-                </Box>
+            <Box key={part.id} flexDirection="column" gap={1} marginTop={1} width="100%">
+              <Text dimColor italic>
+                ∴ Thinking…
+              </Text>
+              <Box paddingLeft={2}>
+                <Markdown dimColor>{part.text}</Markdown>
               </Box>
-            ) : (
-              <Box key={part.id} marginTop={1}>
-                <Text dimColor italic>
-                  ∴ Thinking <Text dimColor>(ctrl+o to expand)</Text>
-                </Text>
-              </Box>
-            )
+            </Box>
           ) : null
         }
         if (part.type === "tool") {

@@ -25,6 +25,7 @@ import { isRecord } from "@/util/record"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Database } from "@opencode-ai/core/database/database"
 import { Usage, type LLMEvent } from "@opencode-ai/llm"
+import { ProviderError } from "@/provider/error"
 
 const DOOM_LOOP_THRESHOLD = 3
 export type Result = "compact" | "stop" | "continue"
@@ -645,12 +646,36 @@ const layer = Layer.effect(
             ctx.reasoningMap = {}
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream(streamInput)
+            let hasFinishReason = false
+            let hasAssistantOutput = false
 
             yield* stream.pipe(
-              Stream.tap((event) => handleEvent(event)),
+              Stream.tap((event) =>
+                Effect.gen(function* () {
+                  if (
+                    (event.type === "text-delta" || event.type === "reasoning-delta") &&
+                    event.text.length > 0
+                  ) {
+                    hasAssistantOutput = true
+                  }
+                  if (event.type === "tool-call") hasAssistantOutput = true
+                  if (
+                    (event.type === "step-finish" || event.type === "finish") &&
+                    event.reason !== "unknown"
+                  ) {
+                    hasFinishReason = true
+                  }
+                  yield* handleEvent(event)
+                }),
+              ),
               Stream.takeUntil(() => ctx.needsCompaction),
               Stream.runDrain,
             )
+            if (!hasAssistantOutput && !hasFinishReason) {
+              return yield* Effect.fail(
+                new ProviderError.ResponseStreamError("Stream ended without receiving any assistant output"),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {

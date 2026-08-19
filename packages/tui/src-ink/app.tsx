@@ -24,6 +24,7 @@ import { SelectList } from "./select-list"
 import { selectAgent, selectModel, selectSession, useAppActions, useAppState } from "./state"
 import type { AppState } from "./state"
 import { Transcript } from "./transcript"
+import type { TranscriptLocalOutput } from "./transcript"
 import type { StodexCommand } from "./ccb-bridge"
 import { useCopyOnSelect, useSelectionBgColor } from "./selection"
 import type { TuiInput } from "./types"
@@ -39,11 +40,13 @@ import { LocalMemoryPanel } from "./memory/LocalMemoryPanel"
 import { MemoryPanel } from "./memory/MemoryPanel"
 import { buildMergePrompt, SnapshotUpdateDialog } from "./memory/SnapshotUpdateDialog"
 import { useAttentionNotifications } from "./attention-notifications"
-import { ConnectPanel } from "./connect/ConnectPanel"
+import { ContextVisualization } from "./context/ContextVisualization"
+import type { ContextSnapshot } from "./context/types"
 
-type Overlay = "models" | "connect" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks" | "memory" | "localMemory"
+type Overlay = "models" | "agents" | "sessions" | "workflow" | "effort" | "help" | "backgroundTasks" | "memory" | "localMemory"
 
 export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void }) {
+  const { columns } = useTerminalSize()
   const selection = useSelection()
   useCopyOnSelect(selection, true)
   useSelectionBgColor(selection)
@@ -115,6 +118,8 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   const [showTodos, setShowTodos] = useState(true)
   const [handledSnapshots, setHandledSnapshots] = useState<ReadonlySet<string>>(() => new Set())
   const [snapshotPrompt, setSnapshotPrompt] = useState<string>()
+  const [contextSnapshots, setContextSnapshots] = useState<ContextSnapshot[]>([])
+  const nextContextSnapshotID = useRef(1)
   const transcriptRef = useRef<ScrollBoxHandle>(null)
   const initialPromptSent = useRef(false)
   const loadingStartTimeRef = useRef(0)
@@ -132,11 +137,32 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
   }
   if (!busy) timedSessionRef.current = undefined
   wasBusyRef.current = busy
+  const contextSessionID = viewingAgentID ?? taskState.sessionID
+  const contextOutputs = useMemo<TranscriptLocalOutput[]>(
+    () => contextSnapshots
+      .filter((snapshot) => snapshot.sessionID === contextSessionID)
+      .map((snapshot) => ({
+        id: snapshot.id,
+        afterMessageID: snapshot.afterMessageID,
+        content: <ContextVisualization data={snapshot.data} detailed={snapshot.detailed} />,
+      })),
+    [contextSessionID, contextSnapshots],
+  )
+  const showContext = useCallback((args?: string) => {
+    const sessionID = contextSessionID
+    const afterMessageID = sessionID ? taskState.messages[sessionID]?.at(-1)?.info.id : undefined
+    const id = nextContextSnapshotID.current++
+    void actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) }).then((data) => {
+      setContextSnapshots((current) => [
+        ...current,
+        { id, sessionID, afterMessageID, detailed: args?.trim() === "all", data },
+      ])
+    })
+  }, [actions, columns, contextSessionID, taskState.messages])
   const promptCommands = useMemo<StodexCommand[]>(
     () => [
       { name: "new", description: "Start a new session", run: actions.newSession },
       { name: "models", description: "Choose a model", run: () => setOverlay("models") },
-      { name: "connect", description: "Connect a provider", run: () => setOverlay("connect") },
       { name: "agents", description: "Manage agents", run: () => setOverlay("agents") },
       { name: "sessions", description: "Open a session", run: () => setOverlay("sessions") },
       {
@@ -150,16 +176,26 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
         },
       },
       { name: "effort", description: "Set model effort", run: () => setOverlay("effort") },
-      { name: "memory", description: "View and manage Stodex memory", run: () => setOverlay("memory") },
+      {
+        name: "context",
+        description: "Visualize current context usage as a colored grid",
+        argumentHint: "all",
+        run: showContext,
+      },
+      {
+        name: "memory",
+        description: "View and manage Stodex memory",
+        run: () => void actions.refreshMemoryPanelData().then(() => setOverlay("memory")),
+      },
       { name: "local-memory", description: "Manage local memory stores for notes and context", run: () => setOverlay("localMemory") },
       { name: "lm", description: "Manage local memory stores for notes and context", run: () => setOverlay("localMemory") },
       { name: "help", description: "Show commands", run: () => setOverlay("help") },
       { name: "exit", description: "Exit Stodex", run: onExit },
       ...commands
-        .filter((command) => !["memory", "local-memory", "lm"].includes(command.name))
+        .filter((command) => !["context", "memory", "local-memory", "lm"].includes(command.name))
         .map((command) => ({ name: command.name, description: command.description })),
     ],
-    [actions.newSession, commands, onExit],
+    [actions.newSession, actions.refreshMemoryPanelData, commands, onExit, showContext],
   )
 
   useEffect(() => {
@@ -364,6 +400,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
             collapseLongMessages
             scrollRef={transcriptRef}
             hidePastReasoning
+            localOutputs={contextOutputs}
           />
         </ScrollBox>
         <Box
@@ -456,7 +493,7 @@ export function TuiApp({ input, onExit }: { input: TuiInput; onExit: () => void 
 
   return (
     <>
-      <Transcript expanded={false} sessionID={viewingAgentID} />
+      <Transcript expanded={false} sessionID={viewingAgentID} localOutputs={contextOutputs} />
       {approval}
       {modal}
       {approval || modal ? null : (
@@ -548,7 +585,8 @@ function StatusLineInner({
     sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state),
   )
   const model = useAppState((state) => {
-    const target = sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state)
+    if (!sessionID) return selectModel(state)
+    const target = state.sessions.find((candidate) => candidate.id === sessionID)
     if (!target?.model) return selectModel(state)
     return (
       state.models.find(
@@ -684,9 +722,6 @@ function OverlayView({
       />
     )
   }
-  if (overlay === "connect") {
-    return <ConnectPanel onDone={close} />
-  }
   if (overlay === "agents") {
     return <React.Suspense fallback={null}><AgentsPanel onDone={close} /></React.Suspense>
   }
@@ -790,13 +825,14 @@ function commandItems(commands: AppState["commands"]): PickerItem[] {
     { id: "sessions", label: "sessions", description: "Open a session" },
     { id: "workflow", label: "workflow", description: "Open Static and Dynamic Workflows" },
     { id: "effort", label: "effort", description: "Set model effort" },
+    { id: "context", label: "context", description: "Visualize current context usage as a colored grid" },
     { id: "memory", label: "memory", description: "View and manage Stodex memory" },
     { id: "local-memory", label: "local-memory", description: "Manage local memory stores for notes and context" },
     { id: "lm", label: "lm", description: "Manage local memory stores for notes and context" },
     { id: "help", label: "help", description: "Show commands" },
     { id: "exit", label: "exit", description: "Exit Stodex" },
     ...commands
-      .filter((command) => !["memory", "local-memory", "lm"].includes(command.name))
+      .filter((command) => !["context", "memory", "local-memory", "lm"].includes(command.name))
       .map((command) => ({ id: command.name, label: command.name, description: command.description })),
   ]
 }

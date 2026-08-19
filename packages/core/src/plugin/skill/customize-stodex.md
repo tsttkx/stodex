@@ -68,7 +68,7 @@ Every field is optional.
   "share": "manual" | "auto" | "disabled",
   "autoupdate": true | false | "notify",
   "snapshot": true,
-  "instructions": ["AGENTS.md", "docs/style.md"],
+  "instructions": ["STODEX.md", "docs/style.md"],
 
   "skills": {
     "paths": [".stodex/skills", "/abs/path/to/skills"],
@@ -102,10 +102,20 @@ Every field is optional.
   },
 
   "provider": {
-    "anthropic": { "options": { "apiKey": "..." } }
+    "relay": {
+      "name": "Relay",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://relay.example.com/v1",
+        "apiKey": "{env:RELAY_API_KEY}"
+      },
+      "models": {
+        "model-id": { "name": "Model name" }
+      }
+    }
   },
-  "disabled_providers": ["openai"],
-  "enabled_providers": ["anthropic"],
+  "disabled_providers": ["old-relay"],
+  "enabled_providers": ["relay"],
 
   "mcp": {
     "playwright": {
@@ -157,6 +167,64 @@ Shape notes worth being explicit about:
 - `plugin` is an array of strings or `[name, options]` tuples, not an object.
 - `mcp[name].command` is an array of strings, never a single string. `type` is required.
 - `permission` is either a string action or an object keyed by tool name.
+
+## Model APIs
+
+Stodex loads model metadata from OpenCode's online `models.dev` catalog. Each
+entry under `models` configures one concrete model API. `catalogProvider` and
+`model` are matched exactly; Stodex never guesses from the provider name, model
+display name, or URL, and it never imports the catalog provider's sibling
+models.
+
+OpenCode Zen remains available as the single built-in service exception so its
+free model quota continues to work. Stodex does not restore `/connect`, the
+Provider CLI, or their authentication UI.
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "codemao/gpt-5.6-sol",
+  "models": [
+    {
+      "providerName": "CodeMao",
+      "catalogProvider": "openai",
+      "model": "gpt-5.6-sol",
+      "apiFormat": "openai_chat",
+      "baseUrl": "https://codemao.example/v1",
+      "apiKey": "{env:CODEMAO_API_KEY}",
+      "effort": ["low", "medium", "high", "xhigh", "max"]
+    },
+    {
+      "providerName": "RightCode",
+      "catalogProvider": "openai",
+      "model": "gpt-5.6-sol",
+      "apiFormat": "openai_responses",
+      "baseUrl": "https://rightcode.example/v1",
+      "apiKey": "{env:RIGHTCODE_API_KEY}"
+    }
+  ]
+}
+```
+
+`providerName` and `model` form the Ally-style local identity. Matching is
+case-insensitive for duplicate detection, and a later duplicate replaces the
+earlier entry. CodeMao and RightCode remain separate local model APIs even when
+they reference the same catalog model, so their URLs and keys cannot mix.
+
+`apiFormat` is required and accepts `openai_chat`, `openai_responses`, or
+`anthropic_messages`. It selects the protocol adapter explicitly; Stodex does
+not infer a protocol from the URL or catalog provider.
+
+`effort` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and
+`max`. When omitted, Stodex keeps the online model's supported effort variants.
+When present, it filters those variants and preserves the configured order. An
+unsupported value is rejected by configuration validation, while an effort not
+supported by the exact catalog model is not fabricated.
+
+Use `{env:NAME}` or `{file:path}` for API keys. Plain-text keys are accepted but
+should not be committed to a project config. If either `catalogProvider` or
+`model` is absent from the online catalog, Stodex reports the exact missing pair
+and skips that entry instead of falling back to a similar model.
 
 ## Skills
 

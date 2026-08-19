@@ -6,7 +6,7 @@ const ENTRYPOINT = "MEMORY.md"
 
 export async function buildMemoryPanelData(input: MemoryPanelSource): Promise<MemoryPanelData> {
   const autoMemoryPath = autoPath(input)
-  const files = await memoryFiles(input)
+  const files = await memoryFiles(input, autoMemoryPath)
   return {
     paths: input.paths,
     canonicalProjectRoot: input.canonicalProjectRoot,
@@ -61,38 +61,54 @@ function agentMemoryName(value: string) {
   return name
 }
 
-async function memoryFiles(input: MemoryPanelSource) {
+async function memoryFiles(input: MemoryPanelSource, autoMemoryPath: string) {
   const result: MemoryFileInfo[] = []
   const seen = new Set<string>()
-  const add = async (file: Omit<MemoryFileInfo, "exists">, includeMissing = false) => {
+  const add = async (file: Omit<MemoryFileInfo, "content" | "exists">, includeMissing = false) => {
     const normalized = path.resolve(file.path)
     if (seen.has(normalized)) return
     const exists = await access(normalized).then(() => true).catch(() => false)
     if (!exists && !includeMissing) return
     seen.add(normalized)
-    result.push({ ...file, path: normalized, exists })
+    const rawContent = exists
+      ? await Bun.file(normalized)
+          .text()
+          .catch(() => "")
+      : ""
+    result.push({
+      ...file,
+      path: normalized,
+      exists,
+      content: file.type === "AutoMem" ? truncateEntrypointContent(rawContent) : rawContent,
+    })
   }
 
-  const userMemoryPath = path.join(input.paths.config, "AGENTS.md")
-  await add({ path: userMemoryPath, type: "User", description: "Saved in ~/.config/stodex/AGENTS.md" }, true)
+  const userMemoryPath = path.join(input.paths.config, "STODEX.md")
+  await add({ path: userMemoryPath, type: "User", description: "Saved in ~/.config/stodex/STODEX.md" }, true)
 
   const projectDirs = directories(input.paths.worktree, input.paths.directory)
   for (const directory of projectDirs) {
     await add({
-      path: path.join(directory, "AGENTS.md"),
+      path: path.join(directory, "STODEX.md"),
       type: "Project",
       isNested: directory !== input.paths.directory && directory !== input.paths.worktree,
       description: directory === input.paths.directory
-        ? `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./AGENTS.md`
+        ? `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./STODEX.md`
         : "dynamically loaded",
+    })
+    await add({
+      path: path.join(directory, "STODEX.local.md"),
+      type: "Local",
+      isNested: directory !== input.paths.directory && directory !== input.paths.worktree,
+      description: "user's private project instructions, not checked in",
     })
   }
 
-  const projectMemoryPath = path.join(input.paths.directory, "AGENTS.md")
+  const projectMemoryPath = path.join(input.paths.directory, "STODEX.md")
   await add({
     path: projectMemoryPath,
     type: "Project",
-    description: `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./AGENTS.md`,
+    description: `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./STODEX.md`,
   }, true)
 
   const instructions = input.projectConfig.instructions ?? []
@@ -119,6 +135,14 @@ async function memoryFiles(input: MemoryPanelSource) {
     for (const match of await matches) {
       await add({ path: match, type: "Project", description: "configured instruction" })
     }
+  }
+
+  if (resolveAutoMemoryEnabled(input.globalConfig.autoMemoryEnabled, process.env.STODEX_DISABLE_AUTO_MEMORY)) {
+    await add({
+      path: path.join(autoMemoryPath, ENTRYPOINT),
+      type: "AutoMem",
+      description: "user's auto-memory, persists across conversations",
+    })
   }
 
   return result
@@ -190,4 +214,38 @@ export function resolveAutoMemoryEnabled(configured: boolean | undefined, disabl
   if (disabled === "1" || disabled?.toLowerCase() === "true") return false
   if (disabled === "0" || disabled?.toLowerCase() === "false") return true
   return configured ?? true
+}
+
+function truncateEntrypointContent(raw: string) {
+  const trimmed = raw.trim()
+  const contentLines = trimmed.split("\n")
+  const lineCount = contentLines.length
+  const byteCount = trimmed.length
+  const wasLineTruncated = lineCount > 200
+  const wasByteTruncated = byteCount > 25_000
+  if (!wasLineTruncated && !wasByteTruncated) return trimmed
+
+  const lineTruncated = wasLineTruncated ? contentLines.slice(0, 200).join("\n") : trimmed
+  const truncated = (() => {
+    if (lineTruncated.length <= 25_000) return lineTruncated
+    const cutAt = lineTruncated.lastIndexOf("\n", 25_000)
+    return lineTruncated.slice(0, cutAt > 0 ? cutAt : 25_000)
+  })()
+  const reason = (() => {
+    if (wasByteTruncated && !wasLineTruncated) {
+      return `${formatFileSize(byteCount)} (limit: ${formatFileSize(25_000)}) — index entries are too long`
+    }
+    if (wasLineTruncated && !wasByteTruncated) return `${lineCount} lines (limit: 200)`
+    return `${lineCount} lines and ${formatFileSize(byteCount)}`
+  })()
+  return `${truncated}\n\n> WARNING: ${ENTRYPOINT} is ${reason}. Only part of it was loaded. Keep index entries to one line under ~200 chars; move detail into topic files.`
+}
+
+function formatFileSize(sizeInBytes: number) {
+  const kb = sizeInBytes / 1024
+  if (kb < 1) return `${sizeInBytes} bytes`
+  if (kb < 1024) return `${kb.toFixed(1).replace(/\.0$/, "")}KB`
+  const mb = kb / 1024
+  if (mb < 1024) return `${mb.toFixed(1).replace(/\.0$/, "")}MB`
+  return `${(mb / 1024).toFixed(1).replace(/\.0$/, "")}GB`
 }

@@ -137,6 +137,62 @@ describe("ProviderTransform.options - setCacheKey", () => {
     expect(result.promptCacheKey).toBeUndefined()
   })
 
+  test("Responses main and small requests keep the selected effort and cache key", async () => {
+    const prepare = (small: boolean) =>
+      LLMRequestPrep.prepare({
+        user: {
+          id: "msg_user-test",
+          sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: "test",
+          model: { providerID: "rightcode", modelID: "gpt-5.6-luna", variant: "medium" },
+        } as any,
+        sessionID,
+        model: {
+          ...mockModel,
+          id: ModelV2.ID.make("gpt-5.6-luna"),
+          providerID: ProviderV2.ID.make("rightcode"),
+          api: {
+            id: "gpt-5.6-luna",
+            url: "https://rightcode.test/v1",
+            npm: "@ai-sdk/openai",
+          },
+          options: { setCacheKey: true },
+          variants: {
+            low: { reasoningEffort: "low" },
+            medium: { reasoningEffort: "medium" },
+          },
+        },
+        agent: {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [],
+        } as any,
+        system: [],
+        messages: [{ role: "user", content: "Hello" }],
+        tools: {},
+        provider: { id: "rightcode", options: {} } as any,
+        auth: undefined,
+        plugin: {
+          trigger: (_name: string, _input: unknown, output: unknown) => Effect.succeed(output),
+          list: () => Effect.succeed([]),
+          init: () => Effect.void,
+        } as any,
+        flags: { outputTokenMax: 32_000, client: "test" } as any,
+        isWorkflow: false,
+        small,
+      })
+    const main = await Effect.runPromise(prepare(false))
+    const small = await Effect.runPromise(prepare(true))
+    for (const result of [main, small]) {
+      expect(result.params.options.promptCacheKey).toBe(sessionID)
+      expect(result.params.options.reasoningEffort).toBe("medium")
+      expect(result.params.options.setCacheKey).toBeUndefined()
+    }
+  })
+
   test("should set store=false for openai provider", () => {
     const openaiModel = {
       ...mockModel,
@@ -3834,6 +3890,26 @@ describe("ProviderTransform.variants", () => {
       expect(result.high).toEqual({ reasoningEffort: "high" })
     })
 
+    test("gpt-5.6 includes max effort", () => {
+      const model = createMockModel({
+        id: "relay/gpt-5.6",
+        providerID: "relay",
+        api: {
+          id: "gpt-5.6",
+          url: "https://relay.example.com/v1",
+          npm: "@ai-sdk/openai-compatible",
+        },
+      })
+      expect(Object.keys(ProviderTransform.variants(model))).toEqual([
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ])
+    })
+
     test("north-mini-code-1-0 returns only none and high", () => {
       const model = createMockModel({
         id: "cohere/north-mini-code-1-0",
@@ -3905,6 +3981,7 @@ describe("ProviderTransform.variants", () => {
       { id: "gpt-5-4", efforts: ["none", "low", "medium", "high", "xhigh"] },
       { id: "gpt-5.4", efforts: ["none", "low", "medium", "high", "xhigh"] },
       { id: "gpt-5-5", efforts: ["none", "low", "medium", "high", "xhigh"] },
+      { id: "gpt-5-6", efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
     ]) {
       test(`${testCase.id} returns supported Azure reasoning efforts`, () => {
         const result = ProviderTransform.variants(
@@ -3999,6 +4076,11 @@ describe("ProviderTransform.variants", () => {
       { id: "o4-mini-deep-research", releaseDate: "2025-06-26", efforts: ["medium"] },
       { id: "gpt-5.1", releaseDate: "2025-11-13", efforts: ["none", "low", "medium", "high"] },
       { id: "gpt-5.4", releaseDate: "2026-03-05", efforts: ["none", "low", "medium", "high", "xhigh"] },
+      {
+        id: "gpt-5.6",
+        releaseDate: "2026-08-01",
+        efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+      },
       {
         id: "gpt-5.5",
         modelID: "gpt-5-5",

@@ -92,16 +92,35 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     })
 
     const tool = Effect.fn("ExperimentalHttpApi.tool")(function* (ctx: { query: typeof ToolListQuery.Type }) {
-      const list = yield* registry.tools({
-        providerID: ctx.query.provider,
-        modelID: ctx.query.model,
-        agent: yield* agents.defaultInfo(),
-      })
-      return list.map((item) => ({
-        id: item.id,
-        description: item.description,
-        parameters: ToolJsonSchema.fromTool(item),
-      }))
+      const [list, mcpTools] = yield* Effect.all(
+        [
+          registry.tools({
+            providerID: ctx.query.provider,
+            modelID: ctx.query.model,
+            agent: yield* agents.defaultInfo(),
+          }),
+          mcp.tools(),
+        ],
+        { concurrency: "unbounded" },
+      )
+      return [
+        ...list.map((item) => ({
+          id: item.id,
+          description: item.description,
+          parameters: ToolJsonSchema.fromTool(item),
+        })),
+        ...Object.entries(mcpTools).map(([id, item]) => ({
+          id,
+          description: item.def.description ?? "",
+          parameters: {
+            ...item.def.inputSchema,
+            type: "object" as const,
+            properties: item.def.inputSchema.properties ?? {},
+            additionalProperties: false,
+          },
+          server: item.server,
+        })),
+      ]
     })
 
     const toolIDs = Effect.fn("ExperimentalHttpApi.toolIDs")(function* () {

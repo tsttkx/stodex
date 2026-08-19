@@ -26,6 +26,12 @@ test("StatusLine ignores parent input renders but updates from store changes", a
         providerName: "Test provider",
         model: { id: "model", providerID: "test", name: "Initial model", limit: { context: 128_000 } },
       },
+      {
+        providerID: "test",
+        modelID: "next-model",
+        providerName: "Test provider",
+        model: { id: "next-model", providerID: "test", name: "Selected model", limit: { context: 128_000 } },
+      },
     ],
     agents: [],
     messages: {
@@ -89,6 +95,13 @@ test("StatusLine ignores parent input renders but updates from store changes", a
     instances.get(stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
     await Bun.sleep(30)
     expect(stripAnsi(chunks.slice(redrawAt).join("")).replace(/\s/g, "")).toContain("▓▓▓▓▓░░░░░50%")
+
+    store.setState((current) => ({ ...current, modelID: "test/next-model" }))
+    await Bun.sleep(30)
+    const modelRedrawAt = chunks.length
+    instances.get(stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
+    await Bun.sleep(30)
+    expect(stripAnsi(chunks.slice(modelRedrawAt).join("")).replace(/\s/g, "")).toContain("Selectedmodel")
   } finally {
     instance.unmount()
     instance.cleanup()

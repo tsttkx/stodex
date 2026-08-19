@@ -1,0 +1,326 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { PassThrough } from "node:stream"
+import { renderSync, ThemeProvider } from "@anthropic/ink"
+import type { Model } from "@opencode-ai/sdk/v2"
+import React from "react"
+import stripAnsi from "strip-ansi"
+import { ContextVisualization } from "../src-ink/context/ContextVisualization"
+import { analyzeContext } from "../src-ink/context/data"
+import type { MessageBundle } from "../src-ink/state"
+import { MessageResponse } from "../src-ink/message-response"
+
+test("context analysis uses the status-line provider total and counts tool inputs and results", async () => {
+  const data = await analyzeContext({
+    messages: [
+      userMessage("session", "Review the implementation"),
+      assistantMessage("session", 4_000, 500, "result".repeat(4_000)),
+    ],
+    model: model(128_000),
+    modelName: "Test model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+    terminalWidth: 100,
+  })
+
+  expect(data.totalTokens).toBe(4_500)
+  expect(data.percentage).toBe(4)
+  expect(data.messageBreakdown?.toolCallTokens).toBeGreaterThan(0)
+  expect(data.messageBreakdown?.toolResultTokens).toBeGreaterThan(0)
+  expect(
+    data.categories
+      .filter((category) => category.name !== "Free space" && category.name !== "Autocompact buffer")
+      .reduce((sum, category) => sum + category.tokens, 0),
+  ).toBe(4_500)
+  expect(data.gridRows).toHaveLength(10)
+  expect(data.gridRows.every((row) => row.length === 10)).toBe(true)
+
+  const output = render(<ContextVisualization data={data} />, 100)
+  const compact = output.replace(/\s/g, "")
+  expect(compact).toContain("ContextUsage")
+  expect(compact).toContain("Testmodel")
+  expect(compact).toContain("4.5k/128ktokens(4%)")
+  expect(compact).toContain("Estimatedusagebycategory")
+  expect(output).toContain("⛝")
+  expectGridRowsContiguous(output, data.gridRows.length)
+})
+
+test("context analysis keeps the CCB narrow grid dimensions and handles a missing context limit", async () => {
+  const narrow = await analyzeContext({
+    messages: [],
+    model: model(128_000),
+    modelName: "Narrow model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+    terminalWidth: 79,
+  })
+  const large = await analyzeContext({
+    messages: [],
+    model: model(1_000_000),
+    modelName: "Large model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+    terminalWidth: 79,
+  })
+  const largeWide = await analyzeContext({
+    messages: [],
+    model: model(1_000_000),
+    modelName: "Large model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+    terminalWidth: 100,
+  })
+  const missing = await analyzeContext({
+    messages: [],
+    modelName: "No model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    terminalWidth: 40,
+  })
+
+  expect(narrow.gridRows).toHaveLength(5)
+  expect(narrow.gridRows.every((row) => row.length === 5)).toBe(true)
+  expect(large.gridRows).toHaveLength(10)
+  expect(large.gridRows.every((row) => row.length === 5)).toBe(true)
+  expect(largeWide.gridRows).toHaveLength(10)
+  expect(largeWide.gridRows.every((row) => row.length === 20)).toBe(true)
+  expect(missing.percentage).toBe(0)
+  expect(missing.gridRows.flat()).toHaveLength(25)
+  const missingOutput = render(<ContextVisualization data={missing} />, 40)
+  expect(missingOutput.replace(/\s/g, "")).toContain("Nomodel")
+  expect(missingOutput.replace(/\s/g, "")).toContain("0/0tokens(0%)")
+  expectGridRowsContiguous(missingOutput, missing.gridRows.length)
+})
+
+test("context renders the complete CCB MCP, memory, and grouped skill details", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "stodex-context-"))
+  const emptyMemory = path.join(directory, "EMPTY.md")
+  const projectMemory = path.join(directory, "STODEX.md")
+  await Promise.all([writeFile(emptyMemory, ""), writeFile(projectMemory, "project instructions")])
+
+  try {
+    const data = await analyzeContext({
+      messages: [],
+      model: model(1_000_000),
+      modelName: "Example model",
+      modelID: "example-model[1M]",
+      agents: [],
+      memoryFiles: [
+        { path: emptyMemory, type: "Project", exists: true, content: "" },
+        { path: projectMemory, type: "Project", exists: true, content: "project instructions" },
+      ],
+      skills: [
+        {
+          name: "xlsx",
+          description: "Spreadsheet skill",
+          location: path.join(directory, ".claude/skills/xlsx/SKILL.md"),
+        },
+        { name: "docx", description: "Document skill", location: path.join(directory, ".claude/skills/docx/SKILL.md") },
+        { name: "run1", description: "Built-in skill", location: "<built-in>" },
+        { name: "loop", description: "Built-in skill", location: "<built-in>" },
+      ],
+      tools: [
+        { id: "mcp_alpha_search", description: "Search", parameters: { type: "object" }, server: "alpha" },
+        { id: "mcp_alpha_fetch1", description: "Fetch1", parameters: { type: "object" }, server: "alpha" },
+      ],
+      paths: {
+        home: path.dirname(directory),
+        config: path.join(path.dirname(directory), ".config/stodex"),
+        worktree: directory,
+        directory,
+      },
+      compaction: { auto: true },
+      terminalWidth: 140,
+    })
+    const output = render(<ContextVisualization data={data} />, 140)
+    const compact = output.replace(/\s/g, "")
+    const summary = render(<ContextVisualization data={data} detailed={false} />, 140).replace(/\s/g, "")
+    const wrapped = render(
+      <MessageResponse>
+        <ContextVisualization data={data} />
+      </MessageResponse>,
+      140,
+    )
+
+    expect(data.gridRows).toHaveLength(10)
+    expect(data.gridRows.every((row) => row.length === 20)).toBe(true)
+    expect(data.memoryFiles[0]?.tokens).toBe(0)
+    expect(compact).toContain("Examplemodel")
+    expect(compact).toContain("example-model[1M]")
+    expect(compact).toContain("MCPtools·/mcp")
+    expect(compact).toContain("├mcp_alpha_search")
+    expect(compact).toContain("└mcp_alpha_fetch1")
+    expect(compact.match(/mcp_alpha_search/g)).toHaveLength(1)
+    expect(compact).toContain("Memoryfiles·/memory")
+    expect(compact).toContain("EMPTY.md:0tokens")
+    expect(compact).toContain("Skills·/skills")
+    expect(compact).toContain("Project")
+    expect(compact).toContain("Built-in")
+    expect(compact).toMatch(/[├└]xlsx:~\d+tokens/)
+    expect(compact).toMatch(/[├└]run1:~\d+tokens/)
+    expect(summary).toContain("2tools·")
+    expect(summary).toContain("2files·")
+    expect(summary).toContain("4skills·")
+    expect(summary).toContain("/contextalltoexpand")
+    expect(summary).not.toContain("mcp_alpha_search")
+    expect(summary).not.toContain("EMPTY.md")
+    expect(wrapped).toContain("⎿")
+    expectGridRowsContiguous(output, data.gridRows.length)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("context analysis excludes messages before the completed compaction boundary", async () => {
+  const old = userMessage("session", "old".repeat(20_000), "old")
+  const tail = userMessage("session", "retained tail", "tail")
+  const compaction = userMessage("session", "", "compact")
+  compaction.parts = [
+    {
+      id: "part-compact",
+      sessionID: "session",
+      messageID: compaction.info.id,
+      type: "compaction",
+      auto: true,
+      tail_start_id: tail.info.id,
+    },
+  ]
+  const summary = assistantMessage("session", 0, 0)
+  if (summary.info.role === "assistant") {
+    summary.info.parentID = compaction.info.id
+    summary.info.summary = true
+    summary.info.finish = "stop"
+  }
+  summary.parts = [
+    {
+      id: "part-summary",
+      sessionID: "session",
+      messageID: summary.info.id,
+      type: "text",
+      text: "compacted summary",
+    },
+  ]
+
+  const data = await analyzeContext({
+    messages: [old, tail, compaction, summary, userMessage("session", "continue", "continue")],
+    model: model(128_000),
+    modelName: "Test model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+    terminalWidth: 100,
+  })
+
+  expect(data.totalTokens).toBeLessThan(100)
+  expect(data.messageBreakdown?.userMessageTokens).toBeLessThan(100)
+})
+
+function render(node: React.ReactNode, columns: number) {
+  const stdout = Object.assign(new PassThrough(), { columns, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const chunks: string[] = []
+  stdout.on("data", (chunk) => chunks.push(chunk.toString()))
+  const instance = renderSync(<ThemeProvider initialState="dark">{node}</ThemeProvider>, {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  const output = stripAnsi(chunks.join(""))
+  instance.unmount()
+  instance.cleanup()
+  return output
+}
+
+function expectGridRowsContiguous(output: string, rowCount: number) {
+  const lines = output.split(/\r?\n/)
+  const gridStart = lines.findIndex((line) => /[⛀⛁⛶⛝]/.test(line))
+  expect(lines.slice(gridStart, gridStart + rowCount)).toHaveLength(rowCount)
+  expect(lines.slice(gridStart, gridStart + rowCount).every((line) => /[⛀⛁⛶⛝]/.test(line))).toBe(true)
+}
+
+function model(context: number) {
+  return {
+    id: "model",
+    providerID: "test",
+    name: "Test model",
+    limit: { context, output: 8_192 },
+  } as Model
+}
+
+function userMessage(sessionID: string, text: string, suffix = "user") {
+  const id = `msg-${suffix}`
+  return {
+    info: {
+      id,
+      sessionID,
+      role: "user",
+      agent: "general",
+      model: { providerID: "test", modelID: "model" },
+      time: { created: 1 },
+    },
+    parts: [{ id: `part-${suffix}`, sessionID, messageID: id, type: "text", text }],
+  } as MessageBundle
+}
+
+function assistantMessage(sessionID: string, input: number, cacheRead: number, toolOutput?: string) {
+  const id = `msg-assistant-${input}-${cacheRead}`
+  return {
+    info: {
+      id,
+      sessionID,
+      role: "assistant",
+      parentID: "msg-user",
+      providerID: "test",
+      modelID: "model",
+      mode: "general",
+      agent: "general",
+      path: { cwd: "D:\\techCode", root: "D:\\techCode" },
+      cost: 0,
+      tokens: { input, output: 1, reasoning: 0, cache: { read: cacheRead, write: 0 } },
+      time: { created: 2 },
+    },
+    parts: toolOutput
+      ? [
+          {
+            id: "part-tool",
+            sessionID,
+            messageID: id,
+            type: "tool",
+            callID: "call-tool",
+            tool: "bash",
+            state: {
+              status: "completed",
+              input: { command: "bun test" },
+              output: toolOutput,
+              title: "Run tests",
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          },
+        ]
+      : [],
+  } as MessageBundle
+}

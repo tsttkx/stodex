@@ -19,12 +19,12 @@ type Props = {
 export function MemoryFileSelector({ onSelect, onCancel }: Props) {
   const actions = useAppActions()
   const data = use(actions.getMemoryPanelData())
-  const memoryOptions = data.files.map((file) => {
+  const memoryOptions = data.files.filter((file) => file.type !== "AutoMem").map((file) => {
     const displayPath = display(file.path, data.paths.home, data.paths.directory)
     const existsLabel = file.exists ? "" : " (new)"
-    const label = file.type === "User" && file.path === path.join(data.paths.config, "AGENTS.md")
+    const label = file.type === "User" && file.path === path.join(data.paths.config, "STODEX.md")
       ? "User memory"
-      : file.type === "Project" && file.path === path.join(data.paths.directory, "AGENTS.md")
+      : file.type === "Project" && file.path === path.join(data.paths.directory, "STODEX.md")
         ? "Project memory"
         : file.isNested
           ? `L ${displayPath}${existsLabel}`

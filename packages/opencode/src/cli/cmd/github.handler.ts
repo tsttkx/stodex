@@ -17,7 +17,6 @@ import type {
   PullRequestEvent,
 } from "@octokit/webhooks-types"
 import { UI } from "../ui"
-import { ModelsDev } from "@opencode-ai/core/models-dev"
 import { InstanceRef } from "@/effect/instance-ref"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
@@ -156,20 +155,20 @@ export const githubInstall = Effect.fn("Cli.github.install")(function* () {
   const maybeCtx = yield* InstanceRef
   if (!maybeCtx) return yield* Effect.die("InstanceRef not provided")
   const ctx = maybeCtx
-  const modelsDev = yield* ModelsDev.Service
+  const providerService = yield* Provider.Service
+  const providers = yield* providerService.list()
   const gitSvc = yield* Git.Service
   yield* Effect.promise(async () => {
     {
+      if (Object.keys(providers).length === 0) {
+        prompts.log.error("No configured providers found. Configure a provider and model in stodex.json first.")
+        throw new UI.CancelledError()
+      }
+
       UI.empty()
       prompts.intro("Install GitHub agent")
       const app = await getAppInfo()
       await installGitHubApp()
-
-      const providers = await Effect.runPromise(modelsDev.get()).then((p) => {
-        // TODO: add guide for copilot, for now just hide it
-        delete p["github-copilot"]
-        return p
-      })
 
       const provider = await promptProvider()
       const model = await promptModel()

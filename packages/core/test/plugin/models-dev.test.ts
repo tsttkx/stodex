@@ -1,7 +1,9 @@
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { Catalog } from "@opencode-ai/core/catalog"
+import { Config } from "@opencode-ai/core/config"
+import { ConfigProviderPlugin } from "@opencode-ai/core/config/plugin/provider"
 import { Integration } from "@opencode-ai/core/integration"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -48,6 +50,12 @@ describe("ModelsDevPlugin", () => {
                   release_date: "2026-01-01",
                   attachment: false,
                   reasoning: true,
+                  reasoning_options: [
+                    { type: "effort", values: [null, "low"] },
+                    { type: "budget_tokens", min: 1_024 },
+                    { type: "budget_tokens", max: 32_768 },
+                    { type: "budget_tokens" },
+                  ],
                   temperature: true,
                   tool_call: true,
                   cost: {
@@ -93,7 +101,9 @@ describe("ModelsDevPlugin", () => {
       const base = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4"))
       const fast = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4-fast"))
 
-      expect(base?.variants).toEqual([])
+      expect(base?.variants).toEqual([
+        { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
+      ])
       expect(base?.request.body).toEqual({})
       expect(fast).toMatchObject({
         id: "gpt-5.4-fast",
@@ -104,7 +114,9 @@ describe("ModelsDevPlugin", () => {
           headers: { "x-mode": "fast" },
           body: { service_tier: "priority" },
         },
-        variants: [],
+        variants: [
+          { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
+        ],
       })
       expect(fast?.cost).toEqual([
         { input: 5, output: 30, cache: { read: 0.5, write: 0 } },
@@ -121,6 +133,199 @@ describe("ModelsDevPlugin", () => {
           cache: { read: 0.5, write: 0 },
         },
       ])
+    }),
+  )
+
+  it.effect("keeps online model metadata when config supplies only URL and key", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const catalog = yield* Catalog.Service
+      const online = {
+        name: "Reasoning Model",
+        context: 1_000_000,
+        output: 64_000,
+      }
+      const pluginHost = host({
+        catalog: catalogHost(catalog),
+        integration: integrationHost(integrations),
+      })
+      const models = ModelsDev.Service.of({
+        get: () =>
+          Effect.succeed({
+            opencode: {
+              id: "opencode",
+              name: "OpenCode Zen",
+              env: ["OPENCODE_API_KEY"],
+              models: {},
+            },
+            acme: {
+              id: "acme",
+              name: "Acme",
+              env: ["ACME_API_KEY"],
+              npm: "@ai-sdk/openai-compatible",
+              api: "https://catalog.acme.test/v1",
+              models: {
+                "reasoning-model": {
+                  id: "reasoning-model",
+                  name: online.name,
+                  release_date: "2026-01-01",
+                  attachment: false,
+                  reasoning: true,
+                  temperature: false,
+                  tool_call: true,
+                  limit: { context: online.context, output: online.output },
+                },
+              },
+            },
+          } satisfies Record<string, ModelsDev.Provider>),
+        refresh: () => Effect.void,
+      })
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: Schema.decodeUnknownSync(Config.Info)({
+                models: [
+                  {
+                    providerName: "Acme",
+                    catalogProvider: "acme",
+                    model: "reasoning-model",
+                    apiFormat: "openai_chat",
+                    baseUrl: "https://relay.acme.test/v1",
+                    apiKey: "secret",
+                  },
+                ],
+              }),
+            }),
+          ]),
+      })
+
+      yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
+      yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
+
+      const providerID = ProviderV2.ID.make("acme")
+      const model = yield* catalog.model.get(providerID, ModelV2.ID.make("reasoning-model"))
+      expect(model?.api).toMatchObject({
+        package: "@ai-sdk/openai-compatible",
+        url: "https://relay.acme.test/v1",
+      })
+      expect(model?.limit).toEqual({ context: 1_000_000, output: 64_000 })
+      expect((yield* catalog.model.available()).map((item) => item.id)).toContain(ModelV2.ID.make("reasoning-model"))
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeDefined()
+
+      online.name = "Reasoning Model Updated"
+      online.context = 1_500_000
+      online.output = 96_000
+      yield* catalog.reload()
+
+      const refreshed = yield* catalog.model.get(providerID, ModelV2.ID.make("reasoning-model"))
+      expect(refreshed?.name).toBe("Reasoning Model Updated")
+      expect(refreshed?.limit).toEqual({ context: 1_500_000, output: 96_000 })
+      expect(refreshed?.api.url).toBe("https://relay.acme.test/v1")
+      expect(refreshed?.request.body.apiKey).toBe("secret")
+    }),
+  )
+
+  it.effect("materializes one exact online model into isolated local model APIs", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const catalog = yield* Catalog.Service
+      const pluginHost = host({
+        catalog: catalogHost(catalog),
+        integration: integrationHost(integrations),
+      })
+      const models = ModelsDev.Service.of({
+        get: () =>
+          Effect.succeed({
+            openai: {
+              id: "openai",
+              name: "OpenAI",
+              env: ["OPENAI_API_KEY"],
+              npm: "@ai-sdk/openai",
+              api: "https://api.openai.com/v1",
+              models: {
+                "gpt-5.6-sol": {
+                  id: "gpt-5.6-sol",
+                  name: "GPT-5.6 Sol",
+                  release_date: "2026-08-01",
+                  attachment: true,
+                  reasoning: true,
+                  reasoning_options: [{ type: "effort", values: ["low", "high", "xhigh", "max"] }],
+                  temperature: false,
+                  tool_call: true,
+                  limit: { context: 1_000_000, output: 128_000 },
+                },
+              },
+            },
+          } satisfies Record<string, ModelsDev.Provider>),
+        refresh: () => Effect.void,
+      })
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: Schema.decodeUnknownSync(Config.Info)({
+                models: [
+                  {
+                    providerName: "CodeMao",
+                    catalogProvider: "openai",
+                    model: "gpt-5.6-sol",
+                    apiFormat: "openai_chat",
+                    baseUrl: "https://codemao.test/v1",
+                    apiKey: "codemao-key",
+                    effort: ["max", "low"],
+                  },
+                  {
+                    providerName: "RightCode",
+                    catalogProvider: "openai",
+                    model: "gpt-5.6-sol",
+                    apiFormat: "openai_responses",
+                    baseUrl: "https://rightcode.test/v1",
+                    apiKey: "rightcode-key",
+                    effort: ["high", "xhigh"],
+                  },
+                ],
+              }),
+            }),
+          ]),
+      })
+
+      yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
+      yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
+
+      const codemao = yield* catalog.model.get(
+        ProviderV2.ID.make("codemao"),
+        ModelV2.ID.make("gpt-5.6-sol"),
+      )
+      const rightcode = yield* catalog.model.get(
+        ProviderV2.ID.make("rightcode"),
+        ModelV2.ID.make("gpt-5.6-sol"),
+      )
+      expect(codemao).toMatchObject({
+        providerID: "codemao",
+        name: "GPT-5.6 Sol",
+        api: { package: "@ai-sdk/openai-compatible", url: "https://codemao.test/v1" },
+        limit: { context: 1_000_000, output: 128_000 },
+      })
+      expect(rightcode).toMatchObject({
+        providerID: "rightcode",
+        name: "GPT-5.6 Sol",
+        api: { package: "@ai-sdk/openai", url: "https://rightcode.test/v1" },
+        limit: { context: 1_000_000, output: 128_000 },
+      })
+      expect(codemao?.request.body.apiKey).toBe("codemao-key")
+      expect(rightcode?.request.body.apiKey).toBe("rightcode-key")
+      expect(codemao?.variants).toEqual([
+        { id: ModelV2.VariantID.make("max"), headers: {}, body: { reasoning_effort: "max" } },
+        { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
+      ])
+      expect(rightcode?.variants).toEqual([
+        { id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning: { effort: "high" } } },
+        { id: ModelV2.VariantID.make("xhigh"), headers: {}, body: { reasoning: { effort: "xhigh" } } },
+      ])
+      expect(yield* catalog.provider.get(ProviderV2.ID.openai)).toBeUndefined()
     }),
   )
 

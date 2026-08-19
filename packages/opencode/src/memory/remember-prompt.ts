@@ -6,7 +6,7 @@ Review the user's memory landscape and produce a clear report of proposed change
 ## Steps
 
 ### 1. Gather all memory layers
-Read AGENTS.md, AGENTS.local.md, CLAUDE.md, and CLAUDE.local.md from the project root (if they exist). Your auto-memory content is already in your system prompt — review it there.
+Read STODEX.md, STODEX.local.md, CLAUDE.md, and CLAUDE.local.md from the project root (if they exist). Your auto-memory content is already in your system prompt — review it there.
 
 **Success criteria**: You have the contents of all memory layers and can compare them.
 
@@ -15,12 +15,12 @@ For each substantive entry in auto-memory, determine the best destination:
 
 | Destination | What belongs there | Examples |
 |---|---|---|
-| **AGENTS.md** | Project conventions and instructions for Stodex that all contributors should follow | "use bun not npm", "API routes use kebab-case", "test command is bun test", "prefer functional style" |
-| **AGENTS.local.md** | Personal instructions for Stodex specific to this user, not applicable to other contributors | "I prefer concise responses", "always explain trade-offs", "don't auto-commit", "run tests before committing" |
+| **STODEX.md** | Project conventions and instructions for Stodex that all contributors should follow | "use bun not npm", "API routes use kebab-case", "test command is bun test", "prefer functional style" |
+| **STODEX.local.md** | Personal instructions for Stodex specific to this user, not applicable to other contributors | "I prefer concise responses", "always explain trade-offs", "don't auto-commit", "run tests before committing" |
 | **Stay in auto-memory** | Working notes, temporary context, or entries that don't clearly fit elsewhere | Session-specific observations, uncertain patterns |
 
 **Important distinctions:**
-- AGENTS.md and AGENTS.local.md contain instructions for Stodex, not user preferences for external tools (editor theme, IDE keybindings, etc. don't belong in either)
+- STODEX.md and STODEX.local.md contain instructions for Stodex, not user preferences for external tools (editor theme, IDE keybindings, etc. don't belong in either)
 - Workflow practices (PR conventions, merge strategies, branch naming) are ambiguous — ask the user whether they're personal or team-wide
 - When unsure, ask rather than guess
 
@@ -28,8 +28,8 @@ For each substantive entry in auto-memory, determine the best destination:
 
 ### 3. Identify cleanup opportunities
 Scan across all layers for:
-- **Duplicates**: Auto-memory entries already captured in AGENTS.md or AGENTS.local.md → propose removing from auto-memory
-- **Outdated**: AGENTS.md or AGENTS.local.md entries contradicted by newer auto-memory entries → propose updating the older layer
+- **Duplicates**: Auto-memory entries already captured in STODEX.md or STODEX.local.md → propose removing from auto-memory
+- **Outdated**: STODEX.md or STODEX.local.md entries contradicted by newer auto-memory entries → propose updating the older layer
 - **Conflicts**: Contradictions between any two layers → propose resolution, noting which is more recent
 
 **Success criteria**: All cross-layer issues identified.
@@ -41,7 +41,7 @@ Output a structured report grouped by action type:
 3. **Ambiguous** — entries where you need the user's input on destination
 4. **No action needed** — brief note on entries that should stay put
 
-If auto-memory is empty, say so and offer to review AGENTS.md for cleanup.
+If auto-memory is empty, say so and offer to review STODEX.md for cleanup.
 
 **Success criteria**: User can review and approve/reject each proposal individually.
 

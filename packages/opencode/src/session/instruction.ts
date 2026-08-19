@@ -13,6 +13,14 @@ import { withTransientReadRetry } from "@/util/effect-http-client"
 import { Global } from "@opencode-ai/core/global"
 import type { MessageV2 } from "./message-v2"
 import type { MessageID } from "./schema"
+import type { ConfigV1 } from "@opencode-ai/core/v1/config/config"
+import { MemoryPrompt } from "@/memory/prompt"
+import type { InstanceContext } from "@/project/instance-context"
+
+type MemoryContext = {
+  instance: InstanceContext
+  globalConfig: ConfigV1.Info
+}
 
 function extract(messages: SessionV1.WithParts[]) {
   const paths = new Set<string>()
@@ -34,7 +42,7 @@ function extract(messages: SessionV1.WithParts[]) {
 export interface Interface {
   readonly clear: (messageID: MessageID) => Effect.Effect<void>
   readonly systemPaths: () => Effect.Effect<Set<string>, FSUtil.Error>
-  readonly system: () => Effect.Effect<string[], FSUtil.Error>
+  readonly system: (memory?: MemoryContext) => Effect.Effect<string[], FSUtil.Error>
   readonly find: (dir: string) => Effect.Effect<string | undefined, FSUtil.Error>
   readonly resolve: (
     messages: SessionV1.WithParts[],
@@ -58,14 +66,15 @@ const layer: Layer.Layer<
     const flags = yield* RuntimeFlags.Service
     const http = HttpClient.filterStatusOk(withTransientReadRetry(yield* HttpClient.HttpClient))
     const globalFiles = [
-      path.join(global.config, "AGENTS.md"),
+      path.join(global.config, "STODEX.md"),
       ...(!flags.disableClaudeCodePrompt ? [path.join(global.home, ".claude", "CLAUDE.md")] : []),
     ]
     const instructionFiles = [
-      "AGENTS.md",
+      "STODEX.md",
       ...(!flags.disableClaudeCodePrompt ? ["CLAUDE.md"] : []),
       "CONTEXT.md", // deprecated
     ]
+    const localInstructionFiles = ["STODEX.local.md", ...(!flags.disableClaudeCodePrompt ? ["CLAUDE.local.md"] : [])]
 
     const state = yield* InstanceState.make(
       Effect.fn("Instruction.state")(() =>
@@ -119,7 +128,7 @@ const layer: Layer.Layer<
         }
       }
 
-      // The first project-level match wins so we don't stack AGENTS.md/CLAUDE.md from every ancestor.
+      // The first project-level match wins so we don't stack STODEX.md/CLAUDE.md from every ancestor.
       if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
         for (const file of instructionFiles) {
           const matches = yield* fs
@@ -129,6 +138,12 @@ const layer: Layer.Layer<
             matches.forEach((item) => paths.add(path.resolve(item)))
             break
           }
+        }
+        for (const file of localInstructionFiles) {
+          const matches = yield* fs
+            .findUp(file, ctx.directory, ctx.worktree)
+            .pipe(Effect.catch(() => Effect.succeed([])))
+          matches.forEach((item) => paths.add(path.resolve(item)))
         }
       }
 
@@ -152,7 +167,7 @@ const layer: Layer.Layer<
       return paths
     })
 
-    const system = Effect.fn("Instruction.system")(function* () {
+    const system = Effect.fn("Instruction.system")(function* (memory?: MemoryContext) {
       const config = yield* cfg.get()
       const paths = yield* systemPaths()
       const urls = (config.instructions ?? []).filter(
@@ -161,19 +176,42 @@ const layer: Layer.Layer<
 
       const files = yield* Effect.forEach(Array.from(paths), read, { concurrency: 8 })
       const remote = yield* Effect.forEach(urls, fetch, { concurrency: 4 })
+      const entrypoint = memory
+        ? yield* Effect.promise(() => MemoryPrompt.readEntrypoint(memory))
+        : null
 
       return [
         ...Array.from(paths).flatMap((item, i) => (files[i] ? [`Instructions from: ${item}\n${files[i]}`] : [])),
         ...urls.flatMap((item, i) => (remote[i] ? [`Instructions from: ${item}\n${remote[i]}`] : [])),
+        ...(entrypoint
+          ? [
+              `Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of ${entrypoint.file} (user's auto-memory, persists across conversations):\n\n${entrypoint.content}`,
+            ]
+          : []),
       ]
     })
 
+    const findExisting = Effect.fnUntraced(function* (dir: string, files: string[]) {
+      return (
+        yield* Effect.forEach(
+          files,
+          (file) => {
+            const filepath = path.resolve(path.join(dir, file))
+            return fs.existsSafe(filepath).pipe(Effect.map((exists) => (exists ? filepath : undefined)))
+          },
+          { concurrency: "unbounded" },
+        )
+      ).filter((filepath): filepath is string => filepath !== undefined)
+    })
+
     const find = Effect.fn("Instruction.find")(function* (dir: string) {
-      for (const file of instructionFiles) {
-        const filepath = path.resolve(path.join(dir, file))
-        if (yield* fs.existsSafe(filepath)) return filepath
-      }
-      return undefined
+      return (yield* findExisting(dir, [...instructionFiles, ...localInstructionFiles]))[0]
+    })
+
+    const findAll = Effect.fnUntraced(function* (dir: string) {
+      const primary = (yield* findExisting(dir, instructionFiles))[0]
+      const local = yield* findExisting(dir, localInstructionFiles)
+      return [...(primary ? [primary] : []), ...local]
     })
 
     const resolve = Effect.fn("Instruction.resolve")(function* (
@@ -192,26 +230,19 @@ const layer: Layer.Layer<
 
       // Walk upward from the file being read and attach nearby instruction files once per message.
       while (current.startsWith(root) && current !== root) {
-        const found = yield* find(current)
-        if (!found || found === target || sys.has(found) || already.has(found)) {
-          current = path.dirname(current)
-          continue
-        }
+        const found = yield* findAll(current)
+        for (const instruction of found) {
+          if (instruction === target || sys.has(instruction) || already.has(instruction)) continue
 
-        let set = s.claims.get(messageID)
-        if (!set) {
-          set = new Set()
-          s.claims.set(messageID, set)
-        }
-        if (set.has(found)) {
-          current = path.dirname(current)
-          continue
-        }
+          const set = s.claims.get(messageID) ?? new Set<string>()
+          if (set.has(instruction)) continue
+          if (!s.claims.has(messageID)) s.claims.set(messageID, set)
 
-        set.add(found)
-        const content = yield* read(found)
-        if (content) {
-          results.push({ filepath: found, content: `Instructions from: ${found}\n${content}` })
+          set.add(instruction)
+          const content = yield* read(instruction)
+          if (content) {
+            results.push({ filepath: instruction, content: `Instructions from: ${instruction}\n${content}` })
+          }
         }
 
         current = path.dirname(current)
