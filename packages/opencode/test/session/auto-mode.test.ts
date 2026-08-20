@@ -133,6 +133,7 @@ test("classifier disables thinking only on CCB side-query transports that serial
         AutoMode.classify({
           language,
           model,
+          sessionID: "session-test-auto-mode",
           messages: [],
           toolID: "bash",
           args: { command: "node --version" },

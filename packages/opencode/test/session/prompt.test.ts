@@ -461,6 +461,7 @@ it.instance(
                   name: "DeepSeek V4 Flash",
                   reasoning: true,
                   variants: { high: { reasoningEffort: "high" } },
+                  options: { setCacheKey: true },
                 },
               },
             },
@@ -505,6 +506,7 @@ it.instance(
 
       expect(classifier.url.pathname).toBe("/v1/responses")
       expect(classifier.body.thinking).toEqual({ type: "disabled" })
+      expect(classifier.body.prompt_cache_key).toBe(session.id)
       expect(classifier.body.tool_choice).toEqual({ type: "function", name: "classify_result" })
       expect(classifier.headers[ProviderSvc.SIDE_QUERY_THINKING_HEADER]).toBeUndefined()
       expect(main).toHaveLength(2)
@@ -513,6 +515,81 @@ it.instance(
         true,
       )
       expect(yield* permission.list()).toEqual([])
+    }),
+  30_000,
+)
+
+it.instance(
+  "auto mode keeps the CCB classifier cache identity without inheriting parent effort",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => {
+        const config = providerCfg(url)
+        return {
+          ...config,
+          provider: {
+            ...config.provider,
+            test: {
+              ...config.provider.test,
+              npm: "@ai-sdk/openai",
+              models: {
+                "grok-4.6": {
+                  ...config.provider.test.models["test-model"],
+                  id: "grok-4.6",
+                  name: "Grok 4.6",
+                  reasoning: true,
+                  variants: { medium: { reasoningEffort: "medium" } },
+                  options: { setCacheKey: true },
+                },
+              },
+            },
+          },
+        }
+      })
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.tool("classify_result", {
+        thinking: "The user requested a routine development action.",
+        shouldBlock: false,
+        reason: "Running a version command is read-only.",
+      })
+      yield* llm.text("done")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        model: {
+          providerID: ProviderV2.ID.make("test"),
+          modelID: ModelV2.ID.make("grok-4.6"),
+        },
+        variant: "medium",
+        noReply: true,
+        parts: [{ type: "text", text: "Run the Node version command" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const hits = yield* llm.hits
+      const classifier = hits.find((hit) => JSON.stringify(hit.body).includes("automated security classifier"))
+      const main = hits.filter(
+        (hit) => hit !== classifier && !JSON.stringify(hit.body).includes("Generate a title for this conversation"),
+      )
+      if (!classifier) throw new Error("expected Grok auto mode classifier request")
+
+      expect(classifier.url.pathname).toBe("/v1/responses")
+      expect(classifier.body.prompt_cache_key).toBe(session.id)
+      expect(classifier.body.reasoning).toBeUndefined()
+      expect(classifier.body.tool_choice).toEqual({ type: "function", name: "classify_result" })
+      expect(main).toHaveLength(2)
+      expect(main.every((hit) => hit.body.prompt_cache_key === session.id)).toBe(true)
+      expect(main.every((hit) => (hit.body.reasoning as { effort?: string } | undefined)?.effort === "medium")).toBe(
+        true,
+      )
     }),
   30_000,
 )

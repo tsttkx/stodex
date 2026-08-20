@@ -105,6 +105,7 @@ export function decide(sessionID: string, result: Result): Decision {
 export const classify = Effect.fn("AutoMode.classify")(function* (input: {
   language: LanguageModelV3
   model: Provider.Model
+  sessionID: string
   messages: SessionV1.WithParts[]
   toolID: string
   args: Record<string, unknown>
@@ -116,15 +117,30 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
         const disableDeepSeekThinking = input.model.api.id.toLowerCase().includes("deepseek-v4")
         const disableAnthropicThinking =
           input.model.api.npm === "@ai-sdk/anthropic" || input.model.api.npm === "@ai-sdk/google-vertex/anthropic"
+        const promptCacheKey = ProviderTransform.options({
+          model: input.model,
+          sessionID: input.sessionID,
+          providerOptions: input.model.options,
+        }).promptCacheKey
+        const options = {
+          ...(promptCacheKey ? { promptCacheKey } : {}),
+          ...(disableAnthropicThinking || disableDeepSeekThinking ? { thinking: { type: "disabled" } } : {}),
+        }
         const result = streamText({
           model: input.language,
           maxOutputTokens: 4096,
           temperature: 0,
           abortSignal: input.abort,
-          messages: [
-            { role: "system", content: BASE_PROMPT.replace("<permissions_template>", PERMISSIONS_PROMPT) },
-            { role: "user", content: transcript(input.messages, input.toolID, input.args) },
-          ],
+          // CCB sideQuery keeps the classifier on the current Session cache
+          // identity and marks its stable system/action boundary.
+          messages: ProviderTransform.message(
+            [
+              { role: "system", content: BASE_PROMPT.replace("<permissions_template>", PERMISSIONS_PROMPT) },
+              { role: "user", content: transcript(input.messages, input.toolID, input.args) },
+            ],
+            input.model,
+            options,
+          ),
           tools: {
             classify_result: tool({
               description: "Report the security classification result for the agent action",
@@ -147,10 +163,7 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
           // CCB's yolo classifier sends `thinking: false`. Its Anthropic side-query
           // transport serializes that as `{ type: "disabled" }`.
           providerOptions:
-            disableAnthropicThinking ||
-            (disableDeepSeekThinking && input.model.api.npm === "@ai-sdk/openai-compatible")
-              ? ProviderTransform.providerOptions(input.model, { thinking: { type: "disabled" } })
-              : undefined,
+            Object.keys(options).length > 0 ? ProviderTransform.providerOptions(input.model, options) : undefined,
           // @ai-sdk/openai strips DeepSeek's non-OpenAI `thinking` field. Mark this
           // one side query so the provider fetch boundary can restore the CCB value.
           headers:

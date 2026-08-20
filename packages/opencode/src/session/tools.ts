@@ -141,6 +141,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             yield* AutoMode.classify({
               language: yield* provider.getLanguage(input.model),
               model: input.model,
+              sessionID: input.session.id,
               messages: input.messages,
               toolID,
               args,
