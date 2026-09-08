@@ -8,6 +8,7 @@ import { Agent } from "../../src/agent/agent"
 import { Auth } from "../../src/auth"
 import { Config } from "../../src/config/config"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
+import { InstanceState } from "../../src/effect/instance-state"
 import { Global } from "@opencode-ai/core/global"
 import { Permission } from "../../src/permission"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
@@ -53,10 +54,24 @@ it.instance("returns default native agents when no config", () =>
     expect(names).toContain("plan")
     expect(names).toContain("general")
     expect(names).toContain("explore")
+    expect(names).toContain("statusline-setup")
     expect(names).toContain("compaction")
     expect(names).toContain("title")
     expect(names).toContain("summary")
   }),
+)
+
+it.instance("statusline setup agent keeps Claude's Read/Edit-only boundary", () =>
+  Effect.gen(function* () {
+    const statusLine = yield* load((svc) => svc.get("statusline-setup"))
+    expect(statusLine?.mode).toBe("subagent")
+    expect(statusLine?.prompt).toContain("Extract the PS1 value using this regex pattern")
+    expect(evalPerm(statusLine, "read")).toBe("allow")
+    expect(Permission.evaluate("edit", path.join(Global.Path.config, "stodex.json"), statusLine!.permission).action).toBe("allow")
+    expect(evalPerm(statusLine, "write")).toBe("deny")
+    expect(evalPerm(statusLine, "bash")).toBe("deny")
+  }),
+  10_000,
 )
 
 it.instance("general-purpose agent is the default full-tool agent", () =>
@@ -150,7 +165,7 @@ it.instance("reviewer alone can submit a coordinator verdict", () =>
   }),
 )
 
-it.instance("plan agent denies edits except .stodex/plans/*", () =>
+it.instance("plan agent denies edits except Stodex plans", () =>
   Effect.gen(function* () {
     const plan = yield* load((svc) => svc.get("plan"))
     expect(plan).toBeDefined()
@@ -159,7 +174,18 @@ it.instance("plan agent denies edits except .stodex/plans/*", () =>
     // Wildcard is denied
     expect(evalPerm(plan, "edit")).toBe("deny")
     // But specific path is allowed
-    expect(Permission.evaluate("edit", ".stodex/plans/foo.md", plan!.permission).action).toBe("allow")
+    expect(Permission.evaluate("edit", ".stodex/plans/foo.md", plan!.permission).action).toBe("deny")
+    const instance = yield* InstanceState.context
+    expect(
+      Permission.evaluate(
+        "edit",
+        path.relative(instance.worktree, path.join(Global.Path.plans, "foo.md")),
+        plan!.permission,
+      ).action,
+    ).toBe("allow")
+    expect(
+      Permission.evaluate("external_directory", path.join(Global.Path.plans, "*"), plan!.permission).action,
+    ).toBe("allow")
   }),
 )
 

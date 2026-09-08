@@ -9,6 +9,7 @@ test("core bootstrap does not wait for the command catalog", async () => {
     command: { list: () => commands },
     config: { providers: () => Promise.resolve({ data: { providers: [] } }) },
     app: { agents: () => Promise.resolve(response) },
+    v2: { skill: { list: () => Promise.resolve({ data: { location: {}, data: [] } }) } },
     session: {
       list: () => Promise.resolve(response),
       status: () => Promise.resolve({ data: {} }),

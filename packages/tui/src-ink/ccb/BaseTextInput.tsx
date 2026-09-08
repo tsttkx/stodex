@@ -39,7 +39,7 @@ export function BaseTextInput({
     active: Boolean(props.focus && props.showCursor && terminalFocus),
   });
 
-  const { wrappedOnInput, isPasting } = usePasteHandler({
+  const { wrappedOnInput, isPastePending, isPasting } = usePasteHandler({
     onPaste: props.onPaste,
     onInput: (input, key) => {
       if (key.escape && props.onCancel) {
@@ -52,7 +52,7 @@ export function BaseTextInput({
       }
       if (props.onKeypress?.(input, key)) return;
       // Prevent Enter key from triggering submission during paste
-      if (isPasting && key.return) {
+      if (isPastePending() && key.return) {
         return;
       }
       onInput(input, key);

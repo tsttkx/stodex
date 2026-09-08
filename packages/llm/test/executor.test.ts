@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Random, Ref } from "effect"
+import { Effect, Fiber, Layer, Random, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { Headers, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
-import { LLM, LLMError } from "../src"
+import { LLM, LLMError, TransportReason } from "../src"
 import { LLMClient, RequestExecutor } from "../src/route"
 import * as OpenAIChat from "../src/protocols/openai-chat"
 import { dynamicResponse } from "./lib/http"
-import { deltaChunk } from "./lib/openai-chunks"
-import { sseRaw } from "./lib/sse"
+import { deltaChunk, finishChunk } from "./lib/openai-chunks"
+import { sseEvents, sseRaw } from "./lib/sse"
 import { it } from "./lib/effect"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
@@ -148,7 +148,7 @@ describe("RequestExecutor", () => {
       Effect.provide(
         responsesLayer(
           Array.from(
-            { length: 3 },
+            { length: 11 },
             () =>
               new Response("rate limited", {
                 status: 429,
@@ -191,7 +191,7 @@ describe("RequestExecutor", () => {
       Effect.provide(
         responsesLayer(
           Array.from(
-            { length: 3 },
+            { length: 11 },
             () =>
               new Response("rate limited", {
                 status: 429,
@@ -228,7 +228,7 @@ describe("RequestExecutor", () => {
       Effect.provide(
         responsesLayer(
           Array.from(
-            { length: 3 },
+            { length: 11 },
             () =>
               new Response("overloaded", {
                 status: 529,
@@ -265,7 +265,76 @@ describe("RequestExecutor", () => {
     ),
   )
 
-  it.effect("marks 504 and 529 status responses retryable", () =>
+  it.effect("reports retry attempts to the caller before waiting", () =>
+    Effect.gen(function* () {
+      const notices = yield* Ref.make<ReadonlyArray<{ attempt: number; maxRetries: number; delayMs: number }>>([])
+      const executor = yield* RequestExecutor.Service
+      const response = yield* executor.execute(request, {
+        onRetry: (notice) =>
+          Ref.update(notices, (current) => [
+            ...current,
+            { attempt: notice.attempt, maxRetries: notice.maxRetries, delayMs: notice.delayMs },
+          ]),
+      })
+
+      expect(response.status).toBe(200)
+      expect(yield* Ref.get(notices)).toEqual([{ attempt: 1, maxRetries: 10, delayMs: 0 }])
+    }).pipe(
+      Effect.provide(
+        responsesLayer([
+          new Response("busy", { status: 503, headers: { "retry-after-ms": "0" } }),
+          new Response("ok", { status: 200 }),
+        ]),
+      ),
+    ),
+  )
+
+  it.effect("honors CLAUDE_CODE_MAX_RETRIES", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const previous = process.env.CLAUDE_CODE_MAX_RETRIES
+        process.env.CLAUDE_CODE_MAX_RETRIES = "2"
+        return previous
+      }),
+      () => Effect.sync(() => expect(RequestExecutor.getDefaultMaxRetries()).toBe(2)),
+      (previous) =>
+        Effect.sync(() => {
+          if (previous === undefined) delete process.env.CLAUDE_CODE_MAX_RETRIES
+          else process.env.CLAUDE_CODE_MAX_RETRIES = previous
+        }),
+    ),
+  )
+
+  it.effect("threads retry observers through the LLM stream transport", () =>
+    Effect.gen(function* () {
+      const notices = yield* Ref.make<ReadonlyArray<number>>([])
+      const model = OpenAIChat.route
+        .with({ endpoint: { baseURL: "https://api.openai.test/v1" } })
+        .model({ id: "gpt-4o-mini" })
+      const cursor = yield* Ref.make(0)
+      const events = yield* LLMClient.stream(LLM.request({ model, prompt: "Say hello." }), {
+        onRetry: (notice) => Ref.update(notices, (current) => [...current, notice.attempt]),
+      }).pipe(
+        Stream.runCollect,
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const index = yield* Ref.getAndUpdate(cursor, (value) => value + 1)
+              if (index === 0) return input.respond("busy", { status: 503, headers: { "retry-after-ms": "0" } })
+              return input.respond(sseEvents(deltaChunk({ role: "assistant", content: "Hello" }), finishChunk("stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
+        ),
+      )
+
+      expect(Array.from(events).some((event) => event.type === "finish")).toBe(true)
+      expect(yield* Ref.get(notices)).toEqual([1])
+    }),
+  )
+
+  it.effect("marks 408, 409, 504, and 529 status responses retryable", () =>
     Effect.gen(function* () {
       const failWith = (status: number) =>
         Effect.gen(function* () {
@@ -279,7 +348,7 @@ describe("RequestExecutor", () => {
           Effect.provide(
             responsesLayer(
               Array.from(
-                { length: 3 },
+                { length: 11 },
                 () =>
                   new Response("retry", {
                     status,
@@ -290,8 +359,154 @@ describe("RequestExecutor", () => {
           ),
         )
 
+      yield* failWith(408)
+      yield* failWith(409)
       yield* failWith(504)
       yield* failWith(529)
+    }),
+  )
+
+  it.effect("does not amplify 529 retries for Claude background query sources", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      return yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        const error = yield* executor
+          .execute(request, { querySource: "generate_session_title" })
+          .pipe(Effect.flip)
+
+        expectLLMError(error)
+        expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
+        expect(yield* Ref.get(attempts)).toBe(1)
+      }).pipe(
+        Effect.provide(
+          countedResponsesLayer(attempts, [
+            new Response("overloaded", { status: 529, headers: { "retry-after-ms": "0" } }),
+            new Response("must not be reached", { status: 200 }),
+          ]),
+        ),
+      )
+    }),
+  )
+
+  it.effect("does not retry named built-in agents on 529", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      return yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        const error = yield* executor
+          .execute(request, { querySource: "agent:builtin:general" })
+          .pipe(Effect.flip)
+
+        expectLLMError(error)
+        expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
+        expect(yield* Ref.get(attempts)).toBe(1)
+      }).pipe(
+        Effect.provide(countedResponsesLayer(attempts, [
+            new Response("overloaded", {
+              status: 529,
+              headers: { "retry-after-ms": "0", "x-should-retry": "true" },
+            }),
+            new Response("must not be reached", { status: 200 }),
+        ])),
+      )
+    }),
+  )
+
+  it.effect("stops foreground 529 retries on the third capacity failure", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      return yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        const error = yield* executor
+          .execute(request, { querySource: "repl_main_thread" })
+          .pipe(Effect.flip)
+
+        expectLLMError(error)
+        expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
+        expect(yield* Ref.get(attempts)).toBe(3)
+      }).pipe(
+        Effect.provide(countedResponsesLayer(attempts, Array.from(
+            { length: 4 },
+            () => new Response("overloaded", { status: 529, headers: { "retry-after-ms": "0" } }),
+        ))),
+      )
+    }),
+  )
+
+  it.effect("honors explicit provider retry headers", () =>
+    Effect.gen(function* () {
+      const deniedAttempts = yield* Ref.make(0)
+      const allowedAttempts = yield* Ref.make(0)
+      const denied = yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        return yield* executor.execute(request).pipe(Effect.flip)
+      }).pipe(
+        Effect.provide(
+          countedResponsesLayer(deniedAttempts, [
+            new Response("do not retry", {
+              status: 503,
+              headers: { "retry-after-ms": "0", "x-should-retry": "false" },
+            }),
+            new Response("must not be reached", { status: 200 }),
+          ]),
+        ),
+      )
+      const allowed = yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        const fiber = yield* executor.execute(request).pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        yield* TestClock.adjust(625)
+        return yield* Fiber.join(fiber)
+      }).pipe(
+        Effect.provide(
+          countedResponsesLayer(allowedAttempts, [
+            new Response("retry this invalid request", {
+              status: 400,
+              headers: { "retry-after-ms": "0", "x-should-retry": "true" },
+            }),
+            new Response("ok", { status: 200 }),
+          ]),
+        ),
+      )
+
+      expectLLMError(denied)
+      expect(yield* Ref.get(deniedAttempts)).toBe(1)
+      expect(allowed.status).toBe(200)
+      expect(yield* Ref.get(allowedAttempts)).toBe(2)
+    }),
+  )
+
+  it.effect("classifies transport failures as retryable like Claude API connection errors", () =>
+    Effect.sync(() => {
+      const error = new LLMError({
+        module: "RequestExecutor",
+        method: "execute",
+        reason: new TransportReason({ message: "connection reset" }),
+      })
+      expect(error.retryable).toBe(true)
+    }),
+  )
+
+  it.effect("does not replay a stream after it emitted output", () =>
+    Effect.gen(function* () {
+      const error = new LLMError({
+        module: "RequestExecutor",
+        method: "stream",
+        reason: new TransportReason({ message: "idle after partial output", kind: "StreamIdleTimeout" }),
+      })
+      let attempts = 0
+      const failure = yield* RequestExecutor.retryStreamFailures(
+        () => {
+          attempts++
+          return Stream.make("partial").pipe(Stream.concat(Stream.fail(error)))
+        },
+        () => true,
+        { state: RequestExecutor.makeRetryState(10) },
+      ).pipe(Stream.runCollect, Effect.flip)
+
+      expect(failure).toBe(error)
+      expect(attempts).toBe(1)
     }),
   )
 
@@ -390,12 +605,12 @@ describe("RequestExecutor", () => {
       const attempts = yield* Ref.make(0)
       return yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const fiber = yield* executor.execute(request).pipe(Effect.flip, Effect.forkChild)
+        const fiber = yield* executor.execute(request).pipe(Effect.forkChild)
 
         yield* Effect.yieldNow
         expect(yield* Ref.get(attempts)).toBe(1)
 
-        yield* TestClock.adjust(499)
+        yield* TestClock.adjust(562)
         yield* Effect.yieldNow
         expect(yield* Ref.get(attempts)).toBe(1)
 
@@ -403,16 +618,14 @@ describe("RequestExecutor", () => {
         yield* Effect.yieldNow
         expect(yield* Ref.get(attempts)).toBe(2)
 
-        yield* TestClock.adjust(999)
+        yield* TestClock.adjust(1_124)
         yield* Effect.yieldNow
         expect(yield* Ref.get(attempts)).toBe(2)
 
         yield* TestClock.adjust(1)
-        const error = yield* Fiber.join(fiber)
-
-        expectLLMError(error)
-        expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+        yield* Effect.yieldNow
         expect(yield* Ref.get(attempts)).toBe(3)
+        yield* Fiber.interrupt(fiber)
       }).pipe(
         Effect.provide(
           countedResponsesLayer(attempts, [

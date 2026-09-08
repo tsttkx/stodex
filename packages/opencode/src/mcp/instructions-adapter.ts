@@ -1,0 +1,385 @@
+export * as MCPInstructionsAdapter from "./instructions-adapter"
+
+import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
+import type { Interface as InstanceStoreInterface } from "@/project/instance-store"
+import { Project } from "@/project/project"
+import { makeLocationNode } from "@opencode-ai/core/effect/app-node"
+import { Location } from "@opencode-ai/core/location"
+import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
+import { FileMutationLsp } from "@/tool/file-mutation-lsp"
+import { FileMutationHooks } from "@opencode-ai/core/file-mutation-hooks"
+import { MCPInstructions } from "@opencode-ai/core/mcp-instructions"
+import { MCPResource } from "@opencode-ai/core/mcp-resource"
+import { MCPTools } from "@opencode-ai/core/mcp-tools"
+import { PermissionV2 } from "@opencode-ai/core/permission"
+import { Hook } from "@opencode-ai/core/hook"
+import { QuestionV2 } from "@opencode-ai/core/question"
+import { Tool } from "@opencode-ai/core/tool/tool"
+import { ToolFailure } from "@opencode-ai/llm"
+import { CallToolResultSchema, type ElicitRequestParams, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
+import { Effect, JsonSchema, Layer, Schema } from "effect"
+import type { z } from "zod"
+import { MCP } from "."
+import { LspV2Tools } from "@/tool/lsp-v2"
+import { ConfigV2Tool } from "@/tool/config-v2"
+import { WorktreeV2Tools } from "@/tool/worktree-v2"
+import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
+import { BackgroundJob } from "@/background/job"
+import { Worktree } from "@/worktree"
+
+const MAX_MCP_RESOURCE_BLOB_BYTES = 10 * 1024 * 1024
+const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
+  "application/pdf",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+])
+type CallToolResult = z.output<typeof CallToolResultSchema>
+const Output = Schema.declare<CallToolResult>(
+  (input): input is CallToolResult => CallToolResultSchema.safeParse(input).success,
+)
+
+type AdapterInput = {
+  readonly mcp: MCP.Interface
+  readonly project?: Project.Interface
+  readonly instances?: InstanceStoreInterface
+}
+
+export const node = (input: AdapterInput) =>
+  makeLocationNode({
+    service: MCPInstructions.Service,
+    layer: Layer.effect(
+      MCPInstructions.Service,
+      Effect.gen(function* () {
+        const location = yield* Location.Service
+        const projectService = input.project ?? (yield* Project.Service)
+        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
+          Effect.gen(function* () {
+            const project = yield* projectService.get(location.project.id)
+            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
+            return yield* effect.pipe(
+              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(WorkspaceRef, location.workspaceID),
+            )
+          })
+        return MCPInstructions.Service.of({
+          list: (sessionID) =>
+            provide(
+              Effect.gen(function* () {
+                const status = yield* input.mcp.status(sessionID)
+                const instructions = new Map(
+                  (yield* input.mcp.instructions(sessionID)).map((server) => [server.name, server.instructions]),
+                )
+                return Object.entries(status)
+                  .filter((entry) => entry[1].status === "connected")
+                  .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) }))
+              }),
+            ),
+        })
+      }),
+    ),
+    deps: [Location.node, Project.node],
+  })
+
+export const resourceNode = (input: AdapterInput) =>
+  makeLocationNode({
+    service: MCPResource.Service,
+    layer: Layer.effect(
+      MCPResource.Service,
+      Effect.gen(function* () {
+        const location = yield* Location.Service
+        const projectService = input.project ?? (yield* Project.Service)
+        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
+          Effect.gen(function* () {
+            const project = yield* projectService.get(location.project.id)
+            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
+            return yield* effect.pipe(
+              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(WorkspaceRef, location.workspaceID),
+            )
+          })
+        return MCPResource.Service.of({
+          list: (sessionID) =>
+            provide(input.mcp.resources(undefined, sessionID)).pipe(
+              Effect.map((resources) =>
+                Object.values(resources).map((resource) => ({
+                  server: resource.client,
+                  uri: resource.uri,
+                  name: resource.name,
+                  description: resource.description,
+                })),
+              ),
+            ),
+          read: (server, uri, sessionID) => provide(input.mcp.readResource(server, uri, sessionID)),
+        })
+      }),
+    ),
+    deps: [Location.node, Project.node],
+  })
+
+export const toolsNode = (input: AdapterInput) =>
+  makeLocationNode({
+    service: MCPTools.Service,
+    layer: Layer.effect(
+      MCPTools.Service,
+      Effect.gen(function* () {
+        const location = yield* Location.Service
+        const projectService = input.project ?? (yield* Project.Service)
+        const permission = yield* PermissionV2.Service
+        const hooks = yield* Hook.Service
+        const question = yield* QuestionV2.Service
+        const cache = new Map<string, { readonly source: MCP.McpTool; readonly tool: Tool.AnyTool }>()
+        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
+          Effect.gen(function* () {
+            const project = yield* projectService.get(location.project.id)
+            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
+            return yield* effect.pipe(
+              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(WorkspaceRef, location.workspaceID),
+            )
+          })
+        return MCPTools.Service.of({
+          list: (sessionID) =>
+            Effect.gen(function* () {
+              const entries = Object.entries(yield* provide(input.mcp.tools(sessionID)))
+              const current = new Set(entries.map(([name]) => name))
+              for (const name of cache.keys()) if (!current.has(name)) cache.delete(name)
+              return new Map(
+                entries.map(([name, source]) => {
+                  const cached = cache.get(name)
+                  if (
+                    cached &&
+                    cached.source.def === source.def &&
+                    cached.source.client === source.client &&
+                    cached.source.timeout === source.timeout
+                  )
+                    return [name, cached.tool] as const
+                  const inputJsonSchema = {
+                    ...source.def.inputSchema,
+                    type: "object" as const,
+                    properties: source.def.inputSchema.properties ?? {},
+                    additionalProperties: false,
+                  } as JsonSchema.JsonSchema
+                  const tool = Tool.make({
+                    description: source.def.description ?? "",
+                    searchHint: `use ${source.server ?? "MCP"} tool ${source.def.name}`,
+                    isMcp: true,
+                    input: Schema.Unknown,
+                    inputJsonSchema,
+                    output: Output,
+                    toModelOutput: ({ output }) =>
+                      output.content.flatMap((item): Tool.Content[] => {
+                        if (item.type === "text") return [{ type: "text", text: item.text }]
+                        if (item.type === "image") return [{ type: "file", data: item.data, mime: item.mimeType }]
+                        if (item.type !== "resource") return []
+                        const text =
+                          "text" in item.resource && item.resource.text
+                            ? [{ type: "text" as const, text: item.resource.text }]
+                            : []
+                        if (!("blob" in item.resource) || !item.resource.blob) return text
+                        const mime = item.resource.mimeType ?? "application/octet-stream"
+                        const size = base64Size(item.resource.blob)
+                        if (!SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES.has(mime))
+                          return [
+                            ...text,
+                            {
+                              type: "text",
+                              text: `[Binary MCP resource omitted: ${item.resource.uri} (${mime}, ${formatBytes(size)}) is not a supported attachment type]`,
+                            },
+                          ]
+                        if (size > MAX_MCP_RESOURCE_BLOB_BYTES)
+                          return [
+                            ...text,
+                            {
+                              type: "text",
+                              text: `[Binary MCP resource omitted: ${item.resource.uri} (${mime}, ${formatBytes(size)}) exceeds ${formatBytes(MAX_MCP_RESOURCE_BLOB_BYTES)}]`,
+                            },
+                          ]
+                        return [...text, { type: "file", data: item.resource.blob, mime, name: item.resource.uri }]
+                      }),
+                    execute: (args, toolContext) =>
+                      Effect.gen(function* () {
+                        yield* permission.assert({
+                          action: name,
+                          resources: ["*"],
+                          save: ["*"],
+                          metadata: { args },
+                          sessionID: toolContext.sessionID,
+                          agent: toolContext.agent,
+                          source: {
+                            type: "tool",
+                            messageID: toolContext.assistantMessageID,
+                            callID: toolContext.toolCallID,
+                          },
+                        })
+                        const result = yield* Effect.tryPromise({
+                          try: async (signal) => {
+                            const serverName = source.server ?? "MCP"
+                            const context = {
+                              sessionID: toolContext.sessionID,
+                              ask: (questions: Parameters<MCP.ElicitationContext["ask"]>[0], signal?: AbortSignal) =>
+                                Effect.runPromise(question.ask({ sessionID: toolContext.sessionID, questions }), { signal }),
+                              onRequest: async (input: {
+                                readonly serverName: string
+                                readonly params: ElicitRequestParams
+                                readonly signal: AbortSignal
+                              }): Promise<ElicitResult | undefined> => {
+                                const result = await Effect.runPromise(
+                                  hooks.elicitation!({
+                                    sessionID: toolContext.sessionID,
+                                    serverName: input.serverName,
+                                    message: input.params.message,
+                                    mode: input.params.mode === "url" ? "url" : "form",
+                                    url: "url" in input.params ? input.params.url : undefined,
+                                    elicitationID: "elicitationId" in input.params ? input.params.elicitationId : undefined,
+                                    requestedSchema: "requestedSchema" in input.params ? input.params.requestedSchema : undefined,
+                                    signal: input.signal,
+                                  }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+                                )
+                                if (!result) return undefined
+                                if (result.blockingErrors.length) return { action: "decline" as const }
+                                if (result.response === undefined) return undefined
+                                return {
+                                  action: result.response.action,
+                                  content: result.response.content as ElicitResult["content"],
+                                }
+                              },
+                              onResult: async (input: {
+                                readonly serverName: string
+                                readonly params: ElicitRequestParams
+                                readonly result: ElicitResult
+                                readonly signal: AbortSignal
+                              }): Promise<ElicitResult | undefined> => {
+                                const hookResult = await Effect.runPromise(
+                                  hooks.elicitationResult!({
+                                    sessionID: toolContext.sessionID,
+                                    serverName: input.serverName,
+                                    elicitationID: "elicitationId" in input.params ? input.params.elicitationId : undefined,
+                                    mode: input.params.mode === "url" ? "url" : "form",
+                                    action: input.result.action,
+                                    content: input.result.content,
+                                    signal: input.signal,
+                                  }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+                                )
+                                const result = hookResult?.blockingErrors.length
+                                  ? { action: "decline" as const }
+                                  : hookResult?.response
+                                    ? {
+                                        action: hookResult.response.action,
+                                        content: hookResult.response.content as ElicitResult["content"],
+                                      }
+                                    : undefined
+                                Effect.runFork(
+                                  hooks.notification!({
+                                    sessionID: toolContext.sessionID,
+                                    message: `Elicitation response for server "${input.serverName}": ${result?.action ?? input.result.action}`,
+                                    notificationType: "elicitation_response",
+                                  }).pipe(Effect.ignore),
+                                )
+                                return result
+                              },
+                              onComplete: (input: { readonly serverName: string; readonly elicitationID: string }) => {
+                                Effect.runFork(
+                                  hooks.notification!({
+                                    sessionID: toolContext.sessionID,
+                                    message: `MCP server "${input.serverName}" confirmed elicitation ${input.elicitationID} complete`,
+                                    notificationType: "elicitation_complete",
+                                  }).pipe(Effect.ignore),
+                                )
+                              },
+                            } satisfies MCP.ElicitationContext
+                            if (input.mcp.setElicitationContext) {
+                              await Effect.runPromise(input.mcp.setElicitationContext(serverName, context))
+                            }
+                            try {
+                              return await source.client.callTool(
+                                { name: source.def.name, arguments: (args || {}) as Record<string, unknown> },
+                                CallToolResultSchema,
+                                {
+                                  resetTimeoutOnProgress: true,
+                                  signal,
+                                  timeout: source.timeout,
+                                  onprogress: () => {},
+                                },
+                              )
+                            } finally {
+                              if (input.mcp.clearElicitationContext)
+                                await Effect.runPromise(input.mcp.clearElicitationContext(serverName, context))
+                            }
+                          },
+                          catch: (error) =>
+                            new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
+                        })
+                        if (result.isError)
+                          return yield* new ToolFailure({
+                            message:
+                              result.content
+                                .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                                .filter((text) => text.trim())
+                                .join("\n\n") || "MCP tool returned an error",
+                          })
+                        if (
+                          result.content.length > 0 ||
+                          result.structuredContent === undefined ||
+                          result.structuredContent === null
+                        )
+                          return result
+                        return {
+                          ...result,
+                          content: [{ type: "text" as const, text: JSON.stringify(result.structuredContent) }],
+                        }
+                      }).pipe(
+                        Effect.mapError((error) =>
+                          error instanceof ToolFailure
+                            ? error
+                            : new ToolFailure({ message: `Unable to execute MCP tool ${name}` }),
+                        ),
+                      ),
+                  })
+                  cache.set(name, { source, tool })
+                  return [name, tool] as const
+                }),
+              )
+            }),
+        })
+      }),
+    ),
+    deps: [Location.node, Project.node, PermissionV2.node, Hook.node, QuestionV2.node],
+  })
+
+export const build = (input: {
+  readonly mcp: MCP.Interface
+  readonly project?: Project.Interface
+  readonly instances?: InstanceStoreInterface
+  readonly worktree: Worktree.Interface
+  readonly background: BackgroundJob.Interface
+  readonly staticWorkflow: CoordinatorV2Tools.StaticWorkflow
+}) =>
+  buildLocationServiceMap(
+    [
+      [MCPInstructions.node, node(input)],
+      [MCPResource.node, resourceNode(input)],
+      [MCPTools.node, toolsNode(input)],
+      [FileMutationHooks.node, FileMutationLsp.node],
+    ],
+    [
+      LspV2Tools.node,
+      FileMutationLsp.node,
+      ConfigV2Tool.node,
+      WorktreeV2Tools.node({ worktree: input.worktree }),
+      CoordinatorV2Tools.node({ project: input.project, background: input.background, staticWorkflow: input.staticWorkflow }),
+    ],
+  )
+
+function base64Size(value: string) {
+  const trimmed = value.replace(/\s/g, "")
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding)
+}
+
+function formatBytes(value: number) {
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${Math.ceil(value / 1024)} KB`
+  return `${Math.ceil(value / (1024 * 1024))} MB`
+}

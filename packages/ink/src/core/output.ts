@@ -11,6 +11,7 @@ import sliceAnsi from './utils/sliceAnsi.js'
 const logForDebugging = (_message: string) => {}
 import { reorderBidi } from './bidi.js'
 import { type Rectangle, unionRect } from './layout/geometry.js'
+import { lineWidth } from './line-width-cache.js'
 import {
   blitRegion,
   CellWidth,
@@ -402,6 +403,7 @@ export default class Output {
           let lines = text.split('\n')
           let swFrom = 0
           let prevContentEnd = 0
+          let previousLine: string | undefined
 
           const clip = clips.at(-1)
 
@@ -415,9 +417,10 @@ export default class Output {
             // If text is positioned outside of clipping area altogether,
             // skip to the next operation to avoid unnecessary calculations
             if (clipHorizontally) {
-              const width = widestLine(text)
-
-              if (x + width <= clip.x1! || x >= clip.x2!) {
+              // Width is nonnegative: only an origin at/before the left
+              // edge can make x + width <= x1. Avoid measuring the whole
+              // expanded message on every vertical scroll frame.
+              if (x >= clip.x2! || (x <= clip.x1! && x + widestLine(text) <= clip.x1!)) {
                 continue
               }
             }
@@ -428,12 +431,29 @@ export default class Output {
               if (y + height <= clip.y1! || y >= clip.y2!) {
                 continue
               }
+
+              const from = y < clip.y1! ? clip.y1! - y : 0
+              const to = y + height > clip.y2! ? clip.y2! - y : height
+              // Keep Claude Code's soft-wrap join point, including the
+              // horizontal clipping applied below to the preceding row.
+              if (softWrap && from > 0 && softWrap[from] === true) {
+                previousLine = lines[from - 1]
+              }
+              lines = lines.slice(from, to)
+              swFrom = from
+              if (y < clip.y1!) y = clip.y1!
             }
 
             if (clipHorizontally) {
-              lines = lines.map(line => {
+              // Only crop visible rows. Expanded tool output may have
+              // thousands of offscreen rows with expensive ANSI/CJK spans.
+              const clipLine = (line: string) => {
                 const from = x < clip.x1! ? clip.x1! - x : 0
-                const width = stringWidth(line)
+                const width = lineWidth(line)
+                // Like wrap-text's truncate path, keep the original ANSI
+                // when the complete line fits. Vertical scrolling should
+                // not tokenize every unchanged visible row again.
+                if (from === 0 && x + width <= clip.x2!) return line
                 const to = x + width > clip.x2! ? clip.x2! - x : width
                 let sliced = sliceAnsi(line, from, to)
                 // Wide chars (CJK, emoji) occupy 2 cells. When `to` lands
@@ -446,33 +466,16 @@ export default class Output {
                   sliced = sliceAnsi(line, from, to - 1)
                 }
                 return sliced
-              })
+              }
+              lines = lines.map(clipLine)
+              if (previousLine !== undefined) previousLine = clipLine(previousLine)
 
               if (x < clip.x1!) {
                 x = clip.x1!
               }
             }
 
-            if (clipVertically) {
-              const from = y < clip.y1! ? clip.y1! - y : 0
-              const height = lines.length
-              const to = y + height > clip.y2! ? clip.y2! - y : height
-
-              // If the first visible line is a soft-wrap continuation, we
-              // need the clipped previous line's content end so
-              // screen.softWrap[lineY] correctly records the join point
-              // even though that line's cells were never written.
-              if (softWrap && from > 0 && softWrap[from] === true) {
-                prevContentEnd = x + stringWidth(lines[from - 1]!)
-              }
-
-              lines = lines.slice(from, to)
-              swFrom = from
-
-              if (y < clip.y1!) {
-                y = clip.y1!
-              }
-            }
+            if (previousLine !== undefined) prevContentEnd = x + stringWidth(previousLine)
           }
 
           const swBits = screen.softWrap
@@ -669,7 +672,7 @@ function writeLineToScreen(
         for (let i = 0; i < spacesToNextStop && offsetX < screenWidth; i++) {
           setCellAt(screen, offsetX, y, {
             char: ' ',
-            styleId: stylePool.none,
+            styleId: character.styleId,
             width: CellWidth.Narrow,
             hyperlink: undefined,
           })

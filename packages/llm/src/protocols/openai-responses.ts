@@ -326,6 +326,8 @@ const lowerToolResultContentItem = Effect.fn("OpenAIResponses.lowerToolResultCon
   item: ToolContent,
 ) {
   if (item.type === "text") return { type: "input_text" as const, text: item.text }
+  if (item.type === "tool-reference")
+    return { type: "input_text" as const, text: "[Tool references removed - tool search not enabled]" }
   const media = yield* ProviderShared.validateToolFile(
     "OpenAI Responses",
     item,
@@ -339,7 +341,7 @@ const lowerToolResultOutput = Effect.fn("OpenAIResponses.lowerToolResultOutput")
   // compatibility with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<ToolContent> = part.result.value
+  const content = ProviderShared.withoutToolReferences(part.result.value)
   return yield* Effect.forEach(content, lowerToolResultContentItem)
 })
 
@@ -456,7 +458,15 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
 const lowerOptions = Effect.fn("OpenAIResponses.lowerOptions")(function* (request: LLMRequest) {
   const store = OpenAIOptions.store(request)
   const promptCacheKey = OpenAIOptions.promptCacheKey(request)
-  const effort = OpenAIOptions.reasoningEffort(request)
+  const resolvedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  if (typeof resolvedEffort === "number") return yield* invalid("OpenAI Responses does not support numeric effort")
+  const rawMaxEffort = [request.model.route.defaults.http?.body, request.model.defaults?.http?.body].some((body) => {
+    const reasoning = ProviderShared.isRecord(body?.reasoning) ? body.reasoning : undefined
+    return reasoning?.effort === "max"
+  })
+  if (resolvedEffort === "max" && !rawMaxEffort)
+    return yield* invalid("OpenAI Responses does not support reasoning effort max")
+  const effort = resolvedEffort === "max" ? undefined : resolvedEffort
   if (effort && !OpenAIOptions.isReasoningEffort(effort))
     return yield* invalid(`OpenAI Responses does not support reasoning effort ${effort}`)
   const summary = OpenAIOptions.reasoningSummary(request)
@@ -469,7 +479,7 @@ const lowerOptions = Effect.fn("OpenAIResponses.lowerOptions")(function* (reques
     ...(store !== undefined ? { store } : {}),
     ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
     ...(include ? { include } : {}),
-    ...(effort || summary ? { reasoning: { effort, summary } } : {}),
+    ...(resolvedEffort === "max" && rawMaxEffort ? {} : effort || summary ? { reasoning: { effort, summary } } : {}),
     ...(verbosity ? { text: { verbosity } } : {}),
     ...(serviceTier ? { service_tier: serviceTier } : {}),
   }

@@ -1,0 +1,70 @@
+import type { ThinkingBlock, ThinkingBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
+import React from 'react'
+import { Box, Text } from '../../ink.js'
+import { Markdown } from '../Markdown.js'
+
+type ThinkingParam = ThinkingBlock | ThinkingBlockParam | {
+  type: 'thinking'
+  thinking: string
+  thinkingDurationMs?: number
+}
+
+type Props = {
+  param: ThinkingParam
+  addMargin: boolean
+  isTranscriptMode: boolean
+  verbose: boolean
+  /** When true, hide this thinking block entirely (used for past thinking in transcript mode) */
+  hideInTranscript?: boolean
+}
+
+function thoughtDurationLabel(durationMs?: number): string {
+  const seconds = Math.max(1, Math.round((durationMs ?? 0) / 1000))
+  return `Thought for ${seconds}s`
+}
+
+function thinkingDurationMs(param: ThinkingParam): number | undefined {
+  if ('thinkingDurationMs' in param && typeof param.thinkingDurationMs === 'number') {
+    return param.thinkingDurationMs
+  }
+  return undefined
+}
+
+export function AssistantThinkingMessage({
+  param,
+  addMargin = false,
+  isTranscriptMode,
+  verbose,
+  hideInTranscript = false,
+}: Props): React.ReactNode {
+  const { thinking } = param
+  if (!thinking) {
+    return null
+  }
+
+  if (hideInTranscript) {
+    return null
+  }
+
+  const shouldShowFullThinking = isTranscriptMode || verbose
+  if (!shouldShowFullThinking) {
+    return (
+      <Box marginTop={addMargin ? 1 : 0}>
+        <Text dimColor italic>
+          {thoughtDurationLabel(thinkingDurationMs(param))}
+        </Text>
+      </Box>
+    )
+  }
+
+  return (
+    <Box flexDirection="column" gap={1} marginTop={addMargin ? 1 : 0} width="100%">
+      <Text dimColor italic>
+        {'∴'} Thinking…
+      </Text>
+      <Box paddingLeft={2}>
+        <Markdown dimColor>{thinking}</Markdown>
+      </Box>
+    </Box>
+  )
+}

@@ -38,10 +38,7 @@ import {
 } from './hooks.js'
 import { containsPathTraversal } from './path.js'
 import { getPlatform } from './platform.js'
-import {
-  getInitialSettings,
-  getRelativeSettingsFilePathForSource,
-} from './settings/settings.js'
+import { getInitialSettings } from './settings/settings.js'
 import { sleep } from './sleep.js'
 import { isInITerm2 } from './swarm/backends/detection.js'
 
@@ -51,7 +48,7 @@ const MAX_WORKTREE_SLUG_LENGTH = 64
 /**
  * Validates a worktree slug to prevent path traversal and directory escape.
  *
- * The slug is joined into `.claude/worktrees/<slug>` via path.join, which
+ * The slug is joined into `.stodex/worktrees/<slug>` via path.join, which
  * normalizes `..` segments — so `../../../target` would escape the worktrees
  * directory. Similarly, an absolute path (leading `/` or `C:\`) would discard
  * the prefix entirely.
@@ -202,14 +199,14 @@ const GIT_NO_PROMPT_ENV = {
 }
 
 function worktreesDir(repoRoot: string): string {
-  return join(repoRoot, '.claude', 'worktrees')
+  return join(repoRoot, '.stodex', 'worktrees')
 }
 
 // Flatten nested slugs (`user/feature` → `user+feature`) for both the branch
 // name and the directory path. Nesting in either location is unsafe:
 //   - git refs: `worktree-user` (file) vs `worktree-user/feature` (needs dir)
 //     is a D/F conflict that git rejects.
-//   - directory: `.claude/worktrees/user/feature/` lives inside the `user`
+//   - directory: `.stodex/worktrees/user/feature/` lives inside the `user`
 //     worktree; `git worktree remove` on the parent deletes children with
 //     uncommitted work.
 // `+` is valid in git branch names and filesystem paths but NOT in the
@@ -505,29 +502,28 @@ export async function copyWorktreeIncludeFiles(
 
 /**
  * Post-creation setup for a newly created worktree.
- * Propagates settings.local.json, configures git hooks, and symlinks directories.
+ * Propagates the local Stodex config, configures git hooks, and symlinks directories.
  */
 async function performPostCreationSetup(
   repoRoot: string,
   worktreePath: string,
 ): Promise<void> {
-  // Copy settings.local.json to the worktree's .claude directory
+  // Copy the project-local config to the worktree's .stodex directory.
   // This propagates local settings (which may contain secrets) to the worktree
-  const localSettingsRelativePath =
-    getRelativeSettingsFilePathForSource('localSettings')
+  const localSettingsRelativePath = join('.stodex', 'stodex.json')
   const sourceSettingsLocal = join(repoRoot, localSettingsRelativePath)
   try {
     const destSettingsLocal = join(worktreePath, localSettingsRelativePath)
     await mkdirRecursive(dirname(destSettingsLocal))
     await copyFile(sourceSettingsLocal, destSettingsLocal)
     logForDebugging(
-      `Copied settings.local.json to worktree: ${destSettingsLocal}`,
+      `Copied stodex.json to worktree: ${destSettingsLocal}`,
     )
   } catch (e: unknown) {
     const code = getErrnoCode(e)
     if (code !== 'ENOENT') {
       logForDebugging(
-        `Failed to copy settings.local.json: ${(e as Error).message}`,
+        `Failed to copy stodex.json: ${(e as Error).message}`,
         { level: 'warn' },
       )
     }
@@ -920,8 +916,8 @@ export async function createAgentWorktree(slug: string): Promise<{
 
   // Fall back to git worktree
   // findCanonicalGitRoot (not findGitRoot) so agent worktrees always land in
-  // the main repo's .claude/worktrees/ even when spawned from inside a session
-  // worktree — otherwise they nest at <worktree>/.claude/worktrees/ and the
+  // the main repo's .stodex/worktrees/ even when spawned from inside a session
+  // worktree — otherwise they nest at <worktree>/.stodex/worktrees/ and the
   // periodic cleanup (which scans the canonical root) never finds them.
   const gitRoot = findCanonicalGitRoot(getCwd())
   if (!gitRoot) {

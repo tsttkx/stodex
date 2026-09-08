@@ -5,6 +5,9 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Location } from "@opencode-ai/core/location"
 import { AgentPlugin } from "@opencode-ai/core/plugin/agent"
 import { AbsolutePath } from "@opencode-ai/core/schema"
+import { Global } from "@opencode-ai/core/global"
+import { PermissionV2 } from "@opencode-ai/core/permission"
+import path from "node:path"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 import { agentHost, host } from "./plugin/host"
@@ -120,12 +123,36 @@ describe("AgentV2", () => {
         "explore",
         "general",
         "plan",
+        "statusline-setup",
         "summary",
         "title",
       ])
       for (const item of agents) {
         expect(item.permissions.some((rule) => rule.action === "bash" && rule.effect !== "deny")).toBe(false)
       }
+      const general = agents.find((item) => item.id === AgentV2.ID.make("general"))
+      expect(PermissionV2.evaluate("question", "*", general?.permissions ?? []).effect).toBe("allow")
+      const plan = agents.find((item) => item.id === AgentV2.ID.make("plan"))
+      expect(
+        PermissionV2.evaluate(
+          "external_directory",
+          path.join(Global.Path.plans, "*").replaceAll("\\", "/"),
+          plan?.permissions ?? [],
+        ).effect,
+      ).toBe("ask")
+      expect(
+        PermissionV2.evaluate(
+          "edit",
+          path.join(Global.Path.plans, "session.md").replaceAll("\\", "/"),
+          plan?.permissions ?? [],
+        ).effect,
+      ).toBe("deny")
+      expect(PermissionV2.evaluate("edit", ".stodex/plans/session.md", plan?.permissions ?? []).effect).toBe("deny")
+      const statusLine = agents.find((item) => item.id === AgentV2.ID.make("statusline-setup"))
+      expect(statusLine?.system).toContain("Extract the PS1 value using this regex pattern")
+      expect(PermissionV2.evaluate("read", path.join(Global.Path.home, ".zshrc"), statusLine?.permissions ?? []).effect).toBe("allow")
+      expect(PermissionV2.evaluate("edit", path.join(Global.Path.config, "stodex.json"), statusLine?.permissions ?? []).effect).toBe("allow")
+      expect(PermissionV2.evaluate("write", path.join(Global.Path.config, "other.txt"), statusLine?.permissions ?? []).effect).toBe("deny")
     }),
   )
 })

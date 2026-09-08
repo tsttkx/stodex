@@ -21,6 +21,9 @@ export const questionHandlers = HttpApiBuilder.group(InstanceHttpApi, "question"
         .reply({
           requestID: ctx.params.requestID,
           answers: ctx.payload.answers,
+          annotations: ctx.payload.annotations,
+          attachments: ctx.payload.attachments,
+          feedback: ctx.payload.feedback,
         })
         .pipe(
           Effect.catchTag("Question.NotFoundError", (error) =>

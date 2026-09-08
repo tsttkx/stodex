@@ -1,5 +1,6 @@
 import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle } from "../state"
+import { toolPresentation } from "../tool-message"
 import { staticWorkflowStatus } from "../workflow/status"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
 
@@ -20,23 +21,37 @@ export function buildTaskViewModel(
       run.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])),
     ) ?? []),
   ])
-  const agents = rootID
-    ? Object.values(state.messages)
-        .flatMap((messages) =>
-          messages.flatMap((message) =>
-            localAgent(
-              message,
-              state,
-              rootID,
-              sessionByID,
-              workflowSessionIDs,
-              now,
-              stoppedAgentIDs,
-              dismissedAgentIDs,
-              retainedAgentID,
-            ),
+  const projectedAgents = rootID
+    ? Object.values(state.messages).flatMap((messages) =>
+        messages.flatMap((message) =>
+          localAgent(
+            message,
+            state,
+            rootID,
+            sessionByID,
+            workflowSessionIDs,
+            now,
+            stoppedAgentIDs,
+            dismissedAgentIDs,
+            retainedAgentID,
           ),
-        )
+        ),
+      )
+    : []
+  const agents = rootID
+    ? [
+        ...projectedAgents,
+        ...registeredSessionAgents(
+          state,
+          rootID,
+          sessionByID,
+          workflowSessionIDs,
+          new Set(projectedAgents.map((agent) => agent.id)),
+          now,
+          stoppedAgentIDs,
+          dismissedAgentIDs,
+        ),
+      ]
         .filter(uniqueTask())
         .toSorted((left, right) => left.startTime - right.startTime)
     : []
@@ -48,6 +63,79 @@ export function buildTaskViewModel(
     dreams,
     dialogTasks: [...agents.filter((task) => task.isBackgrounded), ...workflows, ...dreams],
   }
+}
+
+function registeredSessionAgents(
+  state: AppState,
+  rootID: string,
+  sessionByID: Map<string, Session>,
+  workflowSessionIDs: Set<string>,
+  projectedAgentIDs: ReadonlySet<string>,
+  now: number,
+  stoppedAgentIDs: ReadonlySet<string>,
+  dismissedAgentIDs: ReadonlySet<string>,
+): LocalAgentTask[] {
+  return state.sessions.flatMap((session): LocalAgentTask[] => {
+    if (session.id === rootID || !isRelated(session.id, rootID, sessionByID)) return []
+    if (projectedAgentIDs.has(session.id)) return []
+    if (dismissedAgentIDs.has(session.id) || workflowSessionIDs.has(session.id)) return []
+    if (workflowID(session, "dynamicWorkflow") || workflowID(session, "staticWorkflow")) return []
+    const forkTranscript = recordValue(session.metadata?.forkTranscript)
+    const querySource = stringValue(forkTranscript?.querySource)
+    if (!querySource?.startsWith("agent:builtin:")) return []
+    const messages = state.messages[session.id] ?? []
+    const tools = messages.flatMap((message) => message.parts.filter((part) => part.type === "tool"))
+    const prompt = sessionPrompt(messages)
+    const error = messageError(messages)
+    const result = agentResult(messages)
+    const running = isSessionRunning(state.status[session.id]) || (!error && !agentFinished(messages))
+    const status: TaskStatus = stoppedAgentIDs.has(session.id)
+      ? "killed"
+      : error
+        ? "failed"
+        : running
+          ? "running"
+          : "completed"
+    const endTime = status === "running"
+      ? undefined
+      : latestActivityTime(messages, finiteTime(session.time.updated) ?? session.time.created)
+    if (endTime && now - endTime > PANEL_GRACE_MS) return []
+    return [{
+      type: "local_agent",
+      id: session.id,
+      isBackgrounded: false,
+      name: session.agent ?? querySource.slice("agent:builtin:".length),
+      description: session.title || "Agent",
+      status,
+      startTime: session.time.created,
+      endTime,
+      tokenCount: tokenCount(messages),
+      toolUseCount: tools.length,
+      lastActivity: tools.length > 0,
+      recentActivities: tools.slice(-5).map((tool) => {
+        const presentation = toolPresentation(tool)
+        return {
+          label: presentation.summary ? `${presentation.name}(${presentation.summary})` : presentation.name,
+          status:
+            tool.state.status === "completed"
+              ? "completed" as const
+              : tool.state.status === "error"
+                ? "failed" as const
+                : "running" as const,
+          startedAt: "time" in tool.state ? tool.state.time.start : undefined,
+          finishedAt:
+            tool.state.status === "completed" || tool.state.status === "error"
+              ? tool.state.time.end
+              : undefined,
+        }
+      }),
+      ...(prompt ? { prompt } : {}),
+      ...(result ? { result } : {}),
+      files: toolFiles(tools),
+      queuedCount: state.pendingInputs?.[session.id]?.length ?? 0,
+      ...(error ? { error } : {}),
+    }]
+  })
 }
 
 function dreamTasks(state: AppState, now: number, retainedTaskID?: string): LocalDreamTask[] {
@@ -118,18 +206,85 @@ function localAgent(
     if (part.type !== "tool" || normalizeTool(part.tool) !== "task" || part.state.status === "pending") return []
     const metadata = "metadata" in part.state ? part.state.metadata : undefined
     if (!isRecord(metadata)) return []
-    const isBackgrounded = metadata.background === true
+    const asyncLaunched = metadata.status === "async_launched"
+    const isBackgrounded = metadata.background === true || asyncLaunched || part.state.input.run_in_background === true
     if (typeof metadata.coordinator_execution === "string") return []
-    const id = stringValue(metadata.sessionId) ?? stringValue(metadata.jobId)
+    const id = taskAgentID(metadata)
     if (!id || dismissedAgentIDs.has(id) || workflowSessionIDs.has(id)) return []
     const session = sessionByID.get(id)
     if (session && (workflowID(session, "dynamicWorkflow") || workflowID(session, "staticWorkflow"))) return []
     const messages = state.messages[id] ?? []
-    const running = part.state.status === "running" || isSessionRunning(state.status[id])
+    const tools = messages.flatMap((item) =>
+      item.parts.filter((childPart) => childPart.type === "tool"),
+    )
+    const output = taskOutput(state.messages[rootID] ?? [], id)
+    const prompt =
+      stringValue(metadata.prompt) ??
+      stringValue(part.state.input.prompt) ??
+      output?.prompt ??
+      sessionPrompt(messages)
+    const childResult = agentResult(messages)
+    const childFinished = agentFinished(messages)
+    const notification = taskNotification(state.messages[rootID] ?? [], id)
+    const error =
+      output?.error ??
+      messageError(messages) ??
+      (notification?.status === "failed" ? notification.summary : undefined)
+    // An async Task tool call completes when the background job is admitted,
+    // not when the child agent finishes.  Keep that child visible until the
+    // parent receives the CCB task-notification completion event.  Relying on
+    // the child session status alone loses the row during the short window
+    // before the status SSE event is delivered.
+    // A background Task tool call is completed as soon as the job is admitted.
+    // The child session/status (or an explicit notification) is the source of
+    // truth for whether the Agent is still running.  Treating every
+    // background call without a notification as running keeps already-finished
+    // rows forever and prevents the CCB grace eviction from working.
+    const hasTerminalChildEvidence = Boolean(
+      childFinished ||
+      error ||
+      output?.status === "completed" ||
+      output?.status === "failed" ||
+      output?.status === "killed" ||
+      notification?.status === "completed" ||
+      notification?.status === "failed" ||
+      notification?.status === "killed" ||
+      notification?.status === "cancelled",
+    )
+    const running =
+      part.state.status === "running" ||
+      isSessionRunning(state.status[id]) ||
+      output?.status === "running" ||
+      notification?.status === "running" ||
+      // V2 reports an async Task as completed when it has only admitted the
+      // child job.  Keep the row alive until the child emits a result or a
+      // terminal notification; otherwise the main Agent tree briefly loses
+      // the child and the CCB spinner disappears while it is still working.
+      (asyncLaunched && !hasTerminalChildEvidence)
     if (!isBackgrounded && !running) return []
-    const error = messageError(messages)
-    const status: TaskStatus = stoppedAgentIDs.has(id) ? "killed" : error ? "failed" : running ? "running" : "completed"
-    const endTime = status === "running" ? undefined : (session?.time.updated ?? part.state.time.start)
+    const status: TaskStatus = stoppedAgentIDs.has(id)
+      ? "killed"
+      : error || output?.status === "failed" || notification?.status === "failed"
+        ? "failed"
+        : output?.status === "killed" || notification?.status === "killed" || notification?.status === "cancelled"
+          ? "killed"
+          : running
+            ? "running"
+            : "completed"
+    const result = status === "running"
+      ? undefined
+      : output?.result ?? (notification?.status === "completed" ? notification.summary : undefined) ?? childResult
+    const startTime =
+      finiteTime(recordProperty(metadata, "startTime")) ??
+      finiteTime(recordProperty(metadata, "startedAt")) ??
+      finiteTime(session?.time.created) ??
+      finiteTime(part.state.time.start) ??
+      finiteTime(recordProperty(message.info.time, "created")) ??
+      now
+    const endTime =
+      status === "running"
+        ? undefined
+        : output?.time ?? notification?.time ?? latestActivityTime(messages, finiteTime(session?.time.updated) ?? startTime)
     if (id !== retainedAgentID && endTime && now - endTime > PANEL_GRACE_MS) return []
     return [
       {
@@ -138,19 +293,120 @@ function localAgent(
         isBackgrounded,
         name: stringValue(part.state.input.subagent_type) ?? session?.agent ?? roleFromTitle(session?.title ?? ""),
         description:
-          ("title" in part.state ? stringValue(part.state.title) : undefined) ??
+          stringValue(metadata.description) ??
           stringValue(part.state.input.description) ??
+          output?.description ??
+          ("title" in part.state ? stringValue(part.state.title) : undefined) ??
           session?.title ??
           "Agent",
         status,
-        startTime: part.state.time.start ?? session?.time.created ?? now,
+        startTime,
         endTime,
         tokenCount: tokenCount(messages),
-        queuedCount: 0,
+        toolUseCount: tools.length > 0 ? tools.length : notification?.toolUses ?? 0,
+        lastActivity: tools.length > 0,
+        recentActivities: tools.slice(-5).map((tool) => {
+          const presentation = toolPresentation(tool)
+          return {
+            label: presentation.summary ? `${presentation.name}(${presentation.summary})` : presentation.name,
+            status:
+              tool.state.status === "completed"
+                ? "completed" as const
+                : tool.state.status === "error"
+                  ? "failed" as const
+                  : "running" as const,
+            startedAt: "time" in tool.state ? tool.state.time.start : undefined,
+            finishedAt:
+              tool.state.status === "completed" || tool.state.status === "error"
+                ? tool.state.time.end
+                : undefined,
+          }
+        }),
+        ...(prompt ? { prompt } : {}),
+        ...(result ? { result } : {}),
+        files: toolFiles(tools),
+        queuedCount: state.pendingInputs?.[id]?.length ?? 0,
         ...(error ? { error } : {}),
       },
     ]
   })
+}
+
+function taskOutput(messages: MessageBundle[], taskID: string) {
+  const part = messages
+    .flatMap((message) => message.parts)
+    .findLast((candidate) => {
+      if (candidate.type !== "tool" || normalizeTool(candidate.tool) !== "taskoutput") return false
+      const metadata = "metadata" in candidate.state ? recordValue(candidate.state.metadata) : undefined
+      const task = recordValue(metadata?.task)
+      return stringValue(task?.task_id) === taskID
+    })
+  if (!part || part.type !== "tool" || !("metadata" in part.state)) return
+  const metadata = recordValue(part.state.metadata)
+  const task = recordValue(metadata?.task)
+  if (!task) return
+  const retrieval = stringValue(metadata?.retrieval_status)
+  const status =
+    stringValue(task.status) ??
+    (retrieval === "timeout" || retrieval === "not_ready" ? "running" : undefined)
+  return {
+    status,
+    description: nonEmptyString(task.description),
+    prompt: nonEmptyString(task.prompt),
+    result: nonEmptyString(task.result) ?? nonEmptyString(task.output),
+    error: nonEmptyString(task.error),
+    time:
+      "time" in part.state && (part.state.status === "completed" || part.state.status === "error")
+        ? finiteTime(part.state.time.end)
+        : undefined,
+  }
+}
+
+function taskNotification(messages: MessageBundle[], taskID: string) {
+  const message = messages.findLast((candidate) =>
+    candidate.parts.some(
+      (part) =>
+        part.type === "text" &&
+        part.text.includes("<task-notification>") &&
+        part.text.includes(`<task-id>${taskID}</task-id>`),
+    ),
+  )
+  const latest = message?.parts.find(
+    (part) =>
+      part.type === "text" &&
+      part.text.includes("<task-notification>") &&
+      part.text.includes(`<task-id>${taskID}</task-id>`),
+  )
+  if (!latest || latest.type !== "text") return
+  const status = latest.text.match(/<status>([^<]+)<\/status>/)?.[1]
+  const summary = latest.text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
+  const toolUses = latest.text.match(/<tool_uses>(\d+)<\/tool_uses>/)?.[1]
+  if (!status || !summary) return
+  return {
+    status,
+    summary,
+    toolUses: toolUses ? Number.parseInt(toolUses, 10) : undefined,
+    time: message
+      ? finiteTime(recordProperty(message.info.time, "completed")) ?? finiteTime(recordProperty(message.info.time, "created"))
+      : undefined,
+  }
+}
+
+function latestActivityTime(messages: MessageBundle[], fallback: number) {
+  const times = messages.flatMap((message) => {
+    const messageTime =
+      finiteTime(recordProperty(message.info.time, "completed")) ??
+      finiteTime(recordProperty(message.info.time, "created"))
+    const partTimes = message.parts.flatMap((part) => {
+      if (part.type !== "tool" || !("time" in part.state)) return []
+      const value =
+        ("end" in part.state.time ? finiteTime(part.state.time.end) : undefined) ??
+        finiteTime(part.state.time.start)
+      return value === undefined ? [] : [value]
+    })
+    return messageTime === undefined ? partTimes : [messageTime, ...partTimes]
+  })
+  return Math.max(fallback, ...times)
 }
 
 function workflowTasks(state: AppState): LocalWorkflowTask[] {
@@ -187,7 +443,7 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         id: run.execution.id,
         workflowName: run.execution.label ?? "delivery-pipeline",
         workflowKind: "static",
-        description: "Static workflow · user-defined",
+        description: "Static · user-defined workflow",
         summary: `${completed}/${agentCount} agents`,
         status,
         startTime: numberValue(run.execution.createdAt),
@@ -210,7 +466,7 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         id: run.runId,
         workflowName: run.workflowName,
         workflowKind: "dynamic",
-        description: "Dynamic workflow · model-generated",
+        description: "Dynamic · model-generated workflow",
         summary: `${completed}/${Math.max(run.agentCount, run.agents.length)} agents`,
         status: permission ? "permission" : "running",
         startTime: run.startedAt,
@@ -269,10 +525,18 @@ function staticWorkflowExecutionID(session: Session) {
 
 function tokenCount(messages: MessageBundle[]) {
   const assistants = messages.flatMap((message) => (message.info.role === "assistant" ? [message.info] : []))
-  const latest = assistants.at(-1)
+  const withUsage = assistants.filter((message) =>
+    Boolean(message.finish) ||
+    message.tokens.input +
+      message.tokens.output +
+      message.tokens.reasoning +
+      message.tokens.cache.read +
+      message.tokens.cache.write > 0
+  )
+  const latest = withUsage.at(-1)
   return (
     (latest ? latest.tokens.input + latest.tokens.cache.read + latest.tokens.cache.write : 0) +
-    assistants.reduce((total, message) => total + message.tokens.output + message.tokens.reasoning, 0)
+    withUsage.reduce((total, message) => total + message.tokens.output + message.tokens.reasoning, 0)
   )
 }
 
@@ -282,6 +546,51 @@ function messageError(messages: MessageBundle[]) {
   if (!error) return
   if ("message" in error.data && typeof error.data.message === "string") return error.data.message
   return error.name
+}
+
+function sessionPrompt(messages: MessageBundle[]) {
+  return messages
+    .filter((message) => message.info.role === "user")
+    .flatMap((message) => message.parts)
+    .flatMap((part) => part.type === "text" && !part.synthetic && part.text.trim() ? [part.text] : [])
+    .at(0)
+}
+
+function agentResult(messages: MessageBundle[]) {
+  const message = messages.findLast(
+    (item) => item.info.role === "assistant" && item.parts.some((part) => part.type === "text" && part.text.trim()),
+  )
+  const text = message?.parts
+    .flatMap((part) => part.type === "text" && !part.synthetic && part.text.trim() ? [part.text.trim()] : [])
+    .join("\n")
+  return text || undefined
+}
+
+function agentFinished(messages: MessageBundle[]) {
+  const latest = messages.findLast((message) => message.info.role === "assistant")
+  return latest?.info.role === "assistant" && latest.info.finish === "stop"
+}
+
+function toolFiles(tools: Array<Extract<MessageBundle["parts"][number], { type: "tool" }>>) {
+  return [...new Set(tools.flatMap((tool) => {
+    const values: unknown[] = []
+    if (tool.state.status === "completed") {
+      values.push(
+        ...(tool.state.attachments ?? []).map((attachment) =>
+          attachment.filename ?? (attachment.url.startsWith("data:") ? undefined : attachment.url),
+        ),
+      )
+    }
+    if ("metadata" in tool.state && isRecord(tool.state.metadata)) {
+      if (Array.isArray(tool.state.metadata.outputPaths)) values.push(...tool.state.metadata.outputPaths)
+      if (typeof tool.state.metadata.filepath === "string") values.push(tool.state.metadata.filepath)
+    }
+    for (const key of ["file_path", "filePath", "filepath", "path", "filename"]) {
+      const value = tool.state.input[key]
+      if (typeof value === "string") values.push(value)
+    }
+    return values.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+  }))]
 }
 
 function roleFromTitle(title: string) {
@@ -297,6 +606,15 @@ function uniqueTask() {
   }
 }
 
+function taskAgentID(metadata: Record<string, unknown>) {
+  return (
+    stringValue(metadata.sessionId) ??
+    stringValue(metadata.agentId) ??
+    stringValue(metadata.taskID) ??
+    stringValue(metadata.jobId)
+  )
+}
+
 function normalizeTool(tool: string) {
   return tool.toLowerCase().replaceAll("_", "").replaceAll("-", "")
 }
@@ -309,10 +627,30 @@ function recordValue(value: unknown) {
   return isRecord(value) ? value : undefined
 }
 
+function recordProperty(value: unknown, key: string) {
+  return isRecord(value) ? value[key] : undefined
+}
+
 function stringValue(value: unknown) {
   return typeof value === "string" ? value : undefined
 }
 
+function nonEmptyString(value: unknown) {
+  return typeof value === "string" && value.trim() ? value : undefined
+}
+
 function numberValue(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0
+}
+
+function finiteTime(value: unknown) {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : undefined
+  if (value instanceof Date) return value.getTime()
+  if (typeof value === "string") {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+    const timestamp = Date.parse(value)
+    return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : undefined
+  }
+  return undefined
 }

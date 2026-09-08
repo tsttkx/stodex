@@ -1,4 +1,7 @@
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { Buffer } from "node:buffer"
+import path from "node:path"
+import { stat } from "node:fs/promises"
 import type {
   Agent,
   Command,
@@ -10,14 +13,22 @@ import type {
   Message,
   Model,
   Part,
+  SessionMessage,
   PermissionRequest,
+  PermissionV2Request,
+  PermissionSavedInfo,
   PermissionRuleset,
   Provider,
   QuestionAnswer,
   QuestionRequest,
+  QuestionV2Request,
   Session,
   SessionStatus,
   Todo,
+  TeamListResponses,
+  SnapshotFileDiff,
+  ConfigOutputStyleInfo,
+  SessionContextRequest,
 } from "@opencode-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
@@ -32,6 +43,16 @@ import { buildMemoryPanelData } from "./memory/data"
 import type { MemoryPanelData } from "./memory/types"
 import { analyzeContext } from "./context/data"
 import type { ContextData } from "./context/types"
+import { deriveBranchTitle } from "./claude-branch"
+import { claudeAddDirectoryPattern, claudeRememberDirectoryPatch } from "./claude-add-dir"
+import { isInterruptedMessage } from "./messages/InterruptedByUser"
+import type { DoctorDiagnostic, DoctorPermissionSource } from "./claude-doctor"
+import { ideMcpConfig } from "./claude-ide"
+import type { DetectedIDEInfo } from "./claude-ide"
+import type { Notification } from "./notifications"
+import { hasCursorUpViewportYankBug } from "../src-claude/ink/terminal"
+import { claudeFirstPromptTitle } from "./claude-resume"
+import type { ResumeSessionMetadata } from "./claude-resume"
 
 export type ModelChoice = {
   providerID: string
@@ -43,6 +64,61 @@ export type ModelChoice = {
 export type MessageBundle = {
   info: Message
   parts: Part[]
+}
+
+export type SpinnerMode = "tool-input" | "tool-use" | "responding" | "thinking" | "requesting"
+
+function currentPermissionMode(input: {
+  args: TuiInput["args"]
+  configured?: Exclude<PermissionMode, "auto">
+}): PermissionMode {
+  if (input.args.permissionMode) return input.args.permissionMode
+  if (input.args.auto) return "auto"
+  return input.configured ?? "default"
+}
+
+export type SessionLiveActivity = {
+  mode: SpinnerMode
+  startedAt: number
+  responseLengthRef: { current: number }
+  fragmentLengths: Map<string, number>
+  activeTools: Map<string, string>
+  latestTool?: string
+  streamingText?: string | null
+  retry?: {
+    attempt: number
+    maxRetries: number
+    delayMs: number
+    startedAt: number
+    error: string
+  }
+}
+
+export type SessionHookActivity = {
+  hookID: string
+  hookName: string
+  hookEvent: string
+  toolUseID?: string
+  resolved: boolean
+}
+
+export type SessionPendingInput = {
+  id: string
+  delivery: "steer" | "queue"
+}
+
+export type SkillInfo = {
+  name: string
+  description?: string
+  slash?: boolean
+  location: string
+  content: string
+}
+
+export type TeamInfo = TeamListResponses[200][number]
+
+export function planPathForSession(plansDirectory: string, session: Pick<Session, "slug" | "time">) {
+  return path.join(plansDirectory, `${session.time.created}-${session.slug}.md`)
 }
 
 export type DynamicWorkflowAgent = {
@@ -91,20 +167,30 @@ export type AppState = {
   modelID?: string
   variant?: string
   permissionMode: PermissionMode
+  editorMode: "normal" | "vim"
   sessions: Session[]
   dreamSessions: Session[]
   messages: Record<string, MessageBundle[]>
   todos: Record<string, Todo[]>
   status: Record<string, SessionStatus>
+  liveActivity: Record<string, SessionLiveActivity>
+  hookActivities: Record<string, SessionHookActivity[]>
+  pendingInputs: Record<string, SessionPendingInput[]>
   providers: Provider[]
   models: ModelChoice[]
   agents: Agent[]
   commands: Command[]
+  skills: SkillInfo[]
   permissions: PermissionRequest[]
   questions: QuestionRequest[]
+  ideConnections: Record<string, DetectedIDEInfo>
   coordinator?: CoordinatorState
   dynamicWorkflow?: DynamicWorkflowViewState
   promptAppend?: { id: number; text: string }
+  notifications: {
+    current: Notification | null
+    queue: Notification[]
+  }
 }
 
 type AppActions = {
@@ -118,18 +204,35 @@ type AppActions = {
     memory?: "user" | "project" | "local"
   }) => Promise<void>
   refreshAgents: () => Promise<void>
+  refreshCommands: () => Promise<void>
+  refreshSkills: () => Promise<void>
+  reloadPlugins: () => Promise<void>
   setVariant: (variant?: string) => void
   cyclePermissionMode: () => void
+  toggleEditorMode: () => Promise<"normal" | "vim">
   openSession: (sessionID?: string) => Promise<void>
-  loadSession: (sessionID: string) => Promise<void>
+  loadSession: (sessionID: string, force?: boolean) => Promise<void>
+  getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number }>>
   newSession: () => void
-  send: (text: string, targetSessionID?: string) => Promise<void>
+  compact: () => Promise<void>
+  send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue") => Promise<void>
+  sideQuestion: (question: string, signal?: AbortSignal, maxOutputTokens?: number) => Promise<string | null>
+  getInsightsHistory: () => Promise<{
+    sessions: Session[]
+    loadMessages: (session: Session) => Promise<readonly MessageBundle[]>
+    dataDirectory: string
+  }>
   abort: () => Promise<void>
   abortSession: (sessionID: string) => Promise<void>
   refreshSessions: () => Promise<void>
   searchFiles: (query: string) => Promise<string[]>
-  replyPermission: (request: PermissionRequest, reply: "once" | "always" | "reject", message?: string) => Promise<void>
-  replyQuestion: (request: QuestionRequest, answers: QuestionAnswer[]) => Promise<void>
+  replyPermission: (
+    request: PermissionRequest,
+    reply: "once" | "always" | "reject",
+    message?: string,
+    permissionMode?: PermissionMode,
+  ) => Promise<void>
+  replyQuestion: (request: QuestionRequest, answers: QuestionAnswer[], options?: { annotations?: Record<string, { preview?: string; notes?: string }>; attachments?: Array<{ type: "image"; data: string; mediaType: string; filename?: string; dimensions?: { originalWidth?: number; originalHeight?: number; displayWidth?: number; displayHeight?: number } }>; feedback?: string }) => Promise<void>
   rejectQuestion: (request: QuestionRequest) => Promise<void>
   coordinatorControl: (payload: Omit<CoordinatorControlPayload, "sessionID">) => Promise<void>
   refreshCoordinator: () => Promise<void>
@@ -138,6 +241,37 @@ type AppActions = {
   getMemoryPanelData: () => Promise<MemoryPanelData>
   refreshMemoryPanelData: () => Promise<MemoryPanelData>
   getContextData: (input: { sessionID?: string; terminalWidth?: number }) => Promise<ContextData>
+  getConfig: () => Promise<unknown>
+  renderStatusLine: (
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<{ configured: boolean; text?: string; padding?: number }>
+  getDoctorDiagnostic: () => Promise<DoctorDiagnostic>
+  getDoctorPermissionSources: () => Promise<DoctorPermissionSource[]>
+  getSettingsConfig: () => Promise<{ project: Record<string, unknown>; global: Record<string, unknown> }>
+  getOutputStyles: () => Promise<ConfigOutputStyleInfo[]>
+  updateConfig: (scope: "project" | "global", config: Record<string, unknown>) => Promise<void>
+  getMcpStatus: () => Promise<Record<string, { status: string; error?: string }>>
+  getMcpConfigDirectory: () => Promise<string>
+  connectMcp: (name: string) => Promise<void>
+  disconnectMcp: (name: string) => Promise<void>
+  authenticateMcp: (name: string, signal?: AbortSignal) => Promise<void>
+  removeMcpAuthentication: (name: string) => Promise<void>
+  connectIde: (ide: DetectedIDEInfo) => Promise<void>
+  disconnectIde: () => Promise<void>
+  getTeams: () => Promise<TeamInfo[]>
+  getSessionDiff: (sessionID?: string) => Promise<SnapshotFileDiff[]>
+  setPermissionMode: (mode: PermissionMode) => void
+  getPlan: () => Promise<{ path: string; content?: string } | undefined>
+  renameSession: (title: string, sessionID?: string) => Promise<void>
+  getResumeSessionMetadata: (session: Session) => Promise<ResumeSessionMetadata>
+  updateSessionMetadata: (metadata: Record<string, unknown>) => Promise<void>
+  branchSession: (title?: string) => Promise<void>
+  rewindSession: (messageID: string, sessionID?: string) => Promise<void>
+  validateDirectory: (directory: string) => Promise<string>
+  addDirectory: (directory: string, remember?: boolean) => Promise<{ absolute: string; saved: boolean; saveError?: string }>
+  getPermissionData: () => Promise<{ project: Record<string, unknown>; global: Record<string, unknown>; saved: PermissionSavedInfo[] }>
+  removeSavedPermission: (id: string) => Promise<void>
   updateMemorySettings: (config: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean }) => Promise<void>
 }
 
@@ -158,18 +292,28 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       sessionID: undefined,
       agentName: input.args.agent,
       modelID: input.args.model,
-      permissionMode: input.args.auto ? "auto" : "default",
+      permissionMode: input.args.permissionMode ?? (input.args.auto ? "auto" : "default"),
+      editorMode: "normal",
       sessions: [],
       dreamSessions: [],
       messages: {},
       todos: {},
       status: {},
+      liveActivity: {},
+      hookActivities: {},
+      pendingInputs: {},
       providers: [],
       models: [],
       agents: [],
       commands: [],
+      skills: [],
       permissions: [],
       questions: [],
+      ideConnections: {},
+      notifications: {
+        current: null,
+        queue: [],
+      },
     }),
   )
   const client = useMemo(
@@ -189,7 +333,18 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const dynamicWorkflowRefreshPending = useRef(false)
   const loadedSessionMessages = useRef(new Set<string>())
   const sessionMessageLoads = useRef(new Map<string, Promise<void>>())
+  const sessionMessageRefreshPending = useRef(new Set<string>())
+  const sessionMessageRefreshTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const statusReconciliationScheduler = useRef<(sessionID: string) => void>(() => {})
+  const sessionReplyReconciliations = useRef(new Map<string, Set<string>>())
+  // A V2 step can finish before its durable projection is visible to the
+  // history endpoint. Keep the boundary until history confirms completion.
+  const sessionDurableBoundaryReconciliations = useRef(
+    new Map<string, { assistantMessageID: string; timestamp: number }>(),
+  )
   const memoryPanelData = useRef<Promise<MemoryPanelData> | undefined>(undefined)
+  const relatedSessionIDs = useRef(new Set<string>())
+  const relatedRootSessionID = useRef<string | undefined>(undefined)
 
   const syncSessionPermission = useCallback(
     (target: string, state = store.getState()) => {
@@ -272,25 +427,84 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   }, [client, store])
 
   const loadSession = useCallback(
-    (target: string) => {
+    (target: string, force = false, supersede = false) => {
+      const scheduled = sessionMessageRefreshTimers.current.get(target)
+      if (scheduled) {
+        if (supersede) {
+          clearTimeout(scheduled)
+          sessionMessageRefreshTimers.current.delete(target)
+          sessionMessageRefreshPending.current.delete(target)
+        } else {
+          if (force) sessionMessageRefreshPending.current.add(target)
+          return sessionMessageLoads.current.get(target) ?? Promise.resolve()
+        }
+      }
+      if (force) loadedSessionMessages.current.delete(target)
       if (loadedSessionMessages.current.has(target)) return Promise.resolve()
       const pending = sessionMessageLoads.current.get(target)
-      if (pending) return pending
-      const request = client.session
-        .messages({ sessionID: target, limit: 100 }, { throwOnError: true })
-        .then((result) => {
-          loadedSessionMessages.current.add(target)
-          store.setState((current) => ({
+      if (pending && !supersede) {
+        if (force) sessionMessageRefreshPending.current.add(target)
+        return pending
+      }
+      if (supersede) sessionMessageRefreshPending.current.delete(target)
+      const request = loadSessionMessageHistory(client, input, target).then((items) => {
+        if (sessionMessageLoads.current.get(target) !== request) return
+        loadedSessionMessages.current.add(target)
+        const session = store.getState().sessions.find((item) => item.id === target)
+        const remote = items.legacy ?? adaptSessionMessages(items.projected, session)
+        const boundary = sessionDurableBoundaryReconciliations.current.get(target)
+        if (
+          boundary &&
+          remote.some(
+            (message) =>
+              message.info.id === boundary.assistantMessageID &&
+              message.info.role === "assistant" &&
+              message.info.time.completed !== undefined &&
+              message.info.time.completed >= boundary.timestamp,
+          )
+        ) {
+          sessionDurableBoundaryReconciliations.current.delete(target)
+        }
+        const promotedInputIDs = new Set(
+          remote.flatMap((message) => message.info.role === "user" ? [message.info.id] : []),
+        )
+        store.setState((current) => {
+          const currentPending = current.pendingInputs[target] ?? []
+          const pending = currentPending.filter((input) => !promotedInputIDs.has(input.id))
+          const pendingInputs = pending.length === currentPending.length
+            ? current.pendingInputs
+            : pending.length > 0
+              ? { ...current.pendingInputs, [target]: pending }
+              : Object.fromEntries(Object.entries(current.pendingInputs).filter(([sessionID]) => sessionID !== target))
+          return {
             ...current,
             messages: {
               ...current.messages,
-              [target]: mergeSessionMessages(result.data ?? [], current.messages[target] ?? []),
+              [target]: mergeSessionMessages(
+                remote,
+                current.messages[target] ?? [],
+                items.legacy === undefined,
+              ),
             },
-          }))
+            pendingInputs,
+            hookActivities: {
+              ...current.hookActivities,
+              [target]: mergeHookActivities(current.hookActivities[target] ?? [], deriveHookActivities(items.projected)),
+            },
+          }
         })
-        .finally(() => {
-          if (sessionMessageLoads.current.get(target) === request) sessionMessageLoads.current.delete(target)
-        })
+      }).finally(() => {
+        if (sessionMessageLoads.current.get(target) !== request) return
+        sessionMessageLoads.current.delete(target)
+        if (!sessionMessageRefreshPending.current.delete(target)) return
+        if (sessionMessageRefreshTimers.current.has(target)) return
+        const timer = setTimeout(() => {
+          sessionMessageRefreshTimers.current.delete(target)
+          sessionMessageRefreshPending.current.delete(target)
+          void loadSession(target, true).catch(() => undefined)
+        }, 75)
+        sessionMessageRefreshTimers.current.set(target, timer)
+      })
       sessionMessageLoads.current.set(target, request)
       return request
     },
@@ -323,6 +537,21 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     })
     store.setState((current) => ({ ...current, agents: result.data ?? [] }))
   }, [client, store])
+
+  const refreshCommands = useCallback(async () => {
+    const result = await client.command.list({}, { throwOnError: true })
+    store.setState((current) => ({ ...current, commands: result.data ?? [], commandsLoading: false, commandError: undefined }))
+  }, [client, store])
+
+  const refreshSkills = useCallback(async () => {
+    const result = await client.v2.skill.list({}, { throwOnError: true })
+    store.setState((current) => ({ ...current, skills: result.data.data ?? [] }))
+  }, [client, store])
+
+  const reloadPlugins = useCallback(async () => {
+    await client.config.reloadPlugins({}, { throwOnError: true })
+    await Promise.all([refreshAgents(), refreshCommands(), refreshSkills()])
+  }, [client, refreshAgents, refreshCommands, refreshSkills])
 
   const refreshProviders = useCallback(async () => {
     const result = await client.config.providers({}, { throwOnError: true })
@@ -365,6 +594,233 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     return request
   }, [client, store])
 
+  const getConfig = useCallback(async () => {
+    const result = await client.config.get({}, { throwOnError: true })
+    return result.data
+  }, [client])
+
+  const renderStatusLine = useCallback(async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await client.config.statusLine({ input }, { throwOnError: true, signal })
+    return {
+      configured: result.data.configured,
+      ...(result.data.text === undefined ? {} : { text: result.data.text }),
+      ...(typeof result.data.padding === "number" ? { padding: result.data.padding } : {}),
+    }
+  }, [client])
+
+  const getDoctorDiagnostic = useCallback(async () => {
+    const result = await client.config.doctor({}, { throwOnError: true })
+    return result.data as DoctorDiagnostic
+  }, [client])
+
+  const getDoctorPermissionSources = useCallback(async () => {
+    const sources = ["userSettings", "projectSettings", "localSettings"] as const
+    const results = await Promise.all(
+      sources.map((source) => client.config.permissionSource.get({ source }, { throwOnError: true })),
+    )
+    return results.map((result, index) => ({
+      source: sources[index]!,
+      permission: result.data.permission,
+    }))
+  }, [client])
+
+  const getSettingsConfig = useCallback(async () => {
+    const [project, global] = await Promise.all([
+      client.config.get({}, { throwOnError: true }),
+      client.global.config.get({ throwOnError: true }),
+    ])
+    return {
+      project: project.data as Record<string, unknown>,
+      global: global.data as Record<string, unknown>,
+    }
+  }, [client])
+
+  const getOutputStyles = useCallback(async () => {
+    const result = await client.config.outputStyles({}, { throwOnError: true })
+    return result.data
+  }, [client])
+
+  const updateConfig = useCallback(async (scope: "project" | "global", config: Record<string, unknown>) => {
+    if (scope === "global") {
+      await client.global.config.update({ config }, { throwOnError: true })
+      return
+    }
+    await client.config.update({ config }, { throwOnError: true })
+  }, [client])
+
+  const toggleEditorMode = useCallback(async () => {
+    const current = store.getState().editorMode
+    const next = current === "vim" ? "normal" : "vim"
+    await updateConfig("global", { editorMode: next })
+    store.setState((state) => ({ ...state, editorMode: next }))
+    return next
+  }, [store, updateConfig])
+
+  const getMcpStatus = useCallback(async () => {
+    const result = await client.mcp.status({}, { throwOnError: true })
+    return result.data as Record<string, { status: string; error?: string }>
+  }, [client])
+
+  const getMcpConfigDirectory = useCallback(async () => {
+    const result = await client.path.get({}, { throwOnError: true })
+    return result.data.config
+  }, [client])
+
+  const connectMcp = useCallback(async (name: string) => {
+    await client.mcp.connect({ name }, { throwOnError: true })
+  }, [client])
+
+  const disconnectMcp = useCallback(async (name: string) => {
+    await client.mcp.disconnect({ name }, { throwOnError: true })
+  }, [client])
+
+  const authenticateMcp = useCallback(async (name: string, signal?: AbortSignal) => {
+    await client.mcp.auth.authenticate({ name }, { throwOnError: true, signal })
+  }, [client])
+
+  const removeMcpAuthentication = useCallback(async (name: string) => {
+    await client.mcp.auth.remove({ name }, { throwOnError: true })
+  }, [client])
+
+  const connectIde = useCallback(async (ide: DetectedIDEInfo) => {
+    const sessionID = store.getState().sessionID
+    if (!sessionID) throw new Error("No active session")
+    const result = await client.mcp.session.configure(
+      {
+        sessionID,
+        servers: {
+          ide: ideMcpConfig(ide),
+        },
+        strict: false,
+      },
+      { throwOnError: true },
+    )
+    const status = result.data.ide
+    if (status?.status !== "connected") {
+      throw new Error(status && "error" in status ? status.error : `Failed to connect to ${ide.name}`)
+    }
+    store.setState((current) => ({
+      ...current,
+      ideConnections: { ...current.ideConnections, [sessionID]: ide },
+    }))
+  }, [client, store])
+
+  const disconnectIde = useCallback(async () => {
+    const sessionID = store.getState().sessionID
+    if (!sessionID) throw new Error("No active session")
+    await client.mcp.session.release({ sessionID }, { throwOnError: true })
+    store.setState((current) => {
+      const ideConnections = { ...current.ideConnections }
+      delete ideConnections[sessionID]
+      return { ...current, ideConnections }
+    })
+  }, [client, store])
+
+  const getTeams = useCallback(async () => {
+    const result = await client.team.list({}, { throwOnError: true })
+    return result.data ?? []
+  }, [client])
+
+  const sideQuestion = useCallback(async (question: string, signal?: AbortSignal, maxOutputTokens?: number) => {
+    const sessionID = store.getState().sessionID
+    if (!sessionID) throw new Error("No active session")
+    const result = await client.session.sideQuestion(
+      { sessionID, question, maxOutputTokens },
+      { throwOnError: true, signal },
+    )
+    return result.data
+  }, [client, store])
+
+  const getInsightsHistory = useCallback(async () => {
+    const sessions: Session[] = []
+    let cursor: number | undefined
+    do {
+      const result = await client.experimental.session.list(
+        { roots: true, archived: true, limit: 100, ...(cursor ? { cursor } : {}) },
+        { throwOnError: true },
+      )
+      sessions.push(...(result.data ?? []))
+      const value = Number(result.response.headers.get("x-next-cursor"))
+      cursor = Number.isFinite(value) && value > 0 ? value : undefined
+    } while (cursor)
+    const paths = await client.path.get({}, { throwOnError: true })
+    return {
+      sessions,
+      loadMessages: async (session: Session) => {
+        const current = store.getState().messages[session.id]
+        if (current) return current
+        const messages = await loadSessionMessageHistory(client, input, session.id, session.directory)
+        return messages.legacy ?? adaptSessionMessages(messages.projected, session)
+      },
+      dataDirectory: path.join(paths.data.config, "usage-data"),
+    }
+  }, [client, input, store])
+
+  const getSessionDiff = useCallback(async (target = store.getState().sessionID) => {
+    if (!target) return []
+    const result = await client.session.diff({ sessionID: target }, { throwOnError: true })
+    return result.data ?? []
+  }, [client, store])
+
+  const getPlan = useCallback(async () => {
+    const current = store.getState()
+    const session = current.sessionID ? current.sessions.find((item) => item.id === current.sessionID) : undefined
+    if (!session) return
+    const paths = await client.path.get({}, { throwOnError: true })
+    const planPath = planPathForSession(paths.data.plans, session)
+    const result = await client.file.read({ path: planPath }, { throwOnError: true }).catch(() => undefined)
+    return { path: planPath, content: result?.data.type === "text" ? result.data.content : undefined }
+  }, [client, store])
+
+  const renameSession = useCallback(async (title: string, targetSessionID?: string) => {
+    const sessionID = targetSessionID ?? store.getState().sessionID
+    if (!sessionID) return
+    await client.session.update({ sessionID, title }, { throwOnError: true })
+    store.setState((current) => ({
+      ...current,
+      sessions: current.sessions.map((session) => session.id === sessionID ? { ...session, title } : session),
+    }))
+  }, [client, store])
+
+  const getResumeSessionMetadata = useCallback(async (session: Session) => {
+    const current = store.getState().messages[session.id]
+    const messages = current ?? await loadSessionMessageHistory(client, input, session.id, session.directory).then(
+      (history) => history.legacy ?? adaptSessionMessages(history.projected, session),
+    )
+    const firstPrompt = messages
+      .filter((message) => message.info.role === "user")
+      .flatMap((message) => message.parts)
+      .find((part) => part.type === "text" && !part.text.trimStart().startsWith("/"))
+    return {
+      ...(firstPrompt?.type === "text" ? { firstPrompt: claudeFirstPromptTitle(firstPrompt.text) } : {}),
+      messageCount: messages.length,
+    }
+  }, [client, input, store])
+
+  const updateSessionMetadata = useCallback(async (metadata: Record<string, unknown>) => {
+    const sessionID = store.getState().sessionID
+    if (!sessionID) return
+    await client.session.update({ sessionID, metadata }, { throwOnError: true })
+    store.setState((current) => ({
+      ...current,
+      sessions: current.sessions.map((session) =>
+        session.id === sessionID ? { ...session, metadata } : session,
+      ),
+    }))
+  }, [client, store])
+
+  const getPermissionData = useCallback(async () => {
+    const [config, saved] = await Promise.all([
+      getSettingsConfig(),
+      client.v2.permission.saved.list({}, { throwOnError: true }),
+    ])
+    return { ...config, saved: saved.data?.data ?? [] }
+  }, [client, getSettingsConfig])
+
+  const removeSavedPermission = useCallback(async (id: string) => {
+    await client.v2.permission.saved.remove({ id }, { throwOnError: true })
+  }, [client])
+
   const refreshMemoryPanelData = useCallback(() => {
     memoryPanelData.current = undefined
     return getMemoryPanelData()
@@ -383,15 +839,16 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               candidate.providerID === targetSession.model?.providerID && candidate.modelID === targetSession.model.id,
           ) ?? selectedModel)
         : selectedModel
-      const [memory, config, skills, tools] = await Promise.all([
-        getMemoryPanelData().catch(() => undefined),
+      const targetSessionID = input.sessionID ?? current.sessionID
+      const [memory, config, skills, tools, request] = await Promise.all([
+        refreshMemoryPanelData().catch(() => undefined),
         client.config
           .get({}, { throwOnError: true })
           .then((result) => result.data)
           .catch(() => undefined),
-        client.app
-          .skills({}, { throwOnError: true })
-          .then((result) => result.data ?? [])
+        client.v2.skill
+          .list({}, { throwOnError: true })
+          .then((result) => result.data.data ?? [])
           .catch(() => []),
         model
           ? client.tool
@@ -399,13 +856,25 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               .then((result) => result.data ?? [])
               .catch(() => [])
           : Promise.resolve([]),
+        targetSessionID
+          ? client.v2.session
+              .contextRequest({ sessionID: targetSessionID }, { throwOnError: true })
+              .then((result) => (result.data?.data as SessionContextRequest | null) ?? null)
+              .catch(() => null)
+          : Promise.resolve(null),
       ])
-      const targetSessionID = input.sessionID ?? current.sessionID
+      const requestModel = request
+        ? current.models.find(
+            (candidate) =>
+              candidate.providerID === request.model.providerID && candidate.modelID === request.model.modelID,
+          )
+        : undefined
       return analyzeContext({
         messages: targetSessionID ? (current.messages[targetSessionID] ?? []) : [],
-        model: model?.model,
-        modelName: model?.model.name ?? "No model",
-        modelID: model?.model.id,
+        request: request ?? undefined,
+        model: requestModel?.model ?? model?.model,
+        modelName: requestModel?.model.name ?? request?.model.modelID ?? model?.model.name ?? "No model",
+        modelID: request?.model.modelID ?? model?.model.id,
         agents: current.agents,
         memoryFiles: memory?.files ?? [],
         skills,
@@ -415,7 +884,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         terminalWidth: input.terminalWidth,
       })
     },
-    [client, getMemoryPanelData, store],
+    [client, refreshMemoryPanelData, store],
   )
 
   const updateMemorySettings = useCallback(
@@ -484,15 +953,77 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     [loadSession, loadTodos, refreshCoordinator, store, syncSessionPermission],
   )
 
+  const branchSession = useCallback(async (title?: string) => {
+    const current = store.getState()
+    const sessionID = current.sessionID
+    if (!sessionID) return
+    const source = current.sessions.find((session) => session.id === sessionID)
+    const forked = await client.session.fork({ sessionID }, { throwOnError: true })
+    const branchTitle = deriveBranchTitle(source?.title, title)
+    await client.session.update({ sessionID: forked.data.id, title: branchTitle }, { throwOnError: true })
+    await refreshSessions()
+    await openSession(forked.data.id)
+  }, [client, openSession, refreshSessions, store])
+
+  const rewindSession = useCallback(async (messageID: string, targetSessionID?: string) => {
+    const sessionID = targetSessionID ?? store.getState().sessionID
+    if (!sessionID) return
+    await client.session.revert({ sessionID, messageID }, { throwOnError: true })
+    await loadSession(sessionID)
+    await refreshSessions()
+  }, [client, loadSession, refreshSessions, store])
+
   const coreHydrated = useRef(false)
   const sessionBootstrapEvents = useRef(new Map<string, Session | null>())
+  const statusBootstrapEvents = useRef(new Map<string, SessionStatus>())
+  const sessionEventVersions = useRef(new Map<string, number>())
   const permissionBootstrapEvents = useRef(new Map<string, PermissionRequest | null>())
+  const v2PermissionIDs = useRef(new Set<string>())
+  const v2QuestionIDs = useRef(new Set<string>())
   const questionBootstrapEvents = useRef(new Map<string, QuestionRequest | null>())
+
+  const reconcileSessionStatus = useCallback(async (targetSessionID?: string) => {
+    const versions = new Map(sessionEventVersions.current)
+    const result = await client.session.status().catch(() => undefined)
+    if (!result?.data) return
+
+    const current = store.getState()
+    const sessionIDs = [
+      ...new Set([
+        ...Object.keys(current.status),
+        ...Object.keys(current.liveActivity),
+        ...Object.keys(result.data),
+      ]),
+    ]
+    const idle = { type: "idle" } as const
+    const reconciled = Object.fromEntries(
+      sessionIDs.flatMap((sessionID) =>
+        (versions.get(sessionID) ?? 0) === (sessionEventVersions.current.get(sessionID) ?? 0)
+          ? [[sessionID, result.data[sessionID] ?? idle] as const]
+          : [],
+      ),
+    )
+    if (!coreHydrated.current) {
+      Object.entries(reconciled).forEach(([sessionID, status]) => statusBootstrapEvents.current.set(sessionID, status))
+    }
+    store.setState((state) => ({
+      ...state,
+      status: { ...state.status, ...reconciled },
+      liveActivity: Object.fromEntries(
+        Object.entries(state.liveActivity).filter(
+          ([sessionID]) =>
+            reconciled[sessionID]?.type !== "idle" || (state.pendingInputs[sessionID]?.length ?? 0) > 0,
+        ),
+      ),
+    }))
+    return targetSessionID ? reconciled[targetSessionID] : undefined
+  }, [client, store])
 
   useEffect(() => {
     const controller = new AbortController()
     coreHydrated.current = false
     sessionBootstrapEvents.current.clear()
+    statusBootstrapEvents.current.clear()
     permissionBootstrapEvents.current.clear()
     questionBootstrapEvents.current.clear()
     const load = bootstrap(client)
@@ -514,8 +1045,17 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           commandError: errorMessage(error),
         }))
       })
+    void load.skills
+      .then((result) => {
+        if (controller.signal.aborted) return
+        store.setState((current) => ({ ...current, skills: result.data.data ?? [] }))
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        store.setState((current) => ({ ...current, skills: [] }))
+      })
     void (async () => {
-      const [providers, agents, sessions, status, permissions, questions] = await load.core
+      const [providers, agents, sessions, status, permissions, questions, permissionSources] = await load.core
       if (controller.signal.aborted) return
       const nextProviders = providers.data?.providers ?? []
       const nextSessions = (sessions.data ?? []).toSorted((left, right) => right.time.updated - left.time.updated)
@@ -523,9 +1063,17 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       const continued = input.args.continue ? nextSessions.find((item) => !item.parentID)?.id : undefined
       const target = requested ?? continued
       coreHydrated.current = true
+      const configuredPermissionMode = permissionSources
+        .map((result) => result.data.permissionMode)
+        .findLast((mode): mode is Exclude<PermissionMode, "auto"> => mode !== undefined)
+      const startupPermissionMode = currentPermissionMode({
+        args: input.args,
+        configured: configuredPermissionMode,
+      })
       store.setState((current) => ({
         ...current,
         loading: false,
+        permissionMode: startupPermissionMode,
         providers: nextProviders,
         models: nextProviders.flatMap((provider) =>
           Object.values(provider.models).map((model) => ({
@@ -540,10 +1088,44 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           (left, right) => right.time.updated - left.time.updated,
         ),
         dreamSessions: nextSessions.filter(isDreamSession),
-        status: status.data ?? {},
+        status: Object.fromEntries([
+          ...Object.entries(status.data ?? {}),
+          ...statusBootstrapEvents.current,
+        ]),
         permissions: mergeBootstrapItems(permissions.data ?? [], permissionBootstrapEvents.current),
         questions: mergeBootstrapItems(questions.data ?? [], questionBootstrapEvents.current),
       }))
+      void client.v2.permission.request
+        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true })
+          .then((result) => {
+            if (controller.signal.aborted) return
+            const requests = (result.data?.data ?? []).map(adaptV2PermissionRequest)
+            requests.forEach((request) => v2PermissionIDs.current.add(request.id))
+            store.setState((current) => ({
+              ...current,
+              permissions: requests.reduce(upsertByID, current.permissions),
+            }))
+          })
+          .catch(() => undefined)
+      void client.v2.question.request
+        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true })
+        .then((result) => {
+          if (controller.signal.aborted) return
+          const requests = (result.data?.data ?? []).map(adaptV2QuestionRequest)
+          requests.forEach((request) => v2QuestionIDs.current.add(request.id))
+          store.setState((current) => ({
+            ...current,
+            questions: requests.reduce(upsertByID, current.questions),
+          }))
+        })
+        .catch(() => undefined)
+      void client.global.config.get({ throwOnError: true }).then((result) => {
+        if (controller.signal.aborted) return
+        store.setState((current) => ({
+          ...current,
+          editorMode: (result.data as { editorMode?: string } | undefined)?.editorMode === "vim" ? "vim" : "normal",
+        }))
+      }).catch(() => undefined)
       sessionBootstrapEvents.current.clear()
       permissionBootstrapEvents.current.clear()
       questionBootstrapEvents.current.clear()
@@ -612,10 +1194,127 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   useEffect(() => {
     const controller = new AbortController()
     let unsubscribe: (() => void) | undefined
+    let recovery: Promise<void> | undefined
+    const statusReconciliationTimers = new Map<string, ReturnType<typeof setTimeout>>()
+    const scheduleStatusReconciliation = (sessionID: string, delay = 250) => {
+      const existing = statusReconciliationTimers.get(sessionID)
+      if (existing) clearTimeout(existing)
+      statusReconciliationTimers.set(sessionID, setTimeout(() => {
+        statusReconciliationTimers.delete(sessionID)
+        void reconcileSessionStatus(sessionID).then((status) => {
+          if (controller.signal.aborted) return
+          const current = store.getState()
+          const pending = (current.pendingInputs[sessionID]?.length ?? 0) > 0
+          const replies = sessionReplyReconciliations.current.get(sessionID)
+          const boundaryPending = sessionDurableBoundaryReconciliations.current.has(sessionID)
+          const childHistoryPending = Boolean(
+            current.sessions.find((session) => session.id === sessionID)?.parentID &&
+            !loadedSessionMessages.current.has(sessionID),
+          )
+          if (status?.type === "idle" && replies) {
+            const messages = current.messages[sessionID] ?? []
+            Array.from(replies)
+              .filter((messageID) => {
+                const index = messages.findIndex(
+                  (message) => message.info.role === "user" && message.info.id === messageID,
+                )
+                return index >= 0 && messages.slice(index + 1).some(
+                  (message) =>
+                    message.info.role === "assistant" &&
+                    (message.info.error !== undefined ||
+                      (message.info.finish !== undefined && message.info.finish !== "tool-calls")),
+                )
+              })
+              .forEach((messageID) => replies.delete(messageID))
+            if (replies.size === 0) sessionReplyReconciliations.current.delete(sessionID)
+          }
+          const awaitingReply = (sessionReplyReconciliations.current.get(sessionID)?.size ?? 0) > 0
+          if (status?.type === "idle" && (pending || awaitingReply || boundaryPending || childHistoryPending)) {
+            void loadSession(sessionID, true, true).catch(() => undefined)
+          }
+          if (status?.type === "idle" && !pending && !awaitingReply && !boundaryPending && !childHistoryPending) return
+          if (!current.liveActivity[sessionID] && !pending && !awaitingReply && !boundaryPending && !childHistoryPending) return
+          scheduleStatusReconciliation(sessionID, 1_000)
+        })
+      }, delay))
+    }
+    const recover = () => {
+      if (recovery) return recovery
+      const request = (async () => {
+        await refreshSessions().catch(() => undefined)
+        if (controller.signal.aborted) return
+        const current = store.getState()
+        const sessionIDs = [
+          ...new Set([
+            current.sessionID,
+            ...relatedSessionIDs.current,
+            ...current.sessions.flatMap((session) =>
+              session.parentID === current.sessionID ? [session.id] : [],
+            ),
+          ].filter((sessionID): sessionID is string => sessionID !== undefined)),
+        ]
+        await Promise.all([
+          reconcileSessionStatus(current.sessionID),
+          refreshCoordinator(current.sessionID).catch(() => undefined),
+          refreshDynamicWorkflow(),
+          ...sessionIDs.flatMap((sessionID) => [
+            loadSession(sessionID, true, true).catch(() => undefined),
+            loadTodos(sessionID).catch(() => undefined),
+          ]),
+        ])
+      })().finally(() => {
+        if (recovery === request) recovery = undefined
+      })
+      recovery = request
+      return request
+    }
+    statusReconciliationScheduler.current = scheduleStatusReconciliation
     const handle = (global: GlobalEvent) => {
-      if (input.directory && global.directory !== input.directory) return
       const event = global.payload
+      if (input.directory && global.directory !== input.directory) {
+        // V2 events emitted by process-global maintenance fibers may not carry
+        // a routed directory. Keep the isolation boundary while accepting
+        // child-session events belonging to the active host session.
+        if (global.directory !== undefined) return
+        const properties = "properties" in event ? event.properties : undefined
+        const sessionID =
+          typeof properties === "object" && properties !== null && "sessionID" in properties
+            ? properties.sessionID
+            : undefined
+        const state = store.getState()
+        const activeSessionID = state.sessionID
+        if (relatedRootSessionID.current !== activeSessionID) {
+          relatedRootSessionID.current = activeSessionID
+          relatedSessionIDs.current.clear()
+        }
+        const sessions = new Map(state.sessions.map((session) => [session.id, session]))
+        const eventInfo =
+          typeof properties === "object" && properties !== null && "info" in properties &&
+          typeof properties.info === "object" && properties.info !== null
+            ? properties.info as Record<string, unknown>
+            : undefined
+        const candidateID = typeof sessionID === "string" ? sessionID : typeof eventInfo?.id === "string" ? eventInfo.id : undefined
+        const candidateParentID = typeof eventInfo?.parentID === "string" ? eventInfo.parentID : undefined
+        const related = candidateID !== undefined && (
+          candidateID === activeSessionID ||
+          relatedSessionIDs.current.has(candidateID) ||
+          (activeSessionID !== undefined && isSessionRelated(candidateID, activeSessionID, sessions)) ||
+          (candidateParentID !== undefined && activeSessionID !== undefined && (
+            candidateParentID === activeSessionID || isSessionRelated(candidateParentID, activeSessionID, sessions)
+          ))
+        )
+        if (!related) return
+        if (candidateID !== undefined) relatedSessionIDs.current.add(candidateID)
+      }
       if (event.type === "sync") return
+      const properties = "properties" in event ? event.properties : undefined
+      const eventSessionID =
+        typeof properties === "object" && properties !== null && "sessionID" in properties
+          ? properties.sessionID
+          : undefined
+      if (typeof eventSessionID === "string") {
+        sessionEventVersions.current.set(eventSessionID, (sessionEventVersions.current.get(eventSessionID) ?? 0) + 1)
+      }
       if (event.type === "session.created" || event.type === "session.updated") {
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, event.properties.info)
         store.setState((current) => ({
@@ -640,6 +1339,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       }
       if (event.type === "session.deleted") {
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, null)
+        sessionReplyReconciliations.current.delete(event.properties.info.id)
+        sessionDurableBoundaryReconciliations.current.delete(event.properties.info.id)
         store.setState((current) => ({
           ...current,
           sessionID: current.sessionID === event.properties.info.id ? undefined : current.sessionID,
@@ -649,10 +1350,26 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             ? upsertSession(current.dreamSessions, event.properties.info)
             : current.dreamSessions,
           todos: Object.fromEntries(Object.entries(current.todos).filter(([id]) => id !== event.properties.info.id)),
+          liveActivity: Object.fromEntries(
+            Object.entries(current.liveActivity ?? {}).filter(([id]) => id !== event.properties.info.id),
+          ),
+          hookActivities: Object.fromEntries(
+            Object.entries(current.hookActivities ?? {}).filter(([id]) => id !== event.properties.info.id),
+          ),
+          pendingInputs: Object.fromEntries(
+            Object.entries(current.pendingInputs).filter(([id]) => id !== event.properties.info.id),
+          ),
         }))
         return
       }
       if (event.type === "session.status") {
+        if (event.properties.status.type === "idle") {
+          const timer = statusReconciliationTimers.get(event.properties.sessionID)
+          if (timer) clearTimeout(timer)
+          statusReconciliationTimers.delete(event.properties.sessionID)
+          scheduleStatusReconciliation(event.properties.sessionID)
+        }
+        if (!coreHydrated.current) statusBootstrapEvents.current.set(event.properties.sessionID, event.properties.status)
         store.setState((current) => ({
           ...current,
           status: { ...current.status, [event.properties.sessionID]: event.properties.status },
@@ -694,12 +1411,405 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         }))
         return
       }
+      if (event.type === "session.next.prompt.admitted") {
+        store.setState((current) => ({
+          ...current,
+          pendingInputs: {
+            ...current.pendingInputs,
+            [event.properties.sessionID]: upsertPendingInput(current.pendingInputs[event.properties.sessionID] ?? [], {
+              id: event.properties.messageID,
+              delivery: event.properties.delivery,
+            }),
+          },
+        }))
+        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        return
+      }
+      if (event.type === "session.next.title.updated") {
+        store.setState((current) => ({
+          ...current,
+          sessions: current.sessions.map((session) =>
+            session.id === event.properties.sessionID && session.title === event.properties.previousTitle
+              ? { ...session, title: event.properties.title }
+              : session,
+          ),
+        }))
+        return
+      }
+      if (event.type === "session.next.prompted") {
+        store.setState((current) => ({
+          ...current,
+          pendingInputs: removePendingInput(current.pendingInputs, event.properties.sessionID, event.properties.messageID),
+        }))
+        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        return
+      }
+      if (event.type === "session.next.step.started") {
+        setLiveActivityMode(store, event.properties.sessionID, "requesting", event.properties.timestamp)
+        store.setState((current) => ({
+          ...current,
+          messages: ensureProjectedAssistantMessage(
+            current.messages,
+            current.sessions,
+            event.properties.sessionID,
+            event.properties.assistantMessageID,
+            event.properties.timestamp,
+            event.properties.agent,
+            event.properties.model,
+          ),
+        }))
+        return
+      }
+      if (event.type === "session.next.step.ended") {
+        sessionDurableBoundaryReconciliations.current.set(event.properties.sessionID, {
+          assistantMessageID: event.properties.assistantMessageID,
+          timestamp: event.properties.timestamp,
+        })
+        store.setState((current) => ({
+          ...current,
+          liveActivity: current.liveActivity[event.properties.sessionID]
+            ? {
+                ...current.liveActivity,
+                [event.properties.sessionID]: {
+                  ...current.liveActivity[event.properties.sessionID],
+                  streamingText: null,
+                },
+              }
+            : current.liveActivity,
+          messages: settleProjectedAssistantMessage(
+            ensureProjectedAssistantMessage(
+              current.messages,
+              current.sessions,
+              event.properties.sessionID,
+              event.properties.assistantMessageID,
+              event.properties.timestamp,
+            ),
+            event.properties.sessionID,
+            event.properties.assistantMessageID,
+            event.properties.timestamp,
+            event.properties.finish,
+            event.properties.cost,
+            event.properties.tokens,
+          ),
+        }))
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        scheduleStatusReconciliation(event.properties.sessionID)
+        return
+      }
+      if (event.type === "session.next.retried") {
+        const activity = setLiveActivityMode(
+          store,
+          event.properties.sessionID,
+          "requesting",
+          event.properties.timestamp,
+        )
+        store.setState((current) => ({
+          ...current,
+          liveActivity: {
+            ...current.liveActivity,
+            [event.properties.sessionID]: {
+              ...activity,
+              retry: {
+                attempt: event.properties.attempt,
+                maxRetries: event.properties.maxRetries,
+                delayMs: event.properties.delayMs,
+                startedAt: event.properties.timestamp,
+                error: event.properties.error.message,
+              },
+            },
+          },
+        }))
+        return
+      }
+      if (event.type === "session.next.reasoning.started") {
+        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp).streamingText = null
+        const activity = setLiveActivityMode(
+          store,
+          event.properties.sessionID,
+          "thinking",
+          event.properties.timestamp,
+        )
+        activity.fragmentLengths.set(`reasoning:${event.properties.reasoningID}`, 0)
+        return
+      }
+      if (event.type === "session.next.reasoning.delta") {
+        appendLiveActivityDelta(
+          store,
+          event.properties.sessionID,
+          `reasoning:${event.properties.reasoningID}`,
+          event.properties.delta,
+          event.properties.timestamp,
+        )
+        return
+      }
+      if (event.type === "session.next.reasoning.ended") {
+        settleLiveActivityFragment(
+          store,
+          event.properties.sessionID,
+          `reasoning:${event.properties.reasoningID}`,
+          event.properties.text,
+          event.properties.timestamp,
+        )
+        store.setState((current) => ({
+          ...current,
+          messages: setProjectedAssistantPartText(
+            ensureProjectedAssistantPart(
+              current.messages,
+              current.sessions,
+              event.properties.sessionID,
+              event.properties.assistantMessageID,
+              event.properties.reasoningID,
+              "reasoning",
+              event.properties.timestamp,
+            ),
+            event.properties.sessionID,
+            event.properties.assistantMessageID,
+            event.properties.reasoningID,
+            event.properties.text,
+            event.properties.timestamp,
+            event.properties.providerMetadata,
+          ),
+        }))
+        return
+      }
+      if (event.type === "session.next.text.started") {
+        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp).streamingText = null
+        const activity = setLiveActivityMode(
+          store,
+          event.properties.sessionID,
+          "responding",
+          event.properties.timestamp,
+        )
+        activity.fragmentLengths.set(`text:${event.properties.textID}`, 0)
+        return
+      }
+      if (event.type === "session.next.text.delta") {
+        const activity = appendLiveActivityDelta(
+          store,
+          event.properties.sessionID,
+          `text:${event.properties.textID}`,
+          event.properties.delta,
+          event.properties.timestamp,
+        )
+        if (!hasCursorUpViewportYankBug()) {
+          store.setState((current) => ({
+            ...current,
+            liveActivity: {
+              ...(current.liveActivity ?? {}),
+              [event.properties.sessionID]: {
+                ...activity,
+                streamingText: (activity.streamingText ?? "") + event.properties.delta,
+              },
+            },
+          }))
+        }
+        return
+      }
+      if (event.type === "session.next.text.ended") {
+        settleLiveActivityFragment(
+          store,
+          event.properties.sessionID,
+          `text:${event.properties.textID}`,
+          event.properties.text,
+          event.properties.timestamp,
+        )
+        store.setState((current) => ({
+          ...current,
+          messages: setProjectedAssistantPartText(
+            ensureProjectedAssistantPart(
+              current.messages,
+              current.sessions,
+              event.properties.sessionID,
+              event.properties.assistantMessageID,
+              event.properties.textID,
+              "text",
+              event.properties.timestamp,
+            ),
+            event.properties.sessionID,
+            event.properties.assistantMessageID,
+            event.properties.textID,
+            event.properties.text,
+          ),
+        }))
+        return
+      }
+      if (event.type === "session.next.tool.input.started") {
+        const activity = setLiveActivityMode(
+          store,
+          event.properties.sessionID,
+          "tool-input",
+          event.properties.timestamp,
+        )
+        activity.fragmentLengths.set(`tool:${event.properties.callID}`, 0)
+        activity.latestTool = event.properties.name
+        return
+      }
+      if (event.type === "session.next.tool.input.delta") {
+        appendLiveActivityDelta(
+          store,
+          event.properties.sessionID,
+          `tool:${event.properties.callID}`,
+          event.properties.delta,
+          event.properties.timestamp,
+        )
+        return
+      }
+      if (event.type === "session.next.tool.input.ended") {
+        settleLiveActivityFragment(
+          store,
+          event.properties.sessionID,
+          `tool:${event.properties.callID}`,
+          event.properties.text,
+          event.properties.timestamp,
+        )
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.tool.called") {
+        const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        activity.activeTools.set(event.properties.callID, event.properties.tool)
+        activity.latestTool = event.properties.tool
+        setLiveActivityMode(store, event.properties.sessionID, "tool-use", event.properties.timestamp)
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.tool.success" || event.type === "session.next.tool.failed") {
+        const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        activity.activeTools.delete(event.properties.callID)
+        setLiveActivityMode(store, event.properties.sessionID, "tool-use", event.properties.timestamp)
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.hook.started") {
+        store.setState((current) => ({
+          ...current,
+          hookActivities: {
+            ...current.hookActivities,
+            [event.properties.sessionID]: upsertHookActivity(current.hookActivities[event.properties.sessionID] ?? [], {
+              hookID: event.properties.hookID,
+              hookName: event.properties.hookName,
+              hookEvent: event.properties.hookEvent,
+              ...(event.properties.toolUseID ? { toolUseID: event.properties.toolUseID } : {}),
+              resolved: false,
+            }),
+          },
+        }))
+        return
+      }
+      if (event.type === "session.next.hook.progress") {
+        store.setState((current) => ({
+          ...current,
+          hookActivities: {
+            ...current.hookActivities,
+            [event.properties.sessionID]: upsertHookActivity(current.hookActivities[event.properties.sessionID] ?? [], {
+              hookID: event.properties.hookID,
+              hookName: event.properties.hookName,
+              hookEvent: event.properties.hookEvent,
+              ...(event.properties.toolUseID ? { toolUseID: event.properties.toolUseID } : {}),
+              resolved: false,
+            }),
+          },
+        }))
+        return
+      }
+      if (event.type === "session.next.hook.response") {
+        store.setState((current) => ({
+          ...current,
+          hookActivities: {
+            ...current.hookActivities,
+            [event.properties.sessionID]: resolveHookActivity(
+              current.hookActivities[event.properties.sessionID] ?? [],
+              event.properties.hookID,
+            ),
+          },
+        }))
+        return
+      }
+      if (event.type === "session.next.synthetic") {
+        const hook = hookActivityFromMetadata(event.properties.metadata)
+        if (hook) {
+          store.setState((current) => ({
+            ...current,
+            hookActivities: {
+              ...current.hookActivities,
+              [event.properties.sessionID]: upsertHookActivity(
+                current.hookActivities[event.properties.sessionID] ?? [],
+                hook,
+              ),
+            },
+          }))
+        }
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.compaction.started") {
+        const activity = setLiveActivityMode(
+          store,
+          event.properties.sessionID,
+          "tool-input",
+          event.properties.timestamp,
+        )
+        activity.fragmentLengths.set(`compaction:${event.properties.messageID}`, 0)
+        return
+      }
+      if (event.type === "session.next.compaction.delta") {
+        appendLiveActivityDelta(
+          store,
+          event.properties.sessionID,
+          `compaction:${event.properties.messageID}`,
+          event.properties.text,
+          event.properties.timestamp,
+        )
+        return
+      }
+      if (event.type === "session.next.compaction.ended") {
+        settleLiveActivityFragment(
+          store,
+          event.properties.sessionID,
+          `compaction:${event.properties.messageID}`,
+          event.properties.text,
+          event.properties.timestamp,
+        )
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (
+        event.type.startsWith("session.next.") &&
+        (event.type.endsWith(".ended") || event.type.endsWith(".success") || event.type.endsWith(".failed")) &&
+        "properties" in event &&
+        typeof event.properties === "object" &&
+        event.properties !== null
+      ) {
+        const sessionID = "sessionID" in event.properties ? event.properties.sessionID : undefined
+        if (typeof sessionID === "string") void loadSession(sessionID, true).catch(() => undefined)
+        return
+      }
+      // SessionV2 deltas are projected into liveActivity above. History is
+      // reloaded at durable fragment boundaries only; fetching on every
+      // unrecognised event causes one message GET per token and starves the
+      // TUI when several child Agents stream concurrently.
       if (event.type === "permission.asked") {
         if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.id, event.properties)
         store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, event.properties) }))
         return
       }
+      if (event.type === "permission.v2.asked") {
+        const request = adaptV2PermissionRequest(event.properties)
+        v2PermissionIDs.current.add(request.id)
+        if (!coreHydrated.current) permissionBootstrapEvents.current.set(request.id, request)
+        store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, request) }))
+        return
+      }
       if (event.type === "permission.replied") {
+        if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
+        store.setState((current) => ({
+          ...current,
+          permissions: current.permissions.filter((item) => item.id !== event.properties.requestID),
+        }))
+        return
+      }
+      if (event.type === "permission.v2.replied") {
+        v2PermissionIDs.current.delete(event.properties.requestID)
         if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
@@ -712,7 +1822,23 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         store.setState((current) => ({ ...current, questions: upsertByID(current.questions, event.properties) }))
         return
       }
+      if (event.type === "question.v2.asked") {
+        const request = adaptV2QuestionRequest(event.properties)
+        v2QuestionIDs.current.add(request.id)
+        if (!coreHydrated.current) questionBootstrapEvents.current.set(request.id, request)
+        store.setState((current) => ({ ...current, questions: upsertByID(current.questions, request) }))
+        return
+      }
       if (event.type === "question.replied" || event.type === "question.rejected") {
+        if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
+        store.setState((current) => ({
+          ...current,
+          questions: current.questions.filter((item) => item.id !== event.properties.requestID),
+        }))
+        return
+      }
+      if (event.type === "question.v2.replied" || event.type === "question.v2.rejected") {
+        v2QuestionIDs.current.delete(event.properties.requestID)
         if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
@@ -746,25 +1872,42 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     }
     void (async () => {
       if (input.events) {
-        unsubscribe = await input.events.subscribe(handle)
+        unsubscribe = await input.events.subscribe(handle, () => {
+          void recover().catch(() => undefined)
+        })
+        await reconcileSessionStatus(store.getState().sessionID)
         return
       }
       while (!controller.signal.aborted) {
-        const events = await client.global.event({ signal: controller.signal, sseMaxRetryAttempts: 0 })
-        for await (const event of events.stream) {
-          if (controller.signal.aborted) return
-          handle(event)
-        }
+        await (async () => {
+          const events = await client.global.event({ signal: controller.signal, sseMaxRetryAttempts: 0 })
+          await reconcileSessionStatus(store.getState().sessionID)
+          for await (const event of events.stream) {
+            if (controller.signal.aborted) return
+            handle(event)
+          }
+        })().catch(() => undefined)
+        if (controller.signal.aborted) return
+        await reconcileSessionStatus(store.getState().sessionID)
+        await new Promise((resolve) => setTimeout(resolve, 500))
       }
     })().catch(() => {})
     return () => {
       controller.abort()
       unsubscribe?.()
+      for (const timer of sessionMessageRefreshTimers.current.values()) clearTimeout(timer)
+      sessionMessageRefreshTimers.current.clear()
+      sessionMessageRefreshPending.current.clear()
+      for (const timer of statusReconciliationTimers.values()) clearTimeout(timer)
+      statusReconciliationTimers.clear()
+      if (statusReconciliationScheduler.current === scheduleStatusReconciliation) {
+        statusReconciliationScheduler.current = () => {}
+      }
     }
-  }, [client, input.directory, input.events, openSession, refreshCoordinator, refreshDynamicWorkflow, store])
+  }, [client, input.directory, input.events, loadSession, loadTodos, openSession, reconcileSessionStatus, refreshCoordinator, refreshDynamicWorkflow, refreshSessions, store])
 
   const send = useCallback(
-    async (raw: string, targetSessionID?: string) => {
+    async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer") => {
       const text = raw.trim()
       if (!text) return
       const current = store.getState()
@@ -791,6 +1934,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         : supportedVariant(model, current.variant)
       if (!agent) throw new Error("No primary agent is available")
       if (!model) throw new Error("Configure a model API in stodex.json before sending a prompt")
+      const first = text.split(/\s+/, 1)[0]
+      const command = first?.startsWith("/")
+        ? store.getState().commands.find((item) => item.name === first.slice(1))
+        : undefined
       const target =
         targetSessionID ??
         current.sessionID ??
@@ -814,10 +1961,6 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         store.setState((state) => ({ ...state, sessionID: target }))
         await refreshSessions()
       }
-      const first = text.split(/\s+/, 1)[0]
-      const command = first?.startsWith("/")
-        ? store.getState().commands.find((item) => item.name === first.slice(1))
-        : undefined
       const permission = explicitTarget
         ? Promise.resolve()
         : current.sessionID
@@ -841,75 +1984,240 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       const messageID = Identifier.ascending("message")
       const partID = Identifier.ascending("part")
       const system = explicitTarget ? undefined : permissionModeSystemPrompt(current.permissionMode)
-      queueMicrotask(() => {
+      const existingStatus = store.getState().status[target]
+      const optimisticActivity =
+        existingStatus?.type === "busy" || existingStatus?.type === "retry"
+          ? undefined
+          : ensureLiveActivity(store, target)
+      if (optimisticActivity) {
         store.setState((state) => ({
           ...state,
-          messages: updatePart(
-            updateMessage(state.messages, {
-              id: messageID,
-              sessionID: target,
-              role: "user",
-              time: { created: Date.now() },
-              agent: agent.name,
-              model: {
-                providerID: model.providerID,
-                modelID: model.modelID,
-                variant,
-              },
-              ...(system ? { system } : {}),
-            }),
-            {
-              id: partID,
-              sessionID: target,
-              messageID,
-              type: "text",
-              text,
-            },
-          ),
+          status: { ...state.status, [target]: { type: "busy" } },
         }))
-      })
+      }
+      store.setState((state) => ({
+        ...state,
+        pendingInputs: {
+          ...state.pendingInputs,
+          [target]: upsertPendingInput(state.pendingInputs[target] ?? [], { id: messageID, delivery }),
+        },
+      }))
+      if (delivery === "steer") {
+        queueMicrotask(() => {
+          store.setState((state) => ({
+            ...state,
+            messages: updatePart(
+              updateMessage(state.messages, {
+                id: messageID,
+                sessionID: target,
+                role: "user",
+                time: { created: Date.now() },
+                agent: agent.name,
+                model: {
+                  providerID: model.providerID,
+                  modelID: model.modelID,
+                  variant,
+                },
+                ...(system ? { system } : {}),
+              }),
+              {
+                id: partID,
+                sessionID: target,
+                messageID,
+                type: "text",
+                text,
+              },
+            ),
+          }))
+        })
+      }
       void permission
-        .then(() =>
-          client.session.prompt(
+        .then(async () => {
+          // Claude applies the selected effort to the next provider turn.
+          // V2 owns that choice on the Session, not on PromptInput; use the
+          // same switchModel boundary as the CLI before admitting the prompt.
+          const sessionModel = current.sessions.find((session) => session.id === target)?.model
+          if (!explicitTarget && current.sessionID && (
+            sessionModel?.providerID !== model.providerID ||
+            sessionModel?.id !== model.modelID ||
+            sessionModel?.variant !== variant
+          )) {
+            await client.v2.session.switchModel({
+              sessionID: target,
+              model: { providerID: model.providerID, id: model.modelID, variant },
+            }, { throwOnError: true })
+          }
+          const result = await client.v2.session.prompt(
             {
               sessionID: target,
-              messageID,
-              agent: agent.name,
-              model: { providerID: model.providerID, modelID: model.modelID },
-              ...(system ? { system } : {}),
-              variant,
-              parts: [{ id: partID, type: "text", text }],
+              id: messageID,
+              prompt: { text, ...(system ? { system } : {}) },
+              delivery,
             },
             { throwOnError: true },
-          ),
-        )
-        .catch((error) => store.setState((state) => ({ ...state, error: errorMessage(error) })))
+          )
+          if (Array.isArray(result.data)) {
+            const { createOpencodeClient } = await import("@opencode-ai/sdk")
+            await createOpencodeClient({
+              baseUrl: input.url,
+              directory: input.directory,
+              fetch: input.fetch,
+              headers: input.headers,
+            }).session.prompt({
+              path: { id: target },
+              query: input.directory ? { directory: input.directory } : undefined,
+              body: {
+                messageID,
+                agent: agent.name,
+                model: { providerID: model.providerID, modelID: model.modelID },
+                ...(system ? { system } : {}),
+                parts: [{ id: partID, type: "text", text }],
+              },
+            })
+            store.setState((state) => ({
+              ...state,
+              pendingInputs: removePendingInput(state.pendingInputs, target, messageID),
+            }))
+          }
+          const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
+          replies.add(messageID)
+          sessionReplyReconciliations.current.set(target, replies)
+          statusReconciliationScheduler.current(target)
+        })
+        .catch((error) => {
+          const replies = sessionReplyReconciliations.current.get(target)
+          replies?.delete(messageID)
+          if (replies?.size === 0) sessionReplyReconciliations.current.delete(target)
+          store.setState((state) => ({
+            ...state,
+            error: errorMessage(error),
+            pendingInputs: removePendingInput(state.pendingInputs, target, messageID),
+            status:
+              optimisticActivity && state.liveActivity[target] === optimisticActivity
+                ? { ...state.status, [target]: { type: "idle" } }
+                : state.status,
+            liveActivity:
+              optimisticActivity && state.liveActivity[target] === optimisticActivity
+                ? Object.fromEntries(Object.entries(state.liveActivity ?? {}).filter(([id]) => id !== target))
+                : state.liveActivity,
+          }))
+        })
     },
-    [client, refreshSessions, store, syncSessionPermission],
+    [client, input.directory, input.fetch, input.headers, input.url, refreshSessions, store, syncSessionPermission],
   )
 
   const abort = useCallback(async () => {
     const sessionID = store.getState().sessionID
     if (!sessionID) return
-    await client.session.abort({ sessionID }).catch(() => undefined)
-  }, [client, store])
+    const result = await client.v2.session.interrupt({ sessionID }).catch(() => undefined)
+    if (!result || Array.isArray(result.data)) {
+      const { createOpencodeClient } = await import("@opencode-ai/sdk")
+      await createOpencodeClient({
+        baseUrl: input.url,
+        directory: input.directory,
+        fetch: input.fetch,
+        headers: input.headers,
+      }).session.abort({ path: { id: sessionID } }).catch(() => undefined)
+    }
+  }, [client, input.directory, input.fetch, input.headers, input.url, store])
 
   const abortSession = useCallback(
     async (sessionID: string) => {
-      await client.session.abort({ sessionID }).catch(() => undefined)
+      const result = await client.v2.session.interrupt({ sessionID }).catch(() => undefined)
+      if (!result || Array.isArray(result.data)) {
+        const { createOpencodeClient } = await import("@opencode-ai/sdk")
+        await createOpencodeClient({
+          baseUrl: input.url,
+          directory: input.directory,
+          fetch: input.fetch,
+          headers: input.headers,
+        }).session.abort({ path: { id: sessionID } }).catch(() => undefined)
+      }
     },
-    [client],
+    [client, input.directory, input.fetch, input.headers, input.url],
   )
 
+  const compact = useCallback(async () => {
+    const sessionID = store.getState().sessionID
+    if (!sessionID) return
+    await client.v2.session.compact({ sessionID }, { throwOnError: true })
+    await loadSession(sessionID, true)
+  }, [client, loadSession, store])
+
+  const validateDirectory = useCallback(async (directory: string) => {
+    const absolute = path.resolve(input.directory ?? process.cwd(), directory.trim())
+    const details = await stat(absolute).catch(() => undefined)
+    if (!details) throw new Error(`Path ${absolute} was not found.`)
+    if (!details.isDirectory()) throw new Error(`${directory.trim()} is not a directory.`)
+    const current = store.getState()
+    const sessionID = current.sessionID
+    if (sessionID) {
+      const rules = baseSessionPermissions.current.get(sessionID) ?? current.sessions.find((session) => session.id === sessionID)?.permission ?? []
+      const existing = rules.find((rule) => {
+        if (rule.permission !== "external_directory" || rule.action !== "allow") return false
+        const root = rule.pattern.endsWith("*") ? rule.pattern.slice(0, -1) : rule.pattern
+        const relative = path.relative(path.resolve(root), absolute)
+        return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+      })
+      if (existing) {
+        const root = existing.pattern.endsWith("*") ? existing.pattern.slice(0, -1) : existing.pattern
+        throw new Error(`${directory.trim()} is already accessible within the existing working directory ${path.resolve(root)}.`)
+      }
+    }
+    return absolute
+  }, [input.directory, store])
+
+  const addDirectory = useCallback(async (directory: string, remember = false) => {
+    const current = store.getState()
+    const sessionID = current.sessionID
+    if (!sessionID) throw new Error("No active session")
+    const absolute = await validateDirectory(directory)
+    const base = baseSessionPermissions.current.get(sessionID) ?? current.sessions.find((session) => session.id === sessionID)?.permission ?? []
+    const pattern = claudeAddDirectoryPattern(absolute)
+    const next = [
+      ...base.filter((rule) => !(rule.permission === "external_directory" && rule.pattern === pattern)),
+      { permission: "external_directory", pattern, action: "allow" as const },
+    ]
+    baseSessionPermissions.current.set(sessionID, next)
+    permissionSync.current.delete(sessionID)
+    await syncSessionPermission(sessionID, current)
+    store.setState((state) => ({
+      ...state,
+      sessions: state.sessions.map((session) => session.id === sessionID ? { ...session, permission: next } : session),
+    }))
+    if (!remember) return { absolute, saved: false }
+    try {
+      await updateConfig("project", claudeRememberDirectoryPatch(absolute))
+      return { absolute, saved: true }
+    } catch (error) {
+      return { absolute, saved: false, saveError: error instanceof Error ? error.message : String(error) }
+    }
+  }, [store, syncSessionPermission, updateConfig, validateDirectory])
+
   const replyPermission = useCallback(
-    async (request: PermissionRequest, reply: "once" | "always" | "reject", message?: string) => {
+    async (
+      request: PermissionRequest,
+      reply: "once" | "always" | "reject",
+      message?: string,
+      permissionMode?: PermissionMode,
+    ) => {
       if (!store.getState().permissions.some((item) => item.id === request.id)) return
+      if (reply !== "reject" && permissionMode) {
+        const current = store.getState()
+        store.setState(() => ({ ...current, permissionMode }))
+        await syncSessionPermission(request.sessionID, { ...current, permissionMode }).catch(() => undefined)
+      }
       store.setState((current) => ({
         ...current,
         permissions: current.permissions.filter((item) => item.id !== request.id),
       }))
-      await client.permission
-        .reply({ requestID: request.id, reply, message }, { throwOnError: true })
+      const response = v2PermissionIDs.current.has(request.id)
+        ? client.v2.session.permission.reply(
+            { sessionID: request.sessionID, requestID: request.id, reply, message },
+            { throwOnError: true },
+          )
+        : client.permission.reply({ requestID: request.id, reply, message }, { throwOnError: true })
+      await response
         .catch((error) => {
           if (errorMessage(error).includes(`Permission request not found: ${request.id}`)) return
           store.setState((current) => ({
@@ -919,12 +2227,19 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           }))
         })
     },
-    [client, store],
+    [client, store, syncSessionPermission],
   )
 
   const replyQuestion = useCallback(
-    async (request: QuestionRequest, answers: QuestionAnswer[]) => {
-      await client.question.reply({ requestID: request.id, answers }, { throwOnError: true })
+    async (request: QuestionRequest, answers: QuestionAnswer[], options?: { annotations?: Record<string, { preview?: string; notes?: string }>; attachments?: Array<{ type: "image"; data: string; mediaType: string; filename?: string; dimensions?: { originalWidth?: number; originalHeight?: number; displayWidth?: number; displayHeight?: number } }>; feedback?: string }) => {
+      if (v2QuestionIDs.current.has(request.id)) {
+        await client.v2.session.question.reply(
+          { sessionID: request.sessionID, requestID: request.id, questionV2Reply: { answers, ...options } },
+          { throwOnError: true },
+        )
+      } else {
+        await client.question.reply({ requestID: request.id, answers, ...options }, { throwOnError: true })
+      }
       store.setState((current) => ({
         ...current,
         questions: current.questions.filter((item) => item.id !== request.id),
@@ -935,7 +2250,14 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const rejectQuestion = useCallback(
     async (request: QuestionRequest) => {
-      await client.question.reject({ requestID: request.id }, { throwOnError: true })
+      if (v2QuestionIDs.current.has(request.id)) {
+        await client.v2.session.question.reject(
+          { sessionID: request.sessionID, requestID: request.id },
+          { throwOnError: true },
+        )
+      } else {
+        await client.question.reject({ requestID: request.id }, { throwOnError: true })
+      }
       store.setState((current) => ({
         ...current,
         questions: current.questions.filter((item) => item.id !== request.id),
@@ -986,13 +2308,37 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ...(input.memory ? { memory: input.memory } : {}),
         }),
       refreshAgents,
-      setVariant: (variant) => store.setState((current) => ({ ...current, variant })),
+      refreshCommands,
+      refreshSkills,
+      reloadPlugins,
+      setVariant: (variant) => {
+        const current = store.getState()
+        const model = selectModel(current)
+        const next = supportedVariant(model, variant)
+        store.setState((state) => ({ ...state, variant: next }))
+        if (!current.sessionID || !model) return
+        const sessionModel = current.sessions.find((session) => session.id === current.sessionID)?.model
+        if (
+          sessionModel?.providerID === model.providerID &&
+          sessionModel?.id === model.modelID &&
+          sessionModel?.variant === next
+        ) {
+          return
+        }
+        void client.v2.session.switchModel({
+          sessionID: current.sessionID,
+          model: { providerID: model.providerID, id: model.modelID, variant: next },
+        }, { throwOnError: true }).catch((error) => {
+          store.setState((state) => ({ ...state, error: errorMessage(error) }))
+        })
+      },
       cyclePermissionMode: () => {
         const current = store.getState()
         const permissionMode = nextPermissionMode(current.permissionMode)
         store.setState(() => ({ ...current, permissionMode }))
         if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
       },
+      toggleEditorMode,
       openSession,
       loadSession,
       newSession: () => {
@@ -1004,7 +2350,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           variant: supportedVariant(selectModel(current), current.variant),
         }))
       },
+      compact,
       send,
+      sideQuestion,
+      getInsightsHistory,
       abort,
       abortSession,
       refreshSessions,
@@ -1019,33 +2368,102 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       refreshCoordinator,
       refreshDynamicWorkflow,
       dynamicWorkflowControl,
+      getSessionUsage: async (sessionIDs) => {
+        const result = await client.session.usage({ sessionIDs }, { throwOnError: true })
+        return result.data ?? {}
+      },
       getMemoryPanelData,
       refreshMemoryPanelData,
       getContextData,
+      getConfig,
+      renderStatusLine,
+      getDoctorDiagnostic,
+      getDoctorPermissionSources,
+      getSettingsConfig,
+      getOutputStyles,
+      updateConfig,
+      getMcpStatus,
+      getMcpConfigDirectory,
+      connectMcp,
+      disconnectMcp,
+      authenticateMcp,
+      removeMcpAuthentication,
+      connectIde,
+      disconnectIde,
+      getTeams,
+      getSessionDiff,
+      setPermissionMode: (permissionMode) => {
+        const current = store.getState()
+        if (current.permissionMode === permissionMode) return
+        store.setState(() => ({ ...current, permissionMode }))
+        if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
+      },
+    getPlan,
+    renameSession,
+    getResumeSessionMetadata,
+    updateSessionMetadata,
+    branchSession,
+    rewindSession,
+    validateDirectory,
+    addDirectory,
+      getPermissionData,
+      removeSavedPermission,
       updateMemorySettings,
     }),
     [
       abort,
       abortSession,
       client,
+      compact,
       coordinatorControl,
       dynamicWorkflowControl,
       getContextData,
+      getConfig,
+      renderStatusLine,
+      getDoctorDiagnostic,
+      getDoctorPermissionSources,
+      getSettingsConfig,
+      getOutputStyles,
+      getMcpStatus,
+      getMcpConfigDirectory,
+      getPermissionData,
       getMemoryPanelData,
+      getInsightsHistory,
       loadSession,
       openSession,
       refreshAgents,
+      refreshCommands,
+      refreshSkills,
+      reloadPlugins,
       refreshCoordinator,
       refreshDynamicWorkflow,
       refreshMemoryPanelData,
       refreshSessions,
+      removeSavedPermission,
       rejectQuestion,
       replyPermission,
       replyQuestion,
       send,
+      sideQuestion,
       store,
       syncSessionPermission,
+      toggleEditorMode,
       updateAgent,
+      updateConfig,
+      connectMcp,
+      disconnectMcp,
+      authenticateMcp,
+      removeMcpAuthentication,
+      connectIde,
+      disconnectIde,
+      getTeams,
+      getSessionDiff,
+      getPlan,
+      renameSession,
+      getResumeSessionMetadata,
+      updateSessionMetadata,
+      branchSession,
+      rewindSession,
       updateMemorySettings,
     ],
   )
@@ -1059,6 +2477,58 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 }
 
+async function loadLegacySessionMessages(input: TuiInput, sessionID: string, directory = input.directory) {
+  const fetcher = input.fetch ?? fetch
+  const url = new URL(`/session/${encodeURIComponent(sessionID)}/message`, input.url)
+  if (directory) url.searchParams.set("directory", directory)
+  const response = await fetcher(new Request(url, { headers: input.headers }))
+  if (!response.ok) return []
+  const value: unknown = await response.json()
+  if (!Array.isArray(value)) return []
+  return value.filter(isMessageBundle)
+}
+
+async function loadSessionMessageHistory(
+  client: ReturnType<typeof createOpencodeClient>,
+  input: TuiInput,
+  sessionID: string,
+  directory = input.directory,
+) {
+  const projected: SessionMessage[] = []
+  let cursor: string | undefined
+  do {
+    const result = await client.v2.session
+      .messages(
+        { sessionID, limit: 100, ...(cursor ? { cursor } : { order: "asc" }) },
+        { throwOnError: true },
+      )
+      .catch((error) => {
+        if (isSessionNotFoundError(error, sessionID)) return undefined
+        throw error
+      })
+    if (!result || Array.isArray(result.data)) {
+      return { projected: [], legacy: await loadLegacySessionMessages(input, sessionID, directory) }
+    }
+    projected.push(...(result.data?.data ?? []))
+    cursor = result.data?.cursor?.next
+  } while (cursor)
+  // Older sessions can still have durable legacy messages while their V2
+  // projection is valid but empty. Preserve the existing legacy boundary for
+  // those sessions instead of showing an empty transcript.
+  if (projected.length === 0) {
+    return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory) }
+  }
+  return { projected, legacy: undefined }
+}
+
+function isMessageBundle(value: unknown): value is MessageBundle {
+  if (typeof value !== "object" || value === null) return false
+  if (!("info" in value) || !("parts" in value)) return false
+  const info = value.info
+  const parts = value.parts
+  return typeof info === "object" && info !== null && typeof parts === "object" && Array.isArray(parts)
+}
+
 function useAppStore() {
   const store = useContext(AppStoreContext)
   if (!store) throw new ReferenceError("useAppState/useSetAppState cannot be called outside of an <AppStateProvider />")
@@ -1067,8 +2537,17 @@ function useAppStore() {
 
 export function useAppState<T>(selector: (state: AppState) => T) {
   const store = useAppStore()
-  const get = () => selector(store.getState())
-  return useSyncExternalStore(store.subscribe, get, get)
+  const selectorRef = useRef(selector)
+  selectorRef.current = selector
+  const snapshotRef = useRef<{ state: AppState; value: T } | undefined>(undefined)
+  const getSnapshot = useCallback(() => {
+    const state = store.getState()
+    if (snapshotRef.current?.state === state) return snapshotRef.current.value
+    const value = selectorRef.current(state)
+    snapshotRef.current = { state, value }
+    return value
+  }, [store])
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot)
 }
 
 export function useSetAppState() {
@@ -1130,8 +2609,40 @@ function isDreamSession(session: Session) {
   return session.metadata?.memoryInternal === "dream"
 }
 
-function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[]) {
+function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], projected: boolean) {
   const remoteIDs = new Set(remote.map((message) => message.info.id))
+  if (projected) {
+    // EventV2 completion can reach the TUI before the durable projector catches up.
+    // A refresh may add remote data, but it must not regress completed live fragments.
+    return [
+      ...remote.map((message) => {
+        const current = live.find((candidate) => candidate.info.id === message.info.id)
+        if (!current || message.info.role !== "assistant" || current.info.role !== "assistant") return message
+        const preserveCompleted =
+          current.info.time.completed !== undefined && message.info.time.completed === undefined
+        const remotePartIDs = new Set(message.parts.map((part) => part.id))
+        return {
+          info: preserveCompleted ? current.info : message.info,
+          parts: [
+            ...message.parts.map((part) => {
+              const local = current.parts.find((candidate) => candidate.id === part.id)
+              if (preserveCompleted && local) return local
+              if (part.type !== "text" && part.type !== "reasoning") return part
+              if (local?.type !== part.type || part.text || !local.text) return part
+              return local
+            }),
+            ...current.parts.filter(
+              (part) =>
+                !remotePartIDs.has(part.id) &&
+                (preserveCompleted ||
+                  ((part.type === "text" || part.type === "reasoning") && Boolean(part.text))),
+            ),
+          ],
+        }
+      }),
+      ...live.filter((message) => !remoteIDs.has(message.info.id)),
+    ]
+  }
   return [
     ...remote.map((message) => {
       const current = live.find((candidate) => candidate.info.id === message.info.id)
@@ -1149,6 +2660,358 @@ function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[]) {
   ]
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function adaptClaudeFileReadResult(tool: string, structured: Record<string, unknown>) {
+  if (tool.toLowerCase() !== "read" || structured.encoding !== "base64") return structured
+  const base64 = structured.content
+  const mime = structured.mime
+  if (
+    typeof base64 !== "string" ||
+    (mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/gif" && mime !== "image/webp")
+  ) {
+    return structured
+  }
+  return {
+    type: "image",
+    file: {
+      base64,
+      type: mime,
+      originalSize: Buffer.byteLength(base64, "base64"),
+    },
+  }
+}
+
+function hookActivityFromMetadata(metadata: unknown): SessionHookActivity | undefined {
+  if (!isRecord(metadata) || !isRecord(metadata.hook)) return undefined
+  const hook = metadata.hook
+  if (typeof hook.hookID !== "string" || typeof hook.hookName !== "string" || typeof hook.event !== "string") {
+    return undefined
+  }
+  return {
+    hookID: hook.hookID,
+    hookName: hook.hookName,
+    hookEvent: hook.event,
+    ...(typeof hook.toolUseID === "string" ? { toolUseID: hook.toolUseID } : {}),
+    resolved: hook.phase === "response" || typeof hook.outcome === "string",
+  }
+}
+
+function deriveHookActivities(messages: SessionMessage[]) {
+  return messages.flatMap((message) => {
+    if (message.type !== "synthetic") return []
+    const activity = hookActivityFromMetadata(message.metadata)
+    return activity ? [activity] : []
+  })
+}
+
+function upsertHookActivity(items: SessionHookActivity[], item: SessionHookActivity) {
+  const existing = items.find((candidate) => candidate.hookID === item.hookID)
+  if (!existing) return [...items, item]
+  return items.map((candidate) =>
+    candidate.hookID === item.hookID
+      ? {
+          ...candidate,
+          ...item,
+          toolUseID: item.toolUseID ?? candidate.toolUseID,
+          resolved: candidate.resolved || item.resolved,
+        }
+      : candidate,
+  )
+}
+
+function resolveHookActivity(items: SessionHookActivity[], hookID: string) {
+  return items.map((item) => (item.hookID === hookID ? { ...item, resolved: true } : item))
+}
+
+function mergeHookActivities(current: SessionHookActivity[], remote: SessionHookActivity[]) {
+  return remote.reduce(upsertHookActivity, current)
+}
+
+export function adaptSessionMessages(messages: SessionMessage[], session: Session | undefined): MessageBundle[] {
+  const fallbackModel = session?.model
+    ? { providerID: session.model.providerID, modelID: session.model.id, variant: session.model.variant }
+    : { providerID: "unknown", modelID: "unknown" }
+  return messages.flatMap((message): MessageBundle[] => {
+    if (message.type === "user") {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? "",
+        role: "user",
+        time: message.time,
+        agent: session?.agent ?? "general",
+        model: fallbackModel,
+      }
+      const parts: Part[] = [
+        {
+          id: `${message.id}:text`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: message.text,
+          metadata: message.metadata,
+        },
+        ...(message.files ?? []).map((file, index) => ({
+          id: `${message.id}:file:${index}`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "file" as const,
+          mime: file.mime,
+          filename: file.name,
+          url: file.uri,
+        })),
+      ]
+      return [{ info, parts }]
+    }
+    if (
+      message.type === "system" ||
+      message.type === "synthetic" ||
+      message.type === "agent-switched" ||
+      message.type === "model-switched"
+    ) {
+      const text =
+        message.type === "agent-switched"
+          ? `Agent switched to ${message.agent}`
+          : message.type === "model-switched"
+            ? `Model switched to ${message.model.providerID}/${message.model.id}`
+            : message.text
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
+        role: "assistant",
+        time: message.time,
+        parentID: "",
+        modelID: fallbackModel.modelID,
+        providerID: fallbackModel.providerID,
+        mode: "",
+        agent: session?.agent ?? "general",
+        path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      }
+      return [
+        {
+          info,
+          parts: [
+            {
+              id: `${message.id}:text`,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "text",
+              text,
+              synthetic: message.type === "synthetic",
+              metadata: { ...message.metadata, claudeType: message.type === "synthetic" ? "synthetic" : "system" },
+            },
+          ],
+        },
+      ]
+    }
+    if (message.type === "shell") {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? "",
+        role: "user",
+        time: { created: message.time.created },
+        agent: session?.agent ?? "general",
+        model: fallbackModel,
+      }
+      const parts: Part[] = [
+        {
+          id: `${message.id}:command`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: message.command,
+          metadata: { ...message.metadata, claudeType: "bash-input" },
+        },
+      ]
+      if (message.output || message.stderr) {
+        parts.push({
+          id: `${message.id}:output`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: [message.output, message.stderr].filter(Boolean).join("\n"),
+          metadata: {
+            ...message.metadata,
+            claudeType: "bash-output",
+            exitCode: message.exitCode,
+            interrupted: message.interrupted,
+          },
+        })
+      }
+      return [{ info, parts }]
+    }
+    if (message.type === "compaction") {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? "",
+        role: "assistant",
+        time: message.time,
+        parentID: "",
+        modelID: fallbackModel.modelID,
+        providerID: fallbackModel.providerID,
+        mode: "",
+        agent: session?.agent ?? "general",
+        path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      }
+      return [
+        {
+          info,
+          parts: [
+            {
+              id: `${message.id}:compaction`,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "compaction",
+              auto: message.reason === "auto",
+            },
+          ],
+        },
+      ]
+    }
+    if (message.type !== "assistant") return []
+    const info: Message = {
+      id: message.id,
+      sessionID: session?.id ?? "",
+      role: "assistant",
+      time: message.time,
+      parentID: "",
+      modelID: message.model.id,
+      providerID: message.model.providerID,
+      mode: "",
+      agent: message.agent,
+      path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+      cost: message.cost ?? 0,
+      tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      ...(message.error
+        ? {
+            error:
+              message.error.type === "unknown"
+                ? { name: "APIError" as const, data: { message: message.error.message, isRetryable: false } }
+                : { name: "UnknownError" as const, data: { message: message.error.message } },
+          }
+        : {}),
+      ...(message.finish ? { finish: message.finish } : {}),
+    }
+    const parts = message.content.flatMap((part): Part[] => {
+      if (part.type === "text" || part.type === "reasoning") {
+        if (part.type === "text")
+          return [{ id: part.id, sessionID: info.sessionID, messageID: info.id, type: "text", text: part.text }]
+        return [
+          {
+            id: part.id,
+            sessionID: info.sessionID,
+            messageID: info.id,
+            type: "reasoning",
+            text: part.text,
+            time: { start: message.time.created, ...(message.time.completed ? { end: message.time.completed } : {}) },
+            ...(part.providerMetadata ? { metadata: { providerMetadata: part.providerMetadata } } : {}),
+          },
+        ]
+      }
+      if (part.type === "tool") {
+        const started = part.time.created
+        if (part.state.status === "pending")
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: { status: "pending", input: {}, raw: part.state.input },
+            },
+          ]
+        if (part.state.status === "running")
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: {
+                status: "running",
+                input: part.state.input,
+                title: part.name,
+                metadata: part.state.structured,
+                time: { start: started },
+              },
+            },
+          ]
+        if (part.state.status === "completed") {
+          const content = part.state.content
+            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+            .join("\n")
+          const metadata = adaptClaudeFileReadResult(part.name, part.state.structured)
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: {
+                status: "completed",
+                input: part.state.input,
+                output:
+                  metadata.type === "image"
+                    ? content || "Image read successfully"
+                    : typeof part.state.result === "string"
+                    ? part.state.result
+                    : content || JSON.stringify(part.state.result ?? part.state.content),
+                title: part.name,
+                metadata,
+                time: { start: started, end: part.time.completed ?? Date.now() },
+                ...(part.state.attachments
+                  ? {
+                      attachments: part.state.attachments.map((file, index) => ({
+                        id: `${part.id}:attachment:${index}`,
+                        sessionID: info.sessionID,
+                        messageID: info.id,
+                        type: "file" as const,
+                        mime: file.mime,
+                        filename: file.name,
+                        url: file.uri,
+                      })),
+                    }
+                  : {}),
+              },
+            },
+          ]
+        }
+        return [
+          {
+            id: part.id,
+            sessionID: info.sessionID,
+            messageID: info.id,
+            type: "tool",
+            callID: part.id,
+            tool: part.name,
+              state: {
+                status: "error",
+                input: part.state.input,
+                error: part.state.error.message,
+                metadata: isInterruptedMessage(part.state.error.message) ? { interrupted: true } : undefined,
+                time: { start: started, end: part.time.completed ?? Date.now() },
+              },
+          },
+        ]
+      }
+      return []
+    })
+    return [{ info, parts }]
+  })
+}
+
 function mergeBootstrapItems<T extends { id: string }>(items: T[], events: ReadonlyMap<string, T | null>) {
   return Array.from(events).reduce<T[]>(
     (next, [id, item]) => (item ? upsertByID(next, item) : next.filter((candidate) => candidate.id !== id)),
@@ -1156,8 +3019,116 @@ function mergeBootstrapItems<T extends { id: string }>(items: T[], events: Reado
   )
 }
 
+function isSessionRelated(sessionID: string, rootID: string, sessions: Map<string, Session>) {
+  const seen = new Set<string>()
+  let current: string | undefined = sessionID
+  while (current !== undefined && !seen.has(current)) {
+    if (current === rootID) return true
+    seen.add(current)
+    current = sessions.get(current)?.parentID
+  }
+  return false
+}
+
+function adaptV2PermissionRequest(request: PermissionV2Request): PermissionRequest {
+  return {
+    id: request.id,
+    sessionID: request.sessionID,
+    permission: request.action,
+    patterns: request.resources,
+    metadata: request.metadata ?? {},
+    always: request.save ?? [],
+    ...(request.source?.type === "tool"
+      ? { tool: { messageID: request.source.messageID, callID: request.source.callID } }
+      : {}),
+  }
+}
+
+function adaptV2QuestionRequest(request: QuestionV2Request): QuestionRequest {
+  return {
+    id: request.id,
+    sessionID: request.sessionID,
+    questions: request.questions,
+    ...(request.tool ? { tool: request.tool } : {}),
+  }
+}
+
 function upsertByID<T extends { id: string }>(items: T[], item: T) {
   return [...items.filter((existing) => existing.id !== item.id), item]
+}
+
+function upsertPendingInput(items: SessionPendingInput[], input: SessionPendingInput) {
+  const index = items.findIndex((item) => item.id === input.id)
+  if (index < 0) return [...items, input]
+  return items.map((item, itemIndex) => itemIndex === index ? input : item)
+}
+
+function removePendingInput(
+  pendingInputs: AppState["pendingInputs"],
+  sessionID: string,
+  messageID: string,
+) {
+  const next = (pendingInputs[sessionID] ?? []).filter((input) => input.id !== messageID)
+  if (next.length > 0) return { ...pendingInputs, [sessionID]: next }
+  return Object.fromEntries(Object.entries(pendingInputs).filter(([id]) => id !== sessionID))
+}
+
+function ensureLiveActivity(store: AppStateStore, sessionID: string, timestamp = Date.now()) {
+  const existing = store.getState().liveActivity?.[sessionID]
+  if (existing) return existing
+  const activity: SessionLiveActivity = {
+    mode: "requesting",
+    startedAt: timestamp,
+    responseLengthRef: { current: 0 },
+    fragmentLengths: new Map(),
+    activeTools: new Map(),
+  }
+  store.setState((current) => ({
+    ...current,
+    liveActivity: { ...(current.liveActivity ?? {}), [sessionID]: activity },
+  }))
+  return activity
+}
+
+function setLiveActivityMode(
+  store: AppStateStore,
+  sessionID: string,
+  mode: SpinnerMode,
+  timestamp = Date.now(),
+) {
+  const activity = ensureLiveActivity(store, sessionID, timestamp)
+  const next = { ...activity, mode, retry: undefined }
+  store.setState((current) => ({
+    ...current,
+    liveActivity: { ...(current.liveActivity ?? {}), [sessionID]: next },
+  }))
+  return next
+}
+
+function appendLiveActivityDelta(
+  store: AppStateStore,
+  sessionID: string,
+  fragmentID: string,
+  delta: string,
+  timestamp = Date.now(),
+) {
+  const activity = ensureLiveActivity(store, sessionID, timestamp)
+  activity.fragmentLengths.set(fragmentID, (activity.fragmentLengths.get(fragmentID) ?? 0) + delta.length)
+  activity.responseLengthRef.current += delta.length
+  return activity
+}
+
+function settleLiveActivityFragment(
+  store: AppStateStore,
+  sessionID: string,
+  fragmentID: string,
+  text: string,
+  timestamp = Date.now(),
+) {
+  const activity = ensureLiveActivity(store, sessionID, timestamp)
+  activity.responseLengthRef.current += Math.max(0, text.length - (activity.fragmentLengths.get(fragmentID) ?? 0))
+  activity.fragmentLengths.set(fragmentID, text.length)
+  return activity
 }
 
 function updateMessage(messages: AppState["messages"], info: Message) {
@@ -1166,7 +3137,12 @@ function updateMessage(messages: AppState["messages"], info: Message) {
   const next = existing
     ? list.map((item) => (item.info.id === info.id ? { ...item, info } : item))
     : [...list, { info, parts: [] }]
-  return { ...messages, [info.sessionID]: next.toSorted((left, right) => left.info.id.localeCompare(right.info.id)) }
+  return {
+    ...messages,
+    [info.sessionID]: next.toSorted(
+      (left, right) => left.info.time.created - right.info.time.created || left.info.id.localeCompare(right.info.id),
+    ),
+  }
 }
 
 function updatePart(messages: AppState["messages"], part: Part) {
@@ -1208,6 +3184,113 @@ function appendPartDelta(
   }
 }
 
+function ensureProjectedAssistantMessage(
+  messages: AppState["messages"],
+  sessions: Session[],
+  sessionID: string,
+  messageID: string,
+  timestamp: number,
+  agent?: string,
+  model?: { providerID: string; id: string },
+) {
+  if (messages[sessionID]?.some((message) => message.info.id === messageID)) return messages
+  const session = sessions.find((candidate) => candidate.id === sessionID)
+  return updateMessage(messages, {
+    id: messageID,
+    sessionID,
+    role: "assistant",
+    time: { created: timestamp },
+    parentID: "",
+    modelID: model?.id ?? session?.model?.id ?? "unknown",
+    providerID: model?.providerID ?? session?.model?.providerID ?? "unknown",
+    mode: "",
+    agent: agent ?? session?.agent ?? "general",
+    path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+}
+
+function ensureProjectedAssistantPart(
+  messages: AppState["messages"],
+  sessions: Session[],
+  sessionID: string,
+  messageID: string,
+  partID: string,
+  type: "text" | "reasoning",
+  timestamp: number,
+) {
+  const next = ensureProjectedAssistantMessage(messages, sessions, sessionID, messageID, timestamp)
+  const message = next[sessionID]?.find((candidate) => candidate.info.id === messageID)
+  if (message?.parts.some((part) => part.id === partID)) return next
+  const part: Part = type === "text"
+    ? { id: partID, sessionID, messageID, type, text: "" }
+    : { id: partID, sessionID, messageID, type, text: "", time: { start: timestamp } }
+  return updatePart(next, part)
+}
+
+export function settleProjectedAssistantMessage(
+  messages: AppState["messages"],
+  sessionID: string,
+  messageID: string,
+  timestamp: number,
+  finish: string,
+  cost: number,
+  tokens: {
+    input: number
+    output: number
+    reasoning: number
+    cache: { read: number; write: number }
+  },
+) {
+  return {
+    ...messages,
+    [sessionID]: (messages[sessionID] ?? []).map((message) => {
+      if (message.info.id !== messageID || message.info.role !== "assistant") return message
+      return {
+        ...message,
+        info: {
+          ...message.info,
+          time: { ...message.info.time, completed: timestamp },
+          finish,
+          cost,
+          tokens,
+        },
+      }
+    }),
+  }
+}
+
+function setProjectedAssistantPartText(
+  messages: AppState["messages"],
+  sessionID: string,
+  messageID: string,
+  partID: string,
+  text: string,
+  completedAt?: number,
+  providerMetadata?: unknown,
+) {
+  return {
+    ...messages,
+    [sessionID]: (messages[sessionID] ?? []).map((message) => {
+      if (message.info.id !== messageID) return message
+      return {
+        ...message,
+        parts: message.parts.map((part) => {
+          if (part.id !== partID || (part.type !== "text" && part.type !== "reasoning")) return part
+          if (part.type === "text") return { ...part, text }
+          return {
+            ...part,
+            text,
+            ...(completedAt === undefined ? {} : { time: { ...part.time, end: completedAt } }),
+            ...(providerMetadata === undefined ? {} : { metadata: { providerMetadata } }),
+          }
+        }),
+      }
+    }),
+  }
+}
+
 function errorMessage(error: unknown) {
   if (error instanceof Error) return error.message
   if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
@@ -1216,10 +3299,34 @@ function errorMessage(error: unknown) {
   return String(error)
 }
 
-function normalizeDynamicWorkflowState(state: DynamicWorkflowState): DynamicWorkflowViewState {
+function isSessionNotFoundError(error: unknown, sessionID: string) {
+  const cause = error instanceof Error ? error.cause : undefined
+  if (typeof cause === "object" && cause !== null && "body" in cause) {
+    const body = cause.body
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "_tag" in body &&
+      body._tag === "SessionNotFoundError" &&
+      "sessionID" in body &&
+      body.sessionID === sessionID
+    ) {
+      return true
+    }
+  }
+  return errorMessage(error) === `Session not found: ${sessionID}`
+}
+
+function normalizeDynamicWorkflowState(state: DynamicWorkflowState | unknown): DynamicWorkflowViewState {
+  const value = typeof state === "object" && state !== null ? state as { named?: unknown; runs?: unknown } : {}
+  const named = Array.isArray(value.named) ? value.named.filter((item): item is string => typeof item === "string") : []
+  const runs = Array.isArray(value.runs) ? value.runs : []
   return {
-    named: state.named,
-    runs: state.runs.map((run) => {
+    named,
+    runs: runs.flatMap((value): DynamicWorkflowRun[] => {
+      if (typeof value !== "object" || value === null) return []
+      const run = value as DynamicWorkflowRun
+      if (typeof run.runId !== "string" || typeof run.workflowName !== "string") return []
       const agents = run.agents.flatMap((agent): DynamicWorkflowAgent[] => {
         if (typeof agent.id !== "number") return []
         return [
@@ -1231,14 +3338,14 @@ function normalizeDynamicWorkflowState(state: DynamicWorkflowState): DynamicWork
           },
         ]
       })
-      return {
+      return [{
         ...run,
         currentPhase: run.currentPhase ?? null,
         agents,
         agentCount: typeof run.agentCount === "number" ? run.agentCount : agents.length,
         startedAt: typeof run.startedAt === "number" ? run.startedAt : 0,
         updatedAt: typeof run.updatedAt === "number" ? run.updatedAt : 0,
-      }
+      }]
     }),
   }
 }

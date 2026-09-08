@@ -66,6 +66,51 @@ describe("Config", () => {
     }),
   )
 
+  it.live("reads and persists Claude permission update destinations without discarding JSONC", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) => {
+        const globalDirectory = path.join(tmp.path, "global")
+        const files = {
+          userSettings: path.join(globalDirectory, "stodex.jsonc"),
+          projectSettings: path.join(tmp.path, "stodex.jsonc"),
+          localSettings: path.join(tmp.path, ".stodex", "stodex.jsonc"),
+        } as const
+        return Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Promise.all(
+              Object.values(files).map(async (file) => {
+                await fs.mkdir(path.dirname(file), { recursive: true })
+                await fs.writeFile(file, '{\n  // keep this comment\n  "permission": {}\n}\n')
+              }),
+            ),
+          )
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            for (const source of ["userSettings", "projectSettings", "localSettings"] as const) {
+              expect(yield* config.getPermissionSource!(source)).toEqual({ permission: {} })
+              yield* config.updatePermissionSource!({
+                source,
+                settings: {
+                  permission: { bash: { "git status": "allow" } },
+                  permissionMode: "acceptEdits",
+                },
+              })
+              const text = yield* Effect.promise(() => fs.readFile(files[source], "utf8"))
+              expect(text).toContain("// keep this comment")
+              expect(yield* config.getPermissionSource!(source)).toEqual({
+                permission: { bash: { "git status": "allow" } },
+                permissionMode: "acceptEdits",
+              })
+            }
+          }).pipe(Effect.provide(testLayer(tmp.path, globalDirectory)))
+        })
+      }),
+    ),
+  )
+
   it.effect("detects v1 configuration from any v1-only top-level key", () =>
     Effect.sync(() => {
       expect(ConfigMigrateV1.isV1({ snapshot: false })).toBe(true)
@@ -111,6 +156,61 @@ describe("Config", () => {
       expect(migrated.providers?.bedrock?.request).toEqual({
         headers: { "x-test": "1" },
         body: { trace: true },
+      })
+    }),
+  )
+
+  it.effect("migrates Claude MCP transport, dynamic headers, OAuth metadata, and WebSocket fields", () =>
+    Effect.sync(() => {
+      expect(
+        ConfigMigrateV1.migrate({
+          mcp: {
+            remote: {
+              type: "remote",
+              transport: "sse",
+              url: "https://mcp.example.test/sse",
+              headers: { "X-Static": "value" },
+              headersHelper: "helper-command",
+              oauth: {
+                clientId: "client",
+                callbackPort: 3210,
+                authServerMetadataUrl: "https://auth.example.test/.well-known/oauth-authorization-server",
+              },
+            },
+            socket: {
+              type: "websocket",
+              url: "wss://mcp.example.test/ws",
+              headers: { "X-Static": "value" },
+              headersHelper: "helper-command",
+            },
+          },
+        }).mcp?.servers,
+      ).toEqual({
+        remote: {
+          type: "remote",
+          transport: "sse",
+          url: "https://mcp.example.test/sse",
+          headers: { "X-Static": "value" },
+          headers_helper: "helper-command",
+          oauth: {
+            client_id: "client",
+            client_secret: undefined,
+            scope: undefined,
+            callback_port: 3210,
+            redirect_uri: undefined,
+            auth_server_metadata_url: "https://auth.example.test/.well-known/oauth-authorization-server",
+          },
+          disabled: undefined,
+          timeout: undefined,
+        },
+        socket: {
+          type: "websocket",
+          url: "wss://mcp.example.test/ws",
+          headers: { "X-Static": "value" },
+          headers_helper: "helper-command",
+          disabled: undefined,
+          timeout: undefined,
+        },
       })
     }),
   )
@@ -795,4 +895,61 @@ describe("Config", () => {
       }),
     ),
   )
+
+  it.live("filters V2 configuration to Claude --setting-sources before location startup", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const root = path.join(tmp.path, "repo")
+        const local = path.join(root, ".stodex")
+        return Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const original = process.env.STODEX_CLAUDE_SETTING_SOURCES
+            process.env.STODEX_CLAUDE_SETTING_SOURCES = JSON.stringify(["projectSettings"])
+            return original
+          }),
+          () =>
+            Effect.gen(function* () {
+              yield* Effect.promise(async () => {
+                await fs.mkdir(global, { recursive: true })
+                await fs.mkdir(local, { recursive: true })
+                await Promise.all([
+                  fs.writeFile(path.join(global, "stodex.json"), JSON.stringify({ $schema: "user-source" })),
+                  fs.writeFile(path.join(root, "stodex.json"), JSON.stringify({ $schema: "project-source" })),
+                  fs.writeFile(path.join(local, "stodex.json"), JSON.stringify({ $schema: "local-source" })),
+                ])
+              })
+
+              return yield* Effect.gen(function* () {
+                const config = yield* Config.Service
+                expect(
+                  (yield* config.entries())
+                    .filter((entry) => entry.type === "document")
+                    .map((entry) => entry.info.$schema),
+                ).toEqual(["project-source"])
+              }).pipe(
+                Effect.provide(
+                  testLayer(root, global, root, {
+                    type: "git",
+                    store: AbsolutePath.make(path.join(root, ".git")),
+                  }),
+                ),
+              )
+            }),
+          (original) =>
+            Effect.sync(() => {
+              if (original === undefined) {
+                delete process.env.STODEX_CLAUDE_SETTING_SOURCES
+                return
+              }
+              process.env.STODEX_CLAUDE_SETTING_SOURCES = original
+            }),
+        )
+      }),
+    ),
+  )
+
 })

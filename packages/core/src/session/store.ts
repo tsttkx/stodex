@@ -1,18 +1,25 @@
 export * as SessionStore from "./store"
 
 import { eq } from "drizzle-orm"
+import { Message, QuerySource, SystemPart } from "@opencode-ai/llm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
 import { SessionHistory } from "./history"
-import { MessageDecodeError } from "./error"
+import { ContextSnapshotDecodeError, MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { SessionMessageTable, SessionTable } from "./sql"
 import { fromRow } from "./info"
+import type { PermissionV2 } from "../permission"
 
 export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info | undefined>
+  readonly permissions: (sessionID: SessionSchema.ID) => Effect.Effect<PermissionV2.Ruleset>
+  readonly setPermissions?: (
+    sessionID: SessionSchema.ID,
+    permissions: PermissionV2.Ruleset,
+  ) => Effect.Effect<void>
   readonly context: (sessionID: SessionSchema.ID) => Effect.Effect<SessionMessage.Message[], MessageDecodeError>
   readonly runnerContext: (
     sessionID: SessionSchema.ID,
@@ -21,7 +28,31 @@ export interface Interface {
   readonly message: (
     messageID: SessionMessage.ID,
   ) => Effect.Effect<{ readonly sessionID: SessionSchema.ID; readonly message: SessionMessage.Message } | undefined>
+  readonly forkTranscript: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<ForkTranscript | undefined, ContextSnapshotDecodeError>
 }
+
+export const ForkTranscript = Schema.Struct({
+  messages: Schema.Array(Message),
+  systemPrompt: Schema.Array(SystemPart),
+  userContext: Schema.Record(Schema.String, Schema.String),
+  systemContext: Schema.Record(Schema.String, Schema.String),
+  additionalDirectoryContext: Schema.Struct({
+    additionalDirectories: Schema.Array(Schema.String),
+    additionalDirectoryInstructions: Schema.Boolean,
+  }).pipe(Schema.optional),
+  agent: Schema.String,
+  promptCacheKey: Schema.String,
+  querySource: QuerySource,
+  contentReplacements: Schema.Array(
+    Schema.Struct({
+      toolUseID: Schema.String,
+      replacement: Schema.String,
+    }),
+  ),
+}).annotate({ identifier: "Session.ForkTranscript" })
+export type ForkTranscript = typeof ForkTranscript.Type
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionStore") {}
 
@@ -30,11 +61,41 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const { db } = yield* Database.Service
     const decodeMessage = Schema.decodeUnknownEffect(SessionMessage.Message)
+    const decodeForkTranscript = Schema.decodeUnknownOption(
+      ForkTranscript as unknown as Schema.Decoder<ForkTranscript, never>,
+    )
 
     return Service.of({
       get: Effect.fn("SessionStore.get")(function* (sessionID) {
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
+      }),
+      permissions: Effect.fn("SessionStore.permissions")(function* (sessionID) {
+        const row = yield* db
+          .select({ permission: SessionTable.permission })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        return (row?.permission ?? []).map((rule) => ({
+          action: rule.permission,
+          resource: rule.pattern,
+          effect: rule.action,
+        }))
+      }),
+      setPermissions: Effect.fn("SessionStore.setPermissions")(function* (sessionID, permissions) {
+        yield* db
+          .update(SessionTable)
+          .set({
+            permission: permissions.map((rule) => ({
+              permission: rule.action,
+              pattern: rule.resource,
+              action: rule.effect,
+            })),
+          })
+          .where(eq(SessionTable.id, sessionID))
+          .run()
+          .pipe(Effect.orDie)
       }),
       context: Effect.fn("SessionStore.context")(function* (sessionID) {
         return yield* SessionHistory.load(db, sessionID)
@@ -55,6 +116,23 @@ const layer = Layer.effect(
               message: yield* decodeMessage({ ...row.data, id: row.id, type: row.type }).pipe(Effect.orDie),
             }
           : undefined
+      }),
+      forkTranscript: Effect.fn("SessionStore.forkTranscript")(function* (sessionID) {
+        const row = yield* db
+          .select({ metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        const encoded = row?.metadata?.forkTranscript
+        if (encoded === undefined) return
+        const transcript = decodeForkTranscript(encoded).valueOrUndefined
+        if (!transcript)
+          return yield* new ContextSnapshotDecodeError({
+            sessionID,
+            details: "Fork transcript: invalid durable data",
+          })
+        return transcript
       }),
     })
   }),

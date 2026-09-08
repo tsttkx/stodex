@@ -53,12 +53,14 @@ export const sessionLocationLayer = Layer.effect(
 
         return yield* effect.pipe(
           Effect.provide(
-            locations.get(
-              Location.Ref.make({
-                directory: AbsolutePath.make(row.directory),
-                workspaceID: row.workspaceID ? WorkspaceV2.ID.make(row.workspaceID) : undefined,
-              }),
-            ),
+            locations
+              .get(
+                Location.Ref.make({
+                  directory: AbsolutePath.make(row.directory),
+                  workspaceID: row.workspaceID ? WorkspaceV2.ID.make(row.workspaceID) : undefined,
+                }),
+              )
+              .pipe(Layer.orDie),
           ),
         )
       }),

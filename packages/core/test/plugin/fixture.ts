@@ -10,11 +10,15 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { FileSystem } from "@opencode-ai/core/filesystem"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Integration } from "@opencode-ai/core/integration"
+import { Hook } from "@opencode-ai/core/hook"
 import { Location } from "@opencode-ai/core/location"
 import { Npm } from "@opencode-ai/core/npm"
 import { PluginV2 } from "@opencode-ai/core/plugin"
+import { SessionPlugin } from "@opencode-ai/core/plugin/session"
+import { PermissionV2 } from "@opencode-ai/core/permission"
 import { Reference } from "@opencode-ai/core/reference"
 import { SkillV2 } from "@opencode-ai/core/skill"
+import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { Effect, Layer } from "effect"
 import { tempLocationLayer } from "../fixture/location"
 
@@ -37,16 +41,28 @@ export const PluginTestLayer = AppNodeBuilder.build(
     EventV2.node,
     LayerNodePlatform.httpClient,
     PluginV2.node,
+    SessionPlugin.node,
+    PermissionV2.node,
     AgentV2.node,
     AISDK.node,
     Catalog.node,
     CommandV2.node,
     Integration.node,
+    Hook.node,
     Reference.node,
     SkillV2.node,
+    ToolRegistry.node,
   ]),
   [
     [Location.node, tempLocationLayer],
     [Npm.node, npmLayer],
+    [
+      PermissionV2.node,
+      Layer.mock(PermissionV2.Service, {
+        assert: () => Effect.void,
+        registerToolCall: () => Effect.void,
+        clearToolCall: () => Effect.void,
+      }),
+    ],
   ],
 )

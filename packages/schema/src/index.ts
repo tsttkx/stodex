@@ -4,6 +4,7 @@ export { Connection } from "./connection"
 export { Credential } from "./credential"
 export { Event } from "./event"
 export { FileSystem } from "./filesystem"
+export { Hook } from "./hook"
 export { Integration } from "./integration"
 export { LLM } from "./llm"
 export { Location } from "./location"
@@ -16,6 +17,7 @@ export { Provider } from "./provider"
 export { Reference } from "./reference"
 export { Revert } from "./revert"
 export { Session } from "./session"
+export { SessionContext } from "./session-context"
 export { SessionInput } from "./session-input"
 export { SessionMessage } from "./session-message"
 export { Skill } from "./skill"
@@ -23,6 +25,14 @@ export { Pty } from "./pty"
 export { PtyTicket } from "./pty-ticket"
 export { Question } from "./question"
 export { Workspace } from "./workspace"
-export { Prompt, Source, FileAttachment, AgentAttachment } from "./prompt"
+export {
+  Prompt,
+  Source,
+  FileAttachment,
+  AgentAttachment,
+  OutputFormat,
+  OutputFormatText,
+  OutputFormatJsonSchema,
+} from "./prompt"
 export { PromptInput } from "./prompt-input"
 export * from "./schema"

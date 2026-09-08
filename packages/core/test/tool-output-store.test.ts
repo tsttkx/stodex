@@ -225,6 +225,23 @@ describe("ToolOutputStore", () => {
     ),
   )
 
+  it.live("captures producer overflow to the managed output path", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const capture = store.capture?.({ sessionID, toolCallID: "call-stream" })
+        if (!capture) throw new Error("stream capture is not available")
+        const first = new TextEncoder().encode("head\n" + "x".repeat(ToolOutputStore.MAX_BYTES))
+        const second = new TextEncoder().encode("\ntail")
+        capture.append(first)
+        capture.append(second)
+        const result = yield* capture.finalize({ persist: true })
+        if (!result) throw new Error("expected persisted capture")
+        expect(yield* fs.readFileString(result.filepath)).toBe("head\n" + "x".repeat(ToolOutputStore.MAX_BYTES) + "\ntail")
+        expect(result.hasMore).toBe(true)
+      }),
+    ),
+  )
+
   it.live("cleans expired managed files and preserves unrelated files", () =>
     withStore(({ root, store, fs }) =>
       Effect.gen(function* () {

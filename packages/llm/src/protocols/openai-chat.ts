@@ -271,7 +271,7 @@ const lowerToolMessages = Effect.fn("OpenAIChat.lowerToolMessages")(function* (m
       messages.push({ role: "tool", tool_call_id: part.id, content: ProviderShared.toolResultText(part) })
       continue
     }
-    const content: ReadonlyArray<ToolContent> = part.result.value
+    const content: ReadonlyArray<ToolContent> = ProviderShared.withoutToolReferences(part.result.value)
     const text = content.filter((item) => item.type === "text").map((item) => item.text)
     messages.push({ role: "tool", tool_call_id: part.id, content: text.join("\n") })
     const files = content.filter((item) => item.type === "file")
@@ -332,7 +332,14 @@ const lowerMessages = Effect.fn("OpenAIChat.lowerMessages")(function* (request: 
 
 const lowerOptions = Effect.fn("OpenAIChat.lowerOptions")(function* (request: LLMRequest) {
   const store = OpenAIOptions.store(request)
-  const reasoningEffort = OpenAIOptions.reasoningEffort(request)
+  const resolvedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  if (typeof resolvedEffort === "number") return yield* invalid("OpenAI Chat does not support numeric effort")
+  const rawMaxEffort = [request.model.route.defaults.http?.body, request.model.defaults?.http?.body].some(
+    (body) => body?.reasoning_effort === "max",
+  )
+  if (resolvedEffort === "max" && !rawMaxEffort)
+    return yield* invalid("OpenAI Chat does not support reasoning effort max")
+  const reasoningEffort = resolvedEffort === "max" ? undefined : resolvedEffort
   if (reasoningEffort && !OpenAIOptions.isReasoningEffort(reasoningEffort))
     return yield* invalid(`OpenAI Chat does not support reasoning effort ${reasoningEffort}`)
   return {

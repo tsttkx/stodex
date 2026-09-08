@@ -5,6 +5,7 @@ import { ToolFailure } from "@opencode-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
 import { FSUtil } from "../fs-util"
+import { Hook } from "../hook"
 import { SkillV2 } from "../skill"
 import { PermissionV2 } from "../permission"
 import { ToolRegistry } from "./registry"
@@ -58,6 +59,7 @@ const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
     const fs = yield* FSUtil.Service
+    const hooks = yield* Hook.Service
     const skills = yield* SkillV2.Service
     const permission = yield* PermissionV2.Service
     yield* tools
@@ -69,8 +71,9 @@ const layer = Layer.effectDiscard(
           toModelOutput: ({ output }) => [{ type: "text", text: output.output }],
           execute: (input, context) =>
             Effect.gen(function* () {
-              const current = yield* skills.list()
-              const skill = current.find((skill) => skill.name === input.name)
+              const current = new Map((yield* skills.list()).map((skill) => [skill.name, skill]))
+              for (const skill of context.skills ?? []) current.set(skill.name, skill)
+              const skill = current.get(input.name)
               if (!skill) return yield* unableToLoad(input.name)
               return yield* Effect.gen(function* () {
                 yield* permission.assert({
@@ -89,6 +92,22 @@ const layer = Layer.effectDiscard(
                         .toSorted()
                         .slice(0, FILE_LIMIT)
                     : []
+                for (const event of ["Stop", "PreCompact", "PostCompact", "SessionStart"] as const) {
+                  for (const matcher of skill.hooks?.[event] ?? []) {
+                    for (const hook of matcher.hooks) {
+                      yield* hooks.addSession({
+                        sessionID: context.sessionID,
+                        event,
+                        matcher: matcher.matcher,
+                        hook,
+                        skillRoot: directory,
+                        onSuccess: hook.once
+                          ? () => hooks.removeSession({ sessionID: context.sessionID, event, hook })
+                          : undefined,
+                      })
+                    }
+                  }
+                }
                 return {
                   name: skill.name,
                   directory,
@@ -105,5 +124,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/skill",
   layer,
-  deps: [ToolRegistry.node, FSUtil.node, SkillV2.node, PermissionV2.node],
+  deps: [ToolRegistry.node, FSUtil.node, SkillV2.node, PermissionV2.node, Hook.node],
 })

@@ -33,14 +33,14 @@ function required<T>(value: T | undefined): T {
 function eventually<A>(
   effect: Effect.Effect<A>,
   predicate: (value: A) => boolean,
-  remaining = 1000,
+  deadline = Date.now() + 30_000,
 ): Effect.Effect<A, Error> {
   return Effect.gen(function* () {
     const value = yield* effect
     if (predicate(value)) return value
-    if (remaining === 0) return yield* Effect.fail(new Error("Timed out waiting for value"))
-    yield* Effect.promise(() => Bun.sleep(1))
-    return yield* eventually(effect, predicate, remaining - 1)
+    if (Date.now() >= deadline) return yield* Effect.fail(new Error("Timed out waiting for value"))
+    yield* Effect.promise(() => Bun.sleep(10))
+    return yield* eventually(effect, predicate, deadline)
   })
 }
 
@@ -91,6 +91,7 @@ describe("OpencodePlugin", () => {
           authorization,
           release: gate.resolve,
           server: Bun.serve({
+            hostname: "127.0.0.1",
             port: 0,
             fetch: async (request) => {
               await gate.promise

@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Random } from "effect"
+import { Cause, Context, Effect, Layer, Random, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -17,6 +17,7 @@ import {
   InvalidRequestReason,
   LLMError,
   ProviderInternalReason,
+  type QuerySource,
   QuotaExceededReason,
   RateLimitReason,
   TransportReason,
@@ -27,16 +28,60 @@ import { isContextOverflow } from "../provider-error"
 export interface Interface {
   readonly execute: (
     request: HttpClientRequest.HttpClientRequest,
+    options?: RetryOptions,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, LLMError>
+}
+
+export interface RetryOptions {
+  readonly onRetry?: RetryObserver
+  readonly querySource?: QuerySource
+  /** One request owns one retry budget across status and stream failures. */
+  readonly state?: RetryState
+}
+
+/** One bounded provider retry, reported before its delay is applied. */
+export interface RetryNotice {
+  readonly attempt: number
+  readonly maxRetries: number
+  readonly delayMs: number
+  readonly error: LLMError
+}
+
+export type RetryObserver = (notice: RetryNotice) => Effect.Effect<void>
+
+export interface RetryState {
+  readonly maxRetries: number
+  remaining: number
+  attempt: number
+  capacityFailures: number
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/LLM/RequestExecutor") {}
 
 const BODY_LIMIT = 16_384
-const MAX_RETRIES = 2
+const DEFAULT_MAX_RETRIES = 10
+const MAX_529_RETRIES = 3
 const BASE_DELAY_MS = 500
-const MAX_DELAY_MS = 10_000
+const MAX_DELAY_MS = 32_000
 const REDACTED = "<redacted>"
+
+const FOREGROUND_529_RETRY_SOURCES = new Set<QuerySource>([
+  "repl_main_thread",
+  "repl_main_thread:outputStyle:custom",
+  "repl_main_thread:outputStyle:Explanatory",
+  "repl_main_thread:outputStyle:Learning",
+  "sdk",
+  "agent:custom",
+  "agent:default",
+  "agent:builtin",
+  "compact",
+  "hook_agent",
+  "hook_prompt",
+  "verification_agent",
+  "side_question",
+  "auto_mode",
+  "bash_classifier",
+])
 
 // One source of truth for what counts as a sensitive name across headers,
 // URL query keys, and field names embedded inside request/response bodies.
@@ -88,7 +133,7 @@ const requestId = (headers: Record<string, string>) => {
   )
 }
 
-const retryableStatus = (status: number) => status === 429 || status === 503 || status === 504 || status === 529
+const retryableStatus = (status: number) => status === 408 || status === 409 || status === 429 || status >= 500
 
 const retryAfterMs = (headers: Record<string, string>) => {
   const millis = Number(headers["retry-after-ms"])
@@ -253,7 +298,6 @@ const statusReason = (input: {
   if (
     input.status === 400 ||
     input.status === 404 ||
-    input.status === 409 ||
     input.status === 413 ||
     input.status === 422
   ) {
@@ -343,25 +387,92 @@ const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: u
 }
 
 const retryDelay = (error: LLMError, attempt: number) => {
-  if (error.retryAfterMs !== undefined) return Effect.succeed(Math.min(error.retryAfterMs, MAX_DELAY_MS))
-  return Random.nextBetween(
-    Math.min(BASE_DELAY_MS * 2 ** attempt * 0.8, MAX_DELAY_MS),
-    Math.min(BASE_DELAY_MS * 2 ** attempt * 1.2, MAX_DELAY_MS),
-  ).pipe(Effect.map((delay) => Math.round(delay)))
+  if (error.retryAfterMs !== undefined) return Effect.succeed(Math.max(0, error.retryAfterMs))
+  const base = Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS)
+  return Random.nextBetween(base, base * 1.25).pipe(Effect.map((delay) => Math.round(delay)))
+}
+
+const shouldRetry = (error: LLMError, querySource: QuerySource | undefined) => {
+  if (
+    error.reason._tag === "ProviderInternal" &&
+    error.reason.status === 529 &&
+    querySource !== undefined &&
+    !FOREGROUND_529_RETRY_SOURCES.has(querySource)
+  )
+    return false
+  const headers = "http" in error.reason ? error.reason.http?.response?.headers : undefined
+  if (headers?.["x-should-retry"] === "false") return false
+  if (headers?.["x-should-retry"] === "true") return true
+  return error.retryable
+}
+
+export const getDefaultMaxRetries = () =>
+  process.env.CLAUDE_CODE_MAX_RETRIES
+    ? Number.parseInt(process.env.CLAUDE_CODE_MAX_RETRIES, 10)
+    : DEFAULT_MAX_RETRIES
+
+export const makeRetryState = (maxRetries = getDefaultMaxRetries()): RetryState => ({
+  maxRetries,
+  remaining: maxRetries,
+  attempt: 0,
+  capacityFailures: 0,
+})
+
+const reserveRetry = (error: LLMError, state: RetryState, querySource: QuerySource | undefined) => {
+  if (!shouldRetry(error, querySource)) return false
+  if (error.reason._tag === "ProviderInternal" && error.reason.status === 529) {
+    state.capacityFailures++
+    if (state.capacityFailures >= MAX_529_RETRIES) return false
+  }
+  if (state.remaining <= 0) return false
+  state.remaining--
+  state.attempt++
+  return true
 }
 
 const retryStatusFailures = <A, R>(
   effect: Effect.Effect<A, LLMError, R>,
-  retries = MAX_RETRIES,
-  attempt = 0,
+  state: RetryState,
+  options?: RetryOptions,
 ): Effect.Effect<A, LLMError, R> =>
   Effect.catchTag(effect, "LLM.Error", (error): Effect.Effect<A, LLMError, R> => {
-    if (!error.retryable || retries <= 0) return Effect.fail(error)
-    return retryDelay(error, attempt).pipe(
+    if (!reserveRetry(error, state, options?.querySource)) return Effect.fail(error)
+    return retryDelay(error, state.attempt - 1).pipe(
+      Effect.tap(
+        (delayMs) =>
+          options?.onRetry?.({ attempt: state.attempt, maxRetries: state.maxRetries, delayMs, error }) ?? Effect.void,
+      ),
       Effect.flatMap((delay) => Effect.sleep(delay)),
-      Effect.flatMap(() => retryStatusFailures(effect, retries - 1, attempt + 1)),
+      Effect.flatMap(() => retryStatusFailures(effect, state, options)),
     )
   })
+
+export const retryStreamFailures = <A, R>(
+  stream: () => Stream.Stream<A, LLMError, R>,
+  retryIf: (error: LLMError) => boolean,
+  options?: RetryOptions,
+  state = options?.state ?? makeRetryState(),
+): Stream.Stream<A, LLMError, R> => {
+  const emitted = { value: false }
+  return stream().pipe(
+    Stream.tap(() => Effect.sync(() => {
+      emitted.value = true
+    })),
+    Stream.catchTag("LLM.Error", (error) => {
+      if (emitted.value || !retryIf(error) || !reserveRetry(error, state, options?.querySource)) return Stream.fail(error)
+      return Stream.unwrap(
+        retryDelay(error, state.attempt - 1).pipe(
+          Effect.tap(
+            (delayMs) =>
+              options?.onRetry?.({ attempt: state.attempt, maxRetries: state.maxRetries, delayMs, error }) ?? Effect.void,
+          ),
+          Effect.flatMap((delay) => Effect.sleep(delay)),
+          Effect.as(retryStreamFailures(stream, retryIf, options, state)),
+        ),
+      )
+    }),
+  )
+}
 
 export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(
   Service,
@@ -373,9 +484,9 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
         return yield* http
           .execute(request)
           .pipe(Effect.mapError(toHttpError(redactedNames)), Effect.flatMap(statusError(request, redactedNames)))
-      })
+    })
     return Service.of({
-      execute: (request) => retryStatusFailures(executeOnce(request)),
+      execute: (request, options) => retryStatusFailures(executeOnce(request), options?.state ?? makeRetryState(), options),
     })
   }),
 )

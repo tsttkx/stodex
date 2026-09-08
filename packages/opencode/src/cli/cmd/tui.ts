@@ -14,12 +14,108 @@ import { writeHeapSnapshot } from "v8"
 import { ServerAuth } from "@/server/auth"
 import { validateSession } from "../tui/validate-session"
 import { win32InstallCtrlCGuard } from "@opencode-ai/tui/terminal-win32"
+import { Global } from "@opencode-ai/core/global"
+import { InstallationVersion } from "@opencode-ai/core/installation/version"
 
 declare global {
   const OPENCODE_WORKER_PATH: string
 }
 
-type RpcClient = ReturnType<typeof Rpc.client<typeof rpc>>
+type RpcClient = ReturnType<typeof createWorkerClient>
+
+const RECONNECT_BASE_DELAY_MS = 1_000
+const RECONNECT_MAX_DELAY_MS = 30_000
+const RECONNECT_GIVE_UP_MS = 600_000
+
+export function createWorkerClient(file: string | URL, restartOnError = true) {
+  let worker: Worker
+  let client: ReturnType<typeof Rpc.client<typeof rpc>>
+  let stopped = false
+  let restartTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectAttempts = 0
+  let reconnectStartTime: number | undefined
+  const eventListeners = new Set<(event: GlobalEvent) => void>()
+  const errorListeners = new Set<(error: Error) => void>()
+  const reconnectListeners = new Set<() => void>()
+  const connected = () => {
+    reconnectAttempts = 0
+    reconnectStartTime = undefined
+  }
+  const connect = (reconnected = false) => {
+    const nextWorker = new Worker(file)
+    const nextClient = Rpc.client<typeof rpc>(nextWorker)
+    worker = nextWorker
+    client = nextClient
+    nextClient.on<GlobalEvent>("global.event", (event) => {
+      connected()
+      for (const handler of [...eventListeners]) {
+        try {
+          handler(event)
+        } catch {
+          // Event observers are isolated by Rpc.client; keep the transport alive.
+        }
+      }
+    })
+    nextClient.onError((error) => {
+      for (const handler of [...errorListeners]) {
+        try {
+          handler(error)
+        } catch {
+          // Error observers are advisory and must not break reconnection.
+        }
+      }
+      if (!restartOnError || stopped || restartTimer || worker !== nextWorker) return
+      const now = Date.now()
+      reconnectStartTime ??= now
+      if (now - reconnectStartTime >= RECONNECT_GIVE_UP_MS) return
+      reconnectAttempts++
+      const baseDelay = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** (reconnectAttempts - 1), RECONNECT_MAX_DELAY_MS)
+      const delay = Math.max(0, baseDelay + baseDelay * 0.25 * (2 * Math.random() - 1))
+      restartTimer = setTimeout(() => {
+        restartTimer = undefined
+        if (stopped || worker !== nextWorker) return
+        const previous = worker
+        connect(true)
+        previous.terminate()
+      }, delay)
+    })
+    if (!reconnected) return
+    for (const handler of [...reconnectListeners]) {
+      try {
+        handler()
+      } catch {
+        // Reconnect observers are isolated from the transport.
+      }
+    }
+  }
+  connect()
+  return {
+    call<Method extends keyof typeof rpc>(method: Method, input: Parameters<typeof rpc[Method]>[0]) {
+      const request = client.call(method, input)
+      void request.then(connected, () => {})
+      return request
+    },
+    on<Data>(event: string, handler: (data: Data) => void) {
+      if (event !== "global.event") return client.on(event, handler)
+      const listener = handler as (event: GlobalEvent) => void
+      eventListeners.add(listener)
+      return () => eventListeners.delete(listener)
+    },
+    onError(handler: (error: Error) => void) {
+      errorListeners.add(handler)
+      return () => errorListeners.delete(handler)
+    },
+    onReconnect(handler: () => void) {
+      reconnectListeners.add(handler)
+      return () => reconnectListeners.delete(handler)
+    },
+    stop() {
+      stopped = true
+      if (restartTimer) clearTimeout(restartTimer)
+      worker.terminate()
+    },
+  }
+}
 
 function createWorkerFetch(client: RpcClient): typeof fetch {
   const fn = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -48,17 +144,23 @@ function createWorkerFetch(client: RpcClient): typeof fetch {
 }
 
 export function resolveTuiRequestTimeout(request: Request) {
-  if (request.method !== "POST") return 60_000
-  if (/^\/session\/[^/]+\/(message|command)$/.test(new URL(request.url).pathname)) return undefined
+  const pathname = new URL(request.url).pathname
+  if (request.method === "POST" && /\/session\/[^/]+\/message$/.test(pathname)) return undefined
+  if (request.method === "POST" && /\/session\/[^/]+\/command$/.test(pathname)) return undefined
   return 60_000
 }
 
 function createEventSource(client: RpcClient): EventSource {
   return {
-    subscribe: async (handler) => {
-      return client.on<GlobalEvent>("global.event", (e) => {
+    subscribe: async (handler, onReconnect) => {
+      const unsubscribeEvent = client.on<GlobalEvent>("global.event", (e) => {
         handler(e)
       })
+      const unsubscribeReconnect = onReconnect ? client.onReconnect(onReconnect) : undefined
+      return () => {
+        unsubscribeEvent()
+        unsubscribeReconnect?.()
+      }
     },
   }
 }
@@ -75,6 +177,25 @@ async function input(value?: string) {
   if (!value) return piped
   if (!piped) return value
   return piped + "\n" + value
+}
+
+function saveTuiSetting(update: Record<string, unknown>) {
+  const file = path.join(Global.make().config, "tui.json")
+  void (async () => {
+    const existing = await Filesystem.readText(file).then((text) => {
+      try {
+        const value: unknown = JSON.parse(text)
+        return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
+      } catch {
+        return {}
+      }
+    }).catch(() => ({} as Record<string, unknown>))
+    await Filesystem.write(file, JSON.stringify({ ...existing, ...update }, null, 2))
+  })()
+}
+
+function saveTuiTheme(setting: "auto" | "dark" | "light" | "dark-daltonized" | "light-daltonized" | "dark-ansi" | "light-ansi") {
+  saveTuiSetting({ theme: setting })
 }
 
 export function resolveThreadDirectory(project?: string, envPWD = process.env.PWD, cwd = process.cwd()) {
@@ -134,6 +255,11 @@ export const TuiThreadCommand = cmd({
         hidden: true,
         default: false,
       })
+      .option("permission-mode", {
+        type: "string",
+        choices: ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"] as const,
+        describe: "Claude Code permission mode for the interactive TUI",
+      })
       .option("mini", {
         type: "boolean",
         describe: "alias for the Ink interactive interface",
@@ -161,6 +287,16 @@ export const TuiThreadCommand = cmd({
         hidden: true,
       }),
   handler: async (args) => {
+    if (!args.mini && (args.replay === false || args.noReplay === true || args.replayLimit !== undefined)) {
+      UI.error("--replay-limit requires --mini")
+      process.exitCode = 1
+      return
+    }
+    if (args.mini && (hasArg("--port") || hasArg("--hostname") || hasArg("--mdns"))) {
+      UI.error("--port cannot be used with --mini")
+      process.exitCode = 1
+      return
+    }
     if (args.replay === true) {
       UI.error("--replay is not supported; replay is enabled by default")
       process.exitCode = 1
@@ -192,8 +328,9 @@ export const TuiThreadCommand = cmd({
       const cwd = Filesystem.resolve(process.cwd())
 
       process.env.OPENCODE_CLIENT = "tui"
-      const worker = new Worker(file)
-      const client = Rpc.client<typeof rpc>(worker)
+      const network = resolveNetworkOptionsNoConfig(args)
+      const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
+      const client = createWorkerClient(file, !external)
       const reload = () => {
         client.call("reload", undefined).catch(() => {})
       }
@@ -205,14 +342,11 @@ export const TuiThreadCommand = cmd({
         stopped = true
         process.off("SIGUSR2", reload)
         await withTimeout(client.call("shutdown", undefined), 5000).catch(() => {})
-        worker.terminate()
+        client.stop()
       }
 
       const prompt = await input(args.prompt)
       const config = await TuiConfig.get()
-
-      const network = resolveNetworkOptionsNoConfig(args)
-      const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
 
       const headers = external ? ServerAuth.headers() : undefined
 
@@ -250,19 +384,25 @@ export const TuiThreadCommand = cmd({
       try {
         const { Effect } = await import("effect")
         const { run } = await import("../tui/layer")
+        const { createLegacyTuiPluginHost } = await import("@/plugin/tui/runtime")
+        const pluginHost = createLegacyTuiPluginHost()
         await Effect.runPromise(
           run({
             url: transport.url,
+            version: InstallationVersion,
             async onSnapshot() {
               const tui = writeHeapSnapshot("tui.heapsnapshot")
               const server = await client.call("snapshot", undefined)
               return [tui, server]
             },
             config,
+            pluginHost,
             directory: cwd,
             fetch: transport.fetch,
             headers: transport.headers,
             events: transport.events,
+            saveTheme: saveTuiTheme,
+            saveSyntaxHighlightingDisabled: (disabled) => saveTuiSetting({ syntax_highlighting_disabled: disabled }),
             args: {
               continue: args.continue,
               sessionID: args.session,
@@ -270,7 +410,14 @@ export const TuiThreadCommand = cmd({
               model: args.model,
               prompt,
               fork: args.fork,
-              auto: args.auto || args.yolo || args["dangerously-skip-permissions"],
+              auto: args.auto,
+              permissionMode:
+                args["permission-mode"] ??
+                (args["dangerously-skip-permissions"] || args.yolo
+                  ? "bypassPermissions"
+                  : args.auto
+                    ? "auto"
+                    : undefined),
             },
           }),
         )

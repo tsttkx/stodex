@@ -26,8 +26,14 @@ export const ModelsCommand = effectCmd({
   handler: Effect.fn("Cli.models")(function* (args) {
     const { Provider } = yield* Effect.promise(() => import("@/provider/provider"))
     if (args.refresh) {
-      yield* ModelsDev.Service.use((s) => s.refresh(true))
-      UI.println(UI.Style.TEXT_SUCCESS_BOLD + "Models cache refreshed" + UI.Style.TEXT_NORMAL)
+      const result = yield* ModelsDev.Service.use((s) => s.refresh(true))
+      if (result.status === "updated") {
+        UI.println(UI.Style.TEXT_SUCCESS_BOLD + "Models cache refreshed" + UI.Style.TEXT_NORMAL)
+      } else if (result.status === "not_modified") {
+        UI.println(UI.Style.TEXT_SUCCESS_BOLD + "Models cache is already current" + UI.Style.TEXT_NORMAL)
+      } else {
+        return yield* fail(`Failed to refresh models cache: ${result.message}`)
+      }
     }
 
     const provider = yield* Provider.Service

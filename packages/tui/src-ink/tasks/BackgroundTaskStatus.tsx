@@ -1,29 +1,70 @@
-import { Box, Text } from "@anthropic/ink"
+import { Box, KeyboardShortcutHint, Text, stringWidth, useTerminalSize } from "@anthropic/ink"
+import figures from "figures"
 import React, { useState } from "react"
-import type { BackgroundTask } from "./types"
+import { calculateHorizontalScrollWindow } from "../claude/horizontalScroll"
+import type { BackgroundTask, LocalAgentTask } from "./types"
 
-export function BackgroundTaskStatus({ tasks, selected, onOpenDialog }: { tasks: BackgroundTask[]; selected: boolean; onOpenDialog: () => void }) {
+export function BackgroundTaskStatus({
+  tasks,
+  selected,
+  onOpenDialog,
+}: {
+  tasks: BackgroundTask[]
+  selected: boolean
+  onOpenDialog: (taskId?: string) => void
+}) {
+  const { columns } = useTerminalSize()
+  const agents = tasks.filter((task): task is LocalAgentTask => task.type === "local_agent")
+  const foregroundAgents = agents.filter((task) => !task.isBackgrounded)
+  if (foregroundAgents.length > 0 && foregroundAgents.length === tasks.length) {
+    const pills = [
+      { name: "main", taskID: undefined, idle: foregroundAgents.every((task) => task.status !== "running") },
+      ...foregroundAgents.map((task) => ({ name: task.name ?? "agent", taskID: task.id, idle: task.status !== "running" })),
+    ]
+    const ordered = selected ? pills : [pills[0]!, ...pills.slice(1).toSorted((left, right) => Number(left.idle) - Number(right.idle))]
+    const widths = ordered.map((pill, index) => stringWidth(`@${pill.name}`) + (index > 0 ? 1 : 0))
+    const window = calculateHorizontalScrollWindow(widths, Math.max(20, columns - 24), 2, selected ? 0 : 0)
+    return (
+      <>
+        {window.showLeftArrow ? <Text dimColor>{figures.arrowLeft} </Text> : null}
+        {ordered.slice(window.startIndex, window.endIndex).map((pill, index) => (
+          <React.Fragment key={`${pill.name}-${pill.taskID ?? "main"}`}>
+            {index > 0 ? <Text> </Text> : null}
+            <AgentPill name={pill.name} selected={selected && index === 0} viewed={pill.taskID === undefined} idle={pill.idle} onClick={() => onOpenDialog(pill.taskID)} />
+          </React.Fragment>
+        ))}
+        {window.showRightArrow ? <Text dimColor> {figures.arrowRight}</Text> : null}
+        <Text dimColor> · <KeyboardShortcutHint shortcut="shift + ↓" action="expand" /></Text>
+      </>
+    )
+  }
   if (tasks.length === 0) return null
   return (
-    <SummaryPill selected={selected} onClick={onOpenDialog}>{pillLabel(tasks)}</SummaryPill>
+    <>
+      <SummaryPill selected={selected} onClick={() => onOpenDialog()}>{pillLabel(tasks)}</SummaryPill>
+    </>
   )
+}
+
+function AgentPill({ name, selected, viewed, idle, onClick }: { name: string; selected: boolean; viewed: boolean; idle: boolean; onClick: () => void }) {
+  const [hover, setHover] = useState(false)
+  const highlighted = selected || hover
+  const label = highlighted
+    ? <Text color="background" inverse bold={viewed}>@{name}</Text>
+    : idle
+      ? <Text dimColor bold={viewed}>@{name}</Text>
+      : <Text bold={viewed}>@{name}</Text>
+  return <Box onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>{label}</Box>
 }
 
 function SummaryPill({ selected, onClick, children }: { selected: boolean; onClick: () => void; children: React.ReactNode }) {
   const [hover, setHover] = useState(false)
-  return (
-    <Box onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
-      <Text color="background" inverse={selected || hover}>{children}</Text>
-    </Box>
-  )
+  return <Box onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}><Text color="background" inverse={selected || hover}>{children}</Text></Box>
 }
 
 export function pillLabel(tasks: BackgroundTask[]) {
-  const allDreams = tasks.every((task) => task.type === "dream")
-  if (allDreams) return "dreaming"
-  const allWorkflows = tasks.every((task) => task.type === "local_workflow")
-  if (allWorkflows) return tasks.length === 1 ? "1 background workflow" : `${tasks.length} background workflows`
-  const allAgents = tasks.every((task) => task.type === "local_agent")
-  if (allAgents) return tasks.length === 1 ? "1 local agent" : `${tasks.length} local agents`
+  if (tasks.every((task) => task.type === "dream")) return "dreaming"
+  if (tasks.every((task) => task.type === "local_workflow")) return tasks.length === 1 ? "1 background workflow" : `${tasks.length} background workflows`
+  if (tasks.every((task) => task.type === "local_agent")) return tasks.length === 1 ? "1 local agent" : `${tasks.length} local agents`
   return `${tasks.length} background ${tasks.length === 1 ? "task" : "tasks"}`
 }

@@ -2,7 +2,7 @@ export * as Config from "./config"
 
 import { makeLocationNode } from "./effect/app-node"
 import path from "path"
-import { type ParseError, parse } from "jsonc-parser"
+import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Permission } from "@opencode-ai/schema/permission"
 import { FSUtil } from "./fs-util"
@@ -17,6 +17,7 @@ import { ConfigCommand } from "./config/command"
 import { ConfigDirectory } from "./config/directory"
 import { ConfigExperimental } from "./config/experimental"
 import { ConfigFormatter } from "./config/formatter"
+import { ConfigHook } from "./config/hook"
 import { ConfigLSP } from "./config/lsp"
 import { ConfigMCP } from "./config/mcp"
 import { ConfigModelAPI } from "./config/model-api"
@@ -25,6 +26,9 @@ import { ConfigProvider } from "./config/provider"
 import { ConfigReference } from "./config/reference"
 import { ConfigToolOutput } from "./config/tool-output"
 import { ConfigWatcher } from "./config/watcher"
+import { ConfigOutputStyle } from "./config/output-style"
+import { ConfigClaudeSettings } from "./config/claude-settings"
+import { ClaudePermissionUpdate } from "./permission/claude-update"
 import { ConfigV1 } from "./v1/config/config"
 import { ConfigMigrateV1 } from "./v1/config/migrate"
 
@@ -34,6 +38,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   }),
   shell: Schema.String.pipe(Schema.optional).annotate({
     description: "Default shell to use for terminal and shell tool execution",
+  }),
+  editorMode: Schema.Literals(["normal", "vim", "emacs"]).pipe(Schema.optional).annotate({
+    description: "Prompt editor mode; emacs is retained for backward compatibility",
   }),
   model: Schema.String.pipe(Schema.optional).annotate({
     description: "Default model to use when no session or agent model is selected",
@@ -68,6 +75,22 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   snapshots: Schema.Boolean.pipe(Schema.optional).annotate({
     description: "Enable snapshots used for undo and revert behavior",
   }),
+  output_style: Schema.String.pipe(Schema.optional).annotate({
+    description: "Claude Code-compatible output style name",
+  }),
+  outputStyle: Schema.String.pipe(Schema.optional).annotate({
+    description: "Claude Code-compatible camelCase output style name",
+  }),
+  disableAllHooks: Schema.Boolean.pipe(Schema.optional).annotate({
+    description: "Disable all hooks and statusLine execution",
+  }),
+  statusLine: Schema.Struct({
+    type: Schema.Literal("command"),
+    command: Schema.String,
+    padding: Schema.Number.pipe(Schema.optional),
+  })
+    .pipe(Schema.optional)
+    .annotate({ description: "Custom status line display configuration" }),
   autoMemoryEnabled: Schema.Boolean.pipe(Schema.optional).annotate({
     description: "Enable CCB-compatible automatic project memory",
   }),
@@ -105,8 +128,25 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   commands: Schema.Record(Schema.String, ConfigCommand.Info).pipe(Schema.optional).annotate({
     description: "Named slash command definitions",
   }),
+  hooks: ConfigHook.Info.pipe(Schema.optional).annotate({
+    description: "Claude Code-compatible lifecycle hook definitions",
+  }),
+  allowedHttpHookUrls: Schema.Array(Schema.String).pipe(Schema.optional).annotate({
+    description:
+      "URL patterns HTTP hooks may target. Arrays concatenate across configuration documents; an empty array blocks all HTTP hooks.",
+  }),
+  httpHookAllowedEnvVars: Schema.Array(Schema.String).pipe(Schema.optional).annotate({
+    description:
+      "Environment variables HTTP hooks may interpolate into headers. Arrays concatenate across configuration documents.",
+  }),
   instructions: Schema.String.pipe(Schema.Array, Schema.optional).annotate({
     description: "Additional paths or URLs supplying ambient instructions",
+  }),
+  claudeMdExcludes: Schema.String.pipe(Schema.Array, Schema.optional).annotate({
+    description: "Glob patterns excluding Claude Code instruction files from loading",
+  }),
+  claudeMdExternalIncludesApproved: Schema.Boolean.pipe(Schema.optional).annotate({
+    description: "Allow project Claude Code instruction files to include paths outside the current directory",
   }),
   references: ConfigReference.Info.pipe(Schema.optional).annotate({
     description: "Named local directories or Git repositories available as external context",
@@ -140,9 +180,33 @@ export function latest<K extends keyof Info>(entries: readonly Entry[], key: K):
     .findLast((entry) => entry.info[key] !== undefined)?.info[key]
 }
 
+type ClaudeSettingSource = "userSettings" | "projectSettings" | "localSettings"
+export type PermissionSource = ClaudeSettingSource
+export type PermissionSourceInfo = ClaudePermissionUpdate.Settings
+
+function claudeSettingSources(): ClaudeSettingSource[] | undefined {
+  const value = process.env.STODEX_CLAUDE_SETTING_SOURCES
+  if (value === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is ClaudeSettingSource =>
+        item === "userSettings" || item === "projectSettings" || item === "localSettings",
+    )
+  } catch {
+    return []
+  }
+}
+
 export interface Interface {
   /** Returns location config documents and supplemental directories from lowest to highest priority. */
   readonly entries: () => Effect.Effect<Entry[]>
+  readonly getPermissionSource?: (source: PermissionSource) => Effect.Effect<PermissionSourceInfo>
+  readonly updatePermissionSource?: (input: {
+    readonly source: PermissionSource
+    readonly settings: PermissionSourceInfo
+  }) => Effect.Effect<PermissionSourceInfo>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Config") {}
@@ -158,6 +222,57 @@ const layer = Layer.effect(
     const decodeOptions = { errors: "all", onExcessProperty: "ignore", propertyOrder: "original" } as const
     const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
     const decodeV1Info = Schema.decodeUnknownOption(ConfigV1.Info, decodeOptions)
+    const settingSources = claudeSettingSources()
+    const sourceEnabled = (source: ClaudeSettingSource) =>
+      settingSources === undefined || settingSources.includes(source)
+
+    const permissionSourceFile = Effect.fnUntraced(function* (source: PermissionSource) {
+      const directory =
+        source === "userSettings"
+          ? global.config
+          : source === "localSettings"
+            ? path.join(location.directory, ConfigDirectory.primary)
+            : location.directory
+      const candidates = names.map((name) => path.join(directory, name))
+      const existing = yield* Effect.filter(candidates, fs.existsSafe)
+      return existing[0] ?? candidates[0]
+    })
+
+    const getPermissionSource = Effect.fn("Config.getPermissionSource")(function* (source: PermissionSource) {
+      const text = yield* fs.readFileStringSafe(yield* permissionSourceFile(source)).pipe(Effect.orDie)
+      if (!text) return { permission: {} }
+      const errors: ParseError[] = []
+      const input: unknown = parse(text, errors, { allowTrailingComma: true })
+      if (errors.length || !input || typeof input !== "object" || Array.isArray(input)) return { permission: {} }
+      const permission = Reflect.get(input, "permission")
+      const permissionMode = Reflect.get(input, "permission_mode")
+      return {
+        permission: permission ?? {},
+        ...(Schema.is(ClaudePermissionUpdate.Mode)(permissionMode) ? { permissionMode } : {}),
+      }
+    })
+
+    const updatePermissionSource = Effect.fn("Config.updatePermissionSource")(function* (input: {
+      readonly source: PermissionSource
+      readonly settings: PermissionSourceInfo
+    }) {
+      const file = yield* permissionSourceFile(input.source)
+      const before = (yield* fs.readFileStringSafe(file).pipe(Effect.orDie)) ?? "{}"
+      const withPermission = applyEdits(
+        before,
+        modify(before, ["permission"], input.settings.permission, {
+          formattingOptions: { insertSpaces: true, tabSize: 2 },
+        }),
+      )
+      const updated = applyEdits(
+        withPermission,
+        modify(withPermission, ["permission_mode"], input.settings.permissionMode, {
+          formattingOptions: { insertSpaces: true, tabSize: 2 },
+        }),
+      )
+      if (updated !== before) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
+      return input.settings
+    })
 
     const loadFile = Effect.fnUntraced(function* (filepath: string) {
       const text = yield* fs.readFileStringSafe(filepath)
@@ -169,7 +284,21 @@ const layer = Layer.effect(
 
       const info = Option.getOrUndefined(
         ConfigMigrateV1.isV1(input)
-          ? decodeV1Info(input).pipe(Option.map(ConfigMigrateV1.migrate), Option.flatMap(decodeInfo))
+          ? decodeV1Info(input).pipe(
+              Option.map(ConfigMigrateV1.migrate),
+              Option.flatMap((migrated) =>
+                decodeInfo(migrated).pipe(
+                  Option.map((decoded) => {
+                    const current = Option.getOrUndefined(decodeInfo(input))
+                    if (!current) return decoded
+                    const overrides = Object.fromEntries(
+                      Object.entries(current).filter(([, value]) => value !== undefined),
+                    )
+                    return new Info({ ...decoded, ...overrides })
+                  }),
+                ),
+              ),
+            )
           : decodeInfo(input),
       )
       if (!info) return
@@ -183,6 +312,17 @@ const layer = Layer.effect(
         )),
         new Directory({ type: "directory", path: directory }),
       ]
+    })
+
+    const loadClaudeSettings = Effect.fnUntraced(function* (filepath: string) {
+      const text = yield* fs.readFileStringSafe(filepath)
+      if (!text) return
+      const errors: ParseError[] = []
+      const input: unknown = parse(text, errors, { allowTrailingComma: true })
+      if (errors.length) return
+      const info = Option.getOrUndefined(decodeInfo(ConfigClaudeSettings.v2(input)))
+      if (!info) return
+      return new Document({ type: "document", path: filepath, info })
     })
 
     const globalDirectory = AbsolutePath.make(global.config)
@@ -199,15 +339,22 @@ const layer = Layer.effect(
           })
           .pipe(Effect.orDie)
     const directories = [
-      globalDirectory,
+      ...(sourceEnabled("userSettings") ? [globalDirectory] : []),
       ...discovered
         .filter(ConfigDirectory.is)
         .toReversed()
+        .filter((directory) =>
+          path.resolve(directory) === path.resolve(location.directory, ConfigDirectory.primary)
+            ? sourceEnabled("localSettings")
+            : sourceEnabled("projectSettings"),
+        )
         .map((directory) => AbsolutePath.make(directory)),
     ]
     // A config closer to the opened directory should win over one higher up.
     // Search starts nearby, so reverse the results before applying them.
-    const directPaths = discovered.filter((item) => !ConfigDirectory.is(item)).toReversed()
+    const directPaths = sourceEnabled("projectSettings")
+      ? discovered.filter((item) => !ConfigDirectory.is(item)).toReversed()
+      : []
     const direct = yield* Effect.forEach(directPaths, loadFile).pipe(
       Effect.orDie,
       Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)),
@@ -216,7 +363,29 @@ const layer = Layer.effect(
     // Apply general settings first and more specific settings last:
     // Apply general settings first and more specific settings last:
     // global config, project files, then `.stodex` files.
-    const configs = [...(supplementary[0] ?? []), ...direct, ...supplementary.slice(1).flat()]
+    const additionalDirectories = ConfigClaudeSettings.additionalDirectoriesFromEnvironment()
+    const additional = additionalDirectories.length
+      ? [
+          new Document({
+            type: "document",
+            info: new Info({
+              skills: additionalDirectories.map((directory) => path.join(directory, ".stodex", "skills")),
+            }),
+          }),
+        ]
+      : []
+    const flagSettings = process.env.STODEX_CLAUDE_FLAG_SETTINGS
+      ? yield* loadClaudeSettings(process.env.STODEX_CLAUDE_FLAG_SETTINGS).pipe(
+          Effect.map((document) => (document ? [document] : [])),
+        )
+      : []
+    const configs = [
+      ...additional,
+      ...(sourceEnabled("userSettings") ? (supplementary[0] ?? []) : []),
+      ...direct,
+      ...(sourceEnabled("userSettings") ? supplementary.slice(1).flat() : supplementary.flat()),
+      ...flagSettings,
+    ]
     // Rules use the opposite order so a user-global rule can override a
     // repository rule. Statement order inside each file stays unchanged.
     yield* policy.load(
@@ -230,6 +399,8 @@ const layer = Layer.effect(
       entries: Effect.fn("Config.entries")(function* () {
         return configs
       }),
+      getPermissionSource,
+      updatePermissionSource,
     })
   }),
 )

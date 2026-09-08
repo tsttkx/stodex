@@ -376,7 +376,16 @@ export const make = Effect.gen(function* () {
               env: env(command.options),
               stdio: stdios(sin, sout, serr, extra),
               detached: command.options.detached ?? process.platform !== "win32",
-              shell: command.options.shell,
+              // `echo` is a cmd builtin. cross-spawn's non-shell shim quotes
+              // its argument, so Windows returns `"text"` instead of the
+              // builtin's normal output. Route only an implicit echo through
+              // the shell; explicit caller choices remain unchanged.
+              shell:
+                command.options.shell === undefined &&
+                process.platform === "win32" &&
+                command.command.toLowerCase() === "echo"
+                  ? true
+                  : command.options.shell,
               windowsHide: process.platform === "win32",
             }),
             Effect.fnUntraced(function* ([proc, signal]) {

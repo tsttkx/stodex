@@ -50,6 +50,8 @@ const stepSettlementOptions = {
 
 export const UnknownError = SessionMessage.UnknownError
 export type UnknownError = SessionMessage.UnknownError
+export const AssistantError = SessionMessage.AssistantError
+export type AssistantError = SessionMessage.AssistantError
 
 export const AgentSwitched = Event.define({
   type: "session.next.agent.switched",
@@ -73,6 +75,17 @@ export const ModelSwitched = Event.define({
 })
 export type ModelSwitched = typeof ModelSwitched.Type
 
+/** Durable tombstone for a provider attempt that must not remain in replayed history. */
+export const MessageRemoved = Event.define({
+  type: "session.next.message.removed",
+  ...options,
+  schema: {
+    ...Base,
+    messageID: SessionMessage.ID,
+  },
+})
+export type MessageRemoved = typeof MessageRemoved.Type
+
 export const Moved = Event.define({
   type: "session.next.moved",
   ...options,
@@ -80,9 +93,22 @@ export const Moved = Event.define({
     ...Base,
     location: Location.Ref,
     subdirectory: RelativePath.pipe(optional),
+    // `null` explicitly clears session metadata; omitted preserves it.
+    metadata: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).pipe(optional),
   },
 })
 export type Moved = typeof Moved.Type
+
+export const TitleUpdated = Event.define({
+  type: "session.next.title.updated",
+  ...options,
+  schema: {
+    ...Base,
+    previousTitle: Schema.String,
+    title: Schema.String,
+  },
+})
+export type TitleUpdated = typeof TitleUpdated.Type
 
 export const Prompted = Event.define({
   type: "session.next.prompted",
@@ -116,11 +142,75 @@ export const Synthetic = Event.define({
     ...Base,
     messageID: SessionMessage.ID,
     text: Schema.String,
+    metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
   },
 })
 export type Synthetic = typeof Synthetic.Type
 
+export const ContentReplacement = Event.define({
+  type: "session.next.content.replacement",
+  ...options,
+  schema: {
+    ...Base,
+    messageID: SessionMessage.ID,
+    toolUseID: Schema.String,
+    replacement: Schema.String,
+  },
+})
+export type ContentReplacement = typeof ContentReplacement.Type
+
+export namespace Hook {
+  const HookBase = {
+    ...Base,
+    hookID: Schema.String,
+    hookName: Schema.String,
+    hookEvent: Schema.String,
+    toolUseID: Schema.String.pipe(optional),
+  }
+
+  export const Started = Event.define({
+    type: "session.next.hook.started",
+    schema: HookBase,
+  })
+  export type Started = typeof Started.Type
+
+  export const Progress = Event.define({
+    type: "session.next.hook.progress",
+    schema: {
+      ...HookBase,
+      stdout: Schema.String,
+      stderr: Schema.String,
+      output: Schema.String,
+    },
+  })
+  export type Progress = typeof Progress.Type
+
+  export const Response = Event.define({
+    type: "session.next.hook.response",
+    schema: {
+      ...HookBase,
+      output: Schema.String,
+      stdout: Schema.String,
+      stderr: Schema.String,
+      exitCode: Schema.Finite.pipe(optional),
+      outcome: Schema.Literals(["success", "error", "cancelled"]),
+    },
+  })
+  export type Response = typeof Response.Type
+}
+
 export namespace Shell {
+  export const ProgressData = Schema.Struct({
+    type: Schema.Literals(["bash_progress", "powershell_progress"]),
+    output: Schema.String,
+    fullOutput: Schema.String,
+    elapsedTimeSeconds: NonNegativeInt,
+    totalLines: NonNegativeInt,
+    totalBytes: NonNegativeInt,
+    timeoutMs: NonNegativeInt.pipe(optional),
+  }).annotate({ identifier: "session.next.shell.progress.data" })
+  export type ProgressData = typeof ProgressData.Type
+
   export const Started = Event.define({
     type: "session.next.shell.started",
     ...options,
@@ -129,9 +219,20 @@ export namespace Shell {
       messageID: SessionMessage.ID,
       callID: Schema.String,
       command: Schema.String,
+      resume: Schema.Boolean.pipe(optional),
     },
   })
   export type Started = typeof Started.Type
+
+  export const Progress = Event.define({
+    type: "session.next.shell.progress",
+    schema: {
+      ...Base,
+      callID: Schema.String,
+      progress: ProgressData,
+    },
+  })
+  export type Progress = typeof Progress.Type
 
   export const Ended = Event.define({
     type: "session.next.shell.ended",
@@ -140,6 +241,10 @@ export namespace Shell {
       ...Base,
       callID: Schema.String,
       output: Schema.String,
+      stderr: Schema.String.pipe(optional),
+      exitCode: Schema.Finite.pipe(optional),
+      interrupted: Schema.Boolean.pipe(optional),
+      persisted: Schema.Boolean.pipe(optional),
     },
   })
   export type Ended = typeof Ended.Type
@@ -176,6 +281,7 @@ export namespace Step {
           write: Schema.Finite,
         }),
       }),
+      structured: Schema.Unknown.pipe(optional),
       snapshot: Schema.String.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -188,7 +294,7 @@ export namespace Step {
     schema: {
       ...Base,
       assistantMessageID: SessionMessage.ID,
-      error: UnknownError,
+      error: AssistantError,
     },
   })
   export type Failed = typeof Failed.Type
@@ -390,6 +496,8 @@ export const Retried = Event.define({
   schema: {
     ...Base,
     attempt: Schema.Finite,
+    maxRetries: Schema.Finite,
+    delayMs: Schema.Finite,
     error: RetryError,
   },
 })
@@ -426,6 +534,8 @@ export namespace Compaction {
       reason: Started.data.fields.reason,
       text: Schema.String,
       recent: Schema.String,
+      transcriptPath: Schema.String.pipe(Schema.optional),
+      discoveredTools: Schema.Array(Schema.String).pipe(Schema.optional),
     },
   })
   export type Ended = typeof Ended.Type
@@ -448,11 +558,14 @@ export namespace RevertEvent {
 export const DurableDefinitions = Event.inventory(
   AgentSwitched,
   ModelSwitched,
+  MessageRemoved,
   Moved,
+  TitleUpdated,
   Prompted,
   PromptAdmitted,
   ContextUpdated,
   Synthetic,
+  ContentReplacement,
   Shell.Started,
   Shell.Ended,
   Step.Started,
@@ -479,12 +592,19 @@ export const DurableDefinitions = Event.inventory(
 export const Definitions = Event.inventory(
   AgentSwitched,
   ModelSwitched,
+  MessageRemoved,
   Moved,
+  TitleUpdated,
   Prompted,
   PromptAdmitted,
   ContextUpdated,
   Synthetic,
+  ContentReplacement,
+  Hook.Started,
+  Hook.Progress,
+  Hook.Response,
   Shell.Started,
+  Shell.Progress,
   Shell.Ended,
   Step.Started,
   Step.Ended,

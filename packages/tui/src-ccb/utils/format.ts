@@ -28,13 +28,17 @@ export function formatFileSize(sizeInBytes: number): string {
  * where the fractional second is meaningful (TTFT, hook durations, etc.).
  */
 export function formatSecondsShort(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`
+  const safe = Number.isFinite(ms) && ms >= 0 ? ms : 0
+  return `${(safe / 1000).toFixed(1)}s`
 }
 
 export function formatDuration(
   ms: number,
   options?: { hideTrailingZeros?: boolean; mostSignificantOnly?: boolean },
 ): string {
+  // Rendering is called from live task state where timestamps can be absent
+  // for the first frame. Never let an invalid value escape as "NaNm NaNs".
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
   if (ms < 60000) {
     // Special case for 0
     if (ms === 0) {

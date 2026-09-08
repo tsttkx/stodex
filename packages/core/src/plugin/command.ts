@@ -2,23 +2,24 @@ export * as CommandPlugin from "./command"
 
 import { define } from "./internal"
 import { Effect } from "effect"
-import { Location } from "../location"
 import PROMPT_INITIALIZE from "./command/initialize.txt"
 import PROMPT_REVIEW from "./command/review.txt"
 
 export const Plugin = define({
   id: "command",
   effect: Effect.fn(function* (ctx) {
-    const location = yield* Location.Service
     yield* ctx.command.transform((draft) => {
       draft.update("init", (command) => {
-        command.template = PROMPT_INITIALIZE.replace("${path}", location.project.directory)
-        command.description = "guided STODEX.md setup"
+        command.template = PROMPT_INITIALIZE
+        command.description = "Initialize a new CLAUDE.md file with codebase documentation"
       })
       draft.update("review", (command) => {
-        command.template = PROMPT_REVIEW.replace("${path}", location.project.directory)
-        command.description = "review changes [commit|branch|pr], defaults to uncommitted"
-        command.subtask = true
+        command.template = PROMPT_REVIEW
+        command.description = "Review a pull request"
+      })
+      draft.update("statusline", (command) => {
+        command.template = ""
+        command.description = "Set up Stodex's status line UI"
       })
     })
   }),

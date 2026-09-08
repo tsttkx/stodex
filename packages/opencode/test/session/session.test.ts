@@ -2,7 +2,9 @@ import { describe, expect } from "bun:test"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { EventV2 } from "@opencode-ai/core/event"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { Deferred, Effect, Exit, Layer } from "effect"
+import { SessionEvent } from "@opencode-ai/schema/session-event"
+import { SessionMessage } from "@opencode-ai/schema/session-message"
+import { DateTime, Deferred, Effect, Exit, Layer } from "effect"
 import { Session as SessionNs } from "@/session/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
@@ -16,6 +18,7 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { InstanceStore } from "@/project/instance-store"
 import { InstanceBootstrap } from "@/project/bootstrap"
+import { InstanceRef } from "@/effect/instance-ref"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -126,6 +129,38 @@ describe("session.created event", () => {
         aggregateID: info.id,
         data: { sessionID: info.id },
       })
+
+      yield* session.remove(info.id)
+    }),
+  )
+
+  it.instance("routes an unlocated V2 event through the durable session directory", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const events = yield* EventV2Bridge.Service
+      const received = yield* Deferred.make<{ directory?: string }>()
+      const listener = (event: { directory?: string; payload: { type?: string } }) => {
+        if (event.payload.type === SessionEvent.Text.Ended.type) {
+          Deferred.doneUnsafe(received, Effect.succeed({ directory: event.directory }))
+        }
+      }
+      GlobalBus.on("event", listener)
+      yield* Effect.addFinalizer(() => Effect.sync(() => GlobalBus.off("event", listener)))
+
+      const info = yield* session.create({})
+      const published = yield* events
+        .publish(SessionEvent.Text.Ended, {
+          sessionID: info.id,
+          assistantMessageID: SessionMessage.ID.make("msg_event_v2_bridge"),
+          textID: "text-event-v2-bridge",
+          text: "hello",
+          timestamp: DateTime.makeUnsafe(Date.now()),
+        })
+        .pipe(Effect.provideService(InstanceRef, undefined))
+      expect(published.location).toBeUndefined()
+
+      const event = yield* awaitDeferred(received, "timed out waiting for unlocated V2 GlobalBus event")
+      expect(event.directory).toBe(info.directory)
 
       yield* session.remove(info.id)
     }),

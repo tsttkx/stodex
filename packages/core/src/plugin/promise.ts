@@ -70,6 +70,9 @@ export function fromPromise(plugin: Plugin) {
               resolve: (connection) => Effect.runPromiseWith(context)(host.integration.connection.resolve(connection)),
             },
           },
+          hook: {
+            register: (hooks) => register(host.hook.register(hooks)),
+          },
           plugin: {
             add: (input) => {
               const child = fromPromise(input)
@@ -81,9 +84,41 @@ export function fromPromise(plugin: Plugin) {
             transform: transform(host.reference),
             reload: () => run(host.reference.reload()),
           },
+          session: {
+            message: (callback) =>
+              register(host.session.message((event) => Effect.promise(() => Promise.resolve(callback(event))))),
+            messages: (callback) =>
+              register(host.session.messages((event) => Effect.promise(() => Promise.resolve(callback(event))))),
+            system: (callback) =>
+              register(host.session.system((event) => Effect.promise(() => Promise.resolve(callback(event))))),
+            params: (callback) =>
+              register(host.session.params((event) => Effect.promise(() => Promise.resolve(callback(event))))),
+            headers: (callback) =>
+              register(host.session.headers((event) => Effect.promise(() => Promise.resolve(callback(event))))),
+          },
           skill: {
             transform: transform(host.skill),
             reload: () => run(host.skill.reload()),
+          },
+          tool: {
+            register: (definitions) =>
+              register(
+                host.tool.register(
+                  Object.fromEntries(
+                    Object.entries(definitions).map(([name, definition]) => [
+                      name,
+                      {
+                        ...definition,
+                        execute: (input, context) =>
+                          Effect.tryPromise({
+                            try: (abort) => Promise.resolve(definition.execute(input, { ...context, abort })),
+                            catch: (error) => error,
+                          }),
+                      },
+                    ]),
+                  ),
+                ),
+              ),
           },
         }
 

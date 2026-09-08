@@ -6,6 +6,7 @@ import { AgentV2 } from "../agent"
 import { PermissionV2 } from "../permission"
 import { SkillV2 } from "../skill"
 import { SystemContext } from "../system-context/index"
+import { ToolRegistry } from "../tool/registry"
 
 const Summary = Schema.Struct({
   name: Schema.String,
@@ -31,8 +32,26 @@ const render = (skills: ReadonlyArray<Summary>) =>
         ]),
   ].join("\n")
 
+export const renderAvailable = (skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description">>) =>
+  render(
+    skills
+      .flatMap((skill) =>
+        skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
+      )
+      .toSorted((a, b) => a.name.localeCompare(b.name)),
+  )
+
+export const renderOverride = (skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description">>) =>
+  [
+    "The available skills have changed. This list supersedes the previous available skills list.",
+    renderAvailable(skills),
+  ].join("\n")
+
 export interface Interface {
-  readonly load: (agent: AgentV2.Selection) => Effect.Effect<SystemContext.SystemContext>
+  readonly load: (
+    agent: AgentV2.Selection,
+    permissions: PermissionV2.Ruleset,
+  ) => Effect.Effect<SystemContext.SystemContext>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SkillGuidance") {}
@@ -43,13 +62,9 @@ const layer = Layer.effect(
     const skills = yield* SkillV2.Service
 
     return Service.of({
-      load: Effect.fn("SkillGuidance.load")(function* (selection) {
-        const agent = selection.info
-        if (!agent) return SystemContext.empty
-        const permitted = SkillV2.available(yield* skills.list(), agent)
-        if (permitted.length === 0 && PermissionV2.evaluate("skill", "*", agent.permissions).effect === "deny")
-          return SystemContext.empty
-        const available = permitted
+      load: Effect.fn("SkillGuidance.load")(function* (selection, permissions) {
+        if (!selection.info || !ToolRegistry.isVisible("skill", permissions)) return SystemContext.empty
+        const available = (yield* skills.list())
           .flatMap((skill) =>
             skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
           )

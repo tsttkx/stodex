@@ -10,6 +10,7 @@
 - 自己发挥严令禁止。不得擅自新增、重构、替换、推断或扩展用户未要求的功能和行为；需要超出明确范围时，必须先获得用户授权。
 - 永久记忆：严禁自由发挥。用户要求完整复用 CCB 时，必须逐项直接移植 CCB 实现，只允许做 Stodex 数据边界适配，不得自拟架构、替代方案、简化或近似实现。
 - 用户要求恢复或复用既有实现时，直接恢复或复用该实现，只做明确要求的数据边界适配，不得另写替代方案。
+- Claude Code/CCB 源码只作为参考，不放在第一优先级。以用户明确要求、实际交互效果、正确性和验证结果为准；参考实现存在缺陷或缺少所需行为时，可以在用户授权的任务范围内直接修复或补齐，不得仅因源码没有对应实现而再次要求授权。修改前说明依据，修改后验证实际行为。
 
 ## Branch Names
 
@@ -170,11 +171,11 @@ const table = sqliteTable("session", {
 ## CCB UI Migration
 
 - After every context compaction, reload this `AGENTS.md` before continuing work.
-- Never improvise, redesign, substitute, approximate, or infer CCB UI behavior. Locate and directly reuse the corresponding CCB implementation before editing; adaptations are limited to Stodex data boundaries and removing unsupported non-UI services.
-- Copy the interactive UI from `D:\ccb\claude-code-main` into Stodex by directly reusing the upstream UI and adapting only its data boundaries.
-- When CCB already contains an implementation, copying that proven code is always the first priority. Reuse its UI, interaction, state handling, scrolling, and test patterns directly; do not rewrite, simplify, or design an alternative merely to reduce the integration surface.
-- Never use a "minimal fix" or "minimal test" strategy as justification for reducing implementation or verification quality. Keep the investigation focused, but copy the complete relevant CCB behavior and performance boundaries, then cover the real interaction and adjacent regressions thoroughly.
-- Only add new UI behavior when CCB has no corresponding implementation and the behavior is Stodex-specific. Keep such additions outside the copied CCB implementation whenever possible.
+- Treat CCB UI as a reference, not an overriding requirement. Preserve explicitly requested behavior and fix defects within the user's task scope even when CCB has the same defect or lacks the required behavior.
+- Use `D:\ccb\claude-code-main` as a UI reference where it meets the requested behavior. Correct or adapt it where actual behavior or performance is deficient.
+- Evaluate CCB implementations before reuse. Prefer correct interaction, scrolling, rendering performance, and regression coverage over copying upstream code unchanged.
+- Never use a "minimal fix" or "minimal test" strategy as justification for reducing implementation or verification quality. Keep the investigation focused and cover the requested interaction, performance boundaries, and adjacent regressions thoroughly.
+- Keep changes within the user's requested UI behavior. Corresponding CCB code may be corrected or extended when needed; its existence does not make its behavior authoritative.
 - Do not copy or add features Stodex does not use, including AWS integrations, voice/audio capture, and similar non-UI services or their dependencies.
 - Keep investigation narrowly scoped to the migration task. Do not perform broad or repeated research that slows down the session or the UI.
 - `@` completion is the CCB current-directory file/folder picker. It must never include agents.

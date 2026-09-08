@@ -1,4 +1,5 @@
 import path from "node:path"
+import { execFile } from "node:child_process"
 import { pathToFileURL } from "node:url"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
@@ -9,6 +10,13 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import {
+  CallToolResultSchema,
+  ElicitRequestSchema,
+  ElicitationCompleteNotificationSchema,
+  type ElicitRequestFormParams,
+  type ElicitRequestParams,
+  type ElicitResult,
+  type PrimitiveSchemaDefinition,
   ListRootsRequestSchema,
   type LoggingMessageNotification,
   LoggingMessageNotificationSchema,
@@ -26,7 +34,7 @@ import { McpOAuthCallback } from "./oauth-callback"
 import { McpAuth } from "./auth"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { TuiEvent } from "@/server/tui-event"
-import { Cause, Effect, Exit, Layer, Context, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Option, Schema, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -34,14 +42,31 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { McpCatalog } from "./catalog"
 import { McpEvent } from "@opencode-ai/schema/mcp-event"
 import { McpBrowser } from "./browser"
+import { WebSocketTransport } from "./websocket-transport"
+import { Question } from "@/question"
+import { SessionID } from "@/session/schema"
+import { AppProcess } from "@opencode-ai/core/process"
+import {
+  getEnumLabels,
+  getEnumValues,
+  getMultiSelectLabels,
+  getMultiSelectValues,
+  isEnumSchema,
+  isMultiSelectEnumSchema,
+  validateElicitationInput,
+} from "./elicitation-validation"
 
 const DEFAULT_TIMEOUT = 30_000
+const HEADERS_HELPER_TIMEOUT = 10_000
+const decodeHeaders = Schema.decodeUnknownOption(
+  Schema.UnknownFromJsonString.pipe(Schema.decodeTo(Schema.Record(Schema.String, Schema.String))),
+)
 const CLIENT_OPTIONS = {
   capabilities: {
     // https://github.com/anomalyco/opencode/issues/11948
     // sampling: {},
     // https://github.com/anomalyco/opencode/issues/23066
-    // elicitation: {},
+    elicitation: { form: {}, url: {} },
     // https://github.com/anomalyco/opencode/issues/2308
     roots: {},
     // https://github.com/anomalyco/opencode/issues/28567
@@ -70,13 +95,49 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("MCP
   name: Schema.String,
 }) {}
 
+export class ToolNotFoundError extends Schema.TaggedErrorClass<ToolNotFoundError>()("MCP.ToolNotFoundError", {
+  name: Schema.String,
+  available: Schema.Array(Schema.String),
+}) {}
+
 type MCPClient = Client
 
-function createClient(directory: string) {
+type ElicitationHandler = (params: ElicitRequestParams, signal: AbortSignal, requestID: string | number) => Promise<ElicitResult>
+
+export interface ElicitationContext {
+  readonly sessionID: SessionID
+  readonly ask: (questions: ReadonlyArray<{
+    readonly header: string
+    readonly question: string
+    readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>
+    readonly multiple?: boolean
+    readonly custom?: boolean
+  }>, signal?: AbortSignal) => Promise<ReadonlyArray<ReadonlyArray<string>>>
+  readonly onRequest?: (input: {
+    readonly serverName: string
+    readonly params: ElicitRequestParams
+    readonly signal: AbortSignal
+  }) => Promise<ElicitResult | undefined>
+  readonly onResult?: (input: {
+    readonly serverName: string
+    readonly params: ElicitRequestParams
+    readonly result: ElicitResult
+    readonly signal: AbortSignal
+  }) => Promise<ElicitResult | undefined>
+  readonly onComplete?: (input: { readonly serverName: string; readonly elicitationID: string }) => void
+}
+
+function createClient(directory: string, onElicitation?: ElicitationHandler, onComplete?: (elicitationID: string) => void) {
   const client = new Client({ name: "opencode", version: InstallationVersion }, CLIENT_OPTIONS)
   client.setRequestHandler(ListRootsRequestSchema, () =>
     Promise.resolve({ roots: [{ uri: pathToFileURL(directory).href }] }),
   )
+  if (onElicitation) {
+    client.setRequestHandler(ElicitRequestSchema, (request, extra) => onElicitation(request.params, extra.signal, extra.requestId))
+    client.setNotificationHandler(ElicitationCompleteNotificationSchema, (notification) => {
+      onComplete?.(notification.params.elicitationId)
+    })
+  }
   return client
 }
 
@@ -145,7 +206,10 @@ interface State {
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
   instructions: Record<string, string>
+  sessions: Map<string, { strict: boolean; state: SessionState }>
 }
+
+type SessionState = Omit<State, "sessions">
 
 export interface ServerInstructions {
   name: string
@@ -163,15 +227,32 @@ export interface McpTool {
 }
 
 export interface Interface {
-  readonly status: () => Effect.Effect<Record<string, Status>>
-  readonly clients: () => Effect.Effect<Record<string, MCPClient>>
-  readonly instructions: () => Effect.Effect<ServerInstructions[]>
-  readonly tools: () => Effect.Effect<Record<string, McpTool>>
-  readonly prompts: () => Effect.Effect<Record<string, PromptInfo & { client: string }>>
-  readonly resources: (clientName?: string) => Effect.Effect<Record<string, ResourceInfo & { client: string }>>
+  readonly status: (sessionID?: string) => Effect.Effect<Record<string, Status>>
+  readonly clients: (sessionID?: string) => Effect.Effect<Record<string, MCPClient>>
+  readonly instructions: (sessionID?: string) => Effect.Effect<ServerInstructions[]>
+  readonly tools: (sessionID?: string) => Effect.Effect<Record<string, McpTool>>
+  readonly callTool: (
+    sessionID: string,
+    name: string,
+    input: Record<string, unknown>,
+  ) => Effect.Effect<Awaited<ReturnType<MCPClient["callTool"]>>, ToolNotFoundError | Error>
+  readonly setElicitationContext?: (serverName: string, context: ElicitationContext) => Effect.Effect<void>
+  readonly clearElicitationContext?: (serverName: string, context: ElicitationContext) => Effect.Effect<void>
+  readonly prompts: (sessionID?: string) => Effect.Effect<Record<string, PromptInfo & { client: string }>>
+  readonly resources: (
+    clientName?: string,
+    sessionID?: string,
+  ) => Effect.Effect<Record<string, ResourceInfo & { client: string }>>
   readonly resourceTemplates: (
     clientName?: string,
+    sessionID?: string,
   ) => Effect.Effect<Record<string, ResourceTemplateInfo & { client: string }>>
+  readonly configureSession: (
+    sessionID: string,
+    config: Record<string, ConfigMCPV1.Info>,
+    strict: boolean,
+  ) => Effect.Effect<Record<string, Status>>
+  readonly releaseSession: (sessionID: string) => Effect.Effect<void>
   readonly add: (name: string, mcp: ConfigMCPV1.Info) => Effect.Effect<{ status: Record<string, Status> | Status }>
   readonly connect: (name: string) => Effect.Effect<void, NotFoundError>
   readonly disconnect: (name: string) => Effect.Effect<void, NotFoundError>
@@ -179,10 +260,12 @@ export interface Interface {
     clientName: string,
     name: string,
     args?: Record<string, string>,
+    sessionID?: string,
   ) => Effect.Effect<Awaited<ReturnType<MCPClient["getPrompt"]>> | undefined>
   readonly readResource: (
     clientName: string,
     resourceUri: string,
+    sessionID?: string,
   ) => Effect.Effect<Awaited<ReturnType<MCPClient["readResource"]>> | undefined>
   readonly startAuth: (
     mcpName: string,
@@ -209,21 +292,250 @@ const layer = Layer.effect(
     const auth = yield* McpAuth.Service
     const events = yield* EventV2Bridge.Service
     const browser = yield* McpBrowser.Service
+    const question = yield* Question.Service
+    const elicitationContexts = new Map<string, ElicitationContext[]>()
+    const completions = new Map<string, Deferred.Deferred<void>>()
+    const activeElicitations = new Set<string>()
+    const completedElicitations = new Set<string>()
 
-    type Transport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
+    const completeElicitation = (serverName: string, elicitationID: string) => {
+      const key = `${serverName}:${elicitationID}`
+      const context = elicitationContexts.get(serverName)?.at(-1)
+      context?.onComplete?.({ serverName, elicitationID })
+      const completion = completions.get(key)
+      if (completion) Deferred.doneUnsafe(completion, Effect.void)
+      if (!completion && activeElicitations.has(key)) completedElicitations.add(key)
+      void events.publish(TuiEvent.ToastShow, {
+        title: "MCP Elicitation Complete",
+        message: `Server \"${serverName}\" confirmed ${elicitationID}`,
+        variant: "success",
+        duration: 3000,
+      }).pipe(Effect.ignore, Effect.runPromise)
+    }
+
+    const elicit = (serverName: string, params: ElicitRequestParams, signal: AbortSignal, requestID: string | number) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const context = elicitationContexts.get(serverName)?.at(-1)
+          if (!context) return { action: "cancel" as const }
+          const requestData = params as ElicitationRequestData
+          const mode = requestData.mode === "url" ? "url" as const : "form" as const
+          const elicitationID = requestData.elicitationId
+          const requestedSchema = requestData.requestedSchema
+          const hookResponse = context?.onRequest
+            ? yield* Effect.promise(() => context.onRequest!({ serverName, params, signal }))
+            : undefined
+          if (hookResponse) return hookResponse
+          const result = yield* Effect.gen(function* () {
+            const completionKey = mode === "url" && elicitationID ? `${serverName}:${elicitationID}` : undefined
+            if (completionKey) activeElicitations.add(completionKey)
+            const prompts = mode === "url"
+              ? [{
+                  header: serverName,
+                  question: `${requestData.message}\n\n${requestData.url ?? ""}`,
+                  options: [{ label: "Open/continue", description: "Continue the MCP authorization flow" }],
+                  multiple: false,
+                }]
+              : formPrompts(requestData.message, requestedSchema)
+            const answers = yield* Effect.raceFirst(
+              Effect.tryPromise({
+                try: () => context.ask(prompts, signal),
+                catch: (error) => error instanceof Error ? error : new Error(String(error)),
+              }),
+              AppProcess.waitForAbort(signal),
+            )
+            if (mode === "url" && requestData.url) {
+              yield* browser.open(requestData.url).pipe(
+                Effect.catch(() =>
+                  events.publish(BrowserOpenFailed, { mcpName: serverName, url: requestData.url! }).pipe(Effect.ignore),
+                ),
+              )
+            }
+            if (mode === "url" && elicitationID) {
+              const key = `${serverName}:${elicitationID}`
+              if (!completedElicitations.delete(key)) {
+                const completion = yield* Deferred.make<void>()
+                completions.set(key, completion)
+                yield* Effect.raceFirst(
+                  Deferred.await(completion),
+                  Effect.raceFirst(
+                    Effect.tryPromise({
+                      try: () => context.ask([{
+                          header: serverName,
+                          question: `Waiting for ${serverName} to confirm completion.`,
+                          options: [{ label: "Skip confirmation", description: "Continue without waiting for server confirmation" }],
+                          multiple: false,
+                        }], signal),
+                      catch: (error) => error instanceof Error ? error : new Error(String(error)),
+                    }),
+                    AppProcess.waitForAbort(signal),
+                  ).pipe(Effect.asVoid),
+                ).pipe(Effect.ensuring(Effect.sync(() => completions.delete(key))))
+              }
+            }
+            const content = mode === "url" ? undefined : formContent(requestedSchema, answers)
+            return { action: "accept" as const, ...(mode === "url" ? {} : { content }) }
+          }).pipe(
+            Effect.catch(() => Effect.succeed({ action: "cancel" as const })),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (mode !== "url" || !elicitationID) return
+                const key = `${serverName}:${elicitationID}`
+                activeElicitations.delete(key)
+                completedElicitations.delete(key)
+                completions.delete(key)
+              }),
+            ),
+          )
+          const resultHook = context?.onResult
+            ? yield* Effect.promise(() => context.onResult!({ serverName, params, result, signal }))
+            : undefined
+          if (resultHook) {
+            const content = resultHook.content ?? ("content" in result ? result.content : undefined)
+            return { action: resultHook.action, ...(content === undefined ? {} : { content }) }
+          }
+          return result
+        }).pipe(Effect.catch(() => Effect.succeed({ action: "cancel" as const }))),
+      )
+
+    type ElicitationRequestData = {
+      readonly mode?: "form" | "url"
+      readonly message: string
+      readonly url?: string
+      readonly elicitationId?: string
+      readonly requestedSchema?: ElicitRequestFormParams["requestedSchema"]
+    }
+
+    const formPrompts = (message: string, schema: ElicitationRequestData["requestedSchema"]) => {
+      const entries = Object.entries(schema?.properties ?? {})
+      if (entries.length === 0) return [{ header: "MCP", question: message, options: [{ label: "Continue", description: "Continue" }], multiple: false }]
+      return entries.map(([name, property]) => {
+        const enumValues = isEnumSchema(property) ? getEnumValues(property) : []
+        const enumLabels = isEnumSchema(property) ? getEnumLabels(property) : []
+        const multiValues = isMultiSelectEnumSchema(property) ? getMultiSelectValues(property) : []
+        const multiLabels = isMultiSelectEnumSchema(property) ? getMultiSelectLabels(property) : []
+        const options = property.type === "boolean"
+          ? [
+              { label: "Yes", description: "true" },
+              { label: "No", description: "false" },
+            ]
+          : enumValues.map((value, index) => ({ label: enumLabels[index] ?? value, description: value }))
+              .concat(multiValues.map((value, index) => ({ label: multiLabels[index] ?? value, description: value })))
+        return {
+          header: name,
+          question: typeof property.description === "string" ? property.description : `${message}\n\n${name}`,
+          options,
+          multiple: isMultiSelectEnumSchema(property),
+          custom: options.length === 0,
+        }
+      })
+    }
+
+    const formContent = (schema: ElicitationRequestData["requestedSchema"], answers: ReadonlyArray<ReadonlyArray<string>>) => {
+      const required = new Set(schema?.required ?? [])
+      return Object.fromEntries(Object.entries(schema?.properties ?? {}).flatMap<
+        [string, string | number | boolean | string[]]
+      >(([name, property], index) => {
+        const answer = answers[index] ?? []
+        if (isMultiSelectEnumSchema(property)) {
+          const values = getMultiSelectValues(property)
+          const labels = getMultiSelectLabels(property)
+          const selected = answer.flatMap((item) => {
+            const labelIndex = labels.indexOf(item)
+            if (labelIndex >= 0 && values[labelIndex] !== undefined) return [values[labelIndex]]
+            return values.includes(item) ? [item] : []
+          })
+          if (selected.length === 0 && property.default !== undefined) return [[name, property.default]]
+          if (selected.length === 0 && !required.has(name)) return []
+          if (selected.length === 0) throw new Error(`Missing required elicitation field: ${name}`)
+          if (property.minItems !== undefined && selected.length < property.minItems)
+            throw new Error(`Select at least ${property.minItems} ${property.minItems === 1 ? "item" : "items"}`)
+          if (property.maxItems !== undefined && selected.length > property.maxItems)
+            throw new Error(`Select at most ${property.maxItems} ${property.maxItems === 1 ? "item" : "items"}`)
+          return [[name, selected]]
+        }
+        const raw = answer[0]
+        if (raw === undefined || raw === "") {
+          if (property.default !== undefined) return [[name, property.default]]
+          if (!required.has(name)) return []
+          throw new Error(`Missing required elicitation field: ${name}`)
+        }
+        if (property.type === "boolean") return [[name, raw === "Yes" || raw === "true"]]
+        if (isEnumSchema(property)) {
+          const values = getEnumValues(property)
+          const labels = getEnumLabels(property)
+          const labelIndex = labels.indexOf(raw)
+          const value = labelIndex >= 0 ? values[labelIndex] : raw
+          if (value !== undefined && values.includes(value)) return [[name, value]]
+          throw new Error(`Invalid elicitation value for ${name}`)
+        }
+        const validation = validateElicitationInput(raw, property as PrimitiveSchemaDefinition)
+        if (!validation.isValid) throw new Error(validation.error ?? `Invalid elicitation value for ${name}`)
+        return validation.value === undefined ? [] : [[name, validation.value]]
+      }))
+    }
+
+    type Transport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport | WebSocketTransport
+
+    const getMcpServerHeaders = Effect.fn("MCP.getMcpServerHeaders")(function* (
+      key: string,
+      mcp: (ConfigMCPV1.Info & { type: "remote" }) | (ConfigMCPV1.Info & { type: "websocket" }),
+    ) {
+      if (!mcp.headersHelper) return mcp.headers ?? {}
+      const directory = yield* InstanceState.directory
+      const output = yield* Effect.promise(
+        () =>
+          new Promise<{ stdout?: string; error?: string }>((resolve) => {
+            execFile(
+              mcp.headersHelper!,
+              [],
+              {
+                cwd: directory,
+                encoding: "utf8",
+                env: {
+                  ...process.env,
+                  CLAUDE_CODE_MCP_SERVER_NAME: key,
+                  CLAUDE_CODE_MCP_SERVER_URL: mcp.url,
+                },
+                shell: true,
+                timeout: HEADERS_HELPER_TIMEOUT,
+                windowsHide: true,
+              },
+              (error, stdout) =>
+                resolve(
+                  error || !stdout
+                    ? { error: `headersHelper for MCP server '${key}' did not return a valid value` }
+                    : { stdout: stdout.trim() },
+                ),
+            )
+          }),
+      )
+      const dynamic = output.stdout ? Option.getOrUndefined(decodeHeaders(output.stdout)) : undefined
+      if (!dynamic) {
+        yield* Effect.logWarning(
+          output.error ?? `headersHelper for MCP server '${key}' must return a JSON object with string key-value pairs`,
+        )
+        return mcp.headers ?? {}
+      }
+      return { ...mcp.headers, ...dynamic }
+    })
 
     /**
      * Connect a client via the given transport with resource safety:
      * on failure the transport is closed; on success the caller owns it.
      */
-    const connectTransport = Effect.fn("MCP.connectTransport")(function* (transport: Transport, timeout: number) {
+    const connectTransport = Effect.fn("MCP.connectTransport")(function* (serverName: string, transport: Transport, timeout: number) {
       const directory = yield* InstanceState.directory
       return yield* Effect.acquireUseRelease(
         Effect.succeed(transport),
         (t) =>
           Effect.tryPromise({
             try: () => {
-              const client = createClient(directory)
+              const client = createClient(
+                directory,
+                (params, signal, requestID) => elicit(serverName, params, signal, requestID),
+                (elicitationID) => completeElicitation(serverName, elicitationID),
+              )
               return withTimeout(client.connect(t), timeout).then(() => client)
             },
             catch: (e) => (e instanceof Error ? e : new Error(String(e))),
@@ -259,6 +571,7 @@ const layer = Layer.effect(
             scope: oauthConfig?.scope,
             callbackPort: oauthConfig?.callbackPort,
             redirectUri: oauthConfig?.redirectUri,
+            authServerMetadataUrl: oauthConfig?.authServerMetadataUrl,
           },
           {
             onRedirect: async () => {},
@@ -267,28 +580,32 @@ const layer = Layer.effect(
         )
       }
 
+      const headers = yield* getMcpServerHeaders(key, mcp)
+
       const transports: Array<{ name: string; transport: TransportWithAuth }> = [
         {
           name: "StreamableHTTP",
           transport: new StreamableHTTPClientTransport(url, {
             authProvider,
-            requestInit: mcp.headers ? { headers: mcp.headers } : undefined,
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
           }),
         },
         {
           name: "SSE",
           transport: new SSEClientTransport(url, {
             authProvider,
-            requestInit: mcp.headers ? { headers: mcp.headers } : undefined,
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
           }),
         },
-      ]
+      ].filter(
+        ({ name }) => mcp.transport === undefined || name === (mcp.transport === "http" ? "StreamableHTTP" : "SSE"),
+      )
 
       const connectTimeout = mcp.timeout ?? DEFAULT_TIMEOUT
       let lastStatus: Status | undefined
 
       for (const { name, transport } of transports) {
-        const result = yield* connectTransport(transport, connectTimeout).pipe(
+        const result = yield* connectTransport(key, transport, connectTimeout).pipe(
           Effect.map((client) => ({ client, transportName: name })),
           Effect.catch((error) => {
             const lastError = error instanceof Error ? error : new Error(String(error))
@@ -358,7 +675,7 @@ const layer = Layer.effect(
       })
 
       const connectTimeout = mcp.timeout ?? DEFAULT_TIMEOUT
-      return yield* connectTransport(transport, connectTimeout).pipe(
+      return yield* connectTransport(key, transport, connectTimeout).pipe(
         Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
           client,
           status: { status: "connected" },
@@ -367,6 +684,39 @@ const layer = Layer.effect(
           const msg = error instanceof Error ? error.message : String(error)
           return Effect.succeed({ client: undefined, status: { status: "failed", error: msg } })
         }),
+      )
+    })
+
+    const connectWebSocket = Effect.fn("MCP.connectWebSocket")(function* (
+      key: string,
+      mcp: ConfigMCPV1.Info & { type: "websocket" },
+    ) {
+      const url = remoteURL(mcp.url)
+      if (!url)
+        return {
+          client: undefined as MCPClient | undefined,
+          status: { status: "failed" as const, error: `Invalid MCP URL for "${key}"` },
+        }
+      const headers = yield* getMcpServerHeaders(key, mcp)
+      const socket = new globalThis.WebSocket(mcp.url, {
+        protocols: ["mcp"],
+        headers: {
+          "User-Agent": `opencode/${InstallationVersion}`,
+          ...headers,
+        },
+      } as unknown as string[])
+      return yield* connectTransport(key, new WebSocketTransport(socket), mcp.timeout ?? DEFAULT_TIMEOUT).pipe(
+        Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
+          client,
+          status: { status: "connected" },
+        })),
+        Effect.catch(
+          (error): Effect.Effect<{ client: MCPClient | undefined; status: Status }> =>
+            Effect.succeed({
+              client: undefined,
+              status: { status: "failed", error: error instanceof Error ? error.message : String(error) },
+            }),
+        ),
       )
     })
 
@@ -379,7 +729,9 @@ const layer = Layer.effect(
         const { client: mcpClient, status } =
           mcp.type === "remote"
             ? yield* connectRemote(key, mcp as ConfigMCPV1.Info & { type: "remote" })
-            : yield* connectLocal(key, mcp as ConfigMCPV1.Info & { type: "local" })
+            : mcp.type === "websocket"
+              ? yield* connectWebSocket(key, mcp as ConfigMCPV1.Info & { type: "websocket" })
+              : yield* connectLocal(key, mcp as ConfigMCPV1.Info & { type: "local" })
 
         if (!mcpClient) {
           if (status.status !== "connected" && status.status !== "disabled") {
@@ -440,7 +792,7 @@ const layer = Layer.effect(
       Effect.catch(() => Effect.succeed([] as number[])),
     )
 
-    function watch(s: State, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
+    function watch(s: SessionState, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
       client.onclose = () => {
         if (s.clients[name] !== client) return
         delete s.clients[name]
@@ -492,7 +844,15 @@ const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
-        const cfg = yield* cfgSvc.get()
+        const cfgExit = yield* Effect.exit(cfgSvc.get())
+        const cfg = Exit.isSuccess(cfgExit) ? cfgExit.value : ({} as ConfigV1.Info)
+        if (Exit.isFailure(cfgExit))
+          yield* Effect.logWarning(
+            "Unable to load legacy MCP configuration; continuing without configured MCP servers",
+            {
+              error: cfgExit.cause,
+            },
+          )
         const bridge = yield* EffectBridge.make()
         const config = cfg.mcp ?? {}
         const s: State = {
@@ -501,6 +861,7 @@ const layer = Layer.effect(
           clients: {},
           defs: {},
           instructions: {},
+          sessions: new Map(),
         }
 
         yield* Effect.forEach(
@@ -531,10 +892,14 @@ const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            const clients = Object.values(s.clients)
+            const clients = [
+              ...Object.values(s.clients),
+              ...Array.from(s.sessions.values()).flatMap((session) => Object.values(session.state.clients)),
+            ]
             s.clients = {}
             s.defs = {}
             s.instructions = {}
+            s.sessions.clear()
             yield* Effect.forEach(
               clients,
               (client) =>
@@ -560,7 +925,7 @@ const layer = Layer.effect(
       }),
     )
 
-    function closeClient(s: State, name: string) {
+    function closeClient(s: SessionState, name: string) {
       const client = s.clients[name]
       delete s.clients[name]
       delete s.defs[name]
@@ -570,7 +935,7 @@ const layer = Layer.effect(
     }
 
     const storeClient = Effect.fnUntraced(function* (
-      s: State,
+      s: SessionState,
       name: string,
       client: MCPClient,
       listed: MCPToolDef[],
@@ -589,40 +954,98 @@ const layer = Layer.effect(
       return s.status[name]
     })
 
-    const status = Effect.fn("MCP.status")(function* () {
+    function sessionView(s: State, sessionID?: string): { state: SessionState; strict: boolean } {
+      const session = sessionID ? s.sessions.get(sessionID) : undefined
+      if (!session) return { state: s, strict: false }
+      if (session.strict) return session
+      return {
+        strict: false,
+        state: {
+          config: { ...s.config, ...session.state.config },
+          status: { ...s.status, ...session.state.status },
+          clients: { ...s.clients, ...session.state.clients },
+          defs: { ...s.defs, ...session.state.defs },
+          instructions: { ...s.instructions, ...session.state.instructions },
+        },
+      }
+    }
+
+    const status = Effect.fn("MCP.status")(function* (sessionID?: string) {
       const s = yield* InstanceState.get(state)
+      const view = sessionView(s, sessionID)
 
       const cfg = yield* cfgSvc.get()
       const config = cfg.mcp ?? {}
       const result: Record<string, Status> = {}
 
-      for (const [key, mcp] of Object.entries(config)) {
-        if (!isMcpConfigured(mcp)) continue
-        result[key] = s.status[key] ?? { status: "disabled" }
+      if (!view.strict) {
+        for (const [key, mcp] of Object.entries(config)) {
+          if (!isMcpConfigured(mcp)) continue
+          result[key] = view.state.status[key] ?? { status: "disabled" }
+        }
       }
 
-      for (const key of Object.keys(s.config)) {
-        result[key] = s.status[key] ?? { status: "disabled" }
+      for (const key of Object.keys(view.state.config)) {
+        result[key] = view.state.status[key] ?? { status: "disabled" }
       }
 
       return result
     })
 
-    const clients = Effect.fn("MCP.clients")(function* () {
-      const s = yield* InstanceState.get(state)
-      return s.clients
+    const clients = Effect.fn("MCP.clients")(function* (sessionID?: string) {
+      return sessionView(yield* InstanceState.get(state), sessionID).state.clients
     })
 
-    const instructions = Effect.fn("MCP.instructions")(function* () {
-      const s = yield* InstanceState.get(state)
-      return Object.entries(s.instructions)
-        .filter(([name]) => s.status[name]?.status === "connected")
+    const instructions = Effect.fn("MCP.instructions")(function* (sessionID?: string) {
+      const view = sessionView(yield* InstanceState.get(state), sessionID).state
+      return Object.entries(view.instructions)
+        .filter(([name]) => view.status[name]?.status === "connected")
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([name, item]) => ({
           name,
           instructions: item,
-          tools: (s.defs[name] ?? []).map((tool) => McpCatalog.toolName(name, tool.name)),
+          tools: (view.defs[name] ?? []).map((tool) => McpCatalog.toolName(name, tool.name)),
         }))
+    })
+
+    const releaseSession = Effect.fn("MCP.releaseSession")(function* (sessionID: string) {
+      const s = yield* InstanceState.get(state)
+      const session = s.sessions.get(sessionID)
+      if (!session) return
+      s.sessions.delete(sessionID)
+      yield* Effect.forEach(Object.keys(session.state.clients), (name) => closeClient(session.state, name), {
+        discard: true,
+        concurrency: "unbounded",
+      })
+    })
+
+    const configureSession = Effect.fn("MCP.configureSession")(function* (
+      sessionID: string,
+      config: Record<string, ConfigMCPV1.Info>,
+      strict: boolean,
+    ) {
+      yield* releaseSession(sessionID)
+      const s = yield* InstanceState.get(state)
+      const configured: SessionState = {
+        config: { ...config },
+        status: {},
+        clients: {},
+        defs: {},
+        instructions: {},
+      }
+      s.sessions.set(sessionID, { strict, state: configured })
+      yield* Effect.forEach(
+        Object.entries(config),
+        ([name, mcp]) =>
+          Effect.gen(function* () {
+            const result = yield* create(name, mcp)
+            configured.status[name] = result.status
+            if (!result.mcpClient) return
+            yield* storeClient(configured, name, result.mcpClient, result.defs!, result.instructions, mcp.timeout)
+          }),
+        { discard: true, concurrency: "unbounded" },
+      )
+      return yield* status(sessionID)
     })
 
     const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
@@ -659,28 +1082,28 @@ const layer = Layer.effect(
       s.status[name] = { status: "disabled" }
     })
 
-    function requestTimeout(s: State, name: string, configured: McpEntry | undefined, fallback?: number) {
+    function requestTimeout(s: SessionState, name: string, configured: McpEntry | undefined, fallback?: number) {
       const staticTimeout = configured && isMcpConfigured(configured) ? configured.timeout : undefined
       return s.config[name]?.timeout ?? staticTimeout ?? fallback
     }
 
-    const tools = Effect.fn("MCP.tools")(function* () {
+    const tools = Effect.fn("MCP.tools")(function* (sessionID?: string) {
       const result: Record<string, McpTool> = {}
-      const s = yield* InstanceState.get(state)
+      const view = sessionView(yield* InstanceState.get(state), sessionID)
 
       const cfg = yield* cfgSvc.get()
-      const config = cfg.mcp ?? {}
+      const config = view.strict ? view.state.config : { ...(cfg.mcp ?? {}), ...view.state.config }
       const defaultTimeout = cfg.experimental?.mcp_timeout
 
-      for (const [clientName, client] of Object.entries(s.clients)) {
-        if (s.status[clientName]?.status !== "connected") continue
+      for (const [clientName, client] of Object.entries(view.state.clients)) {
+        if (view.state.status[clientName]?.status !== "connected") continue
         const mcpConfig = config[clientName]
-        const listed = s.defs[clientName]
+        const listed = view.state.defs[clientName]
         if (!listed) {
           yield* Effect.logWarning("missing cached tools for connected server", { clientName })
           continue
         }
-        const timeout = requestTimeout(s, clientName, mcpConfig, defaultTimeout)
+        const timeout = requestTimeout(view.state, clientName, mcpConfig, defaultTimeout)
         for (const def of listed) {
           result[McpCatalog.toolName(clientName, def.name)] = { def, client, server: clientName, timeout }
         }
@@ -688,8 +1111,63 @@ const layer = Layer.effect(
       return result
     })
 
+    const callTool = Effect.fn("MCP.callTool")(function* (
+      sessionID: string,
+      name: string,
+      input: Record<string, unknown>,
+    ) {
+      const available = yield* tools(sessionID)
+      const requested = available[name]
+        ? name
+        : Object.entries(available).find(([, tool]) => {
+            const claude = `mcp__${tool.server}__${tool.def.name}`
+            const sanitized = `mcp__${McpCatalog.sanitize(tool.server ?? "")}__${McpCatalog.sanitize(tool.def.name)}`
+            return name === claude || name === sanitized
+          })?.[0]
+      const tool = requested ? available[requested] : undefined
+      if (!tool) return yield* new ToolNotFoundError({ name, available: Object.keys(available) })
+      const effectContext = yield* Effect.context()
+      const serverName = tool.server ?? ""
+      const elicitationContext = {
+        sessionID: SessionID.make(sessionID),
+        ask: (questions: Parameters<ElicitationContext["ask"]>[0], signal?: AbortSignal) =>
+          Effect.runPromiseWith(effectContext)(question.ask({ sessionID: SessionID.make(sessionID), questions }), { signal }),
+      } satisfies ElicitationContext
+      yield* setElicitationContext(serverName, elicitationContext)
+      return yield* Effect.tryPromise({
+        try: (signal) =>
+          tool.client.callTool(
+            { name: tool.def.name, arguments: input },
+            CallToolResultSchema,
+            {
+              signal,
+              timeout: tool.timeout,
+              resetTimeoutOnProgress: true,
+              onprogress: () => {},
+            },
+          ),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }).pipe(Effect.ensuring(clearElicitationContext(serverName, elicitationContext)))
+    })
+
+    const setElicitationContext = Effect.fn("MCP.setElicitationContext")(
+      (serverName: string, context: ElicitationContext) =>
+        Effect.sync(() => elicitationContexts.set(serverName, [...(elicitationContexts.get(serverName) ?? []), context])),
+    )
+    const clearElicitationContext = Effect.fn("MCP.clearElicitationContext")(
+      (serverName: string, context: ElicitationContext) =>
+        Effect.sync(() => {
+          const remaining = (elicitationContexts.get(serverName) ?? []).filter((item) => item !== context)
+          if (remaining.length === 0) {
+            elicitationContexts.delete(serverName)
+            return
+          }
+          elicitationContexts.set(serverName, remaining)
+        }),
+    )
+
     function collectFromConnected<T extends { name: string }>(
-      s: State,
+      s: SessionState,
       listFn: (c: Client, timeout?: number) => Promise<T[]>,
       label: string,
       key?: (item: T) => string,
@@ -714,13 +1192,17 @@ const layer = Layer.effect(
       })
     }
 
-    const prompts = Effect.fn("MCP.prompts")(function* () {
-      return yield* collectFromConnected(yield* InstanceState.get(state), McpCatalog.prompts, "prompts")
+    const prompts = Effect.fn("MCP.prompts")(function* (sessionID?: string) {
+      return yield* collectFromConnected(
+        sessionView(yield* InstanceState.get(state), sessionID).state,
+        McpCatalog.prompts,
+        "prompts",
+      )
     })
 
-    const resources = Effect.fn("MCP.resources")(function* (clientName?: string) {
+    const resources = Effect.fn("MCP.resources")(function* (clientName?: string, sessionID?: string) {
       return yield* collectFromConnected(
-        yield* InstanceState.get(state),
+        sessionView(yield* InstanceState.get(state), sessionID).state,
         McpCatalog.resources,
         "resources",
         (resource) => resource.uri,
@@ -728,9 +1210,9 @@ const layer = Layer.effect(
       )
     })
 
-    const resourceTemplates = Effect.fn("MCP.resourceTemplates")(function* (clientName?: string) {
+    const resourceTemplates = Effect.fn("MCP.resourceTemplates")(function* (clientName?: string, sessionID?: string) {
       return yield* collectFromConnected(
-        yield* InstanceState.get(state),
+        sessionView(yield* InstanceState.get(state), sessionID).state,
         McpCatalog.resourceTemplates,
         "resource templates",
         (template) => template.uriTemplate,
@@ -743,16 +1225,18 @@ const layer = Layer.effect(
       fn: (client: MCPClient, timeout?: number) => Promise<A>,
       label: string,
       meta?: Record<string, unknown>,
+      sessionID?: string,
     ) {
-      const s = yield* InstanceState.get(state)
-      const client = s.clients[clientName]
+      const view = sessionView(yield* InstanceState.get(state), sessionID)
+      const client = view.state.clients[clientName]
       if (!client) {
         yield* Effect.logWarning(`client not found for ${label}`, { clientName })
         return undefined
       }
       const cfg = yield* cfgSvc.get()
       return yield* Effect.tryPromise({
-        try: () => fn(client, requestTimeout(s, clientName, cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)),
+        try: () =>
+          fn(client, requestTimeout(view.state, clientName, cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)),
         catch: (error) => error,
       }).pipe(
         Effect.tapError((error) =>
@@ -770,21 +1254,28 @@ const layer = Layer.effect(
       clientName: string,
       name: string,
       args?: Record<string, string>,
+      sessionID?: string,
     ) {
       return yield* withClient(
         clientName,
         (client, timeout) => client.getPrompt({ name, arguments: args }, { timeout }),
         "getPrompt",
         { promptName: name },
+        sessionID,
       )
     })
 
-    const readResource = Effect.fn("MCP.readResource")(function* (clientName: string, resourceUri: string) {
+    const readResource = Effect.fn("MCP.readResource")(function* (
+      clientName: string,
+      resourceUri: string,
+      sessionID?: string,
+    ) {
       return yield* withClient(
         clientName,
         (client, timeout) => client.readResource({ uri: resourceUri }, { timeout }),
         "readResource",
         { resourceUri },
+        sessionID,
       )
     })
 
@@ -835,6 +1326,7 @@ const layer = Layer.effect(
           clientSecret: oauthConfig?.clientSecret,
           scope: oauthConfig?.scope,
           redirectUri: effectiveRedirectUri,
+          authServerMetadataUrl: oauthConfig?.authServerMetadataUrl,
         },
         {
           onRedirect: async (url) => {
@@ -844,15 +1336,20 @@ const layer = Layer.effect(
         auth,
       )
 
+      const headers = yield* getMcpServerHeaders(mcpName, mcpConfig)
       const transport = new StreamableHTTPClientTransport(url, {
         authProvider,
-        requestInit: mcpConfig.headers ? { headers: mcpConfig.headers } : undefined,
+        requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
       })
       const directory = yield* InstanceState.directory
 
       return yield* Effect.tryPromise({
         try: () => {
-          const client = createClient(directory)
+          const client = createClient(
+            directory,
+            (params, signal, requestID) => elicit(mcpName, params, signal, requestID),
+            (elicitationID) => completeElicitation(mcpName, elicitationID),
+          )
           return client.connect(transport).then(async () => {
             await authProvider.commit()
             return { authorizationUrl: "", oauthState, client } satisfies AuthResult
@@ -975,9 +1472,14 @@ const layer = Layer.effect(
       clients,
       instructions,
       tools,
+      callTool,
+      setElicitationContext,
+      clearElicitationContext,
       prompts,
       resources,
       resourceTemplates,
+      configureSession,
+      releaseSession,
       add,
       connect,
       disconnect,
@@ -999,7 +1501,7 @@ export type AuthStatus = "authenticated" | "expired" | "not_authenticated"
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [CrossSpawnSpawner.node, McpAuth.node, EventV2Bridge.node, Config.node, McpBrowser.node],
+  deps: [CrossSpawnSpawner.node, McpAuth.node, EventV2Bridge.node, Config.node, McpBrowser.node, Question.node],
 })
 
 export * as MCP from "."

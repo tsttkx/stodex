@@ -3,6 +3,8 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { ConfigHook } from "@opencode-ai/core/config/hook"
+import { Hook } from "@opencode-ai/core/hook"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { AbsolutePath } from "@opencode-ai/core/schema"
@@ -38,8 +40,22 @@ describe("SkillTool", () => {
             description: "Use Effect",
             location: AbsolutePath.make(location),
             content: "# Effect\n\nGuidance",
+            hooks: new ConfigHook.Info({
+              Stop: [
+                new ConfigHook.Matcher({
+                  hooks: [new ConfigHook.Command({ type: "command", command: "echo effect", once: true })],
+                }),
+              ],
+              PreCompact: [
+                new ConfigHook.Matcher({
+                  matcher: "manual",
+                  hooks: [new ConfigHook.Command({ type: "command", command: "prepare effect summary" })],
+                }),
+              ],
+            }),
           }
           let current = [info]
+          const registrations: Hook.SessionHookInput[] = []
           const assertions: PermissionV2.AssertInput[] = []
           let deny = false
           const permission = Layer.succeed(
@@ -63,6 +79,32 @@ describe("SkillTool", () => {
               reload: () => Effect.die("unused"),
               sources: () => Effect.die("unused"),
               list: () => Effect.succeed(current),
+              listAdditional: () => Effect.die("unused"),
+            }),
+          )
+          const hooks = Layer.succeed(
+            Hook.Service,
+            Hook.Service.of({
+              hasStop: false,
+              preToolUse: () => Effect.die("unused"),
+              postToolUse: () => Effect.die("unused"),
+              postToolUseFailure: () => Effect.die("unused"),
+              permissionDenied: () => Effect.die("unused"),
+              permissionRequest: () => Effect.die("unused"),
+              userPromptSubmit: () => Effect.die("unused"),
+              stop: () => Effect.die("unused"),
+              preCompact: () => Effect.die("unused"),
+              postCompact: () => Effect.die("unused"),
+              sessionStart: () => Effect.die("unused"),
+              taskCreated: () => Effect.die("unused"),
+              taskCompleted: () => Effect.die("unused"),
+              addSession: (input) => Effect.sync(() => registrations.push(input)),
+              removeSession: () => Effect.die("unused"),
+              clearSession: () => Effect.die("unused"),
+              register: () => Effect.die("unused"),
+              unregister: () => Effect.die("unused"),
+              addFunction: () => Effect.die("unused"),
+              removeFunction: () => Effect.die("unused"),
             }),
           )
           const skillToolLayer = AppNodeBuilder.build(
@@ -70,6 +112,7 @@ describe("SkillTool", () => {
             [
               [PermissionV2.node, permission],
               [SkillV2.node, skills],
+              [Hook.node, hooks],
               [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
             ],
           )
@@ -80,6 +123,12 @@ describe("SkillTool", () => {
               name: "skill",
               description: SkillTool.description,
             })
+            expect(yield* toolDefinitions(registry, [{ action: "skill", resource: "*", effect: "deny" }])).toEqual([])
+            expect(
+              (yield* toolDefinitions(registry, [{ action: "skill", resource: "effect", effect: "deny" }])).map(
+                (tool) => tool.name,
+              ),
+            ).toEqual(["skill"])
             expect(
               yield* executeTool(registry, {
                 sessionID,
@@ -91,6 +140,22 @@ describe("SkillTool", () => {
               value: SkillTool.toModelOutput(info, [reference]),
             })
             expect(SkillTool.toModelOutput(info, [reference])).toContain(`Base directory for this skill: ${directory}`)
+            expect(registrations).toMatchObject([
+              {
+                sessionID,
+                event: "Stop",
+                matcher: undefined,
+                skillRoot: directory,
+                hook: { type: "command", command: "echo effect", once: true },
+              },
+              {
+                sessionID,
+                event: "PreCompact",
+                matcher: "manual",
+                skillRoot: directory,
+                hook: { type: "command", command: "prepare effect summary" },
+              },
+            ])
             expect(
               yield* settleTool(registry, {
                 sessionID,
@@ -101,6 +166,7 @@ describe("SkillTool", () => {
               result: { type: "text", value: SkillTool.toModelOutput(info, [reference]) },
               output: { structured: { name: "effect" } },
             })
+            expect(registrations).toHaveLength(4)
             expect(assertions).toMatchObject([
               { sessionID, action: "skill", resources: ["effect"], save: ["effect"] },
               { sessionID, action: "skill", resources: ["effect"], save: ["effect"] },
@@ -112,6 +178,21 @@ describe("SkillTool", () => {
                 call: { type: "tool-call", id: "call-missing-skill", name: "skill", input: { name: "missing" } },
               }),
             ).toEqual({ type: "error", value: "Unable to load skill missing" })
+            const attached = SkillV2.Info.make({
+              name: "attached",
+              description: "Attached add-dir guidance",
+              location: AbsolutePath.make(path.join(tmp.path, "attached.md")),
+              content: "Attached guidance",
+            })
+            yield* Effect.promise(() => fs.writeFile(attached.location, "attached"))
+            expect(
+              yield* executeTool(registry, {
+                sessionID,
+                ...toolIdentity,
+                skills: [attached],
+                call: { type: "tool-call", id: "call-attached-skill", name: "skill", input: { name: "attached" } },
+              }),
+            ).toEqual({ type: "text", value: SkillTool.toModelOutput(attached, []) })
             deny = true
             expect(
               yield* executeTool(registry, {

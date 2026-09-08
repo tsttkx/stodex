@@ -1,17 +1,26 @@
-import { describe, expect } from "bun:test"
+import { afterEach, describe, expect } from "bun:test"
 import { LLM } from "@opencode-ai/llm"
+import type { AnthropicMessagesBody } from "@opencode-ai/llm/protocols/anthropic-messages"
+import type { OpenAIResponsesBody } from "@opencode-ai/llm/protocols/openai-responses"
 import { LLMClient } from "@opencode-ai/llm/route"
 import { DateTime, Effect } from "effect"
 import { Headers } from "effect/unstable/http"
+import { AgentV2 } from "@opencode-ai/core/agent"
+import { Catalog } from "@opencode-ai/core/catalog"
 import { Credential } from "@opencode-ai/core/credential"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { EventV2 } from "@opencode-ai/core/event"
 import { Integration } from "@opencode-ai/core/integration"
+import { Location } from "@opencode-ai/core/location"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { Policy } from "@opencode-ai/core/policy"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { SessionRunnerModel } from "@opencode-ai/core/session/runner/model"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { AbsolutePath } from "@opencode-ai/core/schema"
-import { it } from "./lib/effect"
+import { it, testEffect } from "./lib/effect"
 
 type Api =
   | {
@@ -22,12 +31,16 @@ type Api =
     }
   | { readonly type: "native"; readonly url?: string; readonly settings: Record<string, unknown> }
 
-const model = (api: Api, variants: ModelV2.Info["variants"] = []) =>
+const model = (
+  api: Api,
+  variants: ModelV2.Info["variants"] = [],
+  apiID: ModelV2.ID = ModelV2.ID.make("api-test-model"),
+) =>
   ModelV2.Info.make({
     id: ModelV2.ID.make("test-model"),
     providerID: ProviderV2.ID.make("test-provider"),
     name: "Test model",
-    api: { id: ModelV2.ID.make("api-test-model"), ...api },
+    api: { id: apiID, ...api },
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     request: {
       headers: { "x-test": "header" },
@@ -41,7 +54,173 @@ const model = (api: Api, variants: ModelV2.Info["variants"] = []) =>
     limit: { context: 100, output: 20 },
   })
 
+const originalThinkingEnv = {
+  CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING,
+  CLAUDE_CODE_DISABLE_THINKING: process.env.CLAUDE_CODE_DISABLE_THINKING,
+  CLAUDE_CODE_EFFORT_LEVEL: process.env.CLAUDE_CODE_EFFORT_LEVEL,
+  MAX_THINKING_TOKENS: process.env.MAX_THINKING_TOKENS,
+}
+
+const resolverLayer = AppNodeBuilder.build(
+  LayerNode.group([
+    Catalog.node,
+    EventV2.node,
+    Credential.node,
+    Integration.node,
+    Policy.node,
+    SessionRunnerModel.node,
+  ]),
+  [[Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })]],
+)
+const resolverIt = testEffect(resolverLayer).effect
+
+const resolverSession = SessionV2.Info.make({
+  id: SessionV2.ID.make("ses_hook_model"),
+  projectID: ProjectV2.ID.global,
+  title: "test",
+  model: { id: ModelV2.ID.make("large"), providerID: ProviderV2.ID.make("primary") },
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+  location: { directory: AbsolutePath.make("/project") },
+})
+
+const addResolverModel = (catalog: Catalog.Draft, provider: string, id: string, cost: number) => {
+  const providerID = ProviderV2.ID.make(provider)
+  const modelID = ModelV2.ID.make(id)
+  catalog.provider.update(providerID, (value) => {
+    value.api = { type: "aisdk", package: "@ai-sdk/openai", url: `https://${provider}.example/v1` }
+    value.request.body.apiKey = "secret"
+  })
+  catalog.model.update(providerID, modelID, (value) => {
+    value.name = id
+    value.api = {
+      id: modelID,
+      type: "aisdk",
+      package: "@ai-sdk/openai",
+      url: `https://${provider}.example/v1`,
+      settings: {},
+    }
+    value.capabilities.input = ["text"]
+    value.capabilities.output = ["text"]
+    value.capabilities.tools = true
+    value.cost = [{ input: cost, output: cost, cache: { read: 0, write: 0 } }]
+    value.time.released = Date.now()
+    value.status = "active"
+    value.enabled = true
+    value.limit = { context: 100_000, output: 4_000 }
+  })
+}
+
+afterEach(() => {
+  Object.entries(originalThinkingEnv).forEach(([key, value]) => {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  })
+})
+
 describe("SessionRunnerModel", () => {
+  resolverIt("uses the selected agent model, request settings, and variant when the Session model is omitted", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        addResolverModel(draft, "other", "agent-model", 10)
+        draft.model.update(ProviderV2.ID.make("other"), ModelV2.ID.make("agent-model"), (value) => {
+          value.variants.push({
+            id: ModelV2.VariantID.make("high"),
+            headers: { "x-priority": "variant" },
+            body: { temperature: 0.2 },
+          })
+        })
+      })
+      const agentID = AgentV2.ID.make("reviewer")
+      const agent = {
+        id: agentID,
+        info: {
+          ...AgentV2.Info.empty(agentID),
+          model: {
+            providerID: ProviderV2.ID.make("other"),
+            id: ModelV2.ID.make("agent-model"),
+            variant: ModelV2.VariantID.make("high"),
+          },
+          request: {
+            headers: { "x-agent": "reviewer", "x-priority": "agent" },
+            body: { agent_option: true, temperature: 0.7 },
+          },
+        },
+      } satisfies AgentV2.Selection
+      const session = SessionV2.Info.make({ ...resolverSession, model: undefined })
+
+      const resolved = yield* SessionRunnerModel.Service.use((models) => models.resolve(session, agent))
+
+      expect(resolved).toMatchObject({ provider: "other", id: "agent-model" })
+      expect(resolved.route.defaults.headers).toMatchObject({
+        "x-agent": "reviewer",
+        "x-priority": "variant",
+      })
+      expect(resolved.route.defaults.http?.body).toMatchObject({ agent_option: true, temperature: 0.2 })
+    }),
+  )
+
+  resolverIt("keeps an explicit Session model ahead of the selected agent model", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        addResolverModel(draft, "other", "agent-model", 10)
+      })
+      const agentID = AgentV2.ID.make("reviewer")
+      const agent = {
+        id: agentID,
+        info: {
+          ...AgentV2.Info.empty(agentID),
+          model: { providerID: ProviderV2.ID.make("other"), id: ModelV2.ID.make("agent-model") },
+          request: { headers: { "x-agent": "reviewer" }, body: { agent_option: true } },
+        },
+      } satisfies AgentV2.Selection
+
+      const resolved = yield* SessionRunnerModel.Service.use((models) => models.resolve(resolverSession, agent))
+
+      expect(resolved).toMatchObject({ provider: "primary", id: "large" })
+      expect(resolved.route.defaults.headers).toMatchObject({ "x-agent": "reviewer" })
+      expect(resolved.route.defaults.http?.body).toMatchObject({ agent_option: true })
+    }),
+  )
+
+  resolverIt("uses the current provider's small fast model for an unconfigured Prompt hook", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        addResolverModel(draft, "primary", "haiku-small", 2)
+      })
+
+      const resolved = yield* SessionRunnerModel.Service.use((models) => models.resolveHook(resolverSession))
+
+      expect(String(resolved.provider)).toBe("primary")
+      expect(String(resolved.id)).toBe("haiku-small")
+    }),
+  )
+
+  resolverIt("resolves bare and qualified Prompt hook model settings exactly", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        addResolverModel(draft, "primary", "custom-fast", 3)
+        addResolverModel(draft, "other", "remote-mini", 1)
+      })
+      const models = yield* SessionRunnerModel.Service
+
+      const bare = yield* models.resolveHook(resolverSession, "custom-fast")
+      const qualified = yield* models.resolveHook(resolverSession, "other/remote-mini")
+
+      expect(bare).toMatchObject({ provider: "primary", id: "custom-fast" })
+      expect(qualified).toMatchObject({ provider: "other", id: "remote-mini" })
+    }),
+  )
+
   it.effect("maps catalog OpenAI AI SDK models into native Responses routes", () =>
     Effect.gen(function* () {
       const resolved = yield* SessionRunnerModel.fromCatalogModel(
@@ -70,6 +249,54 @@ describe("SessionRunnerModel", () => {
 
       expect(JSON.stringify(prepared.body)).not.toContain("apiKey")
       expect(JSON.stringify(prepared.body)).not.toContain("secret")
+    }),
+  )
+
+  it.effect("sends configured Responses thinking and encrypted replay options in the provider body", () =>
+    Effect.gen(function* () {
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        ModelV2.Info.make({
+          ...model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }),
+          request: {
+            headers: {},
+            body: {
+              apiKey: "secret",
+              store: false,
+              include: ["reasoning.encrypted_content"],
+              reasoning: { effort: "high", summary: "auto" },
+            },
+          },
+        }),
+      )
+      const prepared = yield* LLMClient.prepare<OpenAIResponsesBody>(
+        LLM.request({ model: resolved, prompt: "Think before answering" }),
+      )
+
+      expect(prepared.body.store).toBe(false)
+      expect(prepared.body.include).toEqual(["reasoning.encrypted_content"])
+      expect(prepared.body.reasoning).toEqual({ effort: "high", summary: "auto" })
+    }),
+  )
+
+  it.effect("keeps proxy-supported max effort in the raw Responses boundary and the turn snapshot", () =>
+    Effect.gen(function* () {
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        ModelV2.Info.make({
+          ...model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }),
+          request: {
+            headers: {},
+            body: { store: false, reasoning: { effort: "max", summary: "auto" } },
+          },
+        }),
+      )
+      const runtime = SessionRunnerModel.runtimeOptions(resolved)
+      const prepared = yield* LLMClient.prepare<OpenAIResponsesBody>(
+        LLM.request({ model: resolved, prompt: "Use maximum effort", ...runtime }),
+      )
+
+      expect(runtime.effort).toBe("max")
+      expect(prepared.metadata?.effort).toBe("max")
+      expect(prepared.model.route.defaults.http?.body?.reasoning).toEqual({ effort: "max", summary: "auto" })
     }),
   )
 
@@ -237,13 +464,153 @@ describe("SessionRunnerModel", () => {
   it.effect("maps catalog Anthropic AI SDK models into native routes", () =>
     Effect.gen(function* () {
       const resolved = yield* SessionRunnerModel.fromCatalogModel(
-        model({ type: "aisdk", package: "@ai-sdk/anthropic", url: "https://anthropic.example/v1" }),
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://api.anthropic.com/v1" },
+          [],
+          ModelV2.ID.make("future-claude-model"),
+        ),
       )
 
       expect(resolved.route).toMatchObject({
         id: "anthropic-messages",
-        endpoint: { baseURL: "https://anthropic.example/v1" },
+        endpoint: { baseURL: "https://api.anthropic.com/v1" },
       })
+      const prepared = yield* LLMClient.prepare<AnthropicMessagesBody>(
+        LLM.request({ model: resolved, prompt: "Think before answering" }),
+      )
+      expect(prepared.body.thinking).toEqual({ type: "adaptive" })
+      expect(SessionRunnerModel.runtimeOptions(resolved)).toEqual({
+        thinking: { type: "adaptive" },
+        effort: undefined,
+      })
+    }),
+  )
+
+  it.effect("always uses adaptive thinking for Opus and Sonnet 4.6 even with an explicit budget", () =>
+    Effect.gen(function* () {
+      const resolved = yield* Effect.all(
+        ["claude-opus-4-6", "claude-sonnet-4-6"].map((id) =>
+          SessionRunnerModel.fromCatalogModel(
+            ModelV2.Info.make({
+              ...model(
+                { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://proxy.example/v1" },
+                [],
+                ModelV2.ID.make(id),
+              ),
+              request: { headers: {}, body: { thinking: { type: "enabled", budget_tokens: 12 } } },
+            }),
+          ),
+        ),
+      )
+
+      expect(resolved.map((item) => SessionRunnerModel.runtimeOptions(item).thinking)).toEqual([
+        { type: "adaptive" },
+        { type: "adaptive" },
+      ])
+    }),
+  )
+
+  it.effect("restores budgeted thinking when adaptive thinking is disabled", () =>
+    Effect.gen(function* () {
+      process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = "true"
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        ModelV2.Info.make({
+          ...model(
+            { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://proxy.example/v1" },
+            [],
+            ModelV2.ID.make("claude-sonnet-4-6"),
+          ),
+          request: { headers: {}, body: { thinking: { type: "enabled", budget_tokens: 12 } } },
+        }),
+      )
+
+      expect(SessionRunnerModel.runtimeOptions(resolved).thinking).toEqual({ type: "enabled", budgetTokens: 12 })
+    }),
+  )
+
+  it.effect("disables thinking from the source environment gate", () =>
+    Effect.gen(function* () {
+      process.env.CLAUDE_CODE_DISABLE_THINKING = "true"
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://api.anthropic.com/v1" },
+          [],
+          ModelV2.ID.make("claude-opus-4-6"),
+        ),
+      )
+
+      expect(SessionRunnerModel.runtimeOptions(resolved).thinking).toEqual({ type: "disabled" })
+    }),
+  )
+
+  it.effect("matches first-party and third-party thinking capability defaults", () =>
+    Effect.gen(function* () {
+      const claude3 = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://api.anthropic.com/v1" },
+          [],
+          ModelV2.ID.make("claude-3-7-sonnet"),
+        ),
+      )
+      const proxyUnknown = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://proxy.example/v1" },
+          [],
+          ModelV2.ID.make("future-model"),
+        ),
+      )
+      const proxySonnet = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://proxy.example/v1" },
+          [],
+          ModelV2.ID.make("claude-sonnet-4-5"),
+        ),
+      )
+
+      expect(SessionRunnerModel.runtimeOptions(claude3).thinking).toBeUndefined()
+      expect(SessionRunnerModel.runtimeOptions(proxyUnknown).thinking).toBeUndefined()
+      expect(SessionRunnerModel.runtimeOptions(proxySonnet).thinking).toEqual({ type: "enabled", budgetTokens: 19 })
+    }),
+  )
+
+  it.effect("uses MAX_THINKING_TOKENS and clamps it to the model output limit", () =>
+    Effect.gen(function* () {
+      process.env.MAX_THINKING_TOKENS = "1000"
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://api.anthropic.com/v1" },
+          [],
+          ModelV2.ID.make("claude-sonnet-4-5"),
+        ),
+      )
+
+      expect(SessionRunnerModel.runtimeOptions(resolved).thinking).toEqual({ type: "enabled", budgetTokens: 19 })
+    }),
+  )
+
+  it.effect("resolves Claude effort from the environment and preserves OpenAI effort vocabulary", () =>
+    Effect.gen(function* () {
+      process.env.CLAUDE_CODE_EFFORT_LEVEL = "max"
+      const sonnet = yield* SessionRunnerModel.fromCatalogModel(
+        model(
+          { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://proxy.example/v1" },
+          [],
+          ModelV2.ID.make("claude-sonnet-4-6"),
+        ),
+      )
+      const openai = yield* Effect.all(
+        ["none", "minimal", "xhigh"].map((effort) =>
+          SessionRunnerModel.fromCatalogModel(
+            ModelV2.Info.make({
+              ...model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }),
+              request: { headers: {}, body: { reasoning: { effort } } },
+            }),
+          ),
+        ),
+      )
+
+      expect(SessionRunnerModel.runtimeOptions(sonnet).effort).toBe("high")
+      expect(openai.map((item) => SessionRunnerModel.runtimeOptions(item).effort)).toEqual(["none", "minimal", "xhigh"])
     }),
   )
 

@@ -31,7 +31,7 @@ const builtInsNode = LayerNode.group([SystemContextBuiltIns.node, SystemContextR
 const it = testEffect(
   AppNodeBuilder.build(builtInsNode, [
     [Location.node, locationLayer],
-    [Global.node, Global.layerWith({ config: "/global" })],
+    [Global.node, Global.layerWith({ config: "/global", home: FSUtil.resolve("/isolated-home") })],
   ]),
 )
 const instructionFS = Layer.effect(
@@ -50,7 +50,7 @@ const itWithInstructions = testEffect(
   AppNodeBuilder.build(builtInsNode, [
     [Location.node, locationLayer],
     [FSUtil.node, instructionFS],
-    [Global.node, Global.layerWith({ config: "/global" })],
+    [Global.node, Global.layerWith({ config: "/global", home: FSUtil.resolve("/isolated-home") })],
   ]),
 )
 

@@ -26,6 +26,7 @@ export type WorkflowKeyAction =
   | 'focusRight'
   | 'moveUp'
   | 'moveDown'
+  | 'openAgent'
   | 'killAgent'
   | 'killWorkflow'
   | 'resume'
@@ -60,6 +61,7 @@ export function routeWorkflowKey(
   if (key.rightArrow) return 'focusRight'
   if (key.upArrow) return 'moveUp'
   if (key.downArrow) return 'moveDown'
+  if (key.return) return 'openAgent'
   return null
 }
 
@@ -71,6 +73,7 @@ export type WorkflowKeyboardHandlers = {
   focusRight: () => void
   moveUp: () => void
   moveDown: () => void
+  openAgent: () => void
   /** Request killing the currently selected agent (panel pops a Dialog for secondary confirmation). */
   killAgent: () => void
   /** Request killing the entire workflow (panel pops a Dialog for secondary confirmation). */
@@ -89,7 +92,7 @@ export type WorkflowKeyboardHandlers = {
  * - Tab / Shift+Tab: switch the top run tab
  * - Left / Right: switch focus between phases and agents
  * - Up / Down: move within the currently focused column
- * - x kill single agent · K kill the entire workflow (with Dialog secondary confirmation) · r resume · n new · q / Esc quit
+ * - Enter opens the focused workflow/agent through the host adapter · x kill single agent · K kill the entire workflow (with Dialog secondary confirmation) · r resume · n new · q / Esc quit
  *
  * @param mode In confirm mode only y/n/Esc/q are accepted, all other keys are swallowed - avoid mis-navigation inside the confirmation dialog.
  */
@@ -97,9 +100,11 @@ export function useWorkflowKeyboard(
   h: WorkflowKeyboardHandlers,
   mode: WorkflowKeyboardMode = 'normal',
 ): void {
-  useInput((input, key) => {
+  useInput((input, key, event) => {
+    if (mode === 'confirm') event.stopImmediatePropagation()
     const action = routeWorkflowKey(input, key as KeyEvent, mode)
     if (action === null) return
+    if (action === 'openAgent') event.stopImmediatePropagation()
     switch (action) {
       case 'nextTab':
         h.nextTab()
@@ -118,6 +123,9 @@ export function useWorkflowKeyboard(
         break
       case 'moveDown':
         h.moveDown()
+        break
+      case 'openAgent':
+        h.openAgent()
         break
       case 'killAgent':
         h.killAgent()

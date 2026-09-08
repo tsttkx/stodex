@@ -1,23 +1,123 @@
 export * as SessionRunner from "./index"
 
-import type { LLMError } from "@opencode-ai/llm"
-import { Context, Effect } from "effect"
+import type {
+  EffortValue,
+  LLMError,
+  Message,
+  Model,
+  QuerySource,
+  SystemPart,
+  ThinkingConfig,
+  ToolDefinition,
+} from "@opencode-ai/llm"
+import { Context, Effect, Schema } from "effect"
+import type { AgentV2 } from "../../agent"
+import type { ModelV2 } from "../../model"
+import type { ToolRegistry } from "../../tool/registry"
+import type { ToolResultBudget } from "./tool-result-budget"
+import type { SessionMessage } from "../message"
 import { SessionSchema } from "../schema"
 import type { ContextSnapshotDecodeError, MessageDecodeError } from "../error"
 import { SessionRunnerModel } from "./model"
 import type { SystemContext } from "../../system-context/index"
 import type { ToolOutputStore } from "../../tool-output-store"
+import type { SessionContext } from "@opencode-ai/schema/session-context"
 
 export type RunError =
   | LLMError
   | SessionRunnerModel.Error
+  | CompactionFailedError
   | MessageDecodeError
   | ContextSnapshotDecodeError
   | SystemContext.InitializationBlocked
   | ToolOutputStore.Error
 
+export class CompactionFailedError extends Schema.TaggedErrorClass<CompactionFailedError>()(
+  "SessionRunner.CompactionFailedError",
+  { sessionID: SessionSchema.ID },
+) {}
+
+/** Claude query-loop inputs that remain fixed for one main or forked execution. */
+export type QueryParams = {
+  readonly sessionID: SessionSchema.ID
+  readonly force: boolean
+  readonly querySource: QuerySource
+  readonly maxOutputTokensOverride?: number
+  readonly maxTurns?: number
+  readonly maxBudgetUsd?: number
+  /** Optional Claude-style model used after repeated capacity failures. */
+  readonly fallbackModel?: ModelV2.Ref
+  readonly taskBudget?: TaskBudget
+  readonly skipCacheWrite?: boolean
+  readonly cacheSafeParams?: CacheSafeParams
+  readonly canUseTool?: CanUseTool
+  readonly onMessage?: OnMessage
+  /** Internal query users may stop immediately after observing a terminal tool result. */
+  readonly shouldStop?: () => boolean
+  /** Internal stop enforcement injected before normal Stop hooks. */
+  readonly onStop?: () => string | undefined
+  /** Subagent-style queries do not execute the parent Session's Stop hooks. */
+  readonly runStopHooks?: boolean
+}
+
+export type TaskBudget = {
+  readonly total: number
+  readonly remaining?: number
+}
+
+/** Fork-local execution gate matching Claude Code's canUseTool callback boundary. */
+export type CanUseTool = (
+  tool: ToolDefinition,
+  input: unknown,
+) => Effect.Effect<
+  | { readonly behavior: "allow"; readonly updatedInput: unknown }
+  | { readonly behavior: "deny"; readonly message: string }
+>
+
+export type OnMessage = (message: SessionMessage.Message) => Effect.Effect<void>
+
+/** Claude cache-critical request inputs captured before a provider turn. */
+export type CacheSafeParams = {
+  /** CCB fork workers reuse the parent's exact tool prefix; ordinary agents rebuild their own tool pool. */
+  readonly useExactTools?: boolean
+  readonly systemPrompt: ReadonlyArray<SystemPart>
+  readonly userContext: Readonly<Record<string, string>>
+  readonly systemContext: Readonly<Record<string, string>>
+  readonly additionalDirectoryContext?: {
+    readonly additionalDirectories: ReadonlyArray<string>
+    readonly additionalDirectoryInstructions: boolean
+  }
+  readonly toolUseContext: {
+    readonly agent: AgentV2.ID
+    readonly model: Model
+    readonly toolMaterialization?: ToolRegistry.Materialization
+    readonly thinking?: ThinkingConfig
+    readonly effort?: EffortValue
+    readonly promptCacheKey: string
+    readonly contentReplacementState?: ToolResultBudget.ContentReplacementState
+  }
+  readonly forkContextMessages: ReadonlyArray<Message>
+}
+
 /** Runs one local continuation from already-recorded Session history. */
 export interface Interface {
+  /** Returns the latest request that actually reached the provider boundary in this process. */
+  readonly contextRequest: (sessionID: SessionSchema.ID) => Effect.Effect<SessionContext.Request | undefined>
+  /** Returns the latest exact cache-safe boundary, rebuilding it from durable history when needed. */
+  readonly cacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<CacheSafeParams, RunError>
+  /** Waits for fire-and-forget Claude memory extraction with its shutdown soft timeout. */
+  readonly drainMemoryExtraction: (timeoutMs?: number) => Effect.Effect<void>
+  /** Releases an isolated fork's process-local cache-safe state after its query closes. */
+  readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Runs the shared Claude query loop against one durable Session boundary. */
+  readonly query: (input: QueryParams) => Effect.Effect<void, RunError>
+  /** Runs one Claude-compatible manual compaction without starting a provider continuation. */
+  readonly compact: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly customInstructions?: string
+    readonly model?: ModelV2.Ref
+    readonly reason?: "auto" | "manual"
+  }) => Effect.Effect<void, RunError>
   /** Drains eligible durable work. Explicit runs perform one provider attempt even when no work is eligible. */
   readonly run: (input: {
     readonly sessionID: SessionSchema.ID

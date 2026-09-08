@@ -12,17 +12,24 @@ export function SelectList<T extends string>({
   items,
   onSelect,
   onCancel,
+  defaultValue,
   numbered = true,
   descriptionLayout = "inline",
 }: {
   items: SelectListItem<T>[]
   onSelect: (value: T) => void
   onCancel: () => void
+  defaultValue?: T
   numbered?: boolean
   descriptionLayout?: "inline" | "below"
 }) {
   const [focusedIndex, setFocusedIndex] = useState(0)
   useEffect(() => setFocusedIndex((index) => Math.min(index, Math.max(0, items.length - 1))), [items.length])
+  useEffect(() => {
+    if (defaultValue === undefined) return
+    const index = items.findIndex((item) => item.value === defaultValue)
+    if (index >= 0) setFocusedIndex(index)
+  }, [defaultValue])
   useInput((_input, key, event) => {
     if (key.upArrow) {
       event.stopImmediatePropagation()

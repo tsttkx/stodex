@@ -228,6 +228,7 @@ describe("PublicApi OpenAPI v2 errors", () => {
       ["post", "/api/session/{sessionID}/compact"],
       ["post", "/api/session/{sessionID}/wait"],
       ["get", "/api/session/{sessionID}/context"],
+      ["get", "/api/session/{sessionID}/context/request"],
       ["get", "/api/session/{sessionID}/message"],
     ] as const) {
       expect(componentNames(spec.paths[route[1]]?.[route[0]]?.responses?.["404"])).toContain("SessionNotFoundError")

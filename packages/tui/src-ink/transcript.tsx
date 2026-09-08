@@ -1,687 +1,428 @@
-import { Box, NoSelect, Text, TextHoverColorContext, useTerminalSize } from "@anthropic/ink"
-import type { ScrollBoxHandle } from "@anthropic/ink"
-import React from "react"
-import type { RefObject } from "react"
-import { useVirtualScroll } from "../src-ccb/hooks/useVirtualScroll"
-import { OffscreenFreeze } from "./ccb/OffscreenFreeze"
-import { renderTruncatedContent } from "./ccb/terminal"
-import { Markdown } from "./markdown"
-import { MessageResponse } from "./message-response"
-import { UserAgentNotificationMessage } from "./messages/UserAgentNotificationMessage"
-import { useAppState } from "./state"
-import type { MessageBundle } from "./state"
-import { isToolResultTruncated, ToolMessage } from "./tool-message"
-import { Welcome } from "./welcome"
+import { Box, hasCursorUpViewportYankBug, Text } from '@anthropic/ink'
+import type { ScrollBoxHandle } from '@anthropic/ink'
+import React, { type RefObject } from 'react'
+import type { JumpHandle } from '../src-claude/components/VirtualMessageList.js'
+import { computeUnseenDivider } from '../src-claude/components/FullscreenLayout.js'
+import type { MessageActionsNav as ClaudeMessageActionsNav, MessageActionsState as ClaudeMessageActionsState } from '../src-claude/components/messageActions.js'
+import type { Message } from '../src-claude/types/message.js'
+import { Messages as ClaudeMessages } from '../src-claude/stodex/runtime.js'
+import { adaptMessageBundles, stablePrefix } from '../src-claude/stodex/message-adapter.js'
+import { presentationToolsFor } from '../src-claude/stodex/presentation-tools.js'
+import { MessageResponse } from './message-response.js'
+import {
+  isNavigableMessage,
+  isExpandableMessage,
+  selectableUserMessage,
+  toolCallOf,
+} from './message-actions.js'
+import type { MessageActionsNav, MessageActionsState } from './message-actions.js'
+import { useAppState, type MessageBundle, type SessionHookActivity } from './state.js'
+import { Welcome } from './welcome.js'
 
 const emptyMessages: MessageBundle[] = []
+const emptyHookActivities: SessionHookActivity[] = []
 const emptyLocalOutputs: TranscriptLocalOutput[] = []
-const maxPromptChars = 10_000
-const promptHeadChars = 2_500
-const promptTailChars = 2_500
-const noReasoningID = "no-thinking"
+// Claude's own call sites (screens/REPL.tsx) pass these as inline literals, but
+// REPL.tsx is React Compiler output, so its whole <Messages> element sits in a
+// `_c(...)` slot and the literal never changes identity. This host file is not
+// compiled, so the same literals would allocate every render, and `Messages`
+// compares props by identity to hit its own cache. Hoist them to keep the
+// invariant Claude's compiled output actually relies on.
+const emptyCommands: React.ComponentProps<typeof ClaudeMessages>['commands'] = []
+const emptyToolUseConfirmQueue: React.ComponentProps<typeof ClaudeMessages>['toolUseConfirmQueue'] = []
 
 export type TranscriptLocalOutput = {
   id: number
-  afterMessageID?: string
-  content: React.ReactNode
+  sessionID?: string
+  afterMessageID?: string | null
+  content?: React.ReactNode
+  messages?: Message[]
+}
+
+/**
+ * Claude owns the transcript renderer. This helper remains exported for the
+ * existing Stodex history tests and for the normal REPL compact-boundary
+ * selection; it is no longer a second rendering pipeline.
+ */
+export function messagesAfterCompactionBoundary(messages: MessageBundle[]) {
+  const boundaryIndex = messages.findLastIndex(message =>
+    message.parts.some(part => part.type === 'compaction'),
+  )
+  return boundaryIndex < 0 ? messages : messages.slice(boundaryIndex)
+}
+
+export function messagesForAgentTranscript(messages: MessageBundle[], prompt?: string) {
+  const trimmedPrompt = prompt?.trim()
+  if (!trimmedPrompt) return messages
+  const messageIndex = messages.findIndex(message => message.info.role === 'user')
+  if (messageIndex < 0) return messages
+  const message = messages[messageIndex]!
+  const promptPartIndex = message.parts.findIndex(
+    part => part.type === 'text' && !part.synthetic && part.text.trim() === trimmedPrompt,
+  )
+  if (promptPartIndex < 0) return messages
+  const parts = message.parts.filter((_, index) => index !== promptPartIndex)
+  if (parts.length === 0) return [...messages.slice(0, messageIndex), ...messages.slice(messageIndex + 1)]
+  return messages.map((item, index) => index === messageIndex ? { ...item, parts } : item)
 }
 
 export const Transcript = React.memo(function Transcript({
   expanded,
+  screen,
+  verbose,
+  showAllInTranscript = false,
   sessionID,
-  collapseLongMessages = false,
+  agentPrompt,
   scrollRef,
   hidePastReasoning = false,
+  hideLogo = true,
+  version,
+  directory,
   localOutputs = emptyLocalOutputs,
+  dividerIndex,
+  onUnseenMessageCountChange,
+  trackStickyPrompt,
+  jumpRef,
+  onSearchMatchesChange,
+  scanElement,
+  setPositions,
+  disableRenderCap = false,
+  frozenMessagesLength,
+  cursor,
+  setCursor,
+  cursorNavRef,
 }: {
-  expanded: boolean
+  /** Legacy alias for callers that use the Claude prompt/transcript toggle. */
+  expanded?: boolean
+  /** Claude's screen state is independent from per-message verbosity. */
+  screen?: 'prompt' | 'transcript'
+  /** Claude keeps prompt verbosity and transcript mode as separate values. */
+  verbose?: boolean
+  /** Ctrl+E state; this is deliberately separate from Ctrl+O screen state. */
+  showAllInTranscript?: boolean
   sessionID?: string
-  collapseLongMessages?: boolean
+  agentPrompt?: string
   scrollRef?: RefObject<ScrollBoxHandle | null>
   hidePastReasoning?: boolean
+  hideLogo?: boolean
+  version?: string
+  directory?: string
   localOutputs?: TranscriptLocalOutput[]
+  dividerIndex?: number | null
+  onUnseenMessageCountChange?: (count: number) => void
+  trackStickyPrompt?: boolean
+  jumpRef?: RefObject<JumpHandle | null>
+  onSearchMatchesChange?: (current: number, count: number) => void
+  scanElement?: React.ComponentProps<typeof ClaudeMessages>["scanElement"]
+  setPositions?: React.ComponentProps<typeof ClaudeMessages>["setPositions"]
+  disableRenderCap?: boolean
+  frozenMessagesLength?: number
+  cursor?: MessageActionsState | null
+  setCursor?: React.Dispatch<React.SetStateAction<MessageActionsState | null>>
+  cursorNavRef?: React.Ref<MessageActionsNav>
 }) {
-  const messages = useAppState((state) => {
+  const currentScreen = screen ?? (expanded ? 'transcript' : 'prompt')
+  // CCB only enables detailed tool output in its transcript branch.
+  const currentVerbose = currentScreen === 'transcript'
+  const sessionMessages = useAppState(state => {
     const target = sessionID ?? state.sessionID
     return target ? (state.messages[target] ?? emptyMessages) : emptyMessages
   })
-  const isContentExpanded = React.useCallback(() => expanded, [expanded])
-  if (messages.length === 0 && localOutputs.length === 0) return <Welcome />
-  const latestUserIndex = messages.findLastIndex((message) => message.info.role === "user")
-  const latestReasoningID = hidePastReasoning
-    ? messages
-        .slice(latestUserIndex + 1)
-        .findLast((message) => message.parts.some((part) => part.type === "reasoning" && part.text))
-        ?.parts.findLast((part) => part.type === "reasoning" && part.text)?.id ?? noReasoningID
-    : undefined
-  if (scrollRef) {
-    return (
-      <VirtualTranscript
-        messages={messages}
-        expanded={expanded}
-        collapseLongMessages={collapseLongMessages}
-        latestReasoningID={latestReasoningID}
-        scrollRef={scrollRef}
-        localOutputs={localOutputs}
-      />
-    )
-  }
-  return (
-    <Box flexDirection="column" paddingY={1}>
-      {messages.length === 0 ? <Welcome /> : null}
-      {transcriptEntries(messages, localOutputs, expanded, latestReasoningID).map((entry) =>
-        entry.type === "local" ? (
-          <OffscreenFreeze key={`local:${entry.output.id}`}>
-            <MessageResponse>
-              <Box flexDirection="column" flexShrink={0}>{entry.output.content}</Box>
-            </MessageResponse>
-          </OffscreenFreeze>
-        ) : (
-          <OffscreenFreeze key={entry.message.info.id}>
-            <MessageView
-              message={entry.message}
-              expanded={expanded}
-              collapseLongMessages={collapseLongMessages}
-              isContentExpanded={isContentExpanded}
-              latestReasoningID={latestReasoningID}
-            />
-          </OffscreenFreeze>
-        ),
-      )}
-    </Box>
+  const transcriptMessages = frozenMessagesLength === undefined
+    ? sessionMessages
+    : sessionMessages.slice(0, frozenMessagesLength)
+  const messages = React.useMemo(
+    () => messagesForAgentTranscript(transcriptMessages, agentPrompt),
+    [agentPrompt, transcriptMessages],
   )
-})
-
-function VirtualTranscript({
-  messages,
-  expanded,
-  collapseLongMessages,
-  latestReasoningID,
-  scrollRef,
-  localOutputs,
-}: {
-  messages: MessageBundle[]
-  expanded: boolean
-  collapseLongMessages: boolean
-  latestReasoningID?: string
-  scrollRef: RefObject<ScrollBoxHandle | null>
-  localOutputs: TranscriptLocalOutput[]
-}) {
-  const { columns } = useTerminalSize()
-  const [expandedKeys, setExpandedKeys] = React.useState<ReadonlySet<string>>(() => new Set())
-  const onContentToggle = React.useCallback((key: string) => {
-    setExpandedKeys((previous) => {
-      const next = new Set(previous)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
+  const currentSessionID = useAppState(state => state.sessionID)
+  const target = sessionID ?? currentSessionID
+  const hookActivities = useAppState(state => target ? (state.hookActivities[target] ?? emptyHookActivities) : emptyHookActivities)
+  const permissionMode = useAppState(state => state.permissionMode)
+  const loading = useAppState(state => {
+    const target = sessionID ?? state.sessionID
+    const status = target ? state.status[target] : undefined
+    return status?.type === 'busy' ||
+      status?.type === 'retry' ||
+      Boolean(target && state.liveActivity?.[target]) ||
+      Boolean(target && state.pendingInputs[target]?.length)
+  })
+  const streamingText = useAppState(state => target ? state.liveActivity?.[target]?.streamingText : null)
+  const visibleStreamingText = streamingText && !hasCursorUpViewportYankBug()
+    ? streamingText.substring(0, streamingText.lastIndexOf('\n') + 1) || null
+    : null
+  const claudeAppState = React.useMemo(
+    () => ({
+      isBriefOnly: false,
+      tasks: {},
+      toolPermissionContext: {
+        mode: permissionMode,
+        additionalWorkingDirectories: new Map(),
+        alwaysAllowRules: {},
+        alwaysDenyRules: {},
+        alwaysAskRules: {},
+        isBypassPermissionsModeAvailable: true,
+      },
+    }),
+    [permissionMode],
+  )
+  const adapted = React.useMemo(
+    () => adaptMessageBundles(messages, hookActivities),
+    [hookActivities, messages],
+  )
+  const displayedMessages = React.useMemo(() => [
+    ...localOutputs.flatMap(output => output.afterMessageID === null ? output.messages ?? [] : []),
+    ...adapted.messages.flatMap((message, index) => {
+      const messageID = adapted.messageIDByUUIDPrefix.get(stablePrefix(message.uuid))
+      if (!messageID) return [message]
+      const next = adapted.messages[index + 1]
+      const nextMessageID = next
+        ? adapted.messageIDByUUIDPrefix.get(stablePrefix(next.uuid))
+        : undefined
+      if (nextMessageID === messageID) return [message]
+      return [
+        message,
+        ...localOutputs.flatMap(output => output.afterMessageID === messageID ? output.messages ?? [] : []),
+      ]
+    }),
+    ...localOutputs.flatMap(output => output.afterMessageID === undefined ? output.messages ?? [] : []),
+  ], [adapted.messageIDByUUIDPrefix, adapted.messages, localOutputs])
+  const unseenDivider = React.useMemo(() => {
+    if (dividerIndex === undefined || dividerIndex === null) return undefined
+    const messageIDs = new Set(messages.slice(dividerIndex).map(message => message.info.id))
+    const adaptedIndex = adapted.messages.findIndex(message => {
+      const messageID = adapted.messageIDByUUIDPrefix.get(stablePrefix(message.uuid))
+      return messageID !== undefined && messageIDs.has(messageID)
     })
-  }, [])
-  const isContentExpanded = React.useCallback(
-    (key: string) => expandedKeys.size > 0 && expandedKeys.has(key),
-    [expandedKeys],
+    if (adaptedIndex < 0) return undefined
+    const displayedIndex = displayedMessages.findIndex(message => message.uuid === adapted.messages[adaptedIndex]?.uuid)
+    return displayedIndex < 0 ? undefined : computeUnseenDivider(displayedMessages, displayedIndex)
+  }, [adapted.messageIDByUUIDPrefix, adapted.messages, displayedMessages, dividerIndex, messages])
+  const unseenMessageCount = unseenDivider?.count ?? 0
+  React.useLayoutEffect(() => {
+    onUnseenMessageCountChange?.(unseenMessageCount)
+  }, [onUnseenMessageCountChange, unseenMessageCount])
+  // `adaptMessageBundles` rebuilds `toolNames` on every adaptation, so keying
+  // this memo on the array identity handed a fresh `tools` array to Claude's
+  // `Messages` for every streamed part. `Messages` is React Compiler output
+  // whose `_c(...)` slots compare props by identity, so an unstable `tools`
+  // prop invalidated the entire message tree on every frame. Key on the
+  // tool-name set instead, so the array is rebuilt only when the set changes.
+  const toolNameKey = adapted.toolNames.join('\u0000')
+  const transcriptTools = React.useMemo(
+    () => presentationToolsFor(toolNameKey ? toolNameKey.split('\u0000') : []),
+    [toolNameKey],
   )
-  const entries = React.useMemo(
-    () => transcriptEntries(messages, localOutputs, expanded, latestReasoningID),
-    [expanded, latestReasoningID, localOutputs, messages],
+  // Claude passes a stable `onSearchMatchesChange` reference. Our host prop
+  // takes (current, count) while Claude's Messages emits (count, current), so
+  // keep the swap but memoize it instead of allocating a closure per render.
+  const handleSearchMatchesChange = React.useCallback(
+    (count: number, current: number) => onSearchMatchesChange?.(current, count),
+    [onSearchMatchesChange],
   )
-  const keys = React.useMemo(
-    () => entries.map((entry) => entry.type === "local" ? `local:${entry.output.id}` : entry.message.info.id),
-    [entries],
-  )
-  const virtual = useVirtualScroll(scrollRef, keys, columns)
-  const [start, end] = virtual.range
+  const innerNavRef = React.useRef<ClaudeMessageActionsNav>(null)
+  const selectedClaudeCursor = React.useMemo<ClaudeMessageActionsState | null>(() => {
+    if (!cursor) return null
+    return {
+      uuid: adapted.primaryUUIDByMessageID.get(cursor.uuid) ?? cursor.uuid,
+      msgType: cursor.msgType,
+      expanded: cursor.expanded,
+    }
+  }, [adapted.primaryUUIDByMessageID, cursor])
+
+  // Claude's cursor navigator is owned by VirtualMessageList. The normal
+  // Stodex prompt screen intentionally does not mount that list, but Claude's
+  // message-actions contract is still available there (Shift+↑ is not
+  // fullscreen-only in our host). Keep the same navigation semantics at this
+  // data boundary so the copied action bar never becomes a dead shortcut when
+  // the renderer is using its non-virtual path.
+  const fallbackNav = React.useMemo<MessageActionsNav>(() => {
+    const select = (message: MessageBundle) => {
+      if (!setCursor) return
+      setCursor({
+        uuid: message.info.id,
+        msgType: message.info.role === 'user' ? 'user' : 'assistant',
+        expanded: false,
+        expandable: isExpandableMessage(message),
+        toolName: toolCallOf(message)?.name,
+      })
+    }
+    const visible = (message: MessageBundle) => isNavigableMessage(message)
+    const selectedIndex = cursor ? messages.findIndex(message => message.info.id === cursor.uuid) : -1
+    const scan = (from: number, direction: 1 | -1, predicate: (message: MessageBundle) => boolean = visible) => {
+      for (let index = from; index >= 0 && index < messages.length; index += direction) {
+        const message = messages[index]
+        if (message && predicate(message)) {
+          select(message)
+          return
+        }
+      }
+    }
+    const user = (message: MessageBundle) => selectableUserMessage(message)
+    return {
+      enterCursor: () => scan(messages.length - 1, -1, user),
+      navigatePrev: () => scan(selectedIndex - 1, -1),
+      navigateNext: () => {
+        const next = messages.slice(selectedIndex + 1).find(visible)
+        if (next) {
+          select(next)
+          return
+        }
+        setCursor?.(null)
+      },
+      navigatePrevUser: () => scan(selectedIndex - 1, -1, user),
+      navigateNextUser: () => scan(selectedIndex + 1, 1, user),
+      navigateTop: () => scan(0, 1),
+      navigateBottom: () => scan(messages.length - 1, -1),
+      getSelected: () => selectedIndex >= 0 ? messages[selectedIndex] ?? null : null,
+    }
+  }, [cursor, messages, setCursor])
+
+  React.useImperativeHandle(cursorNavRef, () => ({
+    enterCursor: () => (innerNavRef.current ?? fallbackNav).enterCursor(),
+    navigatePrev: () => (innerNavRef.current ?? fallbackNav).navigatePrev(),
+    navigateNext: () => (innerNavRef.current ?? fallbackNav).navigateNext(),
+    navigatePrevUser: () => (innerNavRef.current ?? fallbackNav).navigatePrevUser(),
+    navigateNextUser: () => (innerNavRef.current ?? fallbackNav).navigateNextUser(),
+    navigateTop: () => (innerNavRef.current ?? fallbackNav).navigateTop(),
+    navigateBottom: () => (innerNavRef.current ?? fallbackNav).navigateBottom(),
+    getSelected: () => {
+      const selected = innerNavRef.current?.getSelected()
+      if (selected) {
+        const rawID = adapted.messageIDByUUIDPrefix.get(stablePrefix(selected.uuid))
+        return rawID ? messages.find(message => message.info.id === rawID) ?? null : null
+      }
+      return fallbackNav.getSelected()
+    },
+  }), [adapted.messageIDByUUIDPrefix, cursorNavRef, fallbackNav, messages])
+
+  const setClaudeCursor = React.useCallback((next: ClaudeMessageActionsState | null) => {
+    if (!setCursor) return
+    if (!next) {
+      setCursor(null)
+      return
+    }
+    const rawID = adapted.messageIDByUUIDPrefix.get(stablePrefix(next.uuid)) ?? next.uuid
+    const selected = messages.find(message => message.info.id === rawID)
+    setCursor({
+      uuid: rawID,
+      msgType: next.msgType === 'user' ? 'user' : 'assistant',
+      expanded: next.expanded,
+      expandable: selected ? isExpandableMessage(selected) : false,
+      toolName: selected ? toolCallOf(selected)?.name : undefined,
+    })
+  }, [adapted.messageIDByUUIDPrefix, messages, setCursor])
+
   return (
     <>
-      <Box ref={virtual.spacerRef} height={virtual.topSpacer} flexShrink={0} />
-      {entries.slice(start, end).map((entry, index) => {
-        const key = keys[start + index]!
-        return (
-          <Box key={key} ref={virtual.measureRef(key)} flexDirection="column" flexShrink={0}>
-            {entry.type === "local" ? (
-              <MessageResponse>{entry.output.content}</MessageResponse>
-            ) : (
-              <MessageView
-                message={entry.message}
-                expanded={expanded}
-                collapseLongMessages={collapseLongMessages}
-                isContentExpanded={isContentExpanded}
-                onContentToggle={onContentToggle}
-                latestReasoningID={latestReasoningID}
-              />
-            )}
-          </Box>
-        )
-      })}
-      {virtual.bottomSpacer > 0 ? <Box height={virtual.bottomSpacer} flexShrink={0} /> : null}
+      {!hideLogo && <Welcome version={version} directory={directory} />}
+      <ClaudeTranscriptBoundary>
+        <ClaudeMessages
+          messages={displayedMessages}
+          tools={transcriptTools}
+          commands={emptyCommands}
+          verbose={currentVerbose}
+          toolJSX={null}
+          toolUseConfirmQueue={emptyToolUseConfirmQueue}
+          inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+          isMessageSelectorVisible={false}
+          conversationId={target ?? 'stodex'}
+          screen={currentScreen}
+          streamingToolUses={adapted.streamingToolUses}
+          isLoading={loading}
+          streamingText={currentScreen === 'prompt' && loading ? visibleStreamingText : null}
+          hidePastThinking={hidePastReasoning}
+          showAllInTranscript={showAllInTranscript}
+          unseenDivider={unseenDivider}
+          scrollRef={scrollRef}
+          trackStickyPrompt={trackStickyPrompt}
+          jumpRef={jumpRef}
+          cursor={selectedClaudeCursor}
+          setCursor={setClaudeCursor}
+          cursorNavRef={innerNavRef}
+          onSearchMatchesChange={handleSearchMatchesChange}
+          scanElement={scanElement}
+          setPositions={setPositions}
+          disableRenderCap={disableRenderCap}
+        appState={claudeAppState}
+        hideLogo
+      />
+      </ClaudeTranscriptBoundary>
+      {localOutputs.flatMap(output => output.content === undefined ? [] : [
+        <MessageResponse key={`local:${output.id}`}>
+          <Box flexDirection="column" flexShrink={0}>{output.content}</Box>
+        </MessageResponse>,
+      ])}
     </>
-  )
-}
-
-function transcriptEntries(
-  messages: MessageBundle[],
-  localOutputs: TranscriptLocalOutput[],
-  expanded: boolean,
-  latestReasoningID?: string,
-) {
-  const entries: Array<
-    | { type: "message"; message: MessageBundle }
-    | { type: "local"; output: TranscriptLocalOutput }
-  > = []
-  const inserted = new Set<number>()
-  messages.forEach((message) => {
-    if (isRenderableMessage(message, expanded, latestReasoningID)) entries.push({ type: "message", message })
-    localOutputs.forEach((output) => {
-      if (output.afterMessageID !== message.info.id) return
-      entries.push({ type: "local", output })
-      inserted.add(output.id)
-    })
-  })
-  localOutputs.forEach((output) => {
-    if (!inserted.has(output.id)) entries.push({ type: "local", output })
-  })
-  return entries
-}
-
-function isRenderableMessage(message: MessageBundle, expanded: boolean, latestReasoningID?: string) {
-  if (message.info.role === "user") {
-    return message.parts.some(
-      (part) => part.type === "text" && (!part.synthetic || Boolean(parseProgrammaticOutput(part.text))),
-    )
-  }
-  if (message.info.error) return true
-  return message.parts.some((part) => {
-    if (part.type === "text") {
-      if (part.synthetic) return Boolean(parseProgrammaticOutput(part.text))
-      return !part.ignored && Boolean(part.text) && !Array.isArray(part.metadata?.memorySavedPaths)
-    }
-    if (part.type === "reasoning") {
-      return expanded && Boolean(part.text) && (!latestReasoningID || part.id === latestReasoningID)
-    }
-    if (part.type === "tool") return part.tool !== "todowrite"
-    return part.type === "subtask" || part.type === "file" || part.type === "retry" || part.type === "compaction"
-  })
-}
-
-const MessageView = React.memo(function MessageView({
-  message,
-  expanded,
-  collapseLongMessages,
-  isContentExpanded,
-  onContentToggle,
-  latestReasoningID,
-}: {
-  message: MessageBundle
-  expanded: boolean
-  collapseLongMessages: boolean
-  isContentExpanded: (key: string) => boolean
-  onContentToggle?: (key: string) => void
-  latestReasoningID?: string
-}) {
-  const { columns } = useTerminalSize()
-  if (message.info.role === "user") {
-    return (
-      <>
-        {message.parts.map((part) => {
-          if (part.type !== "text") return null
-          const output = part.synthetic ? parseProgrammaticOutput(part.text) : undefined
-          const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
-          if (output)
-            return (
-              <ExpandablePart
-                key={part.id}
-                content={programmaticContent(output)}
-                contentKey={part.id}
-                enabled={collapseLongMessages}
-                expanded={contentExpanded}
-                onToggle={onContentToggle}
-              >
-                <ProgrammaticPart
-                  output={output}
-                  contentExpanded={contentExpanded}
-                  suppressExpandHint={collapseLongMessages}
-                />
-              </ExpandablePart>
-            )
-          if (part.synthetic) return null
-          return (
-            <ExpandablePart
-              key={part.id}
-              content={part.text}
-              contentKey={part.id}
-              enabled={collapseLongMessages}
-              expanded={contentExpanded}
-              onToggle={onContentToggle}
-            >
-              <Box flexDirection="column" marginTop={1} backgroundColor="userMessageBackground" paddingRight={1}>
-                <Text>
-                  {collapseLongMessages
-                    ? contentExpanded
-                      ? part.text
-                      : renderTruncatedContent(part.text, columns, true)
-                    : displayPrompt(part.text, expanded)}
-                </Text>
-              </Box>
-            </ExpandablePart>
-          )
-        })}
-      </>
-    )
-  }
-  return (
-    <Box flexDirection="column" width="100%">
-      {message.parts.map((part) => {
-        if (part.type === "text") {
-          if (Array.isArray(part.metadata?.memorySavedPaths)) return null
-          const output = part.synthetic ? parseProgrammaticOutput(part.text) : undefined
-          const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
-          if (output)
-            return (
-              <ExpandablePart
-                key={part.id}
-                content={programmaticContent(output)}
-                contentKey={part.id}
-                enabled={collapseLongMessages}
-                expanded={contentExpanded}
-                onToggle={onContentToggle}
-              >
-                <ProgrammaticPart
-                  output={output}
-                  contentExpanded={contentExpanded}
-                  suppressExpandHint={collapseLongMessages}
-                />
-              </ExpandablePart>
-            )
-          if (part.synthetic || part.ignored || !part.text) return null
-          if (part.metadata?.memoryCommandOutput === true)
-            return (
-              <MessageResponse key={part.id}>
-                <Markdown>{part.text}</Markdown>
-              </MessageResponse>
-            )
-          return (
-            <ExpandablePart
-              key={part.id}
-              content={part.text}
-              contentKey={part.id}
-              enabled={collapseLongMessages}
-              expanded={contentExpanded}
-              onToggle={onContentToggle}
-            >
-              <Box alignItems="flex-start" flexDirection="row" marginTop={1} width="100%">
-                <NoSelect fromLeftEdge minWidth={2}>
-                  <Text>●</Text>
-                </NoSelect>
-                <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                  <Markdown>
-                    {collapseLongMessages && !contentExpanded
-                      ? renderTruncatedContent(part.text, columns, true)
-                      : part.text}
-                  </Markdown>
-                </Box>
-              </Box>
-            </ExpandablePart>
-          )
-        }
-        if (part.type === "reasoning") {
-          if (!expanded) return null
-          if (latestReasoningID && part.id !== latestReasoningID) return null
-          return part.text ? (
-            <Box key={part.id} flexDirection="column" gap={1} marginTop={1} width="100%">
-              <Text dimColor italic>
-                ∴ Thinking…
-              </Text>
-              <Box paddingLeft={2}>
-                <Markdown dimColor>{part.text}</Markdown>
-              </Box>
-            </Box>
-          ) : null
-        }
-        if (part.type === "tool") {
-          const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
-          return (
-            <ExpandablePart
-              key={part.id}
-              content={toolContent(part)}
-              contentKey={part.id}
-              enabled={collapseLongMessages}
-              expanded={contentExpanded}
-              truncated={isToolResultTruncated(part)}
-              onToggle={onContentToggle}
-            >
-              <ToolView part={part} contentExpanded={contentExpanded} suppressExpandHint={collapseLongMessages} />
-            </ExpandablePart>
-          )
-        }
-        if (part.type === "subtask") {
-          const content = `${part.agent} · ${part.description}`
-          const contentExpanded = collapseLongMessages ? isContentExpanded(part.id) : expanded
-          return (
-            <ExpandablePart
-              key={part.id}
-              content={content}
-              contentKey={part.id}
-              enabled={collapseLongMessages}
-              expanded={contentExpanded}
-              onToggle={onContentToggle}
-            >
-              <AssistantText
-                text={
-                  collapseLongMessages && !contentExpanded ? renderTruncatedContent(content, columns, true) : content
-                }
-                color="suggestion"
-              />
-            </ExpandablePart>
-          )
-        }
-        if (part.type === "file")
-          return (
-            <MessageResponse key={part.id}>
-              <Text dimColor>{part.filename ?? part.url}</Text>
-            </MessageResponse>
-          )
-        if (part.type === "retry")
-          return (
-            <MessageResponse key={part.id}>
-              <Text color="warning">Retry {part.attempt}</Text>
-            </MessageResponse>
-          )
-        if (part.type === "compaction")
-          return (
-            <MessageResponse key={part.id}>
-              <Text dimColor>Context compacted</Text>
-            </MessageResponse>
-          )
-        return null
-      })}
-      {message.info.error ? (
-        <ExpandablePart
-          content={messageError(message.info.error)}
-          contentKey={`${message.info.id}:error`}
-          enabled={collapseLongMessages}
-          expanded={collapseLongMessages ? isContentExpanded(`${message.info.id}:error`) : expanded}
-          onToggle={onContentToggle}
-        >
-          <MessageResponse>
-            <Text color="error">
-              {collapseLongMessages && !isContentExpanded(`${message.info.id}:error`)
-                ? renderTruncatedContent(messageError(message.info.error), columns, true)
-                : messageError(message.info.error)}
-            </Text>
-          </MessageResponse>
-        </ExpandablePart>
-      ) : null}
-    </Box>
   )
 })
 
-/** Stodex 特有的 subtask 行（ccb 没有对应物），沿用 ccb 的 ●+缩进版式。 */
-function AssistantText({ text, color }: { text: string; color?: "suggestion" | "error" }) {
-  return (
-    <Box alignItems="flex-start" flexDirection="row" marginTop={1} width="100%">
-      <NoSelect fromLeftEdge minWidth={2}>
-        <Text color={color ?? "text"}>●</Text>
-      </NoSelect>
-      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        <Text color={color}>{text}</Text>
-      </Box>
-    </Box>
-  )
-}
+class ClaudeTranscriptBoundary extends React.Component<
+  React.PropsWithChildren,
+  { error?: Error }
+> {
+  override state: { error?: Error } = {}
 
-function ToolView({
-  part,
-  contentExpanded,
-  suppressExpandHint,
-}: {
-  part: Extract<MessageBundle["parts"][number], { type: "tool" }>
-  contentExpanded: boolean
-  suppressExpandHint: boolean
-}) {
-  const { columns } = useTerminalSize()
-  if (part.tool === "todowrite") return null
-  const state = part.state
-  const title = "title" in state && state.title ? state.title : part.tool
-  const output =
-    state.status === "completed" && part.tool.toLowerCase().replaceAll("_", "").replaceAll("-", "") !== "task"
-      ? parseProgrammaticOutput(state.output)
-      : undefined
-  if (!output)
-    return (
-      <ToolMessage
-        part={part}
-        contentExpanded={contentExpanded}
-        suppressExpandHint={suppressExpandHint}
-      />
-    )
-  const status = output.kind === "task" ? output.state : output.status
-  return (
-    <Box flexDirection="column" marginTop={1} width="100%">
-      <Box flexDirection="row" flexWrap="nowrap">
-        <NoSelect fromLeftEdge minWidth={2}>
-          <Text
-            color={status === "error" || status === "failed" ? "error" : status === "completed" ? "success" : undefined}
-            dimColor={status !== "error" && status !== "failed" && status !== "completed"}
-          >
-            ●
-          </Text>
-        </NoSelect>
-        <Text bold wrap="truncate-end">
-          {title}
-        </Text>
-      </Box>
-      {state.status === "error" ? (
-        <MessageResponse>
-          <Text color="error">
-            {contentExpanded ? state.error : renderTruncatedContent(state.error, columns, suppressExpandHint)}
-          </Text>
-        </MessageResponse>
-      ) : null}
-      {output ? (
-        <ProgrammaticDetails
-          output={output}
-          contentExpanded={contentExpanded}
-          includeSummary
-          suppressExpandHint={suppressExpandHint}
-        />
-      ) : null}
-      {!output && state.status === "completed" && state.output ? (
-        <MessageResponse>
-          <Text dimColor>
-            {contentExpanded ? state.output : renderTruncatedContent(state.output, columns, suppressExpandHint)}
-          </Text>
-        </MessageResponse>
-      ) : null}
-    </Box>
-  )
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  override componentDidCatch(error: Error) {
+    console.error('[stodex] Claude transcript render failed', error)
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <Box flexDirection="column" paddingY={1}>
+          <Text color="error">Claude transcript failed to render</Text>
+          <Text color="error">{this.state.error.message}</Text>
+        </Box>
+      )
+    }
+    return this.props.children
+  }
 }
 
 type ProgrammaticOutput =
-  | {
-      kind: "task"
-      id: string
-      state: string
-      summary?: string
-      body: string
-      error: boolean
-    }
-  | {
-      kind: "coordinator"
-      execution: string
-      status: string
-      body: string
-    }
-  | {
-      kind: "notification"
-      id: string
-      status: string
-      summary: string
-    }
+  | { kind: 'task'; id: string; state: string; summary?: string; body: string; error: boolean }
+  | { kind: 'coordinator'; execution: string; status: string; body: string }
+  | { kind: 'notification'; id: string; status: string; summary: string }
 
+/** Parse the existing Stodex/CCB background-task envelopes for workflow panels. */
 export function parseProgrammaticOutput(value: string): ProgrammaticOutput | undefined {
   const text = value.trim()
   const notification = text.match(/^<task-notification>\r?\n([\s\S]*)\r?\n<\/task-notification>$/)
   if (notification) {
-    const id = notification[1]!.match(/<task-id>([\s\S]*?)<\/task-id>/)?.[1]
-    const status = notification[1]!.match(/<status>([\s\S]*?)<\/status>/)?.[1]
-    const summary = notification[1]!.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
-    if (!id || !status || !summary) return
-    return { kind: "notification", id, status, summary }
+    const id = notification[1]?.match(/<task-id>([\s\S]*?)<\/task-id>/)?.[1]
+    const status = notification[1]?.match(/<status>([\s\S]*?)<\/status>/)?.[1]
+    const summary = notification[1]?.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
+    if (!id || !status || !summary) return undefined
+    return { kind: 'notification', id, status, summary }
   }
   const task = text.match(/^<task id="([^"]+)" state="([^"]+)">\r?\n([\s\S]*)\r?\n<\/task>$/)
   if (task) {
-    const summary = task[3]!.match(/^<summary>([\s\S]*?)<\/summary>\r?\n/)
+    const summary = task[3]?.match(/^<summary>([\s\S]*?)<\/summary>\r?\n/)
     const content = summary ? task[3]!.slice(summary[0].length) : task[3]!
     const result = content.match(/^<(task_result|task_error)>\r?\n?([\s\S]*?)\r?\n?<\/\1>$/)
-    if (!result) return
+    if (!result) return undefined
     return {
-      kind: "task",
+      kind: 'task',
       id: task[1]!,
       state: task[2]!,
       summary: summary?.[1],
       body: result[2]!.trim(),
-      error: result[1] === "task_error",
+      error: result[1] === 'task_error',
     }
   }
   const coordinator = text.match(
     /^<coordinator-event execution="([^"]+)" status="([^"]+)">\r?\n?([\s\S]*?)\r?\n?<\/coordinator-event>$/,
   )
-  if (!coordinator) return
+  if (!coordinator) return undefined
   return {
-    kind: "coordinator",
+    kind: 'coordinator',
     execution: coordinator[1]!,
     status: coordinator[2]!,
     body: coordinator[3]!.trim(),
   }
-}
-
-function programmaticContent(output: ProgrammaticOutput) {
-  if (output.kind === "notification") return output.summary
-  return `${output.kind === "task" ? (output.summary ?? "") : ""}\n${output.body}`
-}
-
-function ProgrammaticPart({
-  output,
-  contentExpanded,
-  suppressExpandHint,
-}: {
-  output: ProgrammaticOutput
-  contentExpanded: boolean
-  suppressExpandHint: boolean
-}) {
-  const { columns } = useTerminalSize()
-  if (output.kind === "notification")
-    return <UserAgentNotificationMessage addMargin summary={output.summary} status={output.status} />
-  const error = output.kind === "task" ? output.error || output.state === "error" : output.status === "failed"
-  const title = output.kind === "task" ? (output.summary ?? `Task ${output.state}`) : `Static Workflow ${output.status}`
-  return (
-    <Box flexDirection="column" width="100%">
-      <AssistantText
-        text={contentExpanded ? title : renderTruncatedContent(title, columns, suppressExpandHint)}
-        color={error ? "error" : output.kind === "task" && output.state === "running" ? "suggestion" : undefined}
-      />
-      <ProgrammaticDetails output={output} contentExpanded={contentExpanded} suppressExpandHint={suppressExpandHint} />
-    </Box>
-  )
-}
-
-function ProgrammaticDetails({
-  output,
-  contentExpanded,
-  includeSummary = false,
-  suppressExpandHint,
-}: {
-  output: ProgrammaticOutput
-  contentExpanded: boolean
-  includeSummary?: boolean
-  suppressExpandHint: boolean
-}) {
-  const { columns } = useTerminalSize()
-  if (output.kind === "notification") return null
-  const running = output.kind === "task" && output.state === "running"
-  const error = output.kind === "task" ? output.error || output.state === "error" : output.status === "failed"
-  const heading =
-    output.kind === "task"
-      ? `${includeSummary && output.summary ? `${output.summary} · ` : ""}${output.id} · ${output.state}`
-      : `${output.execution} · ${output.status}`
-  return (
-    <MessageResponse>
-      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        <Text color={error ? "error" : undefined} dimColor={!error}>
-          {heading}
-        </Text>
-        {!running && output.body ? (
-          <Box marginTop={1} flexDirection="column">
-            <Markdown dimColor={!error}>
-              {contentExpanded ? output.body : renderTruncatedContent(output.body, columns, suppressExpandHint)}
-            </Markdown>
-          </Box>
-        ) : null}
-      </Box>
-    </MessageResponse>
-  )
-}
-
-function ExpandablePart({
-  content,
-  contentKey,
-  enabled,
-  expanded,
-  truncated,
-  onToggle,
-  children,
-}: {
-  content: string
-  contentKey: string
-  enabled: boolean
-  expanded: boolean
-  truncated?: boolean
-  onToggle?: (key: string) => void
-  children: React.ReactNode
-}) {
-  const { columns } = useTerminalSize()
-  const [hovered, setHovered] = React.useState(false)
-  const clickable = enabled && (truncated ?? renderTruncatedContent(content, columns, true).includes("… +"))
-  return (
-    <Box
-      flexDirection="column"
-      backgroundColor={expanded ? "userMessageBackgroundHover" : undefined}
-      paddingBottom={expanded ? 1 : undefined}
-      onClick={
-        clickable
-          ? (event) => {
-              if (!event.cellIsBlank) onToggle?.(contentKey)
-            }
-          : undefined
-      }
-      onMouseEnter={clickable ? () => setHovered(true) : undefined}
-      onMouseLeave={clickable ? () => setHovered(false) : undefined}
-    >
-      <TextHoverColorContext.Provider value={hovered && !expanded ? "text" : undefined}>
-        {children}
-      </TextHoverColorContext.Provider>
-    </Box>
-  )
-}
-
-function toolContent(part: Extract<MessageBundle["parts"][number], { type: "tool" }>) {
-  if (part.state.status === "error") return part.state.error
-  if (part.state.status !== "completed") return ""
-  const output = parseProgrammaticOutput(part.state.output)
-  if (!output) return part.state.output
-  return output.kind === "notification" ? output.summary : output.body
-}
-
-function displayPrompt(value: string, expanded: boolean) {
-  if (expanded) return value
-  if (value.length <= maxPromptChars) return value
-  const head = value.slice(0, promptHeadChars)
-  const tail = value.slice(-promptTailChars)
-  const hiddenLines = value.slice(promptHeadChars, -promptTailChars).split("\n").length - 1
-  return `${head}\n… +${hiddenLines} lines …\n${tail}`
-}
-
-function messageError(error: { name: string; data: object }) {
-  if ("message" in error.data && typeof error.data.message === "string") return error.data.message
-  return error.name
 }

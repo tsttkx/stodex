@@ -1,5 +1,7 @@
-import { coerce, gte } from 'semver'
+import { coerce } from 'semver'
 import type { Writable } from 'stream'
+import { env } from '../utils/env.js'
+import { gte } from '../utils/semver.js'
 import { getClearTerminalSequence } from './clearTerminal.js'
 import type { Diff } from './frame.js'
 import { cursorMove, cursorTo, eraseLines } from './termio/csi.js'
@@ -163,7 +165,7 @@ const EXTENDED_KEYS_TERMINALS = [
 /** True if this terminal correctly handles extended key reporting
  *  (Kitty keyboard protocol + xterm modifyOtherKeys). */
 export function supportsExtendedKeys(): boolean {
-  return EXTENDED_KEYS_TERMINALS.includes(process.env.TERM_PROGRAM ?? '')
+  return EXTENDED_KEYS_TERMINALS.includes(env.terminal ?? '')
 }
 
 /** True if the terminal scrolls the viewport when it receives cursor-up

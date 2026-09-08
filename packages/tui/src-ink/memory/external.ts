@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process"
-import { accessSync, readFileSync } from "node:fs"
+import { accessSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { tmpdir } from "node:os"
 import { instances } from "@anthropic/ink"
 
 const GUI_EDITORS = ["code", "cursor", "windsurf", "codium", "subl", "atom", "gedit", "notepad++", "notepad"]
@@ -66,4 +67,32 @@ export function getExternalEditor() {
   if (!resolvedEditor && process.platform === "win32") resolvedEditor = "start /wait notepad"
   if (!resolvedEditor) resolvedEditor = ["code", "vi", "nano"].find((command) => Bun.which(command))
   return resolvedEditor
+}
+
+export function toIDEDisplayName(editor: string | null) {
+  if (!editor) return "IDE"
+  const command = path.basename(editor.split(" ")[0] ?? "").toLowerCase()
+  const names: Record<string, string> = {
+    code: "VS Code",
+    cursor: "Cursor",
+    windsurf: "Windsurf",
+    vi: "Vim",
+    vim: "Vim",
+    nano: "nano",
+    notepad: "Notepad",
+    subl: "Sublime Text",
+    atom: "Atom",
+  }
+  return names[command] ?? (command ? command[0]!.toUpperCase() + command.slice(1) : "IDE")
+}
+
+export function editPromptInEditor(currentPrompt: string): { content: string | null; error?: string } {
+  const tempDir = mkdtempSync(path.join(tmpdir(), "stodex-prompt-"))
+  const tempFile = path.join(tempDir, "prompt.txt")
+  writeFileSync(tempFile, currentPrompt, "utf8")
+  try {
+    return editFileInEditor(tempFile)
+  } finally {
+    try { unlinkSync(tempFile) } catch {}
+  }
 }

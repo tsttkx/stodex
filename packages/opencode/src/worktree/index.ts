@@ -11,12 +11,14 @@ import { Slug } from "@opencode-ai/core/util/slug"
 import { errorMessage } from "../util/error"
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
-import { Effect, Layer, Path, Schema, Scope, Context } from "effect"
+import { Effect, Layer, Option, Path, Schema, Scope, Context } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { AppProcess } from "@opencode-ai/core/process"
 import { InstanceState } from "@/effect/instance-state"
 import { WorktreeEvent } from "@opencode-ai/schema/worktree-event"
+import { Hook } from "@opencode-ai/core/hook"
+import { SessionSchema } from "@opencode-ai/core/session/schema"
 
 export const Event = WorktreeEvent
 
@@ -24,6 +26,8 @@ export const Info = Schema.Struct({
   name: Schema.String,
   branch: Schema.optional(Schema.String),
   directory: Schema.String,
+  /** Commit the newly-created worktree started from, used for safe removal checks. */
+  baseCommit: Schema.optional(Schema.String),
 }).annotate({ identifier: "Worktree" })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -79,6 +83,10 @@ export class ListFailedError extends Schema.TaggedErrorClass<ListFailedError>()(
   message: Schema.String,
 }) {}
 
+export class StatusFailedError extends Schema.TaggedErrorClass<StatusFailedError>()("WorktreeStatusFailedError", {
+  message: Schema.String,
+}) {}
+
 export type Error =
   | NotGitError
   | NameGenerationFailedError
@@ -87,6 +95,7 @@ export type Error =
   | RemoveFailedError
   | ResetFailedError
   | ListFailedError
+  | StatusFailedError
 
 function slugify(input: string) {
   return input
@@ -123,6 +132,10 @@ export interface Interface {
   readonly list: () => Effect.Effect<(Omit<Info, "branch"> & { branch?: string })[], Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<boolean, Error>
   readonly reset: (input: ResetInput) => Effect.Effect<boolean, Error>
+  readonly changes: (input: {
+    directory: string
+    baseCommit?: string
+  }) => Effect.Effect<{ changedFiles: number; commits: number }, StatusFailedError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Worktree") {}
@@ -150,6 +163,9 @@ const layer: Layer.Layer<
     const gitSvc = yield* Git.Service
     const project = yield* Project.Service
     const store = yield* InstanceStore.Service
+    const hooks = Option.getOrUndefined(yield* Effect.serviceOption(Hook.Service))
+    const hookSessionID = SessionSchema.ID.create()
+    const hookWorktrees = new Set<string>()
 
     const git = Effect.fnUntraced(
       function* (args: string[], opts?: { cwd?: string }) {
@@ -208,7 +224,12 @@ const layer: Layer.Layer<
       const root = pathSvc.join(Global.Path.data, "worktree", ctx.project.id)
       yield* fs.makeDirectory(root, { recursive: true }).pipe(Effect.orDie)
 
-      return yield* candidate({ root, name: input?.name ? slugify(input.name) : "", detached: input?.detached })
+      const info = yield* candidate({ root, name: input?.name ? slugify(input.name) : "", detached: input?.detached })
+      const head = yield* git(["rev-parse", "HEAD"], { cwd: ctx.worktree })
+      if (head.code !== 0 || !head.text.trim()) {
+        return yield* new StatusFailedError({ message: head.stderr || head.text || "Failed to resolve current commit" })
+      }
+      return { ...info, baseCommit: head.text.trim() }
     })
 
     const setup = Effect.fnUntraced(function* (info: Info) {
@@ -234,17 +255,19 @@ const layer: Layer.Layer<
       const projectID = ctx.project.id
       const extra = startCommand?.trim()
 
-      const populated = yield* git(["reset", "--hard"], { cwd: info.directory })
-      if (populated.code !== 0) {
-        const message = populated.stderr || populated.text || "Failed to populate worktree"
-        yield* Effect.logError("worktree checkout failed", { directory: info.directory, message })
-        GlobalBus.emit("event", {
-          directory: info.directory,
-          project: ctx.project.id,
-          workspace: workspaceID,
-          payload: { type: Event.Failed.type, properties: { message } },
-        })
-        return
+      if (info.baseCommit !== undefined) {
+        const populated = yield* git(["reset", "--hard"], { cwd: info.directory })
+        if (populated.code !== 0) {
+          const message = populated.stderr || populated.text || "Failed to populate worktree"
+          yield* Effect.logError("worktree checkout failed", { directory: info.directory, message })
+          GlobalBus.emit("event", {
+            directory: info.directory,
+            project: ctx.project.id,
+            workspace: workspaceID,
+            payload: { type: Event.Failed.type, properties: { message } },
+          })
+          return
+        }
       }
 
       const booted = yield* store.load({ directory: info.directory }).pipe(
@@ -279,7 +302,11 @@ const layer: Layer.Layer<
     })
 
     const createFromInfo = Effect.fn("Worktree.createFromInfo")(function* (info: Info, startCommand?: string) {
-      yield* setup(info)
+      if (info.baseCommit !== undefined) yield* setup(info)
+      if (info.baseCommit === undefined) {
+        const ctx = yield* InstanceState.context
+        yield* project.addSandbox(ctx.project.id, info.directory).pipe(Effect.catch(() => Effect.void))
+      }
       yield* boot(info, startCommand).pipe(
         Effect.catchCause((cause) => Effect.logError("worktree bootstrap failed", { cause })),
         Effect.forkIn(scope),
@@ -287,6 +314,21 @@ const layer: Layer.Layer<
     })
 
     const create = Effect.fn("Worktree.create")(function* (input?: CreateInput) {
+      if (hooks?.worktreeCreate !== undefined) {
+        const requestedName = input?.name ? slugify(input.name) : Slug.create()
+        const name = requestedName || Slug.create()
+        const result = yield* hooks.worktreeCreate({ sessionID: hookSessionID, name })
+        if (result.worktreePath !== undefined) {
+          const info = { name, directory: pathSvc.resolve(result.worktreePath) } satisfies Info
+          const canonical = yield* fs.realPath(info.directory).pipe(Effect.catch(() => Effect.succeed(info.directory)))
+          hookWorktrees.add(pathSvc.normalize(canonical))
+          yield* createFromInfo(info, input?.startCommand)
+          return info
+        }
+        if (result.executions.some((execution) => execution.outcome !== "success")) {
+          return yield* new CreateFailedError({ message: "WorktreeCreate hook failed" })
+        }
+      }
       const info = yield* makeWorktreeInfo({ name: input?.name })
       yield* createFromInfo(info, input?.startCommand)
       return info
@@ -297,6 +339,20 @@ const layer: Layer.Layer<
       const real = yield* fs.realPath(abs).pipe(Effect.catch(() => Effect.succeed(abs)))
       const normalized = pathSvc.normalize(real)
       return process.platform === "win32" ? normalized.toLowerCase() : normalized
+    })
+
+    const removeByHook = Effect.fnUntraced(function* (directory: string) {
+      if (hooks?.worktreeRemove === undefined) return false
+      const executions = yield* hooks.worktreeRemove({ sessionID: hookSessionID, worktreePath: directory })
+      if (executions.length === 0) return false
+      const failed = executions.find((execution) => execution.outcome !== "success")
+      if (failed)
+        return yield* new RemoveFailedError({
+          message: failed.blockingError ?? failed.stderr ?? "WorktreeRemove hook failed",
+        })
+      hookWorktrees.delete(directory)
+      yield* store.disposeDirectory(directory)
+      return true
     })
 
     function parseWorktreeList(text: string) {
@@ -387,11 +443,16 @@ const layer: Layer.Layer<
 
     const remove = Effect.fn("Worktree.remove")(function* (input: RemoveInput) {
       const ctx = yield* InstanceState.context
-      if (ctx.project.vcs !== "git") {
-        return yield* new NotGitError({ message: "Worktrees are only supported for git projects" })
+      const directory = yield* canonical(input.directory)
+
+      if (hookWorktrees.has(directory)) {
+        if (yield* removeByHook(directory)) return true
       }
 
-      const directory = yield* canonical(input.directory)
+      if (ctx.project.vcs !== "git") {
+        if (yield* removeByHook(directory)) return true
+        return yield* new NotGitError({ message: "Worktrees are only supported for git projects" })
+      }
 
       // Preserve the loaded path casing for the store cache; `directory` is lowercased on Windows.
       if (directory !== (yield* canonical(ctx.worktree))) yield* store.disposeDirectory(input.directory)
@@ -405,6 +466,7 @@ const layer: Layer.Layer<
       const entry = yield* locateWorktree(entries, directory)
 
       if (!entry?.path) {
+        if (yield* removeByHook(directory)) return true
         const directoryExists = yield* fs.exists(directory).pipe(Effect.orDie)
         if (directoryExists) {
           yield* stopFsmonitor(directory)
@@ -610,7 +672,31 @@ const layer: Layer.Layer<
       return true
     })
 
-    return Service.of({ makeWorktreeInfo, createFromInfo, create, list, remove, reset })
+    const changes = Effect.fn("Worktree.changes")(function* (input: { directory: string; baseCommit?: string }) {
+      const status = yield* git(["status", "--porcelain"], { cwd: input.directory })
+      if (status.code !== 0) {
+        return yield* new StatusFailedError({
+          message: status.stderr || status.text || `Failed to inspect worktree ${input.directory}`,
+        })
+      }
+      if (!input.baseCommit) {
+        return yield* new StatusFailedError({
+          message: "Cannot verify worktree commits without the creation baseline",
+        })
+      }
+      const revList = yield* git(["rev-list", "--count", `${input.baseCommit}..HEAD`], { cwd: input.directory })
+      if (revList.code !== 0) {
+        return yield* new StatusFailedError({
+          message: revList.stderr || revList.text || `Failed to inspect worktree commits ${input.directory}`,
+        })
+      }
+      return {
+        changedFiles: status.text.split("\n").filter((line) => line.trim()).length,
+        commits: Number(revList.text.trim()) || 0,
+      }
+    })
+
+    return Service.of({ makeWorktreeInfo, createFromInfo, create, list, remove, reset, changes })
   }),
 )
 

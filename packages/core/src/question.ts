@@ -27,6 +27,12 @@ export type Request = typeof Request.Type
 export const Answer = Question.Answer
 export type Answer = typeof Answer.Type
 
+export const Annotation = Question.Annotation
+export type Annotation = typeof Annotation.Type
+
+export const Attachment = Question.Attachment
+export type Attachment = typeof Attachment.Type
+
 export const Reply = Question.Reply
 export type Reply = typeof Reply.Type
 
@@ -51,10 +57,14 @@ export interface AskInput {
 export interface ReplyInput {
   readonly requestID: ID
   readonly answers: ReadonlyArray<Answer>
+  readonly annotations?: Readonly<Record<string, Annotation>>
+  readonly attachments?: ReadonlyArray<Attachment>
+  readonly feedback?: string
 }
 
 export interface Interface {
   readonly ask: (input: AskInput) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
+  readonly askDetailed: (input: AskInput) => Effect.Effect<Reply, RejectedError>
   readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
   readonly reject: (requestID: ID) => Effect.Effect<void, NotFoundError>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -64,7 +74,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
 
 interface Pending {
   readonly request: Request
-  readonly deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
+  readonly deferred: Deferred.Deferred<Reply, RejectedError>
 }
 
 /**
@@ -90,11 +100,11 @@ const layer = Layer.effect(
       ),
     )
 
-    const ask = Effect.fn("QuestionV2.ask")((input: AskInput) =>
+    const askDetailed = Effect.fn("QuestionV2.askDetailed")((input: AskInput) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const id = ID.ascending()
-          const deferred = yield* Deferred.make<ReadonlyArray<Answer>, RejectedError>()
+          const deferred = yield* Deferred.make<Reply, RejectedError>()
           const request: Request = { id, ...input }
           pending.set(id, { request, deferred })
           return yield* events.publish(Event.Asked, request).pipe(
@@ -109,6 +119,10 @@ const layer = Layer.effect(
       ),
     )
 
+    const ask = Effect.fn("QuestionV2.ask")((input: AskInput) =>
+      askDetailed(input).pipe(Effect.map((response) => response.answers)),
+    )
+
     const reply = Effect.fn("QuestionV2.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
@@ -118,8 +132,16 @@ const layer = Layer.effect(
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
             answers: input.answers.map((answer) => [...answer]),
+            annotations: input.annotations,
+            attachments: input.attachments ? [...input.attachments] : undefined,
+            feedback: input.feedback,
           })
-          yield* Deferred.succeed(existing.deferred, input.answers)
+          yield* Deferred.succeed(existing.deferred, {
+            answers: input.answers.map((answer) => [...answer]),
+            annotations: input.annotations,
+            attachments: input.attachments ? [...input.attachments] : undefined,
+            feedback: input.feedback,
+          })
           pending.delete(input.requestID)
         }),
       ),
@@ -144,7 +166,7 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.request)
     })
 
-    return Service.of({ ask, reply, reject, list })
+    return Service.of({ ask, askDetailed, reply, reject, list })
   }),
 )
 

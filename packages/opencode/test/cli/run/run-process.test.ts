@@ -4,9 +4,66 @@
 // `opencode.run(message, opts?)` to spawn `bun src/index.ts run ...` with
 // `OPENCODE_CONFIG_CONTENT` providing the test provider config inline.
 import { describe, expect } from "bun:test"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { Effect } from "effect"
+import path from "node:path"
 import { reply } from "../../lib/llm-server"
 import { cliIt } from "../../lib/cli-process"
+import { testProviderConfig } from "../../lib/test-provider"
+
+function permissionPromptServer(results: ReadonlyArray<Record<string, unknown>>) {
+  return Effect.acquireRelease(
+    Effect.promise(async () => {
+      const calls: Array<Record<string, unknown>> = []
+      const protocol = new Server({ name: "permission-prompt", version: "1.0.0" }, { capabilities: { tools: {} } })
+      protocol.setRequestHandler(ListToolsRequestSchema, () =>
+        Promise.resolve({
+          tools: [
+            {
+              name: "permission_prompt",
+              description: "Resolve a Claude permission prompt",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ],
+        }),
+      )
+      protocol.setRequestHandler(CallToolRequestSchema, (request) => {
+        calls.push(request.params.arguments ?? {})
+        const result = results[calls.length - 1] ?? results.at(-1) ?? { behavior: "deny", message: "no decision" }
+        return Promise.resolve({
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                ...result,
+                toolUseID:
+                  typeof request.params.arguments?.tool_use_id === "string"
+                    ? request.params.arguments.tool_use_id
+                    : undefined,
+              }),
+            },
+          ],
+        })
+      })
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        enableJsonResponse: true,
+      })
+      await protocol.connect(transport)
+      const http = Bun.serve({ port: 0, fetch: (request) => transport.handleRequest(request) })
+      return { calls, protocol, http, url: http.url.toString() }
+    }),
+    (server) =>
+      Effect.promise(async () => {
+        await server.protocol.close().catch(() => {})
+        server.http.stop(true)
+      }),
+  )
+}
 
 describe("opencode run (non-interactive subprocess)", () => {
   // Happy path: prompt completes, output reaches stdout, process exits 0.
@@ -50,7 +107,7 @@ describe("opencode run (non-interactive subprocess)", () => {
     ({ llm, opencode }) =>
       Effect.gen(function* () {
         yield* llm.reason("  considering  ", { text: "  answer  " })
-        const thinking = yield* opencode.run("think", { extraArgs: ["--thinking"] })
+        const thinking = yield* opencode.run("think", { extraArgs: ["--thinking=enabled"] })
         opencode.expectExit(thinking, 0)
         expect(thinking.stdout).toBe("Thinking: considering\nanswer\n")
 
@@ -58,6 +115,142 @@ describe("opencode run (non-interactive subprocess)", () => {
         const plain = yield* opencode.run("think again")
         opencode.expectExit(plain, 0)
         expect(plain.stdout).toBe("visible\n")
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "applies Claude max-thinking-tokens compatibility and thinking precedence",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.reason("budgeted", { text: "answer" })
+        const budgeted = yield* opencode.run("think with a token budget", {
+          extraArgs: ["--max-thinking-tokens=1234"],
+        })
+        opencode.expectExit(budgeted, 0)
+        expect(budgeted.stdout).toBe("Thinking: budgeted\nanswer\n")
+
+        yield* llm.reason("hidden", { text: "visible" })
+        const disabled = yield* opencode.run("disable thinking explicitly", {
+          extraArgs: ["--max-thinking-tokens=1234", "--thinking=disabled"],
+        })
+        opencode.expectExit(disabled, 0)
+        expect(disabled.stdout).toBe("visible\n")
+
+        yield* llm.reason("also hidden", { text: "environment wins" })
+        const environment = yield* opencode.run("disable the deprecated budget from the environment", {
+          extraArgs: ["--max-thinking-tokens=1234"],
+          env: { MAX_THINKING_TOKENS: "0" },
+        })
+        opencode.expectExit(environment, 0)
+        expect(environment.stdout).toBe("environment wins\n")
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "persists Claude --name for new and resumed sessions",
+    ({ home, llm, opencode }) =>
+      Effect.gen(function* () {
+        const server = yield* opencode.serve()
+        const client = createOpencodeClient({ baseUrl: server.url, directory: home })
+        yield* llm.text("created")
+        const created = yield* opencode.run("create a named session", {
+          extraArgs: ["--attach", server.url, "--output-format=json", "--name=Initial name"],
+        })
+        opencode.expectExit(created, 0)
+        const sessionID = (JSON.parse(created.stdout) as { session_id: string }).session_id
+        expect((yield* Effect.promise(() => client.session.get({ sessionID }))).data?.title).toBe("Initial name")
+
+        yield* llm.text("resumed")
+        const resumed = yield* opencode.run("rename the resumed session", {
+          extraArgs: ["--attach", server.url, "--resume", sessionID, "--name=Renamed session"],
+        })
+        opencode.expectExit(resumed, 0)
+        expect((yield* Effect.promise(() => client.session.get({ sessionID }))).data?.title).toBe("Renamed session")
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "creates, resumes, and forks Claude UUID session IDs through a shared daemon",
+    ({ home, llm, opencode }) =>
+      Effect.gen(function* () {
+        const server = yield* opencode.serve()
+        const client = createOpencodeClient({ baseUrl: server.url, directory: home })
+        const originalID = "11111111-1111-1111-1111-111111111111"
+        const forkID = "22222222-2222-2222-2222-222222222222"
+
+        yield* llm.text("created")
+        const created = yield* opencode.run("create a UUID session", {
+          extraArgs: ["--attach", server.url, "--output-format=json", "--session-id", originalID],
+        })
+        opencode.expectExit(created, 0)
+        expect((JSON.parse(created.stdout) as { session_id: string }).session_id).toBe(originalID)
+        expect((yield* Effect.promise(() => client.session.get({ sessionID: `ses_${originalID}` }))).data?.id).toBe(
+          `ses_${originalID}`,
+        )
+
+        yield* llm.text("resumed")
+        const resumed = yield* opencode.run("resume the UUID session", {
+          extraArgs: ["--attach", server.url, "--output-format=json", "--resume", originalID],
+        })
+        opencode.expectExit(resumed, 0)
+        expect((JSON.parse(resumed.stdout) as { session_id: string }).session_id).toBe(originalID)
+
+        yield* llm.text("forked")
+        const forked = yield* opencode.run("fork with a UUID session", {
+          extraArgs: [
+            "--attach",
+            server.url,
+            "--output-format=json",
+            "--resume",
+            originalID,
+            "--fork-session",
+            "--session-id",
+            forkID,
+          ],
+        })
+        opencode.expectExit(forked, 0)
+        expect((JSON.parse(forked.stdout) as { session_id: string }).session_id).toBe(forkID)
+        expect((yield* Effect.promise(() => client.session.get({ sessionID: `ses_${forkID}` }))).data?.id).toBe(
+          `ses_${forkID}`,
+        )
+
+        const duplicate = yield* opencode.run("reuse a UUID session", {
+          extraArgs: ["--attach", server.url, "--session-id", originalID],
+        })
+        expect(duplicate.exitCode).not.toBe(0)
+        expect(duplicate.stderr).toContain(`Session ID ${originalID} is already in use.`)
+
+        const invalid = yield* opencode.run("reject an invalid UUID session", {
+          extraArgs: ["--attach", server.url, "--session-id", "not-a-uuid"],
+        })
+        expect(invalid.exitCode).not.toBe(0)
+        expect(invalid.stderr).toContain("Invalid session ID. Must be a valid UUID.")
+      }),
+    90_000,
+  )
+
+  cliIt.concurrent(
+    "enforces Claude max turns from the durable headless prompt",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.push(
+          reply().tool("bash", {
+            command: "printf one-turn",
+            description: "Use the only allowed turn",
+          }),
+        )
+        yield* llm.text("must not run")
+
+        const result = yield* opencode.run("stop after one turn", {
+          extraArgs: ["--max-turns=1", "--dangerously-skip-permissions"],
+        })
+
+        expect(result.exitCode).not.toBe(0)
+        expect(result.stdout).toBe("Error: Reached max turns (1)\n")
+        expect(yield* llm.inputs).toHaveLength(1)
       }),
     60_000,
   )
@@ -177,7 +370,7 @@ describe("opencode run (non-interactive subprocess)", () => {
 
         const result = yield* opencode.run("exercise json records", {
           format: "json",
-          extraArgs: ["--thinking", "--dangerously-skip-permissions"],
+          extraArgs: ["--thinking=enabled", "--dangerously-skip-permissions"],
         })
 
         expect(result.exitCode).toBe(0)
@@ -213,7 +406,7 @@ describe("opencode run (non-interactive subprocess)", () => {
   )
 
   cliIt.concurrent(
-    "--format json records partial output for an unknown stream finish",
+    "--format json records only durable partial output for an unknown stream finish",
     ({ llm, opencode }) =>
       Effect.gen(function* () {
         yield* llm.push(
@@ -227,16 +420,9 @@ describe("opencode run (non-interactive subprocess)", () => {
 
         const events = opencode.parseJsonEvents(result.stdout)
         expect(result.exitCode).toBe(0)
-        expect(events.map((event) => event.type)).toEqual([
-          "step_start",
-          "text",
-          "tool_use",
-          "step_finish",
-          "step_start",
-          "step_finish",
-        ])
+        expect(events.map((event) => event.type)).toEqual(["step_start", "text", "tool_use", "step_finish"])
         expect(events[1]?.part).toEqual(expect.objectContaining({ type: "text", text: "partial json" }))
-        expect(events.at(-1)?.part).toEqual(expect.objectContaining({ type: "step-finish", reason: "unknown" }))
+        expect(events.at(-1)?.part).toEqual(expect.objectContaining({ type: "step-finish", reason: "tool-calls" }))
       }),
     60_000,
   )
@@ -250,7 +436,7 @@ describe("opencode run (non-interactive subprocess)", () => {
         const denied = yield* opencode.run("request permission", { permission: { bash: "ask" } })
         opencode.expectExit(denied, 0)
         expect(denied.stderr).toContain("permission requested: bash")
-        expect(denied.stdout).toBe("")
+        expect(denied.stdout).toContain("continued after rejection")
 
         yield* llm.reset
         yield* llm.tool("bash", { command: "rm -f allowed-file", description: "Remove a test file" })
@@ -273,6 +459,260 @@ describe("opencode run (non-interactive subprocess)", () => {
         opencode.expectExit(explicitlyDenied, 0)
         expect(explicitlyDenied.stdout).toContain("continued after explicit denial")
         expect(yield* Effect.promise(() => Bun.file(`${home}/explicitly-denied`).exists())).toBe(false)
+      }),
+    60_000,
+  )
+
+  cliIt.live(
+    "uses a Claude MCP permission prompt tool through a shared daemon and applies updated input",
+    ({ home, llm, opencode }) =>
+      Effect.gen(function* () {
+        const original = `bun -e "await Bun.write('permission-original','x')"`
+        const updated = `bun -e "await Bun.write('permission-updated','x')"`
+        const deniedCommand = `bun -e "await Bun.write('permission-denied','x')"`
+        yield* Effect.promise(() => Bun.write(`${home}/permission-readable`, "remembered permission"))
+        const prompt = yield* permissionPromptServer([
+          {
+            behavior: "allow",
+            updatedInput: { command: updated, description: "Write the updated marker" },
+            updatedPermissions: [
+              {
+                type: "addRules",
+                rules: [{ toolName: "Read" }],
+                behavior: "allow",
+                destination: "localSettings",
+              },
+            ],
+            decisionClassification: "user_temporary",
+          },
+          {
+            behavior: "deny",
+            message: "denied by permission prompt",
+            interrupt: false,
+            decisionClassification: "user_reject",
+          },
+        ])
+        const daemon = yield* opencode.serve({
+          env: {
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({
+              ...testProviderConfig(llm.url),
+              permission: { bash: "ask", read: "ask" },
+            }),
+          },
+        })
+        yield* llm.tool("bash", { command: original, description: "Write the original marker" })
+        yield* llm.tool("bash", { command: deniedCommand, description: "Write the denied marker" })
+        yield* llm.tool("read", { path: "permission-readable", offset: 1, limit: 20 })
+        yield* llm.text("continued after permission prompt")
+        const result = yield* opencode.run("use the permission prompt tool", {
+          permission: { bash: "ask", read: "ask" },
+          extraArgs: [
+            "--attach",
+            daemon.url,
+            `--mcp-config=${JSON.stringify({ mcpServers: { permissions: { type: "http", url: prompt.url } } })}`,
+            "--strict-mcp-config",
+            "--permission-prompt-tool=mcp__permissions__permission_prompt",
+            "--",
+          ],
+          timeoutMs: 60_000,
+        })
+
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toContain("continued after permission prompt")
+        expect(prompt.calls).toHaveLength(2)
+        expect(prompt.calls[0]).toMatchObject({
+          tool_name: "bash",
+          input: { command: original, description: "Write the original marker" },
+        })
+        expect(yield* Effect.promise(() => Bun.file(`${home}/permission-original`).exists())).toBe(false)
+        const updatedExists = yield* Effect.promise(() => Bun.file(`${home}/permission-updated`).exists())
+        expect(updatedExists).toBe(true)
+        expect(prompt.calls[1]).toMatchObject({
+          tool_name: "bash",
+          input: { command: deniedCommand, description: "Write the denied marker" },
+        })
+        expect(yield* Effect.promise(() => Bun.file(`${home}/permission-denied`).exists())).toBe(false)
+        const localSettings = yield* Effect.promise(() => Bun.file(`${home}/.stodex/stodex.jsonc`).json())
+        expect(localSettings.permission.read["*"]).toBe("allow")
+        const input = (yield* llm.inputs)[0]
+        const advertised = JSON.stringify(input?.tools ?? [])
+        expect(advertised).not.toContain("permissions_permission_prompt")
+      }),
+    90_000,
+  )
+
+  cliIt.concurrent(
+    "applies Claude tool selection and allow/deny CLI rules",
+    ({ home, llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.text("read-only tool selection")
+        const selected = yield* opencode.run("inspect available tools", { extraArgs: ["--tools=Read", "--"] })
+        opencode.expectExit(selected, 0)
+        const request = (yield* llm.inputs).at(-1)
+        const advertised = Array.isArray(request?.tools)
+          ? request.tools.flatMap((tool) => {
+              if (!tool || typeof tool !== "object" || !("function" in tool)) return []
+              const definition = tool.function
+              if (!definition || typeof definition !== "object" || !("name" in definition)) return []
+              return typeof definition.name === "string" ? [definition.name] : []
+            })
+          : []
+        expect(advertised).toEqual(["read"])
+
+        yield* llm.reset
+        yield* llm.tool("bash", { command: "bun --version", description: "Print the Bun version" })
+        yield* llm.text("continued after allowed tool")
+        const allowed = yield* opencode.run("use allowed tool", {
+          permission: { bash: "ask" },
+          extraArgs: ["--allowed-tools=Bash(bun:*)", "--"],
+        })
+        opencode.expectExit(allowed, 0)
+        expect(allowed.stderr).not.toContain("permission requested: bash")
+        expect(allowed.stdout).toContain("continued after allowed tool")
+
+        yield* llm.reset
+        yield* llm.tool("bash", {
+          command: `bun -e "await Bun.write('cli-denied','x')"`,
+          description: "Create a denied marker",
+        })
+        yield* llm.text("continued after denied tool")
+        const denied = yield* opencode.run("use denied tool", {
+          extraArgs: ["--dangerously-skip-permissions", "--disallowed-tools=Bash", "--"],
+        })
+        opencode.expectExit(denied, 0)
+        expect(denied.stdout).toContain("continued after denied tool")
+        expect(yield* Effect.promise(() => Bun.file(`${home}/cli-denied`).exists())).toBe(false)
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "loads Claude --settings env and additional directory permissions before instance startup",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const external = yield* fs.makeTempDirectory({ prefix: "claude-settings-dir-" })
+        yield* Effect.addFinalizer(() => fs.remove(external, { recursive: true }).pipe(Effect.ignore))
+        const marker = path.join(external, "settings-marker")
+        yield* llm.tool("bash", {
+          command: `bun -e "await Bun.write('${marker.replaceAll("\\", "/")}',process.env.CLAUDE_FLAG_ENV??'missing')"`,
+          description: "Write the settings marker",
+        })
+        yield* llm.text("settings applied")
+
+        const result = yield* opencode.run("use flag settings", {
+          extraArgs: [
+            `--settings=${JSON.stringify({
+              env: { CLAUDE_FLAG_ENV: "active" },
+              permissions: { additionalDirectories: [external] },
+            })}`,
+            "--",
+          ],
+        })
+
+        opencode.expectExit(result, 0)
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("active")
+        expect(result.stderr).not.toContain("permission requested: external_directory")
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "reports --settings and --setting-sources failures from Claude's independent startup stages",
+    ({ opencode }) =>
+      Effect.gen(function* () {
+        const settings = yield* opencode.spawn([
+          "run",
+          "--settings=missing-settings.json",
+          "--setting-sources=unknown",
+          "startup",
+        ])
+        expect(settings.exitCode).not.toBe(0)
+        expect(settings.stderr).toContain("Error processing settings: Settings file not found:")
+        expect(settings.stderr).not.toContain("Error processing --setting-sources")
+
+        const sources = yield* opencode.spawn(["run", "--settings={}", "--setting-sources=unknown", "startup"])
+        expect(sources.exitCode).not.toBe(0)
+        expect(sources.stderr).toContain(
+          "Error processing --setting-sources: Invalid setting source: unknown. Valid options are: user, project, local",
+        )
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "loads --add-dir skills and opt-in CLAUDE.md context",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const external = yield* fs.makeTempDirectory({ prefix: "claude-add-dir-" })
+        yield* Effect.addFinalizer(() => fs.remove(external, { recursive: true }).pipe(Effect.ignore))
+        yield* fs.writeFileString(path.join(external, "CLAUDE.md"), "additional directory instruction sentinel")
+        yield* fs.writeWithDirs(path.join(external, ".stodex", "CLAUDE.md"), "additional directory dot-stodex sentinel")
+        yield* fs.writeWithDirs(
+          path.join(external, ".stodex", "rules", "nested", "external.md"),
+          "additional directory recursive rule sentinel",
+        )
+        yield* fs.writeWithDirs(
+          path.join(external, ".stodex", "skills", "external-skill", "SKILL.md"),
+          "---\nname: external-skill\ndescription: additional directory skill sentinel\n---\nUse this external skill.",
+        )
+        yield* llm.text("context loaded")
+
+        const result = yield* opencode.run("inspect additional context", {
+          extraArgs: [`--add-dir=${external}`, "--"],
+          env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
+        })
+
+        opencode.expectExit(result, 0)
+        const input = JSON.stringify(yield* llm.inputs)
+        expect(input).toContain("additional directory skill sentinel")
+        expect(input).toContain("additional directory instruction sentinel")
+        expect(input).toContain("additional directory dot-stodex sentinel")
+        expect(input).toContain("additional directory recursive rule sentinel")
+      }),
+    60_000,
+  )
+
+  cliIt.live(
+    "loads --add-dir context and lazy skills through a shared daemon",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const external = yield* fs.makeTempDirectory({ prefix: "claude-daemon-add-dir-" })
+        yield* Effect.addFinalizer(() => fs.remove(external, { recursive: true }).pipe(Effect.ignore))
+        yield* fs.writeFileString(path.join(external, "CLAUDE.md"), "shared daemon instruction sentinel")
+        yield* fs.writeWithDirs(
+          path.join(external, ".stodex", "rules", "nested", "external.md"),
+          "shared daemon recursive rule sentinel",
+        )
+        yield* fs.writeWithDirs(
+          path.join(external, ".stodex", "skills", "daemon-skill", "SKILL.md"),
+          [
+            "---",
+            "name: daemon-skill",
+            "description: shared daemon skill metadata sentinel",
+            "---",
+            "SHARED DAEMON LAZY SKILL BODY SENTINEL",
+          ].join("\n"),
+        )
+        yield* llm.tool("skill", { name: "daemon-skill" })
+        yield* llm.text("shared daemon context loaded")
+        const server = yield* opencode.serve()
+
+        const result = yield* opencode.run("inspect shared daemon additional context", {
+          extraArgs: ["--attach", server.url, `--add-dir=${external}`, "--"],
+          env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" },
+        })
+
+        opencode.expectExit(result, 0)
+        const inputs = yield* llm.inputs
+        const first = JSON.stringify(inputs[0])
+        expect(first).toContain("shared daemon instruction sentinel")
+        expect(first).toContain("shared daemon recursive rule sentinel")
+        expect(first).toContain("shared daemon skill metadata sentinel")
+        expect(first).not.toContain("SHARED DAEMON LAZY SKILL BODY SENTINEL")
+        expect(JSON.stringify(inputs.at(-1))).toContain("SHARED DAEMON LAZY SKILL BODY SENTINEL")
       }),
     60_000,
   )

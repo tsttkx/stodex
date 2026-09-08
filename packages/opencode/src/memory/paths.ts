@@ -28,7 +28,7 @@ export function dreamEnabled(config: ConfigV1.Info) {
 }
 
 export function base() {
-  return process.env.STODEX_REMOTE_MEMORY_DIR ?? Flag.OPENCODE_CONFIG_DIR ?? Global.Path.config
+  return process.env.STODEX_REMOTE_MEMORY_DIR ?? Global.make().config
 }
 
 export function sanitize(name: string) {

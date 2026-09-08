@@ -6,9 +6,16 @@ export function make(overrides: Partial<Config.Interface> = {}) {
   return Config.Service.of({
     get: () => Effect.succeed({}),
     getGlobal: () => Effect.succeed({}),
+    getPermissionSource: () => Effect.succeed({ permission: {} }),
     getConsoleState: () => Effect.succeed(emptyConsoleState),
+    diagnostics: () => Effect.succeed({ agentParseErrors: [] }),
     update: () => Effect.void,
     updateGlobal: (config) => Effect.succeed({ info: config, changed: false }),
+    updatePermissionSource: (input) =>
+      Effect.succeed({
+        permission: input.permission,
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      }),
     invalidate: () => Effect.void,
     directories: () => Effect.succeed([]),
     waitForDependencies: () => Effect.void,

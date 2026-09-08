@@ -1,11 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod/v4'
-import {
-  WORKFLOW_COMPAT_DIR_NAME,
-  WORKFLOW_DIR_NAME,
-  WORKFLOW_TOOL_NAME,
-} from '../constants.js'
+import { WORKFLOW_DIR_NAME, WORKFLOW_TOOL_NAME } from '../constants.js'
 import { resolveNamedWorkflow } from '../engine/namedWorkflows.js'
 import { runWorkflow } from '../engine/runWorkflow.js'
 import { parseScript } from '../engine/script.js'
@@ -43,7 +39,7 @@ export type WorkflowToolDescriptor = {
 
 const WORKFLOW_TOOL_PROMPT = `Use the Workflow tool to execute a workflow script that orchestrates multiple subagents deterministically. The script runs in the background; you receive a run_id immediately and are notified on completion.
 
-Provide the script inline via "script", or reference a named workflow via "name" (resolved from .stodex/workflows/, with .claude/workflows/ compatibility), or an existing file via "scriptPath". Pass "args" as a real JSON value (object/array/string), not a stringified string.
+Provide the script inline via "script", or reference a named workflow via "name" (resolved from .stodex/workflows/), or an existing file via "scriptPath". Pass "args" as a real JSON value (object/array/string), not a stringified string.
 
 Use "resumeFromRunId" to resume a prior run — completed agent() calls replay from the journal instantly.
 
@@ -250,12 +246,10 @@ async function resolveScriptSource(
         `Named workflow name "${input.name}" is invalid (contains path separators or is . / ..)`,
       )
     }
-    const found =
-      (await resolveNamedWorkflow(join(cwd, WORKFLOW_DIR_NAME), input.name)) ??
-      (await resolveNamedWorkflow(
-        join(cwd, WORKFLOW_COMPAT_DIR_NAME),
-        input.name,
-      ))
+    const found = await resolveNamedWorkflow(
+      join(cwd, WORKFLOW_DIR_NAME),
+      input.name,
+    )
     if (!found) {
       throw new Error(
         `Named workflow "${input.name}" not found (looked in ${WORKFLOW_DIR_NAME}/)`,

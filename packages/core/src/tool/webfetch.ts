@@ -17,6 +17,7 @@ export const name = "webfetch"
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 export const DEFAULT_TIMEOUT_SECONDS = 30
 export const MAX_TIMEOUT_SECONDS = 120
+const MAX_REDIRECTS = 10
 
 export const description = `Fetch content from an HTTP or HTTPS URL and return it as text, markdown, or HTML. Markdown is the default.
 
@@ -86,8 +87,29 @@ const assertHttpUrl = (url: URL) => {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("URL must use http:// or https://")
 }
 
-const execute = (http: HttpClient.HttpClient, url: string, format: Format, userAgent = browserUserAgent) =>
-  http.execute(request(url, format, userAgent)).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk))
+const execute = (
+  http: HttpClient.HttpClient,
+  url: string,
+  format: Format,
+  userAgent = browserUserAgent,
+  redirects = 0,
+): Effect.Effect<HttpClientResponse.HttpClientResponse, unknown> =>
+  http.execute(request(url, format, userAgent)).pipe(
+    Effect.flatMap((response) => {
+      const location = response.headers.location
+      if (response.status >= 300 && response.status < 400 && location && redirects < MAX_REDIRECTS) {
+        return Effect.try({
+          try: () => {
+            const target = new URL(location, url)
+            assertHttpUrl(target)
+            return target.toString()
+          },
+          catch: (error) => error,
+        }).pipe(Effect.flatMap((target) => execute(http, target, format, userAgent, redirects + 1)))
+      }
+      return HttpClientResponse.filterStatusOk(response)
+    }),
+  )
 
 const collectBody = (response: HttpClientResponse.HttpClientResponse) =>
   collectBoundedResponseBody(
@@ -125,6 +147,8 @@ const layer = Layer.effectDiscard(
       .register({
         [name]: Tool.make({
           description,
+          searchHint: "fetch and extract content from a URL",
+          shouldDefer: true,
           input: Input,
           output: Output,
           toModelOutput: ({ output }) => [{ type: "text", text: output.output }],

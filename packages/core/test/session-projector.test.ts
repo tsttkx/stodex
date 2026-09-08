@@ -243,9 +243,10 @@ describe("SessionProjector", () => {
         timestamp: created,
         model,
       })
+      const removedID = SessionMessage.ID.create()
       yield* events.publish(SessionEvent.Synthetic, {
         sessionID,
-        messageID: SessionMessage.ID.create(),
+        messageID: removedID,
         timestamp: created,
         text: "synthetic context",
       })
@@ -261,6 +262,10 @@ describe("SessionProjector", () => {
         timestamp: DateTime.makeUnsafe(1),
         callID: "shell-1",
         output: "/project",
+        stderr: "warning",
+        exitCode: 0,
+        interrupted: false,
+        persisted: true,
       })
       const compactionID = SessionMessage.ID.create()
       yield* events.publish(SessionEvent.Compaction.Started, {
@@ -299,6 +304,23 @@ describe("SessionProjector", () => {
         text: "summary",
         recent: "recent context",
       })
+      yield* events.publish(SessionEvent.Retried, {
+        sessionID,
+        timestamp: DateTime.makeUnsafe(2),
+        attempt: 1,
+        maxRetries: 10,
+        delayMs: 500,
+        error: {
+          message: "temporary provider failure",
+          statusCode: 529,
+          isRetryable: true,
+        },
+      })
+      yield* events.publish(SessionEvent.MessageRemoved, {
+        sessionID,
+        timestamp: DateTime.makeUnsafe(3),
+        messageID: removedID,
+      })
 
       const rows = yield* db
         .select()
@@ -314,18 +336,29 @@ describe("SessionProjector", () => {
       expect(messages.map((message) => message.type)).toEqual([
         "agent-switched",
         "model-switched",
-        "synthetic",
         "shell",
         "compaction",
       ])
       expect(messages.find((message) => message.type === "shell")).toMatchObject({
         output: "/project",
+        stderr: "warning",
+        exitCode: 0,
+        interrupted: false,
+        persisted: true,
         time: { completed: DateTime.makeUnsafe(1) },
       })
       expect(messages.find((message) => message.type === "compaction")).toMatchObject({
         summary: "summary",
         recent: "recent context",
       })
+      expect(
+        yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.type, EventV2.versionedType(SessionEvent.Retried.type, 1)))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(1)
       expect(
         yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie),
       ).toMatchObject({

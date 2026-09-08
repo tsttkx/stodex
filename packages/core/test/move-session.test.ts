@@ -92,7 +92,12 @@ describe("MoveSession", () => {
         .pipe(Effect.orDie)
 
       yield* MoveSession.Service.use((service) =>
-        service.moveSession({ sessionID, destination: { directory: moved }, moveChanges: true }),
+        service.moveSession({
+          sessionID,
+          destination: { directory: moved },
+          moveChanges: true,
+          metadata: { worktree: { originalDirectory: source, worktreeDirectory: moved } },
+        }),
       )
 
       expect(yield* Effect.promise(() => fs.readFile(path.join(moved, "tracked.txt"), "utf8"))).toBe("changed\n")
@@ -101,11 +106,26 @@ describe("MoveSession", () => {
       expect(yield* Effect.promise(() => Bun.file(path.join(source, "untracked.txt")).exists())).toBe(false)
       expect(
         yield* db
-          .select({ directory: SessionTable.directory, path: SessionTable.path })
+          .select({ directory: SessionTable.directory, path: SessionTable.path, metadata: SessionTable.metadata })
           .from(SessionTable)
           .where(eq(SessionTable.id, sessionID))
           .get(),
-      ).toEqual({ directory: moved, path: "" })
+      ).toEqual({
+        directory: moved,
+        path: "",
+        metadata: { worktree: { originalDirectory: source, worktreeDirectory: moved } },
+      })
+
+      yield* MoveSession.Service.use((service) =>
+        service.moveSession({ sessionID, destination: { directory: source }, metadata: null }),
+      )
+      expect(
+        yield* db
+          .select({ directory: SessionTable.directory, metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get(),
+      ).toEqual({ directory: source, metadata: null })
     }),
   )
 

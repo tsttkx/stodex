@@ -1,4 +1,4 @@
-import { Brand, Context, Layer } from "effect"
+import { Brand, Context, Effect, Layer } from "effect"
 
 type AnyNode = Node<unknown, unknown, any>
 type RuntimeLayer = Layer.Layer<never, unknown, unknown>
@@ -250,6 +250,7 @@ export function hoist<A, E, T extends Tag, const Items extends Replacements = re
 export function compile<A, E, const Items extends Replacements = readonly []>(
   root: Node<A, E, any>,
   replacements?: ValidReplacements<Items>,
+  options: { readonly allowUnbound?: boolean } = {},
 ): Layer.Layer<A, E> {
   const replacementMap = replacementMapFrom(replacements)
   const cache = new Map<AnyNode, RuntimeLayer>()
@@ -257,7 +258,10 @@ export function compile<A, E, const Items extends Replacements = readonly []>(
     walk<RuntimeLayer>(
       node,
       (node, context) => {
-        if (node.kind === "unbound") throw new Error(`Unbound layer node: ${node.name}`)
+        if (node.kind === "unbound") {
+          if (!options.allowUnbound || !node.service) throw new Error(`Unbound layer node: ${node.name}`)
+          return Layer.effect(node.service, Effect.service(node.service))
+        }
         const dependencies = node.dependencies.flatMap(flatten).map(context.visit)
         const implementation = node.implementation! as RuntimeLayer
         return dependencies.length === 0

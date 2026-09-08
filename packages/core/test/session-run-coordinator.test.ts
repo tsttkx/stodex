@@ -54,6 +54,79 @@ describe("SessionRunCoordinator", () => {
     ),
   )
 
+  it.effect("waits for active execution without starting idle execution", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        let runs = 0
+        const coordinator = yield* SessionRunCoordinator.make({
+          drain: () =>
+            Effect.sync(() => runs++).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Deferred.await(gate)),
+            ),
+        })
+
+        yield* coordinator.wait("session")
+        expect(runs).toBe(0)
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(started)
+        const finished = yield* Deferred.make<void>()
+        const waiting = yield* coordinator.wait("session").pipe(
+          Effect.ensuring(Deferred.succeed(finished, undefined)),
+          Effect.forkChild,
+        )
+        yield* Effect.yieldNow
+        expect(yield* Deferred.isDone(finished)).toBeFalse()
+
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(waiting)
+        expect(runs).toBe(1)
+      }),
+    ),
+  )
+
+  it.effect("waits through a coalesced successor until the key is idle", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const firstStarted = yield* Deferred.make<void>()
+        const firstGate = yield* Deferred.make<void>()
+        const secondStarted = yield* Deferred.make<void>()
+        const secondGate = yield* Deferred.make<void>()
+        let runs = 0
+        const coordinator = yield* SessionRunCoordinator.make({
+          drain: () =>
+            Effect.sync(() => ++runs).pipe(
+              Effect.flatMap((run) =>
+                run === 1
+                  ? Deferred.succeed(firstStarted, undefined).pipe(Effect.andThen(Deferred.await(firstGate)))
+                  : Deferred.succeed(secondStarted, undefined).pipe(Effect.andThen(Deferred.await(secondGate))),
+              ),
+            ),
+        })
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(firstStarted)
+        yield* coordinator.wake("session")
+        const finished = yield* Deferred.make<void>()
+        const waiting = yield* coordinator.wait("session").pipe(
+          Effect.ensuring(Deferred.succeed(finished, undefined)),
+          Effect.forkChild,
+        )
+
+        yield* Deferred.succeed(firstGate, undefined)
+        yield* Deferred.await(secondStarted)
+        expect(yield* Deferred.isDone(finished)).toBeFalse()
+
+        yield* Deferred.succeed(secondGate, undefined)
+        yield* Fiber.join(waiting)
+        expect(Array.from(yield* coordinator.active)).toEqual([])
+      }),
+    ),
+  )
+
   it.effect("starts execution when woken while idle", () =>
     Effect.scoped(
       Effect.gen(function* () {

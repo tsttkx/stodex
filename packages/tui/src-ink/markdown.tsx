@@ -3,11 +3,11 @@ import { LRUCache } from "lru-cache"
 import { marked } from "marked"
 import type { Token, Tokens } from "marked"
 import React, { Suspense, use, useMemo, useRef } from "react"
-import type { CliHighlight } from "../src-ccb/utils/cliHighlight"
-import { getCliHighlightPromise } from "../src-ccb/utils/cliHighlight"
-import { MarkdownTable } from "../src-ccb/components/MarkdownTable"
-import { hashContent } from "../src-ccb/utils/hash"
-import { configureMarked, formatToken } from "../src-ccb/utils/markdown"
+import type { CliHighlight } from "./claude/cliHighlight"
+import { getCliHighlightPromise } from "./claude/cliHighlight"
+import { MarkdownTable } from "./claude/MarkdownTable"
+import { hashContent } from "./claude/hash"
+import { configureMarked, formatToken } from "./claude/markdown"
 
 type Props = {
   children: string

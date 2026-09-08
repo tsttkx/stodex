@@ -129,7 +129,7 @@ const unavailableImage = Layer.succeed(
   Image.Service,
   Image.Service.of({ normalize: () => Effect.fail(new Image.ResizerUnavailableError()) }),
 )
-const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
+const readLayer = <E>(imageLayer: Layer.Layer<Image.Service, E>) =>
   AppNodeBuilder.build(LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, ReadTool.node]), [
     [ReadToolFileSystem.node, reader],
     [PermissionV2.node, permission],

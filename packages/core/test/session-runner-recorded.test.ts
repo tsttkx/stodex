@@ -27,6 +27,7 @@ import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { SessionTranscript } from "@opencode-ai/core/session/transcript"
 import { Location } from "@opencode-ai/core/location"
 import { SystemContextRegistry } from "@opencode-ai/core/system-context/registry"
 import { SystemContext } from "@opencode-ai/core/system-context"
@@ -67,11 +68,19 @@ const model = OpenAIChat.route
     generation: { maxTokens: 20, temperature: 0 },
   })
   .model({ id: "gpt-4o-mini" })
-const models = SessionRunnerModel.layerWith(() => Effect.succeed(model))
+const models = SessionRunnerModel.layerWith(
+  () => Effect.succeed(model),
+  undefined,
+  () => [],
+)
 const systemContext = AppNodeBuilder.build(SystemContextRegistry.node)
 const skillGuidance = Layer.mock(SkillGuidance.Service, { load: () => Effect.succeed(SystemContext.empty) })
 const referenceGuidance = Layer.mock(ReferenceGuidance.Service, { load: () => Effect.succeed(SystemContext.empty) })
 const config = Layer.succeed(Config.Service, Config.Service.of({ entries: () => Effect.succeed([]) }))
+const transcript = Layer.succeed(
+  SessionTranscript.Service,
+  SessionTranscript.Service.of({ path: (id) => Effect.succeed(`/transcripts/${id}.jsonl`) }),
+)
 const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
   [Snapshot.node, Snapshot.noopLayer],
   [LayerNodePlatform.llmClient, client],
@@ -83,6 +92,7 @@ const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
   [Config.node, config],
   [PermissionV2.node, permission],
   [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+  [SessionTranscript.node, transcript],
 ])
 const execution = Layer.effect(
   SessionExecution.Service,
@@ -93,7 +103,10 @@ const execution = Layer.effect(
     })
     return SessionExecution.Service.of({
       active: coordinator.active,
+      compact: sessionRunner.compact,
+      shell: () => Effect.die("unused"),
       resume: coordinator.run,
+      wait: coordinator.wait,
       wake: coordinator.wake,
       interrupt: coordinator.interrupt,
     })
@@ -129,6 +142,7 @@ const it = testEffect(
       [Config.node, config],
       [Snapshot.node, Snapshot.noopLayer],
       [SessionExecution.node, execution],
+      [SessionTranscript.node, transcript],
     ],
   ),
 )

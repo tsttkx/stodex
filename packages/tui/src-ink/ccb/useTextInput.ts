@@ -1,4 +1,5 @@
 import stripAnsi from 'strip-ansi'
+import { useRef } from 'react'
 import type { Key } from '@anthropic/ink'
 import type {
   InlineGhostText,
@@ -99,6 +100,11 @@ export function useTextInput({
   inlineGhostText,
   dim,
 }: UseTextInputProps): TextInputState {
+  const valueRef = useRef(originalValue)
+  const onSubmitRef = useRef(onSubmit)
+  valueRef.current = originalValue
+  onSubmitRef.current = onSubmit
+
   // Pre-warm the modifiers module for Apple Terminal (has internal guard, safe to call multiple times)
   if (env.terminal === 'Apple_Terminal') {
     prewarmModifiers()
@@ -267,7 +273,7 @@ export function useTextInput({
     if (env.terminal === 'Apple_Terminal' && isModifierPressed('shift')) {
       return cursor.insert('\n')
     }
-    onSubmit?.(originalValue)
+    onSubmitRef.current?.(valueRef.current)
   }
 
   function upOrHistoryUp() {
@@ -499,7 +505,7 @@ export function useTextInput({
         // coalesced Enter. See default handler above.
         filteredInput[filteredInput.length - 2] !== '\\'
       ) {
-        onSubmit?.(nextCursor.text)
+        onSubmitRef.current?.(nextCursor.text)
       }
     }
   }

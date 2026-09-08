@@ -6,7 +6,7 @@ export type AgentProgress = {
   id: number
   label?: string
   phase?: string
-  status: 'running' | 'done'
+  status: 'running' | 'paused' | 'done'
   resultKind?: string
   /** Only meaningful when done·ok: output is an object -> 'object', otherwise -> 'text'. None for dead/skipped. */
   outputShape?: 'text' | 'object'
@@ -16,12 +16,14 @@ export type AgentProgress = {
   tokenCount?: number
   /** Cumulative tool-call count (live via agent_progress / final value settled by agent_done). */
   toolCount?: number
+  /** Child session carrying the agent transcript when the host provides one. */
+  sessionId?: string
 }
 
 export type RunProgress = {
   runId: string
   workflowName: string
-  status: 'running' | 'completed' | 'failed' | 'killed'
+  status: 'running' | 'paused' | 'permission' | 'completed' | 'failed' | 'killed'
   phases: Array<{ title: string; status: 'running' | 'done' }>
   /** From run_started.meta.phases[].title; the panel uses this to show pending(○) phases. [] when no meta. */
   declaredPhases: string[]

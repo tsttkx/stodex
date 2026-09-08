@@ -3,7 +3,7 @@ import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { PlanExitTool } from "./plan"
 import { Session } from "@/session/session"
-import { QuestionTool } from "./question"
+import { AskUserQuestionTool, QuestionTool } from "./question"
 import { ShellTool } from "./shell"
 import { EditTool } from "./edit"
 import { GlobTool } from "./glob"
@@ -114,6 +114,7 @@ const layer = Layer.effect(
     const workflow = yield* WorkflowTool
     const read = yield* ReadTool
     const question = yield* QuestionTool
+    const askUserQuestion = yield* AskUserQuestionTool
     const todo = yield* TodoWriteTool
     const lsptool = yield* LspTool
     const plan = yield* PlanExitTool
@@ -227,7 +228,7 @@ const layer = Layer.effect(
         }
 
         yield* config.get()
-        const questionEnabled = ["app", "cli", "desktop"].includes(flags.client) || flags.enableQuestionTool
+        const questionEnabled = ["app", "cli", "desktop", "tui"].includes(flags.client) || flags.enableQuestionTool
 
         const tool = yield* Effect.all({
           invalid: Tool.init(invalid),
@@ -256,6 +257,7 @@ const layer = Layer.effect(
           coordinatorContextFetch: Tool.init(coordinatorContextFetch),
           coordinatorPlanning: Tool.init(coordinatorPlanning),
           question: Tool.init(question),
+          askUserQuestion: Tool.init(askUserQuestion),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
           ...(codeModeTool ? { execute: Tool.init(codeModeTool) } : {}),
@@ -265,7 +267,7 @@ const layer = Layer.effect(
           custom,
           builtin: [
             tool.invalid,
-            ...(questionEnabled ? [tool.question] : []),
+            ...(questionEnabled ? [tool.askUserQuestion, tool.question] : []),
             tool.shell,
             tool.read,
             tool.glob,

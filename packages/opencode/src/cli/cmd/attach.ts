@@ -60,6 +60,11 @@ export const AttachCommand = cmd({
         describe: "cap visible mini replay to the newest N messages",
       }),
   handler: async (args) => {
+    if (args.mini && !process.stdout.isTTY) {
+      UI.error("--mini requires a TTY stdout")
+      process.exitCode = 1
+      return
+    }
     if (args.replay === true) {
       UI.error("--replay is not supported; replay is enabled by default")
       process.exitCode = 1

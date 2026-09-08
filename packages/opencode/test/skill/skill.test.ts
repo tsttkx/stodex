@@ -266,7 +266,7 @@ Instructions here.
     ),
   )
 
-  it.live("discovers skills from .claude/skills/ directory", () =>
+  it.live("does not discover skills from the legacy .claude/skills directory", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -285,16 +285,13 @@ description: A skill in the .claude/skills directory.
 
           const skill = yield* Skill.Service
           const list = (yield* skill.all()).filter((s) => s.location !== "<built-in>")
-          expect(list.length).toBe(1)
-          const item = list.find((x) => x.name === "claude-skill")
-          expect(item).toBeDefined()
-          expect(item!.location).toContain(path.join(".claude", "skills", "claude-skill", "SKILL.md"))
+          expect(list).toEqual([])
         }),
       { git: true },
     ),
   )
 
-  it.live("discovers global skills from ~/.claude/skills/ directory", () =>
+  it.live("does not discover global skills from the legacy ~/.claude/skills directory", () =>
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireRelease(
         Effect.promise(() => tmpdir({ git: true })),
@@ -308,10 +305,7 @@ description: A skill in the .claude/skills directory.
           yield* Effect.gen(function* () {
             const skill = yield* Skill.Service
             const list = (yield* skill.all()).filter((s) => s.location !== "<built-in>")
-            expect(list.length).toBe(1)
-            expect(list[0].name).toBe("global-test-skill")
-            expect(list[0].description).toBe("A global skill from ~/.claude/skills for testing.")
-            expect(list[0].location).toContain(path.join(".claude", "skills", "global-test-skill", "SKILL.md"))
+            expect(list).toEqual([])
           }).pipe(provideInstance(tmp.path))
         }),
       )
@@ -428,7 +422,7 @@ This skill is loaded from the global home directory.
     }),
   )
 
-  it.live("discovers skills from both .claude/skills/ and .agents/skills/", () =>
+  it.live("discovers .agents skills while ignoring legacy .claude skills", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -459,15 +453,15 @@ description: A skill in the .agents/skills directory.
 
           const skill = yield* Skill.Service
           const list = (yield* skill.all()).filter((s) => s.location !== "<built-in>")
-          expect(list.length).toBe(2)
-          expect(list.find((x) => x.name === "claude-skill")).toBeDefined()
+          expect(list.length).toBe(1)
+          expect(list.find((x) => x.name === "claude-skill")).toBeUndefined()
           expect(list.find((x) => x.name === "agent-skill")).toBeDefined()
         }),
       { git: true },
     ),
   )
 
-  itWithoutClaudeCodeSkills.live("skips Claude Code skills when disabled", () =>
+  itWithoutClaudeCodeSkills.live("keeps ignoring legacy Claude skills when their compatibility flag is disabled", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -601,7 +595,7 @@ description: A skill in the .stodex/skills directory.
           )
 
           const skill = yield* Skill.Service
-          expect((yield* skill.dirs()).length).toBe(4)
+          expect((yield* skill.dirs()).length).toBe(3)
         }),
       { git: true },
     ),

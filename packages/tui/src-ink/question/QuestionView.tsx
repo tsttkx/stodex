@@ -1,74 +1,229 @@
-import { Box, Divider, Text } from "@anthropic/ink"
-import type { QuestionAnswer, QuestionInfo } from "@opencode-ai/sdk/v2"
 import figures from "figures"
-import React, { useCallback, useMemo, useState } from "react"
-import {
-  type OptionWithDescription,
-  Select,
-  SelectMulti,
-} from "../ccb/CustomSelect/index.js"
+import React, { useCallback, useState } from "react"
+import { Box, Text, type KeyboardEvent, useIsInsideModal, useTerminalSize, Divider } from "@anthropic/ink"
+import { useModalOrTerminalSize } from "../../src-claude/context/modalContext"
+import { useAppState } from "../state"
+import type { QuestionInfo } from "@opencode-ai/sdk/v2"
+import type { PastedContent, ImageDimensions } from "../claude/types"
+import { editPromptInEditor, getExternalEditor, toIDEDisplayName } from "../memory/external"
+
+
+
+import { type OptionWithDescription, Select, SelectMulti } from "../claude/CustomSelect/index.js"
+
+import { FilePathLink } from "../claude/FilePathLink"
+
+import { PermissionRequestTitle } from "../claude/PermissionRequestTitle"
+import { PreviewQuestionView } from './PreviewQuestionView'
 import { QuestionNavigationBar } from "./QuestionNavigationBar"
+import { QuestionFocusTarget } from "./QuestionScrollView"
 import type { QuestionState } from "./use-multiple-choice-state"
+
+type Props = {
+  question: QuestionInfo
+  questions: QuestionInfo[]
+  currentQuestionIndex: number
+  answers: Record<string, string>
+  questionStates: Record<string, QuestionState>
+  hideSubmitTab?: boolean
+  planFilePath?: string
+  pastedContents?: Record<number, PastedContent>
+  minContentHeight?: number
+  minContentWidth?: number
+  onUpdateQuestionState: (questionText: string, updates: Partial<QuestionState>, isMultiSelect: boolean) => void
+  onAnswer: (questionText: string, label: string | string[], textInput?: string, shouldAdvance?: boolean) => void
+  onTextInputFocus: (isInInput: boolean) => void
+  onCancel: () => void
+  onSubmit: () => void
+  onTabPrev?: () => void
+  onTabNext?: () => void
+  onRespondToClaude: () => void
+  onFinishPlanInterview: () => void
+  onImagePaste?: (
+    base64Image: string,
+    mediaType?: string,
+    filename?: string,
+    dimensions?: ImageDimensions,
+    sourcePath?: string,
+  ) => void
+  onRemoveImage?: (id: number) => void
+}
 
 export function QuestionView({
   question,
   questions,
   currentQuestionIndex,
   answers,
-  questionState,
-  hideSubmitTab,
+  questionStates,
+  hideSubmitTab = false,
+  planFilePath,
+  minContentHeight,
+  minContentWidth,
   onUpdateQuestionState,
   onAnswer,
   onTextInputFocus,
   onCancel,
   onSubmit,
-}: {
-  question: QuestionInfo
-  questions: QuestionInfo[]
-  currentQuestionIndex: number
-  answers: Record<string, QuestionAnswer>
-  questionState?: QuestionState
-  hideSubmitTab: boolean
-  onUpdateQuestionState: (updates: Partial<QuestionState>) => void
-  onAnswer: (answer: QuestionAnswer, shouldAdvance?: boolean) => void
-  onTextInputFocus: (value: boolean) => void
-  onCancel: () => void
-  onSubmit: () => void
-}) {
+  onTabPrev,
+  onTabNext,
+  onRespondToClaude,
+  onFinishPlanInterview,
+  onImagePaste,
+  pastedContents,
+  onRemoveImage,
+}: Props): React.ReactNode {
+  const isInPlanMode = useAppState(s => s.permissionMode) === 'plan'
+  const insideModal = useIsInsideModal()
+  const { columns } = useModalOrTerminalSize(useTerminalSize())
+  const [isFooterFocused, setIsFooterFocused] = useState(false)
+  const [footerIndex, setFooterIndex] = useState(0)
   const [isOtherFocused, setIsOtherFocused] = useState(false)
-  const [initialTextInputValue] = useState(questionState?.textInputValue ?? "")
+
+  const editor = getExternalEditor()
+  const editorName = editor ? toIDEDisplayName(editor) : null
+
   const handleFocus = useCallback(
     (value: string) => {
-      const focused = value === "__other__"
-      setIsOtherFocused(focused)
-      onTextInputFocus(focused)
+      const isOther = value === '__other__'
+      setIsOtherFocused(isOther)
+      onTextInputFocus(isOther)
     },
     [onTextInputFocus],
   )
-  const options = useMemo<OptionWithDescription<string>[]>(
-    () => [
-      ...question.options.map((option) => ({
-        type: "text" as const,
-        value: option.label,
-        label: option.label,
-        description: option.description,
-      })),
-      {
-        type: "input" as const,
-        value: "__other__",
-        label: "Other",
-        placeholder: question.multiple ? "Type something" : "Type something.",
-        initialValue: initialTextInputValue,
-        onChange: (value) => onUpdateQuestionState({ textInputValue: value }),
-      },
+
+  const handleDownFromLastItem = useCallback(() => {
+    setIsFooterFocused(true)
+  }, [])
+
+  const handleUpFromFooter = useCallback(() => {
+    setIsFooterFocused(false)
+  }, [])
+
+  // Handle keyboard input when footer is focused
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent) => {
+      if (!isFooterFocused) return
+
+      if (e.key === 'up' || (e.ctrl && e.key === 'p')) {
+        e.preventDefault()
+        if (footerIndex === 0) {
+          handleUpFromFooter()
+        } else {
+          setFooterIndex(0)
+        }
+        return
+      }
+
+      if (e.key === 'down' || (e.ctrl && e.key === 'n')) {
+        e.preventDefault()
+        if (isInPlanMode && footerIndex === 0) {
+          setFooterIndex(1)
+        }
+        return
+      }
+
+      if (e.key === 'return') {
+        e.preventDefault()
+        if (footerIndex === 0) {
+          onRespondToClaude()
+        } else {
+          onFinishPlanInterview()
+        }
+        return
+      }
+
+      if (e.key === 'escape') {
+        e.preventDefault()
+        onCancel()
+      }
+    },
+    [
+      isFooterFocused,
+      footerIndex,
+      isInPlanMode,
+      handleUpFromFooter,
+      onRespondToClaude,
+      onFinishPlanInterview,
+      onCancel,
     ],
-    [initialTextInputValue, onUpdateQuestionState, question.multiple, question.options],
   )
+
+  const textOptions: OptionWithDescription<string>[] = question.options.map((opt: QuestionInfo["options"][number]) => ({
+    type: 'text' as const,
+    value: opt.label,
+    label: opt.label,
+    description: opt.description,
+  }))
+
+  const questionText = question.question
+  const questionState = questionStates[questionText]
+
+  const handleOpenEditor = useCallback(
+    async (currentValue: string, setValue: (value: string) => void) => {
+      const result = await editPromptInEditor(currentValue)
+
+      if (result.content !== null && result.content !== currentValue) {
+        // Update the Select's internal state for immediate UI update
+        setValue(result.content)
+        // Also update the question state for persistence
+        onUpdateQuestionState(questionText, { textInputValue: result.content }, question.multiple ?? false)
+      }
+    },
+    [questionText, onUpdateQuestionState, question.multiple],
+  )
+
+  const otherOption: OptionWithDescription<string> = {
+    type: 'input' as const,
+    value: '__other__',
+    label: 'Other',
+    placeholder: question.multiple ? 'Type something' : 'Type something.',
+    initialValue: questionState?.textInputValue ?? '',
+    onChange: (value: string) => {
+      onUpdateQuestionState(questionText, { textInputValue: value }, question.multiple ?? false)
+    },
+  }
+
+  const options = question.custom === false ? textOptions : [...textOptions, otherOption]
+
+  // Check if any option has a preview and it's not multi-select
+  // Previews only supported for single-select questions
+  const hasAnyPreview = !question.multiple && question.options.some(opt => opt.preview)
+
+  // Delegate to PreviewQuestionView for carousel-style preview mode
+  if (hasAnyPreview) {
+    return (
+      <PreviewQuestionView
+        question={question}
+        questions={questions}
+        currentQuestionIndex={currentQuestionIndex}
+        answers={answers}
+        questionStates={questionStates}
+        hideSubmitTab={hideSubmitTab}
+        minContentHeight={minContentHeight}
+        minContentWidth={minContentWidth}
+        onUpdateQuestionState={onUpdateQuestionState}
+        onAnswer={onAnswer}
+        onTextInputFocus={onTextInputFocus}
+        onCancel={onCancel}
+        onTabPrev={onTabPrev}
+        onTabNext={onTabNext}
+        onRespondToClaude={onRespondToClaude}
+        onFinishPlanInterview={onFinishPlanInterview}
+      />
+    )
+  }
+
   return (
-    <Box flexDirection="column" marginTop={0}>
-      <Box marginTop={-1}>
-        <Divider color="inactive" />
-      </Box>
+    <Box flexDirection="column" marginTop={0} tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
+      {isInPlanMode && planFilePath && (
+        <Box flexDirection="column" gap={0}>
+          {!insideModal && <Divider color="inactive" width={columns} />}
+          <Text color="inactive">
+            Planning: <FilePathLink filePath={planFilePath} />
+          </Text>
+        </Box>
+      )}
+      {!insideModal && <Divider color="inactive" width={columns} />}
       <Box flexDirection="column" paddingTop={0}>
         <QuestionNavigationBar
           questions={questions}
@@ -76,53 +231,98 @@ export function QuestionView({
           answers={answers}
           hideSubmitTab={hideSubmitTab}
         />
-        <Text bold>{question.question}</Text>
-        <Box flexDirection="column">
+        <PermissionRequestTitle title={question.question} color={'text'} />
+
+        <Box flexDirection="column" minHeight={minContentHeight}>
           <Box marginTop={1}>
             {question.multiple ? (
               <SelectMulti
                 key={question.question}
                 options={options}
-                defaultValue={Array.isArray(questionState?.selectedValue) ? questionState.selectedValue : []}
-                onChange={(values) => {
-                  onUpdateQuestionState({ selectedValue: values })
-                  const custom = values.includes("__other__") ? questionState?.textInputValue.trim() : undefined
-                  onAnswer(
-                    values
-                      .filter((value) => value !== "__other__")
-                      .concat(custom ? [custom] : []),
-                    false,
-                  )
+                defaultValue={questionStates[question.question]?.selectedValue as string[] | undefined}
+                onChange={(values: string[]) => {
+                  onUpdateQuestionState(questionText, { selectedValue: values }, true)
+                  const textInput = values.includes('__other__')
+                    ? questionStates[questionText]?.textInputValue
+                    : undefined
+                  const finalValues = values.filter(v => v !== '__other__').concat(textInput ? [textInput] : [])
+                  onAnswer(questionText, finalValues, undefined, false)
                 }}
                 onFocus={handleFocus}
                 onCancel={onCancel}
-                submitButtonText={currentQuestionIndex === questions.length - 1 ? "Submit" : "Next"}
+                submitButtonText={currentQuestionIndex === questions.length - 1 ? 'Submit' : 'Next'}
                 onSubmit={onSubmit}
+                onDownFromLastItem={handleDownFromLastItem}
+                isDisabled={isFooterFocused}
+                onOpenEditor={handleOpenEditor}
+                onImagePaste={onImagePaste}
+                pastedContents={pastedContents}
+                onRemoveImage={onRemoveImage}
               />
             ) : (
               <Select
                 key={question.question}
                 options={options}
-                defaultValue={typeof questionState?.selectedValue === "string" ? questionState.selectedValue : undefined}
-                defaultFocusValue={questionState?.selectedValue === "__other__" ? "__other__" : undefined}
-                onChange={(value) => {
-                  onUpdateQuestionState({ selectedValue: value })
-                  const custom = value === "__other__" ? questionState?.textInputValue.trim() : undefined
-                  onAnswer(value === "__other__" && custom ? [custom] : value === "__other__" ? [] : [value])
+                defaultValue={questionStates[question.question]?.selectedValue as string | undefined}
+                defaultFocusValue={questionStates[question.question]?.selectedValue === "__other__" ? "__other__" : undefined}
+                onChange={(value: string) => {
+                  onUpdateQuestionState(questionText, { selectedValue: value }, false)
+                  const textInput = value === '__other__' ? questionStates[questionText]?.textInputValue : undefined
+                  onAnswer(questionText, value, textInput)
                 }}
                 onFocus={handleFocus}
                 onCancel={onCancel}
+                onDownFromLastItem={handleDownFromLastItem}
+                isDisabled={isFooterFocused}
                 layout="compact-vertical"
+                onOpenEditor={handleOpenEditor}
+                onImagePaste={onImagePaste}
+                pastedContents={pastedContents}
+                onRemoveImage={onRemoveImage}
               />
+            )}
+          </Box>
+          {/* Footer section - always visible, separate from Select */}
+          <Box flexDirection="column">
+            <Divider color="inactive" width={columns} />
+            <QuestionFocusTarget active={isFooterFocused && footerIndex === 0}>
+              <Box flexDirection="row" gap={1}>
+                {isFooterFocused && footerIndex === 0 ? (
+                  <Text color="suggestion">{figures.pointer}</Text>
+                ) : (
+                  <Text> </Text>
+                )}
+                <Text color={isFooterFocused && footerIndex === 0 ? 'suggestion' : undefined}>
+                  {options.length + 1}. Chat about this
+                </Text>
+              </Box>
+            </QuestionFocusTarget>
+            {isInPlanMode && (
+              <QuestionFocusTarget active={isFooterFocused && footerIndex === 1}>
+                <Box flexDirection="row" gap={1}>
+                  {isFooterFocused && footerIndex === 1 ? (
+                    <Text color="suggestion">{figures.pointer}</Text>
+                  ) : (
+                    <Text> </Text>
+                  )}
+                  <Text color={isFooterFocused && footerIndex === 1 ? 'suggestion' : undefined}>
+                    {options.length + 2}. Skip interview and plan immediately
+                  </Text>
+                </Box>
+              </QuestionFocusTarget>
             )}
           </Box>
           <Box marginTop={1}>
             <Text color="inactive" dimColor>
-              Enter to select · {questions.length === 1 ? (
-                <>{figures.arrowUp}/{figures.arrowDown} to navigate</>
+              Enter to select ·{' '}
+              {questions.length === 1 ? (
+                <>
+                  {figures.arrowUp}/{figures.arrowDown} to navigate
+                </>
               ) : (
-                "Tab/Arrow keys to navigate"
-              )}{isOtherFocused ? " · type to edit" : ""} · Esc to cancel
+                'Tab/Arrow keys to navigate'
+              )}
+              {isOtherFocused && editorName && <> · ctrl+g to edit in {editorName}</>} · Esc to cancel
             </Text>
           </Box>
         </Box>

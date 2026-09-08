@@ -1,27 +1,42 @@
+// @ts-expect-error React exposes c at runtime; @types/react omits this compiler-only export.
+import { c as _c } from "react/compiler-runtime";
 import type { ReactNode } from 'react';
 import React from 'react';
 import { supportsHyperlinks } from '../core/supports-hyperlinks.js';
 import Text from './Text.js';
-
 export type Props = {
   readonly children?: ReactNode;
   readonly url: string;
   readonly fallback?: ReactNode;
 };
-
-export default function Link({ children, url, fallback }: Props): React.ReactNode {
-  // Use children if provided, otherwise display the URL
+export default function Link(t0: Props): React.ReactNode {
+  const $ = _c(5);
+  const {
+    children,
+    url,
+    fallback
+  } = t0;
   const content = children ?? url;
-
   if (supportsHyperlinks()) {
-    // Wrap in Text to ensure we're in a text context
-    // (ink-link is a text element like ink-text)
-    return (
-      <Text>
-        <ink-link href={url}>{content}</ink-link>
-      </Text>
-    );
+    let t1;
+    if ($[0] !== content || $[1] !== url) {
+      t1 = <Text><ink-link href={url}>{content}</ink-link></Text>;
+      $[0] = content;
+      $[1] = url;
+      $[2] = t1;
+    } else {
+      t1 = $[2];
+    }
+    return t1;
   }
-
-  return <Text>{fallback ?? content}</Text>;
+  const t1 = fallback ?? content;
+  let t2;
+  if ($[3] !== t1) {
+    t2 = <Text>{t1}</Text>;
+    $[3] = t1;
+    $[4] = t2;
+  } else {
+    t2 = $[4];
+  }
+  return t2;
 }

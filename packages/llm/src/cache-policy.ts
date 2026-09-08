@@ -46,7 +46,11 @@ const makeHint = (ttlSeconds: number | undefined): CacheHint =>
 
 const markLastTool = (tools: ReadonlyArray<ToolDefinition>, hint: CacheHint): ReadonlyArray<ToolDefinition> => {
   if (tools.length === 0) return tools
-  const last = tools.length - 1
+  // Anthropic excludes defer_loading definitions from the effective prompt
+  // prefix. Keep the cache marker on the last definition the model actually
+  // sees so deferred-pool changes do not move or invalidate that boundary.
+  const last = tools.findLastIndex((tool) => tool.deferLoading !== true)
+  if (last < 0) return tools
   if (tools[last]!.cache) return tools
   return tools.map((tool, i) => (i === last ? new ToolDefinition({ ...tool, cache: hint }) : tool))
 }

@@ -25,7 +25,9 @@ export function staticWorkflowStatus(
   status: string,
   graphRevision: number | string,
   hasRunningAgent: boolean,
+  waitingPermission = false,
 ): WorkflowStatus {
+  if (waitingPermission) return "permission"
   if (status === "paused") return Number(graphRevision) === 0 && hasRunningAgent ? "running" : "paused"
   if (["active", "pausing"].includes(status)) return "running"
   if (["completed", "succeeded"].includes(status)) return "completed"

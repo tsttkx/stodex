@@ -1,15 +1,22 @@
 export * as PermissionV2 from "./permission"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Context, Deferred, Effect as EffectRuntime, Layer, Schema } from "effect"
+import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Schema } from "effect"
+import { eq } from "drizzle-orm"
 import { Permission } from "@opencode-ai/schema/permission"
+import { Database } from "./database/database"
 import { EventV2 } from "./event"
 import { Location } from "./location"
+import { LocationMutation } from "./location-mutation"
 import { AgentV2 } from "./agent"
 import { SessionV2 } from "./session"
+import { SessionPlan } from "./session/plan"
+import { SessionTable } from "./session/sql"
 import { SessionStore } from "./session/store"
 import { Wildcard } from "./util/wildcard"
 import { PermissionSaved } from "./permission/saved"
+import { ClaudePermissionUpdate } from "./permission/claude-update"
+import { Config } from "./config"
 
 export { Effect, Rule, Ruleset } from "@opencode-ai/schema/permission"
 const missingAgentPermissions: Permission.Ruleset = [{ action: "*", resource: "*", effect: "deny" }]
@@ -46,6 +53,7 @@ export const ReplyInput = Schema.Struct({
   requestID: ID,
   reply: Reply,
   message: Schema.String.pipe(Schema.optional),
+  updatedInput: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.optional),
 }).annotate({ identifier: "PermissionV2.ReplyInput" })
 export type ReplyInput = typeof ReplyInput.Type
 
@@ -55,12 +63,26 @@ export const AskResult = Schema.Struct({
 }).annotate({ identifier: "PermissionV2.AskResult" })
 export type AskResult = typeof AskResult.Type
 
+export type ToolPermissionRequestDecision =
+  | {
+      readonly behavior: "allow"
+      readonly updatedInput?: Readonly<Record<string, unknown>>
+      readonly updatedPermissions?: ReadonlyArray<ClaudePermissionUpdate.Update>
+    }
+  | { readonly behavior: "deny"; readonly message?: string; readonly interrupt?: boolean }
+
 export const Event = Permission.Event
 
 export class DeclinedError extends Schema.TaggedErrorClass<DeclinedError>()("PermissionV2.DeclinedError", {}) {}
 
 export class CorrectedError extends Schema.TaggedErrorClass<CorrectedError>()("PermissionV2.CorrectedError", {
   feedback: Schema.String,
+}) {}
+
+export class UpdatedInputError extends Schema.TaggedErrorClass<UpdatedInputError>()("PermissionV2.UpdatedInputError", {
+  sessionID: SessionV2.ID,
+  callID: Schema.String,
+  input: Schema.Record(Schema.String, Schema.Unknown),
 }) {}
 
 export class BlockedError extends Schema.TaggedErrorClass<BlockedError>()("PermissionV2.BlockedError", {
@@ -71,7 +93,7 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Per
   requestID: ID,
 }) {}
 
-export type Error = BlockedError | CorrectedError
+export type Error = BlockedError | CorrectedError | DeclinedError
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
@@ -93,6 +115,25 @@ export interface Interface {
   readonly ask: (input: AssertInput) => EffectRuntime.Effect<AskResult, SessionV2.NotFoundError>
   readonly assert: (input: AssertInput) => EffectRuntime.Effect<void, Error | SessionV2.NotFoundError>
   readonly reply: (input: ReplyInput) => EffectRuntime.Effect<void, NotFoundError>
+  readonly registerToolCall?: (input: {
+    sessionID: SessionV2.ID
+    callID: string
+    name: string
+    input: Record<string, unknown>
+  }) => EffectRuntime.Effect<void>
+  readonly setToolHookDecision?: (input: {
+    sessionID: SessionV2.ID
+    callID: string
+    behavior: "allow" | "ask"
+    reason?: string
+  }) => EffectRuntime.Effect<void>
+  readonly setToolPermissionRequestHook?: (input: {
+    sessionID: SessionV2.ID
+    callID: string
+    availableTools?: ReadonlyArray<string>
+    run: (request: Request) => EffectRuntime.Effect<ToolPermissionRequestDecision | undefined>
+  }) => EffectRuntime.Effect<void>
+  readonly clearToolCall?: (sessionID: SessionV2.ID, callID: string) => EffectRuntime.Effect<void>
   readonly get: (id: ID) => EffectRuntime.Effect<Request | undefined>
   readonly forSession: (sessionID: SessionV2.ID) => EffectRuntime.Effect<ReadonlyArray<Request>>
   readonly list: () => EffectRuntime.Effect<ReadonlyArray<Request>>
@@ -112,9 +153,32 @@ const layer = Layer.effect(
     const events = yield* EventV2.Service
     const location = yield* Location.Service
     const agents = yield* AgentV2.Service
+    const database = yield* Database.Service
+    const mutation = yield* LocationMutation.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
+    const config = yield* Config.Service
     const pending = new Map<ID, Pending>()
+    const toolCalls = new Map<string, { name: string; input: Record<string, unknown> }>()
+    const toolHookDecisions = new Map<string, { behavior: "allow" | "ask"; reason?: string }>()
+    const toolPermissionRequestHooks = new Map<
+      string,
+      {
+        readonly availableTools: ReadonlyArray<string>
+        readonly run: (request: Request) => EffectRuntime.Effect<ToolPermissionRequestDecision | undefined>
+      }
+    >()
+    const sessionPermissionSources = new Map<
+      SessionV2.ID,
+      Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>
+    >()
+    const sessionPermissionRules = new Map<SessionV2.ID, Permission.Ruleset>()
+    const promptToolGrants = new Set<string>()
+    const sessionPlanPermissions = new Map<SessionV2.ID, Permission.Ruleset>()
+
+    function toolCallKey(sessionID: SessionV2.ID, callID: string) {
+      return `${sessionID}\u0000${callID}`
+    }
 
     yield* EffectRuntime.addFinalizer(() =>
       EffectRuntime.forEach(pending.values(), (item) => Deferred.fail(item.deferred, new DeclinedError()), {
@@ -134,6 +198,38 @@ const layer = Layer.effect(
       )
     })
 
+    const planPermissions = EffectRuntime.fnUntraced(function* (sessionID: SessionV2.ID) {
+      const cached = sessionPlanPermissions.get(sessionID)
+      if (cached) return cached
+      const row = yield* database.db
+        .select({ slug: SessionTable.slug, timeCreated: SessionTable.time_created })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(EffectRuntime.orDie)
+      if (!row) {
+        sessionPlanPermissions.set(sessionID, [])
+        return []
+      }
+      const target = yield* mutation
+        .resolve({ path: SessionPlan.getPlanFilePath(row), kind: "file" })
+        .pipe(EffectRuntime.orDie)
+      const rules: Permission.Ruleset = [
+        ...(target.externalDirectory
+          ? [
+              {
+                action: "external_directory" as const,
+                resource: target.externalDirectory.resource,
+                effect: "allow" as const,
+              },
+            ]
+          : []),
+        { action: "edit", resource: target.resource, effect: "allow" },
+      ]
+      sessionPlanPermissions.set(sessionID, rules)
+      return rules
+    })
+
     const configured = EffectRuntime.fn("PermissionV2.configured")(function* (
       sessionID: SessionV2.ID,
       agentID?: AgentV2.ID,
@@ -141,7 +237,91 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionV2.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return agent?.permissions ?? missingAgentPermissions
+      if (!agent) return missingAgentPermissions
+      const sessionRules = sessionPermissionRules.get(sessionID) ?? (yield* sessions.permissions(sessionID))
+      const planRules = agent.id === AgentV2.ID.make("plan") ? yield* planPermissions(sessionID) : []
+      return merge(agent.permissions, planRules, sessionRules)
+    })
+
+    const permissionSources = EffectRuntime.fnUntraced(function* (sessionID: SessionV2.ID) {
+      const existing = sessionPermissionSources.get(sessionID)
+      if (existing) return existing
+      const persistent = ["userSettings", "projectSettings", "localSettings"] as const
+      const loaded = yield* EffectRuntime.forEach(persistent, (source) =>
+        (config.getPermissionSource
+          ? config.getPermissionSource(source)
+          : EffectRuntime.succeed<ClaudePermissionUpdate.Settings>({ permission: {} })
+        ).pipe(
+          EffectRuntime.map((settings) => [source, settings] as const),
+        ),
+      )
+      const sources = new Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>(loaded)
+      sources.set(
+        "session",
+        ClaudePermissionUpdate.rulesSettings(
+          (yield* sessions.permissions(sessionID)).map((rule) => ({
+            permission: rule.action,
+            pattern: rule.resource,
+            action: rule.effect,
+          })),
+        ),
+      )
+      sources.set("cliArg", { permission: {} })
+      sessionPermissionSources.set(sessionID, sources)
+      return sources
+    })
+
+    const applyPermissionUpdates = EffectRuntime.fn("PermissionV2.applyPermissionUpdates")(function* (
+      sessionID: SessionV2.ID,
+      updates: ReadonlyArray<ClaudePermissionUpdate.Update>,
+      availableTools: ReadonlyArray<string>,
+    ) {
+      if (!updates.length) return
+      const sources = yield* permissionSources(sessionID)
+      yield* EffectRuntime.forEach(
+        updates,
+        EffectRuntime.fnUntraced(function* (update) {
+          const settings = ClaudePermissionUpdate.apply(
+            sources.get(update.destination) ?? { permission: {} },
+            update,
+            availableTools,
+          )
+          sources.set(update.destination, settings)
+          if (
+            update.destination !== "userSettings" &&
+            update.destination !== "projectSettings" &&
+            update.destination !== "localSettings"
+          )
+            return
+          yield* config.updatePermissionSource?.({ source: update.destination, settings }) ?? EffectRuntime.void
+        }),
+        { discard: true },
+      )
+      const order: ClaudePermissionUpdate.Destination[] = [
+        "userSettings",
+        "projectSettings",
+        "localSettings",
+        "cliArg",
+        "session",
+      ]
+      const mode = order.map((source) => sources.get(source)?.permissionMode).findLast((value) => value !== undefined)
+      const permissions = [
+        ...ClaudePermissionUpdate.modeRules(mode),
+        ...order.flatMap((source) =>
+          ClaudePermissionUpdate.settingsRules({ permission: sources.get(source)?.permission ?? {} }, availableTools),
+        ),
+      ].map(
+        (rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }),
+      )
+      sessionPermissionRules.set(sessionID, permissions)
+      if (!updates.some((update) => update.destination === "session" && update.type !== "setMode")) return
+      const sessionPermissions = ClaudePermissionUpdate.settingsRules(
+        { permission: sources.get("session")?.permission ?? {} },
+        availableTools,
+      ).map(
+        (rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }),
+      )
+      yield* sessions.setPermissions?.(sessionID, sessionPermissions) ?? EffectRuntime.void
     })
 
     function denied(input: AssertInput, rules: Permission.Ruleset) {
@@ -153,22 +333,57 @@ const layer = Layer.effect(
     }
 
     const evaluateInput = EffectRuntime.fnUntraced(function* (input: AssertInput) {
+      if (input.source?.type === "tool" && promptToolGrants.has(toolCallKey(input.sessionID, input.source.callID)))
+        return { effect: "allow" as const, rules: [] }
       const rules = yield* configured(input.sessionID, input.agent)
       if (denied(input, rules)) return { effect: "deny" as const, rules }
+      const hookDecision =
+        input.source?.type === "tool"
+          ? toolHookDecisions.get(toolCallKey(input.sessionID, input.source.callID))
+          : undefined
+      if (hookDecision) {
+        if (input.metadata?.securityCheck === true || hookDecision.behavior === "ask")
+          return { effect: "ask" as const, rules }
+        const effects = input.resources.flatMap((resource) => {
+          const rule = rules.findLast(
+            (rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(resource, rule.resource),
+          )
+          return rule ? [rule.effect] : []
+        })
+        if (effects.includes("ask")) return { effect: "ask" as const, rules }
+        return { effect: "allow" as const, rules }
+      }
       const all = [...rules, ...(yield* savedRules())]
+      // Claude's Bash security validators run before ordinary allow rules. A
+      // security-marked request must still reach the user even when a broad
+      // `bash * allow` rule exists; the user can approve the exact command once.
+      if (input.metadata?.securityCheck === true) return { effect: "ask" as const, rules: all }
       const effects = input.resources.map((resource) => evaluate(input.action, resource, all).effect)
       const effect: Permission.Effect = effects.includes("deny") ? "deny" : effects.includes("ask") ? "ask" : "allow"
       return { effect, rules: all }
     })
 
     function request(input: AssertInput): Request {
+      const hookDecision =
+        input.source?.type === "tool"
+          ? toolHookDecisions.get(toolCallKey(input.sessionID, input.source.callID))
+          : undefined
+      const call =
+        input.source?.type === "tool" ? toolCalls.get(toolCallKey(input.sessionID, input.source.callID)) : undefined
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
         save: input.save,
-        metadata: input.metadata,
+        metadata: call
+          ? {
+              ...input.metadata,
+              toolName: call.name,
+              toolInput: call.input,
+              hookPermissionDecisionReason: hookDecision?.reason,
+            }
+          : input.metadata,
         source: input.source,
       }
     }
@@ -181,7 +396,7 @@ const layer = Layer.effect(
           if (pending.has(request.id)) return yield* EffectRuntime.die(`Duplicate pending permission ID: ${request.id}`)
           pending.set(request.id, item)
           yield* events
-            .publish(Event.Asked, request)
+            .publish(Event.Asked, request, { location })
             .pipe(EffectRuntime.onError(() => EffectRuntime.sync(() => pending.delete(request.id))))
           return item
         }),
@@ -190,6 +405,15 @@ const layer = Layer.effect(
     const ask = EffectRuntime.fn("PermissionV2.ask")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       const value = request(input)
+      const hook =
+        result.effect === "ask" && input.source?.type === "tool"
+          ? toolPermissionRequestHooks.get(toolCallKey(input.sessionID, input.source.callID))
+          : undefined
+      const decision = hook ? yield* hook.run(value) : undefined
+      if (decision?.behavior === "allow" && decision.updatedPermissions)
+        yield* applyPermissionUpdates(input.sessionID, decision.updatedPermissions, hook?.availableTools ?? [])
+      if (decision?.behavior === "allow") return { id: value.id, effect: "allow" as const }
+      if (decision?.behavior === "deny") return { id: value.id, effect: "deny" as const }
       if (result.effect === "ask") yield* create(value, input.agent)
       return { id: value.id, effect: result.effect }
     })
@@ -204,9 +428,31 @@ const layer = Layer.effect(
             })
           }
           if (result.effect === "allow") return
-          const item = yield* create(request(input), input.agent)
+          const value = request(input)
+          const hook =
+            input.source?.type === "tool"
+              ? toolPermissionRequestHooks.get(toolCallKey(input.sessionID, input.source.callID))
+              : undefined
+          const decision = hook ? yield* hook.run(value) : undefined
+          if (decision?.behavior === "allow") {
+            if (decision.updatedPermissions)
+              yield* applyPermissionUpdates(input.sessionID, decision.updatedPermissions, hook?.availableTools ?? [])
+            if (input.source?.type === "tool") promptToolGrants.add(toolCallKey(input.sessionID, input.source.callID))
+            if (!decision.updatedInput || input.source?.type !== "tool") return
+            return yield* EffectRuntime.die(
+              new UpdatedInputError({
+                sessionID: input.sessionID,
+                callID: input.source.callID,
+                input: { ...decision.updatedInput },
+              }),
+            )
+          }
+          if (decision?.behavior === "deny") {
+            if (decision.interrupt) return yield* EffectRuntime.interrupt
+            return yield* decision.message ? new CorrectedError({ feedback: decision.message }) : new DeclinedError()
+          }
+          const item = yield* create(value, input.agent)
           return yield* restore(Deferred.await(item.deferred)).pipe(
-            EffectRuntime.catchTag("PermissionV2.DeclinedError", (error) => EffectRuntime.die(error)),
             EffectRuntime.ensuring(
               EffectRuntime.sync(() => {
                 pending.delete(item.request.id)
@@ -222,11 +468,15 @@ const layer = Layer.effect(
         EffectRuntime.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* events.publish(Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
+          yield* events.publish(
+            Event.Replied,
+            {
+              sessionID: existing.request.sessionID,
+              requestID: existing.request.id,
+              reply: input.reply,
+            },
+            { location },
+          )
 
           if (input.reply === "reject") {
             yield* Deferred.fail(
@@ -236,11 +486,15 @@ const layer = Layer.effect(
             pending.delete(input.requestID)
             for (const [id, item] of pending) {
               if (item.request.sessionID !== existing.request.sessionID) continue
-              yield* events.publish(Event.Replied, {
-                sessionID: item.request.sessionID,
-                requestID: item.request.id,
-                reply: "reject",
-              })
+              yield* events.publish(
+                Event.Replied,
+                {
+                  sessionID: item.request.sessionID,
+                  requestID: item.request.id,
+                  reply: "reject",
+                },
+                { location },
+              )
               yield* Deferred.fail(item.deferred, new DeclinedError())
               pending.delete(id)
             }
@@ -253,6 +507,22 @@ const layer = Layer.effect(
               action: existing.request.action,
               resources: existing.request.save,
             })
+          }
+          if (input.updatedInput && existing.request.source?.type === "tool") {
+            const key = toolCallKey(existing.request.sessionID, existing.request.source.callID)
+            promptToolGrants.add(key)
+            yield* Deferred.failCause(
+              existing.deferred,
+              Cause.die(
+                new UpdatedInputError({
+                  sessionID: existing.request.sessionID,
+                  callID: existing.request.source.callID,
+                  input: input.updatedInput,
+                }),
+              ),
+            )
+            pending.delete(input.requestID)
+            return
           }
           yield* Deferred.succeed(existing.deferred, undefined)
           pending.delete(input.requestID)
@@ -273,11 +543,15 @@ const layer = Layer.effect(
               )
             )
               continue
-            yield* events.publish(Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
+            yield* events.publish(
+              Event.Replied,
+              {
+                sessionID: item.request.sessionID,
+                requestID: item.request.id,
+                reply: "always",
+              },
+              { location },
+            )
             yield* Deferred.succeed(item.deferred, undefined)
             pending.delete(id)
           }
@@ -297,7 +571,64 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
     })
 
-    return Service.of({ ask, assert, reply, get, forSession, list })
+    const registerToolCall = EffectRuntime.fn("PermissionV2.registerToolCall")(function* (input: {
+      sessionID: SessionV2.ID
+      callID: string
+      name: string
+      input: Record<string, unknown>
+    }) {
+      toolCalls.set(toolCallKey(input.sessionID, input.callID), { name: input.name, input: input.input })
+    })
+
+    const setToolHookDecision = EffectRuntime.fn("PermissionV2.setToolHookDecision")(function* (input: {
+      sessionID: SessionV2.ID
+      callID: string
+      behavior: "allow" | "ask"
+      reason?: string
+    }) {
+      toolHookDecisions.set(toolCallKey(input.sessionID, input.callID), {
+        behavior: input.behavior,
+        reason: input.reason,
+      })
+    })
+
+    const setToolPermissionRequestHook = EffectRuntime.fn("PermissionV2.setToolPermissionRequestHook")(
+      function* (input: {
+        sessionID: SessionV2.ID
+        callID: string
+        availableTools?: ReadonlyArray<string>
+        run: (request: Request) => EffectRuntime.Effect<ToolPermissionRequestDecision | undefined>
+      }) {
+        toolPermissionRequestHooks.set(toolCallKey(input.sessionID, input.callID), {
+          availableTools: input.availableTools ?? [],
+          run: input.run,
+        })
+      },
+    )
+
+    const clearToolCall = EffectRuntime.fn("PermissionV2.clearToolCall")(function* (
+      sessionID: SessionV2.ID,
+      callID: string,
+    ) {
+      const key = toolCallKey(sessionID, callID)
+      toolCalls.delete(key)
+      toolHookDecisions.delete(key)
+      toolPermissionRequestHooks.delete(key)
+      promptToolGrants.delete(key)
+    })
+
+    return Service.of({
+      ask,
+      assert,
+      reply,
+      get,
+      forSession,
+      list,
+      registerToolCall,
+      setToolHookDecision,
+      setToolPermissionRequestHook,
+      clearToolCall,
+    })
   }),
 )
 
@@ -306,5 +637,14 @@ export const locationLayer = layer.pipe(Layer.provideMerge(AgentV2.locationLayer
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [EventV2.node, Location.node, AgentV2.node, SessionStore.node, PermissionSaved.node],
+  deps: [
+    EventV2.node,
+    Location.node,
+    LocationMutation.node,
+    AgentV2.node,
+    SessionStore.node,
+    PermissionSaved.node,
+    Config.node,
+    Database.node,
+  ],
 })

@@ -1,7 +1,17 @@
 import { Schema } from "effect"
-import { ToolContent, ToolFileContent, ToolTextContent } from "@opencode-ai/schema/llm"
+import { ToolContent, ToolFileContent, ToolReferenceContent, ToolTextContent } from "@opencode-ai/schema/llm"
 import { JsonSchema, MessageRole, ProviderMetadata } from "./ids"
-import { CacheHint, CachePolicy, GenerationOptions, HttpOptions, ModelSchema, ProviderOptions } from "./options"
+import {
+  CacheHint,
+  CachePolicy,
+  EffortValue,
+  GenerationOptions,
+  HttpOptions,
+  ModelSchema,
+  ProviderOptions,
+  QuerySource,
+  ThinkingConfig,
+} from "./options"
 import { isRecord } from "../utils/record"
 
 const systemPartSchema = Schema.Struct({
@@ -40,7 +50,7 @@ export const MediaPart = Schema.Struct({
 }).annotate({ identifier: "LLM.Content.Media" })
 export type MediaPart = Schema.Schema.Type<typeof MediaPart>
 
-export { ToolContent, ToolFileContent, ToolTextContent }
+export { ToolContent, ToolFileContent, ToolReferenceContent, ToolTextContent }
 
 const isToolResultValue = (value: unknown): value is ToolResultValue =>
   isRecord(value) &&
@@ -226,6 +236,9 @@ export class ToolDefinition extends Schema.Class<ToolDefinition>("LLM.ToolDefini
   description: Schema.String,
   inputSchema: JsonSchema,
   outputSchema: Schema.optional(JsonSchema),
+  deferLoading: Schema.optional(Schema.Boolean),
+  isMcp: Schema.optional(Schema.Boolean),
+  searchHint: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   native: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
@@ -271,6 +284,9 @@ export type ResponseFormat = Schema.Schema.Type<typeof ResponseFormat>
 export class LLMRequest extends Schema.Class<LLMRequest>("LLM.Request")({
   id: Schema.optional(Schema.String),
   model: ModelSchema,
+  querySource: Schema.optional(QuerySource),
+  thinking: Schema.optional(ThinkingConfig),
+  effort: Schema.optional(EffortValue),
   system: Schema.Array(SystemPart),
   messages: Schema.Array(Message),
   tools: Schema.Array(ToolDefinition),
@@ -289,6 +305,9 @@ export namespace LLMRequest {
   export const input = (request: LLMRequest): Input => ({
     id: request.id,
     model: request.model,
+    querySource: request.querySource,
+    thinking: request.thinking,
+    effort: request.effort,
     system: request.system,
     messages: request.messages,
     tools: request.tools,

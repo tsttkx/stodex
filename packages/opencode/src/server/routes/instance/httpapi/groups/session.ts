@@ -69,6 +69,10 @@ export const SummarizePayload = Schema.Struct({
 })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))
 export const CommandPayload = Schema.Struct(Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]))
+export const SideQuestionPayload = Schema.Struct({
+  question: Schema.String,
+  maxOutputTokens: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+})
 export const ShellPayload = Schema.Struct(Struct.omit(SessionPrompt.ShellInput.fields, ["sessionID"]))
 export const RevertPayload = Schema.Struct(Struct.omit(SessionRevert.RevertInput.fields, ["sessionID"]))
 export const PermissionResponsePayload = Schema.Struct({
@@ -95,6 +99,7 @@ export const SessionPaths = {
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
   command: `${root}/:sessionID/command`,
+  sideQuestion: `${root}/:sessionID/btw`,
   shell: `${root}/:sessionID/shell`,
   revert: `${root}/:sessionID/revert`,
   unrevert: `${root}/:sessionID/unrevert`,
@@ -129,6 +134,11 @@ export const SessionApi = HttpApi.make("session")
             description: "Retrieve the current status of all sessions, including active, idle, and completed states.",
           }),
         ),
+        HttpApiEndpoint.post("usage", `${root}/usage`, {
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ sessionIDs: Schema.Array(SessionID).check(Schema.isMaxLength(100)) }),
+          success: Schema.Record(Schema.String, Schema.Struct({ tokenCount: Schema.Finite, toolCount: Schema.Finite })),
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.usage", summary: "Read cumulative session usage without transcripts" })),
         HttpApiEndpoint.get("get", SessionPaths.get, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
@@ -351,6 +361,19 @@ export const SessionApi = HttpApi.make("session")
             identifier: "session.command",
             summary: "Send command",
             description: "Send a new command to a session for execution by the AI assistant.",
+          }),
+        ),
+        HttpApiEndpoint.post("sideQuestion", SessionPaths.sideQuestion, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: SideQuestionPayload,
+          success: described(Schema.NullOr(Schema.String), "Side question response"),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.side_question",
+            summary: "Ask a side question",
+            description: "Answer a one-turn side question without interrupting or recording the main session transcript.",
           }),
         ),
         HttpApiEndpoint.post("shell", SessionPaths.shell, {

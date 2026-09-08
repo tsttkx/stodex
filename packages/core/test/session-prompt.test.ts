@@ -18,16 +18,20 @@ import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionInput } from "@opencode-ai/core/session/input"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { SessionPlugin } from "@opencode-ai/core/plugin/session"
 import { testEffect } from "./lib/effect"
 
 const executionCalls: SessionV2.ID[] = []
 const interruptCalls: SessionV2.ID[] = []
+const waitCalls: SessionV2.ID[] = []
 const wakeCalls: SessionV2.ID[] = []
 const activeSessions = new Set<SessionV2.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
     active: Effect.sync(() => new Set(activeSessions)),
+    compact: () => Effect.void,
+    shell: () => Effect.void,
     resume: (sessionID) =>
       Effect.sync(() => {
         executionCalls.push(sessionID)
@@ -35,6 +39,10 @@ const execution = Layer.succeed(
     interrupt: (sessionID) =>
       Effect.sync(() => {
         interruptCalls.push(sessionID)
+      }),
+    wait: (sessionID) =>
+      Effect.sync(() => {
+        waitCalls.push(sessionID)
       }),
     wake: (sessionID) =>
       Effect.sync(() => {
@@ -44,7 +52,14 @@ const execution = Layer.succeed(
 )
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, EventV2.node, SessionProjector.node, SessionStore.node, SessionV2.node]),
+    LayerNode.group([
+      Database.node,
+      EventV2.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionV2.node,
+      SessionPlugin.node,
+    ]),
     [[SessionExecution.node, execution]],
   ),
 )
@@ -127,6 +142,20 @@ describe("SessionV2.prompt", () => {
       yield* session.interrupt(sessionID)
       expect(interruptCalls).toEqual([sessionID])
       expect(yield* session.messages({ sessionID })).toEqual([])
+    }),
+  )
+
+  it.effect("waits through SessionExecution without starting execution", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      executionCalls.length = 0
+      waitCalls.length = 0
+
+      yield* session.wait(sessionID)
+
+      expect(waitCalls).toEqual([sessionID])
+      expect(executionCalls).toEqual([])
     }),
   )
 
@@ -266,6 +295,160 @@ describe("SessionV2.prompt", () => {
       expect(retried).toEqual(first)
       expect(yield* session.messages({ sessionID })).toEqual([])
       expect(yield* admittedCount).toBe(1)
+    }),
+  )
+
+  it.effect("applies the durable message transform before exact-retry reconciliation", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const stored = yield* (yield* SessionStore.Service).get(sessionID)
+      let calls = 0
+      const input = {
+        sessionID,
+        id: messageID,
+        prompt: Prompt.make({ text: "Transform this prompt" }),
+        resume: false,
+      }
+
+      const plugin = (yield* SessionPlugin.Service).at(stored!.location)
+      yield* plugin.hook.message((event) => {
+          calls++
+          expect(event.messageID).toBe(messageID)
+          event.prompt.text += " [plugin]"
+        })
+      const first = yield* session.prompt(input)
+      const retried = yield* session.prompt(input)
+
+      expect(calls).toBe(2)
+      expect(first.prompt.text).toBe("Transform this prompt [plugin]")
+      expect(retried).toEqual(first)
+      expect(yield* admittedCount).toBe(1)
+    }),
+  )
+
+  it.effect("includes output format in durable exact-retry identity", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const prompt = Prompt.make({
+        text: "Return one result",
+        format: {
+          type: "json_schema",
+          schema: { type: "object", properties: { result: { type: "string" } }, required: ["result"] },
+        },
+      })
+
+      const first = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const retried = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const conflict = yield* session
+        .prompt({
+          sessionID,
+          id: messageID,
+          prompt: Prompt.make({ text: prompt.text, format: { type: "text" } }),
+          resume: false,
+        })
+        .pipe(Effect.flip)
+
+      expect(retried).toEqual(first)
+      expect(first.prompt.format).toEqual(prompt.format)
+      expect(conflict._tag).toBe("Session.PromptConflictError")
+    }),
+  )
+
+  it.effect("includes per-prompt system and tool overrides in durable exact-retry identity", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const prompt = Prompt.make({
+        text: "Use request overrides",
+        system: "Apply this request-specific instruction.",
+        tools: { echo: false, defect: true },
+      })
+
+      const first = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const retried = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const conflict = yield* session
+        .prompt({
+          sessionID,
+          id: messageID,
+          prompt: Prompt.make({ ...prompt, tools: { echo: true, defect: true } }),
+          resume: false,
+        })
+        .pipe(Effect.flip)
+
+      expect(retried).toEqual(first)
+      expect(first.prompt).toMatchObject({ system: prompt.system, tools: prompt.tools })
+      expect(conflict._tag).toBe("Session.PromptConflictError")
+    }),
+  )
+
+  it.effect("keeps Claude add-dir context durable, retry-exact, and replaceable by a later attached prompt", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const prompt = Prompt.make({
+        text: "Use the attached project",
+        additionalDirectories: ["/external/project"],
+        additionalDirectoryInstructions: true,
+      })
+
+      const first = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const retried = yield* session.prompt({ sessionID, id: messageID, prompt, resume: false })
+      const conflict = yield* session
+        .prompt({
+          sessionID,
+          id: messageID,
+          prompt: Prompt.make({ ...prompt, additionalDirectories: ["/external/other"] }),
+          resume: false,
+        })
+        .pipe(Effect.flip)
+      yield* SessionInput.promoteSteers(db, events, sessionID, first.admittedSeq)
+
+      expect(retried).toEqual(first)
+      expect(conflict._tag).toBe("Session.PromptConflictError")
+      expect(yield* SessionInput.latestAdditionalDirectoryContext(db, sessionID)).toEqual({
+        additionalDirectories: ["/external/project"],
+        additionalDirectoryInstructions: true,
+      })
+      expect(yield* session.message({ sessionID, messageID })).toMatchObject({
+        type: "user",
+        additionalDirectories: ["/external/project"],
+        additionalDirectoryInstructions: true,
+      })
+
+      const cleared = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Continue without add-dir", additionalDirectories: [] }),
+        resume: false,
+      })
+      yield* SessionInput.promoteSteers(db, events, sessionID, cleared.admittedSeq)
+      expect(yield* SessionInput.latestAdditionalDirectoryContext(db, sessionID)).toEqual({
+        additionalDirectories: [],
+        additionalDirectoryInstructions: false,
+      })
+
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({
+          text: "Use queued add-dir later",
+          additionalDirectories: ["/external/queued"],
+          additionalDirectoryInstructions: true,
+        }),
+        delivery: "queue",
+        resume: false,
+      })
+      expect(yield* SessionInput.latestAdditionalDirectoryContext(db, sessionID)).toEqual({
+        additionalDirectories: [],
+        additionalDirectoryInstructions: false,
+      })
+      expect(yield* SessionInput.promoteNextQueued(db, events, sessionID)).toBe(true)
+      expect(yield* SessionInput.latestAdditionalDirectoryContext(db, sessionID)).toEqual({
+        additionalDirectories: ["/external/queued"],
+        additionalDirectoryInstructions: true,
+      })
     }),
   )
 
@@ -410,7 +593,13 @@ describe("SessionV2.prompt", () => {
       yield* session.prompt({
         id: messageID,
         sessionID,
-        prompt: Prompt.make({ text: "Replay pending" }),
+        prompt: Prompt.make({
+          text: "Replay pending",
+          format: {
+            type: "json_schema",
+            schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+          },
+        }),
         resume: false,
       })
       const recorded = yield* db
@@ -437,7 +626,10 @@ describe("SessionV2.prompt", () => {
         })),
       )
 
-      expect(yield* admitted(messageID)).toMatchObject({ id: messageID, prompt: { text: "Replay pending" } })
+      expect(yield* admitted(messageID)).toMatchObject({
+        id: messageID,
+        prompt: { text: "Replay pending", format: { type: "json_schema", schema: { type: "object" } } },
+      })
       expect(yield* session.messages({ sessionID })).toEqual([])
       expect(wakeCalls).toEqual([])
     }),

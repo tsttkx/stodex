@@ -5,6 +5,7 @@ import { LLM, LLMError, LLMEvent, Message, Model, ToolCallPart, Usage } from "..
 import * as Azure from "../../src/providers/azure"
 import * as OpenAI from "../../src/providers/openai"
 import * as OpenAIChat from "../../src/protocols/openai-chat"
+import { API_IMAGE_MAX_BASE64_SIZE } from "../../src/protocols/anthropic-messages"
 import { ProviderShared } from "../../src/protocols/shared"
 import { Auth, LLMClient } from "../../src/route"
 import { it } from "../lib/effect"
@@ -224,6 +225,55 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("strips deferred-tool references while preserving ordinary tool-result content", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [
+                { type: "tool-reference", name: "DeferredRead" },
+                { type: "text", text: "keep" },
+              ],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.at(-1)).toEqual({ role: "tool", tool_call_id: "call_search", content: "keep" })
+    }),
+  )
+
+  it.effect("replaces a pure deferred-tool reference result with the source placeholder", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [{ type: "tool-reference", name: "DeferredRead" }],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.at(-1)).toEqual({
+        role: "tool",
+        tool_call_id: "call_search",
+        content: "[Tool references removed - tool search not enabled]",
+      })
+    }),
+  )
+
   it.effect("preserves structured tool errors for the model", () =>
     Effect.gen(function* () {
       const error = { error: { type: "unknown", message: "Tool execution interrupted" } }
@@ -432,6 +482,25 @@ describe("OpenAI Chat route", () => {
         }),
       ).pipe(Effect.flip)
       expect(error.message).toContain("encoded limit")
+    }),
+  )
+
+  it.effect("does not apply Claude's 5MB image limit to OpenAI Chat", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.user({
+              type: "media",
+              mediaType: "image/png",
+              data: "A".repeat(API_IMAGE_MAX_BASE64_SIZE + 4),
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.protocol).toBe("openai-chat")
     }),
   )
 

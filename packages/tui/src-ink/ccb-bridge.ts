@@ -1,6 +1,1 @@
-export type StodexCommand = {
-  name: string
-  description?: string
-  argumentHint?: string
-  run?: (args?: string) => void
-}
+export type { StodexCommand, StodexCommandHandler } from "./command"

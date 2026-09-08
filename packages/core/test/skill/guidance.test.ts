@@ -34,16 +34,14 @@ const layer = (list: () => SkillV2.Info[]) =>
   ])
 
 describe("SkillGuidance", () => {
-  it.effect("renders described agent skills and reconciles the complete available list", () => {
-    const agent = AgentV2.Info.make({
-      ...AgentV2.Info.empty(build),
-      permissions: [{ action: "skill", resource: "denied", effect: "deny" }],
-    })
+  it.effect("renders described skills while per-skill denial remains a call-time check", () => {
+    const agent = AgentV2.Info.empty(build)
+    const permissions = [{ action: "skill", resource: "denied", effect: "deny" }] as const
     let skills = [hidden, denied, effect]
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       const initialized = yield* guidance
-        .load({ id: agent.id, info: agent })
+        .load({ id: agent.id, info: agent }, permissions)
         .pipe(Effect.flatMap(SystemContext.initialize))
 
       expect(initialized.baseline).toBe(
@@ -51,6 +49,10 @@ describe("SkillGuidance", () => {
           "Skills provide specialized instructions and workflows for specific tasks.",
           "Use the skill tool to load a skill when a task matches its description.",
           "<available_skills>",
+          "  <skill>",
+          "    <name>denied</name>",
+          "    <description>Must not be advertised</description>",
+          "  </skill>",
           "  <skill>",
           "    <name>effect</name>",
           "    <description>Build applications with Effect</description>",
@@ -62,7 +64,7 @@ describe("SkillGuidance", () => {
       skills = []
       expect(
         yield* guidance
-          .load({ id: agent.id, info: agent })
+          .load({ id: agent.id, info: agent }, permissions)
           .pipe(Effect.flatMap((context) => SystemContext.reconcile(context, initialized.snapshot))),
       ).toMatchObject({
         _tag: "Updated",
@@ -79,7 +81,9 @@ describe("SkillGuidance", () => {
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        yield* guidance.load({ id: agent.id, info: agent }).pipe(Effect.flatMap(SystemContext.initialize)),
+        yield* guidance
+          .load({ id: agent.id, info: agent }, agent.permissions)
+          .pipe(Effect.flatMap(SystemContext.initialize)),
       ).toEqual({
         baseline: "",
         snapshot: {},
@@ -87,7 +91,7 @@ describe("SkillGuidance", () => {
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 
-  it.effect("omits guidance when a resource-specific denial follows the global denial", () => {
+  it.effect("retains guidance when a resource-specific rule follows the global denial", () => {
     const agent = AgentV2.Info.make({
       ...AgentV2.Info.empty(build),
       permissions: [
@@ -98,11 +102,12 @@ describe("SkillGuidance", () => {
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        yield* guidance.load({ id: agent.id, info: agent }).pipe(Effect.flatMap(SystemContext.initialize)),
-      ).toEqual({
-        baseline: "",
-        snapshot: {},
-      })
+        (
+          yield* guidance
+            .load({ id: agent.id, info: agent }, agent.permissions)
+            .pipe(Effect.flatMap(SystemContext.initialize))
+        ).baseline,
+      ).toContain("<name>effect</name>")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 
@@ -117,24 +122,29 @@ describe("SkillGuidance", () => {
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        (yield* guidance.load({ id: agent.id, info: agent }).pipe(Effect.flatMap(SystemContext.initialize))).baseline,
+        (
+          yield* guidance
+            .load({ id: agent.id, info: agent }, agent.permissions)
+            .pipe(Effect.flatMap(SystemContext.initialize))
+        ).baseline,
       ).toContain("<name>effect</name>")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 
-  it.effect("omits guidance when a specifically allowed skill is denied again", () => {
+  it.effect("omits guidance when the final matching action rule is a global denial", () => {
     const agent = AgentV2.Info.make({
       ...AgentV2.Info.empty(build),
       permissions: [
-        { action: "skill", resource: "*", effect: "deny" },
         { action: "skill", resource: "effect", effect: "allow" },
-        { action: "skill", resource: "effect", effect: "deny" },
+        { action: "skill", resource: "*", effect: "deny" },
       ],
     })
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        yield* guidance.load({ id: agent.id, info: agent }).pipe(Effect.flatMap(SystemContext.initialize)),
+        yield* guidance
+          .load({ id: agent.id, info: agent }, agent.permissions)
+          .pipe(Effect.flatMap(SystemContext.initialize)),
       ).toEqual({
         baseline: "",
         snapshot: {},

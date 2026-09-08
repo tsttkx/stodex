@@ -114,7 +114,7 @@ async function backupAndStripLegacy(file: string, source: string) {
 
 async function stodexFiles(input: { directories: string[]; cwd: string }) {
   const files = [
-    ...ConfigPaths.fileInDirectory(Global.Path.config, "stodex"),
+    ...ConfigPaths.fileInDirectory(Global.make().config, "stodex"),
     ...(await Filesystem.findUp(["stodex.json", "stodex.jsonc"], input.cwd, undefined, { rootFirst: true })),
   ]
   for (const dir of unique(input.directories)) {

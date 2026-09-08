@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { optional } from "./schema"
 import { Model } from "./model"
 import { Permission } from "./permission"
+import { Hook } from "./hook"
 import { Provider } from "./provider"
 import { PositiveInt, statics } from "./schema"
 
@@ -28,6 +29,7 @@ export const Info = Schema.Struct({
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
   permissions: Permission.Ruleset,
+  hooks: Hook.Info.pipe(optional),
 })
   .annotate({ identifier: "AgentV2.Info" })
   .pipe(

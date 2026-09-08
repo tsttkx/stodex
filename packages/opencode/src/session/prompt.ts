@@ -16,7 +16,6 @@ import { SessionCompaction } from "./compaction"
 import { SystemPrompt } from "./system"
 import { Instruction } from "./instruction"
 import { Plugin } from "../plugin"
-import { MAX_STEPS_PROMPT } from "@opencode-ai/core/session/runner/max-steps"
 import { ToolRegistry } from "@/tool/registry"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
@@ -49,6 +48,10 @@ import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { Hook } from "@opencode-ai/core/hook"
+import { Location } from "@opencode-ai/core/location"
+import { LocationServiceMap } from "@opencode-ai/core/location-services"
+import { AbsolutePath } from "@opencode-ai/core/schema"
 import { Database } from "@opencode-ai/core/database/database"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -73,6 +76,7 @@ import { MemoryDreamLock } from "@/memory/dream-lock"
 import { MemoryDreamPrompt } from "@/memory/dream-prompt"
 import { MemoryDreamTranscripts } from "@/memory/dream-transcripts"
 import { MemoryRememberPrompt } from "@/memory/remember-prompt"
+import { StatusLine } from "@opencode-ai/core/status-line"
 import { MemoryLocalCommand } from "@/memory/local-command"
 import { EffectBridge } from "@/effect/bridge"
 import { ForkedAgent } from "./forked-agent"
@@ -169,6 +173,7 @@ const layer = Layer.effect(
     const sys = yield* SystemPrompt.Service
     const llm = yield* LLM.Service
     const events = yield* EventV2Bridge.Service
+    const locations = yield* LocationServiceMap.Service
     const flags = yield* RuntimeFlags.Service
     const database = yield* Database.Service
     const { db } = database
@@ -183,6 +188,23 @@ const layer = Layer.effect(
       SessionID,
       { abortController: AbortController; completed: Deferred.Deferred<void> }
     >()
+
+    const hooksFor = (session: Session.Info): Pick<Hook.Interface, "permissionDenied"> => ({
+      permissionDenied: (input) =>
+        Hook.Service.pipe(
+          Effect.flatMap((hooks) => hooks.permissionDenied(input)),
+          Effect.provide(
+            locations
+              .get(
+                Location.Ref.make({
+                  directory: AbsolutePath.make(session.directory),
+                  workspaceID: session.workspaceID,
+                }),
+              )
+              .pipe(Layer.orDie),
+          ),
+        ),
+    })
 
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
       yield* Effect.logInfo("cancel", { "session.id": sessionID })
@@ -1580,6 +1602,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       messages: SessionV1.WithParts[]
       user: SessionV1.User
     }) {
+      const hooks = hooksFor(input.session)
       const ctx = yield* InstanceState.context
       const globalConfig = yield* config.getGlobal()
       const model = yield* getModel(input.user.model.providerID, input.user.model.modelID, input.session.id)
@@ -1632,6 +1655,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         bypassAgentCheck,
         messages: forkContextMessages,
         promptOps,
+        hooks,
       }).pipe(
         Effect.provideService(Plugin.Service, plugin),
         Effect.provideService(Permission.Service, permission),
@@ -1672,6 +1696,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                 bypassAgentCheck,
                 messages: fork.messages,
                 promptOps,
+                hooks,
                 canUseTool: fork.canUseTool,
               }).pipe(
                 Effect.provideService(Plugin.Service, plugin),
@@ -1702,6 +1727,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         let structured: unknown
         let step = 0
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
+        const hooks = hooksFor(session)
         const globalConfig = yield* config.getGlobal()
         const mainMemory =
           !session.parentID &&
@@ -1837,11 +1863,12 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             ))
           if (!cachedAgent) enrichedAgents.set(agent.name, agent)
           const internalMaxSteps = session.metadata?.["memoryMaxSteps"]
+          const requestedMaxTurns = session.metadata?.["maxTurns"]
           const maxSteps = Math.min(
             agent.steps ?? Infinity,
             typeof internalMaxSteps === "number" && internalMaxSteps > 0 ? internalMaxSteps : Infinity,
+            typeof requestedMaxTurns === "number" && requestedMaxTurns > 0 ? requestedMaxTurns : Infinity,
           )
-          const isLastStep = step >= maxSteps
           msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
             Effect.provideService(RuntimeFlags.Service, flags),
             Effect.provideService(FSUtil.Service, fsys),
@@ -1896,6 +1923,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               bypassAgentCheck,
               messages: msgs,
               promptOps,
+              hooks,
             }).pipe(
               Effect.provideService(Plugin.Service, plugin),
               Effect.provideService(Permission.Service, permission),
@@ -1957,6 +1985,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                       bypassAgentCheck,
                       messages: fork.messages,
                       promptOps,
+                      hooks,
                       canUseTool: fork.canUseTool,
                     }).pipe(
                       Effect.provideService(Plugin.Service, plugin),
@@ -2012,6 +2041,29 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                 tools: toolTokens,
               })
             }
+            const dynamicWorkflow = session.metadata?.["dynamicWorkflow"]
+            const outputTokenBudget =
+              dynamicWorkflow && typeof dynamicWorkflow === "object" && "outputTokenBudget" in dynamicWorkflow
+                ? dynamicWorkflow.outputTokenBudget
+                : undefined
+            const usedOutputTokens =
+              typeof outputTokenBudget === "number"
+                ? msgs.reduce(
+                    (total, message) =>
+                      total + (message.info.role === "assistant" ? message.info.tokens.output : 0),
+                    0,
+                  )
+                : 0
+            const maxOutputTokens =
+              typeof outputTokenBudget === "number"
+                ? Math.max(0, Math.floor(outputTokenBudget) - usedOutputTokens)
+                : undefined
+            if (maxOutputTokens === 0) {
+              handle.message.finish = "length"
+              handle.message.time.completed = Date.now()
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
             const result = yield* handle.process({
               user: lastUser,
               agent,
@@ -2019,12 +2071,10 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               sessionID,
               parentSessionID: session.parentID,
               system,
-              messages: [
-                ...modelMsgs,
-                ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS_PROMPT }] : []),
-              ],
+              messages: modelMsgs,
               tools,
               model,
+              maxOutputTokens,
               toolChoice: format.type === "json_schema" ? "required" : undefined,
             })
 
@@ -2083,6 +2133,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             Effect.onInterrupt(() => finalizeInterruptedAssistant),
           )
           if (outcome === "break") break
+          if (step >= maxSteps) break
           continue
         }
 
@@ -2270,7 +2321,9 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       const raw = input.arguments.match(argsRegex) ?? []
       const args = raw.map((arg) => arg.replace(quoteTrimRegex, ""))
       const templateCommand =
-        dream && dreamContext && dreamGlobalConfig
+        input.command === Command.Default.STATUSLINE
+          ? StatusLine.commandPrompt(input.arguments)
+          : dream && dreamContext && dreamGlobalConfig
           ? MemoryDreamPrompt.manual(
               MemoryPaths.auto({ instance: dreamContext, globalConfig: dreamGlobalConfig }),
               MemoryPaths.transcripts(dreamContext),
@@ -2530,6 +2583,7 @@ export const node = LayerNode.make({
     SystemPrompt.node,
     LLM.node,
     EventV2Bridge.node,
+    LocationServiceMap.node,
     RuntimeFlags.node,
     Database.node,
   ],

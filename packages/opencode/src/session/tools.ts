@@ -34,6 +34,7 @@ import {
 } from "@/dynamic-workflow/permission"
 import { AutoMode } from "./auto-mode"
 import type { CanUseToolFn } from "./forked-agent"
+import { Hook } from "@opencode-ai/core/hook"
 
 const MCP_RESOURCE_TOOLS = {
   list: "list_mcp_resources",
@@ -57,6 +58,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   bypassAgentCheck: boolean
   messages: SessionV1.WithParts[]
   promptOps: TaskPromptOps
+  hooks: Pick<Hook.Interface, "permissionDenied">
   canUseTool?: CanUseToolFn
 }) {
   const tools: Record<string, AITool> = {}
@@ -152,7 +154,24 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             autoApprovedCalls.add(options.toolCallId)
             return
           }
-          if (decision.action === "deny") return yield* Effect.die(new Error(AutoMode.rejectionMessage(decision.reason)))
+          if (decision.action === "deny") {
+            const hook = yield* input.hooks
+              .permissionDenied({
+                sessionID: input.session.id,
+                permissionMode: "auto",
+                agentType: input.agent.name,
+                signal: options.abortSignal,
+                toolName: AutoMode.claudeToolName(toolID),
+                toolInput: args,
+                toolUseID: options.toolCallId,
+                reason: decision.reason,
+              })
+              .pipe(Effect.orDie)
+            const retry = hook.retry
+              ? "\n\nThe PermissionDenied hook indicated this command is now approved. You may retry it if you would like."
+              : ""
+            return yield* Effect.die(new Error(AutoMode.rejectionMessage(decision.reason) + retry))
+          }
           yield* permission.ask({
             ...request,
             metadata: { ...request.metadata, autoModeReason: decision.reason },

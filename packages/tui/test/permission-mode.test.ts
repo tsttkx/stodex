@@ -1,23 +1,26 @@
 import { expect, test } from "bun:test"
 import {
   nextPermissionMode,
+  permissionModeDisplay,
   permissionModes,
   permissionModeRules,
   withPermissionModeRules,
 } from "../src-ink/permission-mode"
 import { permissionModeSystemPrompt } from "../src-ink/permission-mode-prompts"
 
-test("permission modes follow the CCB shift+tab cycle", () => {
+test("permission modes follow the Claude Code 2.1.251 shift+tab cycle", () => {
   expect(nextPermissionMode("default")).toBe("acceptEdits")
   expect(nextPermissionMode("acceptEdits")).toBe("plan")
   expect(nextPermissionMode("plan")).toBe("auto")
   expect(nextPermissionMode("auto")).toBe("default")
   expect(Object.values(permissionModes).map((mode) => `${mode.symbol} ${mode.title} on`.trim())).toEqual([
-    "manual mode on",
-    "⏵⏵ accept edits on",
-    "plan mode on",
-    "⏵⏵ auto mode on",
+    "Default on",
+    "⏵⏵ Accept edits on",
+    "⏸ Plan Mode on",
+    "⏵⏵ Auto mode on",
   ])
+  expect(permissionModeDisplay.bypassPermissions).toMatchObject({ title: "Bypass Permissions", color: "error" })
+  expect(permissionModeDisplay.dontAsk).toMatchObject({ title: "Don't Ask", symbol: "⏵⏵", color: "error" })
 })
 
 test("permission modes apply conservative Stodex rules", () => {

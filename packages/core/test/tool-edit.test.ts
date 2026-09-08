@@ -15,6 +15,7 @@ import { SessionV2 } from "@opencode-ai/core/session"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { EditTool } from "@opencode-ai/core/tool/edit"
+import { ReadState } from "@opencode-ai/core/tool/read-state"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -91,6 +92,7 @@ const withTool = <A, E, R>(directory: string, body: (registry: ToolRegistry.Inte
           ToolRegistry.toolsNode,
           LocationMutation.node,
           FileMutation.node,
+          ReadState.node,
           EditTool.node,
         ]),
         [
@@ -110,9 +112,63 @@ const call = (input: typeof EditTool.Input.Type, id = "call-edit") => ({
   call: { type: "tool-call" as const, id, name: "edit", input },
 })
 
+const primeRead = (pathName: string, content: string) =>
+  Effect.gen(function* () {
+    const state = yield* ReadState.Service
+    const canonical = path.resolve(pathName)
+    const info = yield* Effect.promise(() => fs.stat(canonical))
+    yield* state.set({
+      sessionID,
+      agent: toolIdentity.agent,
+      path: canonical,
+      content,
+      timestamp: info.mtimeMs,
+      isPartialView: false,
+    })
+  })
+
 const it = testEffect(Layer.empty)
 
 describe("EditTool", () => {
+  it.live("matches Claude empty-oldString creation and empty-file replacement semantics", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) =>
+        withTool(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            reset()
+            const created = path.join(tmp.path, "created.txt")
+            const creation = yield* executeTool(
+              registry,
+              call({ path: created, oldString: "", newString: "created" }),
+            )
+            expect(creation.type).toBe("text")
+            expect(yield* Effect.promise(() => fs.readFile(created, "utf8"))).toBe("created")
+
+            const empty = path.join(tmp.path, "empty.txt")
+            yield* Effect.promise(() => fs.writeFile(empty, ""))
+            expect(
+              yield* executeTool(
+                registry,
+                call({ path: empty, oldString: "", newString: "filled" }, "call-empty-unread"),
+              ),
+            ).toEqual({
+              type: "error",
+              value: "File has not been read yet. Read it first before editing it.",
+            })
+            yield* primeRead(empty, "")
+            const replacement = yield* executeTool(
+              registry,
+              call({ path: empty, oldString: "", newString: "filled" }, "call-empty"),
+            )
+            expect(replacement.type).toBe("text")
+            expect(yield* Effect.promise(() => fs.readFile(empty, "utf8"))).toBe("filled")
+          }),
+        ),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
   it.live("registers and replaces relative exact text through FileMutation once", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),
@@ -123,6 +179,7 @@ describe("EditTool", () => {
           Effect.andThen(
             withTool(tmp.path, (registry) =>
               Effect.gen(function* () {
+                yield* primeRead(target, "before\nrest\n")
                 expect((yield* toolDefinitions(registry)).map((tool) => tool.name)).toEqual(["edit"])
                 expect(yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }])).toEqual(
                   [],
@@ -137,6 +194,19 @@ describe("EditTool", () => {
                 })
                 expect(settled.output?.structured).toEqual({
                   replacements: 1,
+                  filePath: "hello.txt",
+                  oldString: "before",
+                  newString: "after",
+                  originalFile: "before\nrest\n",
+                  structuredPatch: [{
+                    oldStart: 1,
+                    oldLines: 2,
+                    newStart: 1,
+                    newLines: 2,
+                    lines: ["-before", "+after", " rest"],
+                  }],
+                  userModified: false,
+                  replaceAll: false,
                   files: [
                     {
                       file: "hello.txt",
@@ -168,7 +238,9 @@ describe("EditTool", () => {
         return Effect.promise(() => fs.writeFile(target, "before")).pipe(
           Effect.andThen(
             withTool(tmp.path, (registry) =>
-              executeTool(registry, call({ path: target, oldString: "before", newString: "after" })),
+              primeRead(target, "before").pipe(
+                Effect.andThen(executeTool(registry, call({ path: target, oldString: "before", newString: "after" }))),
+              ),
             ),
           ),
           Effect.andThen((result) =>
@@ -193,7 +265,9 @@ describe("EditTool", () => {
         return Effect.promise(() => fs.writeFile(target, "before")).pipe(
           Effect.andThen(
             withTool(active.path, (registry) =>
-              executeTool(registry, call({ path: target, oldString: "before", newString: "after" })),
+              primeRead(target, "before").pipe(
+                Effect.andThen(executeTool(registry, call({ path: target, oldString: "before", newString: "after" }))),
+              ),
             ),
           ),
           Effect.andThen((result) =>
@@ -300,6 +374,7 @@ describe("EditTool", () => {
           Effect.andThen(
             withTool(tmp.path, (registry) =>
               Effect.gen(function* () {
+                yield* primeRead(target, "same same")
                 expect(
                   yield* executeTool(registry, call({ path: "matches.txt", oldString: "same", newString: "same" })),
                 ).toEqual({
@@ -310,7 +385,7 @@ describe("EditTool", () => {
                   yield* executeTool(registry, call({ path: "matches.txt", oldString: "", newString: "after" })),
                 ).toEqual({
                   type: "error",
-                  value: "oldString must not be empty. Use write to create or overwrite a file.",
+                  value: "Cannot create new file - file already exists.",
                 })
                 expect(
                   yield* executeTool(registry, call({ path: "matches.txt", oldString: "missing", newString: "after" })),
@@ -345,7 +420,11 @@ describe("EditTool", () => {
         return Effect.promise(() => fs.writeFile(target, "same same same")).pipe(
           Effect.andThen(
             withTool(tmp.path, (registry) =>
-              settleTool(registry, call({ path: "all.txt", oldString: "same", newString: "after", replaceAll: true })),
+              primeRead(target, "same same same").pipe(
+                Effect.andThen(
+                  settleTool(registry, call({ path: "all.txt", oldString: "same", newString: "after", replaceAll: true })),
+                ),
+              ),
             ),
           ),
           Effect.andThen((settled) =>
@@ -370,7 +449,11 @@ describe("EditTool", () => {
         return Effect.promise(() => fs.writeFile(target, "\uFEFFbefore\r\nrest\r\n")).pipe(
           Effect.andThen(
             withTool(tmp.path, (registry) =>
-              executeTool(registry, call({ path: "windows.txt", oldString: "before\nrest", newString: "after\nrest" })),
+              primeRead(target, "before\nrest\n").pipe(
+                Effect.andThen(
+                  executeTool(registry, call({ path: "windows.txt", oldString: "before\nrest", newString: "after\nrest" })),
+                ),
+              ),
             ),
           ),
           Effect.andThen(() => Effect.promise(() => fs.readFile(target, "utf8"))),
@@ -391,7 +474,11 @@ describe("EditTool", () => {
         return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
           Effect.andThen(
             withTool(tmp.path, (registry) =>
-              executeTool(registry, call({ path: "concurrent.txt", oldString: "before", newString: "after" })),
+              primeRead(target, "before\n").pipe(
+                Effect.andThen(
+                  executeTool(registry, call({ path: "concurrent.txt", oldString: "before", newString: "after" })),
+                ),
+              ),
             ),
           ),
           Effect.andThen((result) =>
@@ -423,12 +510,11 @@ test("keeps the locked edit schema, semantics docstring, and deferred TODOs visi
     "absolute external paths retain mutation capability through a separate\n * external_directory approval before edit approval.",
   )
   for (const todo of [
-    "Port V1 fuzzy correction strategies only after exact-edit behavior is established: line-trimmed matching, block-anchor fallback, indentation correction, and similarity-threshold review.",
     "Add formatter integration after V2 formatter runtime exists.",
     "Publish watcher/file-edit events after V2 watcher integration exists.",
     "Add snapshots / undo after design exists.",
-    "Add LSP notification and diagnostics after V2 LSP runtime exists.",
   ]) {
     expect(source).toContain(`TODO: ${todo}`)
   }
+  expect(source).toContain("LSP notification and diagnostics are returned by FileMutation's Location host adapter.")
 })

@@ -27,3 +27,36 @@ test('addOutputTokens ignores negative values', () => {
   b.addOutputTokens(-50)
   expect(b.spent()).toBe(0)
 })
+
+test('concurrent reservations cannot exceed the shared cap', () => {
+  const b = new Budget(10, 2)
+  const first = b.reserve()
+  const second = b.reserve()
+  expect(first.maxTokens).toBe(5)
+  expect(second.maxTokens).toBe(5)
+  expect(b.remaining()).toBe(0)
+  expect(() => b.reserve()).toThrow(BudgetExhaustedError)
+
+  first.settle(3)
+  expect(b.spent()).toBe(3)
+  expect(b.remaining()).toBe(2)
+  second.release()
+  expect(b.remaining()).toBe(7)
+})
+
+test('failed reservations release their full allowance', () => {
+  const b = new Budget(10, 1)
+  const reservation = b.reserve(7)
+  expect(b.remaining()).toBe(3)
+  reservation.release()
+  expect(b.spent()).toBe(0)
+  expect(b.remaining()).toBe(10)
+})
+
+test('settlement fails closed when an adapter exceeds its reservation', () => {
+  const b = new Budget(10, 2)
+  const reservation = b.reserve()
+  expect(() => reservation.settle(6)).toThrow(BudgetExhaustedError)
+  expect(b.spent()).toBe(5)
+  expect(b.remaining()).toBe(5)
+})

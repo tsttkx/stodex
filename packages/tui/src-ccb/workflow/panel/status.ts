@@ -3,6 +3,8 @@ import type { AgentProgress, RunProgress } from '../progress/store.js'
 /** run status -> dot character (used by top tab). */
 export const STATUS_DOT: Record<RunProgress['status'], string> = {
   running: '●',
+  paused: 'Ⅱ',
+  permission: '!',
   completed: '✓',
   failed: '✗',
   killed: '■',
@@ -11,6 +13,8 @@ export const STATUS_DOT: Record<RunProgress['status'], string> = {
 /** run status -> ink theme color token (follows existing WorkflowList palette). */
 export const RUN_STATUS_COLOR: Record<RunProgress['status'], string> = {
   running: 'warning',
+  paused: 'warning',
+  permission: 'warning',
   completed: 'success',
   failed: 'error',
   killed: 'subtle',
@@ -19,22 +23,26 @@ export const RUN_STATUS_COLOR: Record<RunProgress['status'], string> = {
 /** run status -> display text (used by header; aligns with reference image done/running). */
 export const RUN_STATUS_TEXT: Record<RunProgress['status'], string> = {
   running: 'running',
+  paused: 'paused',
+  permission: 'permission',
   completed: 'done',
   failed: 'failed',
   killed: 'killed',
 }
 
 /** merged phase status in the sidebar (includes pending: declared by meta but not started). */
-export type PhaseStatus = 'running' | 'done' | 'pending'
+export type PhaseStatus = 'running' | 'paused' | 'done' | 'pending'
 
 export const PHASE_MARK: Record<PhaseStatus, string> = {
   running: '●',
+  paused: 'Ⅱ',
   done: '✓',
   pending: '○',
 }
 
 export const PHASE_COLOR: Record<PhaseStatus, string> = {
   running: 'warning',
+  paused: 'warning',
   done: 'success',
   pending: 'subtle',
 }
@@ -50,6 +58,7 @@ export type AgentVisual = { mark: string; color: string }
  */
 export function agentVisual(a: AgentProgress): AgentVisual {
   if (a.status === 'running') return { mark: '●', color: 'warning' }
+  if (a.status === 'paused') return { mark: 'Ⅱ', color: 'warning' }
   if (a.resultKind === 'dead') return { mark: '✗', color: 'error' }
   return { mark: '✓', color: 'success' }
 }
@@ -67,7 +76,7 @@ export function formatTokenCount(n: number | undefined): string {
 export function agentMetaText(a: AgentProgress): string {
   const parts: string[] = []
   if (a.model) parts.push(a.model)
-  parts.push(`${formatTokenCount(a.tokenCount)} tok`)
-  parts.push(`${a.toolCount ?? 0} tool`)
+  parts.push(`${a.tokenCount === undefined ? '—' : formatTokenCount(a.tokenCount)} tok`)
+  parts.push(`${a.toolCount ?? '—'} tool`)
   return parts.join(' · ')
 }

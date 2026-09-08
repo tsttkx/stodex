@@ -35,6 +35,8 @@ function derivePhaseStatus(
 ): PhaseStatus {
   if (actual?.status === 'done') return 'done'
   if (inPhase.length > 0) {
+    if (inPhase.some(a => a.status === 'running')) return 'running'
+    if (inPhase.some(a => a.status === 'paused')) return 'paused'
     return inPhase.every(a => a.status === 'done') ? 'done' : 'running'
   }
   return actual?.status === 'running' ? 'running' : 'pending'
@@ -91,7 +93,7 @@ export function filterAgentsByPhase(
 }
 
 /**
- * Keep only runs still in flight. The /workflows panel defaults to this view: opening the panel
+ * Keep only runs still in flight. The /workflow panel defaults to this view: opening the panel
  * no longer floods the tab row with months of persisted historical runs (which overflowed the
  * terminal width and produced garbled overlapping text). Terminal runs (completed/failed/killed)
  * stay on disk and remain resumable via getRunAsync; only the tab row filters them out.
@@ -100,7 +102,7 @@ export function filterAgentsByPhase(
  * already returns newest-first by updatedAt).
  */
 export function filterActiveRuns(runs: RunProgress[]): RunProgress[] {
-  return runs.filter(r => r.status === 'running')
+  return runs.filter(r => r.status === 'running' || r.status === 'paused' || r.status === 'permission')
 }
 
 /**

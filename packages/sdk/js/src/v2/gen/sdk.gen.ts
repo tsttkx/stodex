@@ -18,10 +18,22 @@ import type {
   CommandListErrors,
   CommandListResponses,
   Config as Config3,
+  ConfigDoctorErrors,
+  ConfigDoctorResponses,
   ConfigGetErrors,
   ConfigGetResponses,
+  ConfigOutputStylesErrors,
+  ConfigOutputStylesResponses,
+  ConfigPermissionSourceGetErrors,
+  ConfigPermissionSourceGetResponses,
+  ConfigPermissionSourceUpdateErrors,
+  ConfigPermissionSourceUpdateResponses,
   ConfigProvidersErrors,
   ConfigProvidersResponses,
+  ConfigReloadPluginsErrors,
+  ConfigReloadPluginsResponses,
+  ConfigStatusLineErrors,
+  ConfigStatusLineResponses,
   ConfigUpdateErrors,
   ConfigUpdateResponses,
   CoordinatorControlPayload,
@@ -121,8 +133,15 @@ import type {
   McpDisconnectResponses,
   McpLocalConfig,
   McpRemoteConfig,
+  McpSessionConfigureErrors,
+  McpSessionConfigureResponses,
+  McpSessionReleaseErrors,
+  McpSessionReleaseResponses,
+  McpSessionToolCallErrors,
+  McpSessionToolCallResponses,
   McpStatusErrors,
   McpStatusResponses,
+  McpWebSocketConfig,
   ModelRef,
   MoveSessionDestination,
   OutputFormat,
@@ -133,6 +152,7 @@ import type {
   PartUpdateResponses,
   PathGetErrors,
   PathGetResponses,
+  PermissionConfig,
   PermissionListErrors,
   PermissionListResponses,
   PermissionReplyErrors,
@@ -223,6 +243,8 @@ import type {
   SessionShareResponses,
   SessionShellErrors,
   SessionShellResponses,
+  SessionSideQuestionErrors,
+  SessionSideQuestionResponses,
   SessionStatusErrors,
   SessionStatusResponses,
   SessionSummarizeErrors,
@@ -235,6 +257,8 @@ import type {
   SessionUnshareResponses,
   SessionUpdateErrors,
   SessionUpdateResponses,
+  SessionUsageErrors,
+  SessionUsageResponses,
   SubtaskPartInput,
   SyncHistoryListErrors,
   SyncHistoryListResponses,
@@ -244,6 +268,8 @@ import type {
   SyncStartResponses,
   SyncStealErrors,
   SyncStealResponses,
+  TeamListErrors,
+  TeamListResponses,
   TextPartInput,
   ToolIdsErrors,
   ToolIdsResponses,
@@ -350,6 +376,8 @@ import type {
   V2SessionCompactErrors,
   V2SessionCompactResponses,
   V2SessionContextErrors,
+  V2SessionContextRequestErrors,
+  V2SessionContextRequestResponses,
   V2SessionContextResponses,
   V2SessionCreateErrors,
   V2SessionCreateResponses,
@@ -383,6 +411,8 @@ import type {
   V2SessionQuestionRejectResponses,
   V2SessionQuestionReplyErrors,
   V2SessionQuestionReplyResponses,
+  V2SessionResumeErrors,
+  V2SessionResumeResponses,
   V2SessionRevertClearErrors,
   V2SessionRevertClearResponses,
   V2SessionRevertCommitErrors,
@@ -637,6 +667,9 @@ export class ControlPlane extends HeyApiClient {
       sessionID?: string
       destination?: MoveSessionDestination
       moveChanges?: boolean
+      metadata?: {
+        [key: string]: unknown
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -648,6 +681,7 @@ export class ControlPlane extends HeyApiClient {
             { in: "body", key: "sessionID" },
             { in: "body", key: "destination" },
             { in: "body", key: "moveChanges" },
+            { in: "body", key: "metadata" },
           ],
         },
       ],
@@ -1626,6 +1660,89 @@ export class Event extends HeyApiClient {
   }
 }
 
+export class PermissionSource extends HeyApiClient {
+  /**
+   * Get permission settings source
+   *
+   * Retrieve the exact user, project, or local permission settings source.
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      source: "userSettings" | "projectSettings" | "localSettings"
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "source" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ConfigPermissionSourceGetResponses,
+      ConfigPermissionSourceGetErrors,
+      ThrowOnError
+    >({
+      url: "/config/permission-source/{source}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Update permission settings source
+   *
+   * Replace permission settings in one exact user, project, or local source.
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      source: "userSettings" | "projectSettings" | "localSettings"
+      directory?: string
+      workspace?: string
+      permission?: PermissionConfig
+      permissionMode?: "acceptEdits" | "bypassPermissions" | "default" | "dontAsk" | "plan"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "source" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "permission" },
+            { in: "body", key: "permissionMode" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<
+      ConfigPermissionSourceUpdateResponses,
+      ConfigPermissionSourceUpdateErrors,
+      ThrowOnError
+    >({
+      url: "/config/permission-source/{source}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Config2 extends HeyApiClient {
   /**
    * Get configuration
@@ -1722,6 +1839,142 @@ export class Config2 extends HeyApiClient {
       ...options,
       ...params,
     })
+  }
+
+  /**
+   * List output styles
+   *
+   * List built-in and project/user Claude-compatible output styles.
+   */
+  public outputStyles<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ConfigOutputStylesResponses, ConfigOutputStylesErrors, ThrowOnError>({
+      url: "/config/output-styles",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Render custom status line
+   *
+   * Execute the configured Claude-compatible statusLine command with structured stdin.
+   */
+  public statusLine<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      input?: {
+        [key: string]: unknown
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "input" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ConfigStatusLineResponses, ConfigStatusLineErrors, ThrowOnError>({
+      url: "/config/statusline",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Run local diagnostics
+   *
+   * Inspect the local Stodex installation, process, search binary, runtime environment, and plugin errors without contacting update services.
+   */
+  public doctor<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ConfigDoctorResponses, ConfigDoctorErrors, ThrowOnError>({
+      url: "/config/doctor",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Reload plugins
+   *
+   * Reload configured plugins and apply their current hooks and extensions.
+   */
+  public reloadPlugins<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ConfigReloadPluginsResponses, ConfigReloadPluginsErrors, ThrowOnError>(
+      {
+        url: "/config/reload-plugins",
+        ...options,
+        ...params,
+      },
+    )
+  }
+
+  private _permissionSource?: PermissionSource
+  get permissionSource(): PermissionSource {
+    return (this._permissionSource ??= new PermissionSource({ client: this.client }))
   }
 }
 
@@ -2464,6 +2717,135 @@ export class Formatter extends HeyApiClient {
   }
 }
 
+export class Tool2 extends HeyApiClient {
+  /**
+   * Call an MCP tool for one session
+   *
+   * Call a connected session-scoped MCP tool without routing through the model tool registry.
+   */
+  public call<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      name?: string
+      input?: {
+        [key: string]: unknown
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "name" },
+            { in: "body", key: "input" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<McpSessionToolCallResponses, McpSessionToolCallErrors, ThrowOnError>({
+      url: "/mcp/session/{sessionID}/tool",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class Session2 extends HeyApiClient {
+  /**
+   * Release MCP servers for one session
+   *
+   * Close process-local MCP connections owned by a single session.
+   */
+  public release<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<McpSessionReleaseResponses, McpSessionReleaseErrors, ThrowOnError>({
+      url: "/mcp/session/{sessionID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Configure MCP servers for one session
+   *
+   * Apply process-local MCP configuration to a single active session.
+   */
+  public configure<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      servers?: {
+        [key: string]: McpLocalConfig | McpRemoteConfig | McpWebSocketConfig
+      }
+      strict?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "servers" },
+            { in: "body", key: "strict" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<McpSessionConfigureResponses, McpSessionConfigureErrors, ThrowOnError>(
+      {
+        url: "/mcp/session/{sessionID}",
+        ...options,
+        ...params,
+        headers: {
+          "Content-Type": "application/json",
+          ...options?.headers,
+          ...params.headers,
+        },
+      },
+    )
+  }
+
+  private _tool?: Tool2
+  get tool(): Tool2 {
+    return (this._tool ??= new Tool2({ client: this.client }))
+  }
+}
+
 export class Auth2 extends HeyApiClient {
   /**
    * Remove MCP OAuth
@@ -2644,7 +3026,7 @@ export class Mcp extends HeyApiClient {
       directory?: string
       workspace?: string
       name?: string
-      config?: McpLocalConfig | McpRemoteConfig
+      config?: McpLocalConfig | McpRemoteConfig | McpWebSocketConfig
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2731,6 +3113,11 @@ export class Mcp extends HeyApiClient {
       ...options,
       ...params,
     })
+  }
+
+  private _session?: Session2
+  get session(): Session2 {
+    return (this._session ??= new Session2({ client: this.client }))
   }
 
   private _auth?: Auth2
@@ -3571,7 +3958,7 @@ export class Provider extends HeyApiClient {
   }
 }
 
-export class Session2 extends HeyApiClient {
+export class Session3 extends HeyApiClient {
   /**
    * List sessions
    *
@@ -3623,6 +4010,7 @@ export class Session2 extends HeyApiClient {
     parameters?: {
       directory?: string
       workspace?: string
+      id?: string
       parentID?: string
       title?: string
       agent?: string
@@ -3646,6 +4034,7 @@ export class Session2 extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
             { in: "body", key: "parentID" },
             { in: "body", key: "title" },
             { in: "body", key: "agent" },
@@ -3696,6 +4085,41 @@ export class Session2 extends HeyApiClient {
       url: "/session/status",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Read cumulative session usage without transcripts
+   */
+  public usage<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionIDs?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "sessionIDs" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionUsageResponses, SessionUsageErrors, ThrowOnError>({
+      url: "/session/usage",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -4088,6 +4512,7 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
+      id?: string
       messageID?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -4100,6 +4525,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
             { in: "body", key: "messageID" },
           ],
         },
@@ -4152,7 +4578,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Initialize session
    *
-   * Analyze the current application and create an AGENTS.md file with project-specific agent configurations.
+   * Analyze the current application and create a STODEX.md file with project-specific agent configurations.
    */
   public init<ThrowOnError extends boolean = false>(
     parameters: {
@@ -4415,6 +4841,49 @@ export class Session2 extends HeyApiClient {
         ...params.headers,
       },
     })
+  }
+
+  /**
+   * Ask a side question
+   *
+   * Answer a one-turn side question without interrupting or recording the main session transcript.
+   */
+  public sideQuestion<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      question?: string
+      maxOutputTokens?: number
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "question" },
+            { in: "body", key: "maxOutputTokens" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionSideQuestionResponses, SessionSideQuestionErrors, ThrowOnError>(
+      {
+        url: "/session/{sessionID}/btw",
+        ...options,
+        ...params,
+        headers: {
+          "Content-Type": "application/json",
+          ...options?.headers,
+          ...params.headers,
+        },
+      },
+    )
   }
 
   /**
@@ -5233,6 +5702,38 @@ export class Tui extends HeyApiClient {
   }
 }
 
+export class Team extends HeyApiClient {
+  /**
+   * List local teams
+   *
+   * List local Claude-compatible teams and their members.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<TeamListResponses, TeamListErrors, ThrowOnError>({
+      url: "/teams",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Health extends HeyApiClient {
   /**
    * Check server health
@@ -5502,6 +6003,9 @@ export class Permission2 extends HeyApiClient {
       requestID: string
       reply?: PermissionV2Reply
       message?: string
+      updatedInput?: {
+        [key: string]: unknown
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5514,6 +6018,7 @@ export class Permission2 extends HeyApiClient {
             { in: "path", key: "requestID" },
             { in: "body", key: "reply" },
             { in: "body", key: "message" },
+            { in: "body", key: "updatedInput" },
           ],
         },
       ],
@@ -5635,7 +6140,7 @@ export class Question2 extends HeyApiClient {
   }
 }
 
-export class Session3 extends HeyApiClient {
+export class Session4 extends HeyApiClient {
   /**
    * List sessions
    *
@@ -5887,6 +6392,25 @@ export class Session3 extends HeyApiClient {
   }
 
   /**
+   * Resume session
+   *
+   * Explicitly run or join the session agent loop and return its execution result.
+   */
+  public resume<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<V2SessionResumeResponses, V2SessionResumeErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/resume",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Wait for session
    *
    * Wait for a session agent loop to become idle.
@@ -5919,6 +6443,29 @@ export class Session3 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).get<V2SessionContextResponses, V2SessionContextErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/context",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get provider context request
+   *
+   * Retrieve the latest exact request sent to the model by this server process.
+   */
+  public contextRequest<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<
+      V2SessionContextRequestResponses,
+      V2SessionContextRequestErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/context/request",
       ...options,
       ...params,
     })
@@ -7215,9 +7762,9 @@ export class V2 extends HeyApiClient {
     return (this._agent ??= new Agent({ client: this.client }))
   }
 
-  private _session?: Session3
-  get session(): Session3 {
-    return (this._session ??= new Session3({ client: this.client }))
+  private _session?: Session4
+  get session(): Session4 {
+    return (this._session ??= new Session4({ client: this.client }))
   }
 
   private _model?: Model
@@ -7404,9 +7951,9 @@ export class OpencodeClient extends HeyApiClient {
     return (this._provider ??= new Provider({ client: this.client }))
   }
 
-  private _session?: Session2
-  get session(): Session2 {
-    return (this._session ??= new Session2({ client: this.client }))
+  private _session?: Session3
+  get session(): Session3 {
+    return (this._session ??= new Session3({ client: this.client }))
   }
 
   private _part?: Part
@@ -7422,6 +7969,11 @@ export class OpencodeClient extends HeyApiClient {
   private _tui?: Tui
   get tui(): Tui {
     return (this._tui ??= new Tui({ client: this.client }))
+  }
+
+  private _team?: Team
+  get team(): Team {
+    return (this._team ??= new Team({ client: this.client }))
   }
 
   private _v2?: V2

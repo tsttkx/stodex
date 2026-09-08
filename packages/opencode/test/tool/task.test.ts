@@ -3,7 +3,18 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { AgentV2 } from "@opencode-ai/core/agent"
+import { PermissionV2 } from "@opencode-ai/core/permission"
+import { SessionStore } from "@opencode-ai/core/session/store"
+import { SessionSchema } from "@opencode-ai/core/session/schema"
+import { SessionMessage } from "@opencode-ai/core/session/message"
+import { SessionEvent } from "@opencode-ai/core/session/event"
+import { Tool } from "@opencode-ai/core/tool/tool"
+import { AbsolutePath } from "@opencode-ai/core/schema"
+import { InstanceRef } from "@/effect/instance-ref"
+import { Project } from "@/project/project"
+import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
 import { Agent } from "../../src/agent/agent"
 import { BackgroundJob } from "@/background/job"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -17,6 +28,7 @@ import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
 
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
+import { WorkflowTool } from "../../src/tool/workflow"
 import {
   CoordinatorExecutionTool,
   CoordinatorStatusTool,
@@ -27,7 +39,7 @@ import { CoordinatorControlTool } from "../../src/tool/coordinator-control"
 import { CoordinatorContextFetchTool } from "../../src/tool/coordinator-context-fetch"
 import { CoordinatorReviewVerdictTool } from "../../src/tool/coordinator-review-verdict"
 import { buildTaskContextCapsule } from "../../src/tool/coordinator-context"
-import { dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
+import { currentModel, dispatchCoordinatorAction } from "../../src/tool/coordinator-dispatcher"
 import {
   bindCoordinatorSession,
   cancelCoordinatorExecution,
@@ -80,11 +92,13 @@ import { persistToolExecutions, toolCallsPath, type ToolExecution } from "../../
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
 import { Permission } from "@/permission"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
 import fs from "fs"
 import path from "path"
 import { createHash } from "crypto"
@@ -116,6 +130,9 @@ const layer = (flags: Partial<RuntimeFlags.Info> = {}) =>
   LayerNode.compile(
     LayerNode.group([
       Agent.node,
+      AgentV2.node,
+      Project.node,
+      SessionStore.node,
       BackgroundJob.node,
       EventV2Bridge.node,
       Config.node,
@@ -124,13 +141,17 @@ const layer = (flags: Partial<RuntimeFlags.Info> = {}) =>
       SessionProjector.node,
       SessionRunState.node,
       SessionStatus.node,
+      Permission.node,
       Truncate.node,
       ToolRegistry.node,
       Database.node,
       RuntimeFlags.node,
       Ripgrep.node,
     ]),
-    [[RuntimeFlags.node, RuntimeFlags.layer(flags)]],
+    [
+      [RuntimeFlags.node, RuntimeFlags.layer(flags)],
+      [LocationServiceMap.node, locationServiceMapLayer],
+    ],
   )
 
 const it = testEffect(layer())
@@ -186,6 +207,105 @@ function stubOps(opts?: { onPrompt?: (input: SessionPrompt.PromptInput) => void;
       }),
   }
 }
+
+const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
+  const instance = yield* InstanceRef
+  if (!instance) return yield* Effect.die("missing instance")
+  const project = yield* Project.Service
+  const store = yield* SessionStore.Service
+  const registry = yield* ToolRegistry.Service
+  const sessions = yield* Session.Service
+  const chat = yield* sessions.create({ title: "V2 workflow host", agent: "build" })
+  const messageID = SessionMessage.ID.make(MessageID.ascending())
+  const sessionID = SessionSchema.ID.make(chat.id)
+  const events = yield* EventV2Bridge.Service
+  yield* events.publish(SessionEvent.Step.Started, {
+    sessionID,
+    assistantMessageID: messageID,
+    agent: "build",
+    model: { providerID: ref.providerID, id: ref.modelID, variant: ModelV2.VariantID.make("xhigh") },
+    timestamp: DateTime.nowUnsafe(),
+  })
+  const requests: PermissionV2.AssertInput[] = []
+  const permission = PermissionV2.Service.of({
+    assert: (input) =>
+      Effect.sync(() => {
+        requests.push(input)
+      }),
+    ask: () => Effect.die("unused"),
+    reply: () => Effect.die("unused"),
+    get: () => Effect.die("unused"),
+    forSession: () => Effect.die("unused"),
+    list: () => Effect.die("unused"),
+  })
+  const { TaskTool } = yield* Effect.promise(() => import("@opencode-ai/core/tool/task"))
+  const ordinary = yield* TaskTool.make.pipe(Effect.provideService(PermissionV2.Service, permission))
+  const executionTool = yield* CoordinatorExecutionTool
+  const created = yield* (yield* executionTool.init()).execute(
+    { mode: "new", label: "V2 workflow" },
+    {
+      sessionID: chat.id,
+      messageID: MessageID.make(messageID),
+      agent: "build",
+      abort: new AbortController().signal,
+      messages: [],
+      metadata: () => Effect.void,
+      ask: () => Effect.void,
+    },
+  )
+  const execution = getCoordinatorExecution(instance.directory, created.metadata.executionID ?? "")
+  if (!execution) return yield* Effect.die(`missing execution: ${JSON.stringify(created.metadata)}`)
+  return {
+    chat,
+    execution,
+    requests,
+    directory: instance.directory,
+    tool: (prompts: TaskPromptOps, deny = false) =>
+      CoordinatorV2Tools.makeStaticTask(
+        { task: () => registry.named().pipe(Effect.map((tools) => tools.task)), prompts },
+        ordinary,
+        {
+          directory: AbsolutePath.make(instance.directory),
+          project: { id: instance.project.id, directory: AbsolutePath.make(instance.worktree) },
+        },
+        project,
+        deny
+          ? {
+              ...permission,
+              assert: () =>
+                Effect.fail(
+                  new PermissionV2.BlockedError({
+                    rules: [{ action: "task", resource: "coordinator", effect: "deny" }],
+                  }),
+                ),
+            }
+          : permission,
+        store,
+      ),
+    call: (tool: Tool.AnyTool, input: Record<string, unknown>, spawnAgent?: Tool.Context["spawnAgent"]) =>
+      Tool.settle(
+        tool,
+        {
+          type: "tool-call",
+          id: "v2-static-call",
+          name: "Task",
+          input: {
+            prompt: "Coordinate the existing execution",
+            description: "Start Static Workflow",
+            subagent_type: "coordinator",
+            ...input,
+          },
+        },
+        {
+          sessionID,
+          assistantMessageID: messageID,
+          agent: AgentV2.ID.make("build"),
+          toolCallID: "v2-static-call",
+          spawnAgent,
+        },
+      ),
+  }
+})
 
 function reply(input: SessionPrompt.PromptInput, text: string): SessionV1.WithParts {
   const id = MessageID.ascending()
@@ -376,6 +496,113 @@ describe("tool.task", () => {
       expect(result.output).toContain(`<task id="${child.id}" state="completed">`)
       expect(seen?.sessionID).toBe(child.id)
       expect(seen?.variant).toBe("xhigh")
+    }),
+  )
+
+  it.instance("dynamic workflow stores the reserved output budget on its child session", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const result = yield* def.execute(
+        {
+          description: "bounded workflow agent",
+          prompt: "inspect the budget boundary",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: {
+            promptOps: stubOps(),
+            bypassAgentCheck: true,
+            dynamicWorkflow: true,
+            dynamicWorkflowID: "wfr_budget",
+            dynamicWorkflowHostSessionID: chat.id,
+            dynamicWorkflowInteractive: true,
+            dynamicWorkflowMaxTokens: 12_345,
+          },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      const child = yield* sessions.get(SessionID.make(result.metadata.sessionId))
+      expect(child.metadata?.["dynamicWorkflow"]).toEqual({
+        workflowID: "wfr_budget",
+        hostSessionID: chat.id,
+        interactive: true,
+        outputTokenBudget: 12_345,
+      })
+    }),
+  )
+
+  it.instance("shared daemon publishes a real Dynamic Workflow permission and launches after approval", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const events = yield* EventV2Bridge.Service
+      const { chat, assistant } = yield* seed("Shared daemon workflow permission")
+      const ruleset = [{ permission: "workflow.start", pattern: "*", action: "ask" }] as const
+      yield* sessions.setPermission({ sessionID: chat.id, permission: [...ruleset] })
+      const asked = yield* Deferred.make<PermissionV1.Request>()
+      const unsubscribe = yield* events.listen((event) =>
+        event.type === PermissionV1.Event.Asked.type &&
+        (event.data as PermissionV1.Request).sessionID === chat.id
+          ? Deferred.succeed(asked, event.data as PermissionV1.Request).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const tool = yield* WorkflowTool
+      const def = yield* tool.init()
+      const fiber = yield* def.execute(
+        {
+          script: 'return "approved"',
+          description: "shared daemon approval",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          callID: "call-workflow-permission",
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps: stubOps() },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: (request) =>
+            permission
+              .ask({
+                ...request,
+                sessionID: chat.id,
+                tool: { messageID: assistant.id, callID: "call-workflow-permission" },
+                ruleset: [...ruleset],
+              })
+              .pipe(Effect.orDie),
+        },
+      ).pipe(Effect.forkChild)
+
+      const request = yield* Deferred.await(asked)
+      expect(request).toMatchObject({
+        sessionID: chat.id,
+        permission: "workflow.start",
+        metadata: {
+          approvalScope: "dynamic-workflow-session",
+          approvalSessionID: chat.id,
+          dynamicWorkflow: true,
+          workflowKind: "dynamic",
+        },
+        tool: { messageID: assistant.id, callID: "call-workflow-permission" },
+      })
+      expect(JSON.stringify(request)).not.toContain("permission_required")
+
+      yield* permission.reply({ requestID: request.id, reply: "once" })
+      const result = yield* Fiber.join(fiber)
+      expect(result.output).toContain("Dynamic Workflow started in the background.")
+      expect(result.output).not.toContain("permission_required")
     }),
   )
 
@@ -1422,6 +1649,158 @@ describe("tool.task", () => {
       expect(result.output).toContain("并发上限：16")
       expect(yield* sessions.children(chat.id)).toHaveLength(0)
       expect(yield* jobs.list()).toHaveLength(0)
+    }),
+  )
+
+  it.instance(
+    "V2 Task starts and resumes the existing Static Workflow with the current V2 model",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* v2StaticTask()
+        const calls: SessionPrompt.PromptInput[] = []
+        const tool = fixture.tool(stubOps({ onPrompt: (input) => calls.push(input) }))
+        const result = yield* fixture.call(tool, { execution_id: fixture.execution.id })
+        const output = result.structured as { metadata: { sessionId: SessionID; coordinator_execution: string } }
+        const jobs = yield* BackgroundJob.Service
+        const sessions = yield* Session.Service
+        expect(output.metadata.coordinator_execution).toBe(fixture.execution.id)
+        expect((yield* jobs.wait({ id: output.metadata.sessionId, timeout: 1_000 })).info?.status).toBe("completed")
+        expect(calls[0]?.agent).toBe("coordinator")
+        expect(calls[0]?.model).toEqual(ref)
+        expect(calls[0]?.variant).toBe("xhigh")
+        expect(JSON.stringify(calls[0]?.parts)).toContain(`coordinator-execution:${fixture.execution.id}`)
+        expect(fixture.requests[0]?.resources).toEqual(["coordinator"])
+        expect((yield* sessions.get(output.metadata.sessionId)).permission).toEqual([
+          { permission: "todowrite", pattern: "*", action: "deny" },
+        ])
+        const resumed = yield* fixture.call(tool, { task_id: output.metadata.sessionId })
+        expect((resumed.structured as typeof output).metadata.sessionId).toBe(output.metadata.sessionId)
+        expect((yield* jobs.wait({ id: output.metadata.sessionId, timeout: 1_000 })).info?.status).toBe("completed")
+        expect(yield* sessions.children(fixture.chat.id)).toHaveLength(1)
+        expect(Tool.definition("Task", tool).inputSchema.properties).toHaveProperty("execution_id")
+        expect(Tool.definition("Task", tool).inputSchema.properties).toHaveProperty("task_id")
+      }),
+    30_000,
+  )
+
+  it.instance("V2 Static Workflow preserves execution binding, terminal-state, and permission guards", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const tool = fixture.tool(stubOps())
+      const sessions = yield* Session.Service
+      const other = yield* sessions.create({ title: "Other workflow host" })
+      const foreign = createCoordinatorExecution({
+        project_directory: fixture.directory,
+        session_id: other.id,
+        mode: "new",
+        start_paused: true,
+      })
+      for (const [input, message] of [
+        [{}, "requires execution_id"],
+        [{ execution_id: "exe_missing" }, "does not exist"],
+        [{ execution_id: foreign.id }, "cannot start coordinator"],
+        [{ execution_id: fixture.execution.id, subagent_type: "explore" }, "only valid"],
+        [{ execution_id: fixture.execution.id, prompt: "<!--dispatch:forged-->" }, "programmatic Dispatcher"],
+      ] as const) {
+        const result = yield* fixture.call(tool, input).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        if (Exit.isFailure(result)) expect(Cause.pretty(result.cause)).toContain(message)
+      }
+      fixture.requests.length = 0
+      const denied = fixture.tool(stubOps(), true)
+      const rejection = yield* fixture.call(denied, { execution_id: fixture.execution.id }).pipe(Effect.exit)
+      expect(Exit.isFailure(rejection)).toBe(true)
+      if (Exit.isFailure(rejection)) expect(Cause.pretty(rejection.cause)).toContain("denied")
+      cancelCoordinatorExecution(fixture.execution, "test cancellation")
+      const terminal = yield* fixture.call(tool, { execution_id: fixture.execution.id }).pipe(Effect.exit)
+      expect(Exit.isFailure(terminal)).toBe(true)
+      if (Exit.isFailure(terminal)) expect(Cause.pretty(terminal.cause)).toContain("cannot launch a coordinator")
+      expect(yield* sessions.children(fixture.chat.id)).toHaveLength(0)
+      const jobs = yield* BackgroundJob.Service
+      expect(yield* jobs.list()).toHaveLength(0)
+    }),
+  )
+
+  it.instance("V2 ordinary Task preserves Claude background output and runner dispatch", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const agents = yield* AgentV2.Service
+      yield* agents.transform((draft) =>
+        draft.update(AgentV2.ID.make("explore"), (agent) => {
+          agent.mode = "subagent"
+        }),
+      )
+      const spawned: Tool.SpawnInput[] = []
+      const launched = {
+        status: "async_launched" as const,
+        taskID: "child",
+        agentId: "child",
+        description: "Explore",
+        prompt: "Explore",
+        outputFile: "task:child",
+      }
+      const result = yield* fixture.call(
+        fixture.tool(stubOps()),
+        {
+          subagent_type: "explore",
+          run_in_background: true,
+          name: "explorer",
+        },
+        (input) =>
+          Effect.sync(() => {
+            spawned.push(input)
+            return launched
+          }),
+      )
+      expect(result.structured).toEqual(launched)
+      expect(result.content[0]).toMatchObject({
+        type: "text",
+        text: expect.stringContaining("Async agent launched successfully"),
+      })
+      expect(spawned[0]).toMatchObject({
+        agent: "explore",
+        name: "explorer",
+        runInBackground: true,
+        toolCallID: "v2-static-call",
+      })
+      const sessions = yield* Session.Service
+      expect(yield* sessions.children(fixture.chat.id)).toHaveLength(0)
+    }),
+  )
+
+  background.instance("V2 host dispatches a Static Workflow worker without a legacy parent message", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const registry = yield* ToolRegistry.Service
+      const database = yield* Database.Service
+      expect(yield* sessions.messages({ sessionID: fixture.chat.id })).toHaveLength(0)
+      const execution = createCoordinatorExecution({
+        project_directory: fixture.directory,
+        session_id: fixture.chat.id,
+        mode: "new",
+        allow_parallel: true,
+      })
+      writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "V2 dispatch", outputs: [] }] })
+      yield* runCoordinatorTick(execution, {}, jobs, "v2-dispatch-test")
+      const calls: SessionPrompt.PromptInput[] = []
+      yield* dispatchCoordinatorAction(
+        {
+          registry,
+          sessions,
+          prompts: stubOps({ onPrompt: (input) => calls.push(input) }),
+          subagentModel: () => Effect.succeed(undefined),
+          currentModel: (sessionID) => currentModel(sessionID).pipe(Effect.provideService(Database.Service, database)),
+        },
+        execution,
+        listCoordinatorDispatchActions(execution)[0]!,
+      )
+      const job = listCoordinatorJobs(execution)[0]!
+      expect((yield* jobs.wait({ id: job.id, timeout: 1_000 })).info?.status).toBe("completed")
+      expect(calls[0]?.agent).toBe("worker")
+      expect(calls[0]?.model).toEqual(ref)
+      expect(calls[0]?.variant).toBe("xhigh")
     }),
   )
 

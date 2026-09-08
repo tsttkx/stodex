@@ -4,6 +4,9 @@ import { expect } from "bun:test"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import {
+  CallToolRequestSchema,
+  type ElicitRequestParams,
+  type ElicitResult,
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
@@ -14,15 +17,32 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Cause, Effect, Exit } from "effect"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { AgentV2 } from "@opencode-ai/core/agent"
+import { Location } from "@opencode-ai/core/location"
+import { Hook } from "@opencode-ai/core/hook"
+import { QuestionV2 } from "@opencode-ai/core/question"
+import { MCPInstructions } from "@opencode-ai/core/mcp-instructions"
+import { MCPResource } from "@opencode-ai/core/mcp-resource"
+import { MCPTools } from "@opencode-ai/core/mcp-tools"
+import { PermissionV2 } from "@opencode-ai/core/permission"
+import { Project } from "@opencode-ai/core/project"
+import { AbsolutePath } from "@opencode-ai/core/schema"
+import { SessionV2 } from "@opencode-ai/core/session"
+import { SessionMessage } from "@opencode-ai/core/session/message"
+import { Tool as CoreTool } from "@opencode-ai/core/tool/tool"
+import { Cause, Deferred, Effect, Exit, Layer } from "effect"
 import type { MCP as MCPNS } from "../../src/mcp/index"
 import { MCP } from "../../src/mcp/index"
+import { MCPInstructionsAdapter } from "../../src/mcp/instructions-adapter"
 import { McpOAuthCallback } from "../../src/mcp/oauth-callback"
+import { InstanceStore } from "../../src/project/instance-store"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 
 const it = testEffect(LayerNode.compile(MCP.node))
 const stdioFixture = path.join(import.meta.dir, "../fixture/mcp-lifecycle-stdio.ts")
+const headersHelperFixture = path.join(import.meta.dir, "../fixture/mcp-headers-helper.ts")
 
 type Page<T> = { items: T[]; nextCursor?: string }
 
@@ -37,9 +57,13 @@ interface LifecycleServerState {
   resourceTemplatePages?: Record<string, Page<{ name: string; uriTemplate: string; description?: string }>>
   listToolsError?: string
   requestDelay?: number
+  toolCallDelay?: number
   roots?: Array<{ uri: string; name?: string }>
   requests: string[]
+  requestHeaders: Array<Record<string, string>>
   aborted: number
+  elicitation?: ElicitRequestParams
+  elicitationResult?: ElicitResult
 }
 
 function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructions?: string; requestRoots?: boolean }) {
@@ -52,6 +76,7 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
         resources: [],
         resourceTemplates: [],
         requests: [],
+        requestHeaders: [],
         aborted: 0,
       }
 
@@ -70,6 +95,16 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
             if (state.listToolsError) throw new Error(state.listToolsError)
             const page = state.toolPages?.[request.params?.cursor ?? "initial"]
             return Promise.resolve({ tools: page?.items ?? state.tools, nextCursor: page?.nextCursor })
+          })
+          protocol.setRequestHandler(CallToolRequestSchema, async (request) => {
+            if (state.toolCallDelay) await Bun.sleep(state.toolCallDelay)
+            if (state.elicitation) {
+              const elicitation = state.elicitation
+              state.elicitationResult = await protocol.elicitInput(elicitation)
+            }
+            return {
+              content: [{ type: "text", text: `called:${JSON.stringify(request.params.arguments ?? {})}` }],
+            }
           })
         }
         if (capabilities.prompts) {
@@ -119,6 +154,7 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
         port: 0,
         fetch(request) {
           state.requests.push(request.method)
+          state.requestHeaders.push(Object.fromEntries(request.headers.entries()))
           request.signal.addEventListener("abort", () => state.aborted++)
           return current.transport.handleRequest(request)
         },
@@ -172,6 +208,47 @@ function hangingLifecycleServer() {
       }
     }),
     (server) => Effect.promise(server.close),
+  )
+}
+
+function websocketLifecycleServer() {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const requestHeaders: Array<Record<string, string>> = []
+      const http = Bun.serve({
+        port: 0,
+        fetch(request, server) {
+          requestHeaders.push(Object.fromEntries(request.headers.entries()))
+          if (server.upgrade(request, { headers: { "Sec-WebSocket-Protocol": "mcp" } })) return
+          return new Response("upgrade required", { status: 426 })
+        },
+        websocket: {
+          message(socket, data) {
+            const message = JSON.parse(String(data)) as {
+              id?: string | number
+              method?: string
+              params?: { protocolVersion?: string }
+            }
+            if (message.id === undefined) return
+            const result =
+              message.method === "initialize"
+                ? {
+                    protocolVersion: message.params?.protocolVersion ?? "2025-06-18",
+                    capabilities: { tools: {} },
+                    serverInfo: { name: "mcp-websocket-lifecycle", version: "1.0.0" },
+                  }
+                : message.method === "tools/list"
+                  ? { tools: [] }
+                  : {}
+            socket.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }))
+          },
+        },
+      })
+      const url = new URL(http.url)
+      url.protocol = "ws:"
+      return { requestHeaders, url: url.toString(), close: () => http.stop(true) }
+    }),
+    (server) => Effect.sync(server.close),
   )
 }
 
@@ -249,6 +326,839 @@ it.instance("instructions() returns non-empty connected server instructions with
     ])
     yield* mcp.disconnect("guide-server")
     expect(yield* mcp.instructions()).toEqual([])
+  }),
+)
+
+it.instance("merges headersHelper output over static headers with Claude server context", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    yield* mcp.add("dynamic-headers", {
+      type: "remote",
+      url: server.url,
+      oauth: false,
+      headers: { "x-header-source": "static", "x-static": "kept" },
+      headersHelper: `${JSON.stringify(process.execPath)} ${JSON.stringify(headersHelperFixture)}`,
+    })
+
+    expect(server.state.requestHeaders.length).toBeGreaterThan(0)
+    expect(server.state.requestHeaders.every((headers) => headers["x-static"] === "kept")).toBe(true)
+    expect(server.state.requestHeaders.every((headers) => headers["x-header-source"] === "dynamic")).toBe(true)
+    expect(server.state.requestHeaders.every((headers) => headers["x-helper-server"] === "dynamic-headers")).toBe(true)
+    expect(server.state.requestHeaders.every((headers) => headers["x-helper-url"] === server.url)).toBe(true)
+  }),
+)
+
+it.instance("continues with static headers when headersHelper output is invalid", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    yield* mcp.add("invalid-headers", {
+      type: "remote",
+      url: server.url,
+      oauth: false,
+      headers: { "x-static": "kept" },
+      headersHelper: `${JSON.stringify(process.execPath)} ${JSON.stringify(headersHelperFixture)}`,
+    })
+
+    expect(statusName(yield* mcp.status(), "invalid-headers")).toBe("connected")
+    expect(server.state.requestHeaders.every((headers) => headers["x-static"] === "kept")).toBe(true)
+  }),
+)
+
+it.instance("connects Claude ws MCP servers with static and dynamic headers", () =>
+  Effect.gen(function* () {
+    const server = yield* websocketLifecycleServer()
+    const mcp = yield* MCP.Service
+    yield* mcp.add("websocket-headers", {
+      type: "websocket",
+      url: server.url,
+      headers: { "x-static": "kept", "x-header-source": "static" },
+      headersHelper: `${JSON.stringify(process.execPath)} ${JSON.stringify(headersHelperFixture)}`,
+    })
+
+    expect(statusName(yield* mcp.status(), "websocket-headers")).toBe("connected")
+    expect(server.requestHeaders).toHaveLength(1)
+    expect(server.requestHeaders[0]).toMatchObject({
+      "x-static": "kept",
+      "x-header-source": "dynamic",
+      "x-helper-server": "websocket-headers",
+      "x-helper-url": server.url,
+    })
+  }),
+)
+
+it.instance("session MCP configuration overlays base servers without leaking across sessions", () =>
+  Effect.gen(function* () {
+    const base = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const dynamic = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    yield* mcp.add("base", remote(base.url))
+
+    expect(yield* mcp.configureSession("ses_dynamic", { dynamic: remote(dynamic.url) }, false)).toMatchObject({
+      base: { status: "connected" },
+      dynamic: { status: "connected" },
+    })
+    expect(Object.keys(yield* mcp.tools("ses_dynamic"))).toEqual(["base_test_tool", "dynamic_test_tool"])
+    expect(Object.keys(yield* mcp.tools("ses_other"))).toEqual(["base_test_tool"])
+
+    expect(yield* mcp.configureSession("ses_strict", {}, true)).toEqual({})
+    expect(yield* mcp.tools("ses_strict")).toEqual({})
+    expect(Object.keys(yield* mcp.tools())).toEqual(["base_test_tool"])
+
+    yield* mcp.releaseSession("ses_dynamic")
+    expect(Object.keys(yield* mcp.tools("ses_dynamic"))).toEqual(["base_test_tool"])
+  }),
+)
+
+it.instance("MCP instructions adapter reuses connected instance state without opening new connections", () =>
+  Effect.gen(function* () {
+    const guide = yield* lifecycleServer({ instructions: "Use lookup before mutate." })
+    const blank = yield* lifecycleServer({ instructions: "   " })
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("guide-server", remote(guide.url))
+    yield* mcp.add("blank-server", remote(blank.url))
+    const requests = [guide.state.requests.length, blank.state.requests.length]
+    const location = Layer.succeed(
+      Location.Service,
+      Location.Service.of({
+        directory: AbsolutePath.make(test.directory),
+        project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+      }),
+    )
+    const list = MCPInstructions.Service.use((service) => service.list()).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(MCPInstructionsAdapter.node({ mcp, instances }), [[Location.node, location]]),
+      ),
+    )
+
+    expect(yield* list).toEqual([
+      { name: "guide-server", instructions: "Use lookup before mutate." },
+      { name: "blank-server", instructions: undefined },
+    ])
+    expect([guide.state.requests.length, blank.state.requests.length]).toEqual(requests)
+
+    yield* mcp.disconnect("guide-server")
+    expect(yield* list).toEqual([{ name: "blank-server", instructions: undefined }])
+  }),
+)
+
+it.instance("MCP resource adapter lists and reads connected instance resources", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { resources: {} } })
+    server.state.resources = [{ name: "Guide", uri: "docs://guide", description: "Project guide" }]
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("docs", remote(server.url))
+    const location = Layer.succeed(
+      Location.Service,
+      Location.Service.of({
+        directory: AbsolutePath.make(test.directory),
+        project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+      }),
+    )
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.resourceNode({ mcp, instances }), [
+      [Location.node, location],
+    ])
+
+    expect(yield* MCPResource.Service.use((service) => service.list()).pipe(Effect.provide(layer))).toEqual([
+      {
+        server: "docs",
+        uri: "docs://guide",
+        name: "Guide",
+        description: "Project guide",
+      },
+    ])
+    expect(
+      yield* MCPResource.Service.use((service) => service.read("docs", "docs://guide")).pipe(Effect.provide(layer)),
+    ).toEqual({ contents: [{ uri: "docs://guide", text: "resource result" }] })
+  }),
+)
+
+it.instance("MCP tools adapter preserves definitions, permissions, execution, caching, and disconnects", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.tools = [
+      {
+        name: "lookup",
+        description: "Look up a value",
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+        },
+      },
+    ]
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("catalog", remote(server.url))
+    const requests: PermissionV2.AssertInput[] = []
+    const location = Layer.succeed(
+      Location.Service,
+      Location.Service.of({
+        directory: AbsolutePath.make(test.directory),
+        project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+      }),
+    )
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [Location.node, location],
+      [
+        PermissionV2.node,
+        Layer.mock(PermissionV2.Service, {
+          assert: (input) => Effect.sync(() => requests.push(input)),
+        }),
+      ],
+    ])
+    const program = Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const first = yield* service.list()
+      const second = yield* service.list()
+      const tool = first.get("catalog_lookup") ?? (yield* Effect.die("missing catalog_lookup"))
+      expect(second.get("catalog_lookup")).toBe(tool)
+      expect(CoreTool.definition("catalog_lookup", tool)).toMatchObject({
+        name: "catalog_lookup",
+        description: "Look up a value",
+        deferLoading: true,
+        isMcp: true,
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      })
+      const output = yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-mcp", name: "catalog_lookup", input: { query: "needle" } },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_adapter"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_adapter"),
+          toolCallID: "call-mcp",
+        },
+      )
+      expect(output.content).toEqual([{ type: "text", text: 'called:{"query":"needle"}' }])
+      expect(requests).toMatchObject([
+        {
+          action: "catalog_lookup",
+          resources: ["*"],
+          save: ["*"],
+          metadata: { args: { query: "needle" } },
+          source: { type: "tool", messageID: "msg_mcp_adapter", callID: "call-mcp" },
+        },
+      ])
+      yield* mcp.disconnect("catalog")
+      expect(yield* service.list()).toEqual(new Map())
+    })
+    yield* program.pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("routes MCP elicitation through Question and Claude ElicitationResult hooks", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.elicitation = {
+      mode: "form",
+      message: "Enter the authorization code",
+      requestedSchema: {
+        type: "object",
+        properties: { code: { type: "string", description: "Authorization code" } },
+        required: ["code"],
+      },
+    }
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("elicit", remote(server.url))
+    const hookEvents: string[] = []
+    const questions: ReadonlyArray<QuestionV2.Info>[] = []
+    const location = Layer.succeed(
+      Location.Service,
+      Location.Service.of({
+        directory: AbsolutePath.make(test.directory),
+        project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+      }),
+    )
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [Location.node, location],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: (input) =>
+            Effect.sync(() => {
+              questions.push(input.questions)
+              return [["user-code"]]
+            }),
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: (input) =>
+            Effect.sync(() => {
+              hookEvents.push(`${input.serverName}:request`)
+              return { executions: [], blockingErrors: [] }
+            }),
+          elicitationResult: (input) =>
+            Effect.sync(() => {
+              hookEvents.push(`${input.serverName}:${input.action}`)
+              return {
+                executions: [],
+                blockingErrors: [],
+                response: { action: "accept", content: { code: "hooked" } },
+              }
+            }),
+          notification: (input) =>
+            Effect.sync(() => {
+              hookEvents.push(input.notificationType)
+              return {
+                executions: [],
+                blockingErrors: [],
+                preventContinuation: false,
+                additionalContexts: [],
+              }
+            }),
+        }),
+      ],
+    ])
+    const program = Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_elicitation"))).get("elicit_test_tool") ??
+        (yield* Effect.die("missing elicit_test_tool"))
+      yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-elicit", name: "elicit_test_tool", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_elicitation"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_elicitation"),
+          toolCallID: "call-elicit",
+        },
+      )
+      expect(questions.at(0)).toMatchObject([
+        { header: "code", question: "Authorization code", options: [], custom: true },
+      ])
+      yield* pollWithTimeout(
+        Effect.sync(() => (hookEvents.includes("elicitation_response") ? true : undefined)),
+        "elicitation response notification hook was not fired",
+      )
+      expect(server.state.elicitationResult).toEqual({ action: "accept", content: { code: "hooked" } })
+      expect(hookEvents).toEqual(["elicit:request", "elicit:accept", "elicitation_response"])
+    })
+    yield* program.pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("lets a Claude Elicitation hook answer without opening Question", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.elicitation = {
+      mode: "form",
+      message: "Enter a code",
+      requestedSchema: {
+        type: "object",
+        properties: { code: { type: "string" } },
+        required: ["code"],
+      },
+    }
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("hook-answer", remote(server.url))
+    let questions = 0
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: () => Effect.sync(() => {
+            questions++
+            return [["should-not-open"]]
+          }),
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () =>
+            Effect.succeed({
+              executions: [],
+              blockingErrors: [],
+              response: { action: "accept", content: { code: "from-hook" } },
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_hook_answer"))).get("hook-answer_test_tool") ??
+        (yield* Effect.die("missing hook-answer_test_tool"))
+      yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-hook-answer", name: "hook-answer_test_tool", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_hook_answer"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_hook_answer"),
+          toolCallID: "call-hook-answer",
+        },
+      )
+      expect(questions).toBe(0)
+      expect(server.state.elicitationResult).toEqual({ action: "accept", content: { code: "from-hook" } })
+    }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("turns a blocking Claude Elicitation hook into decline", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.elicitation = {
+      mode: "form",
+      message: "Enter a code",
+      requestedSchema: {
+        type: "object",
+        properties: { code: { type: "string" } },
+      },
+    }
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("hook-block", remote(server.url))
+    let questions = 0
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: () => Effect.sync(() => {
+            questions++
+            return [["should-not-open"]]
+          }),
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () =>
+            Effect.succeed({
+              executions: [],
+              blockingErrors: ["blocked"],
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_hook_block"))).get("hook-block_test_tool") ??
+        (yield* Effect.die("missing hook-block_test_tool"))
+      yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-hook-block", name: "hook-block_test_tool", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_hook_block"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_hook_block"),
+          toolCallID: "call-hook-block",
+        },
+      )
+      expect(questions).toBe(0)
+      expect(server.state.elicitationResult).toEqual({ action: "decline" })
+    }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("preserves Claude elicitation defaults, primitive types, enums, and multiselect values", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.elicitation = {
+      mode: "form",
+      message: "Configure the tool",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          count: { type: "integer", minimum: 1, maximum: 10 },
+          enabled: { type: "boolean" },
+          color: {
+            type: "string",
+            oneOf: [
+              { const: "red", title: "Red" },
+              { const: "blue", title: "Blue" },
+            ],
+          },
+          tags: {
+            type: "array",
+            items: {
+              anyOf: [
+                { const: "a", title: "Alpha" },
+                { const: "b", title: "Beta" },
+              ],
+            },
+            minItems: 2,
+          },
+          note: { type: "string", default: "fallback" },
+        },
+        required: ["count", "enabled", "color", "tags"],
+      },
+    }
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("typed-elicit", remote(server.url))
+    const questions: ReadonlyArray<QuestionV2.Info>[] = []
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: (input) =>
+            Effect.sync(() => {
+              questions.push(input.questions)
+              return [["7"], ["No"], ["Blue"], ["Alpha", "Beta"], []]
+            }),
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () => Effect.succeed({ executions: [], blockingErrors: [] }),
+          elicitationResult: () => Effect.succeed({ executions: [], blockingErrors: [] }),
+          notification: () =>
+            Effect.succeed({
+              executions: [],
+              blockingErrors: [],
+              preventContinuation: false,
+              additionalContexts: [],
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_typed_elicit"))).get("typed-elicit_test_tool") ??
+        (yield* Effect.die("missing typed-elicit_test_tool"))
+      yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-typed-elicit", name: "typed-elicit_test_tool", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_typed_elicit"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_typed_elicit"),
+          toolCallID: "call-typed-elicit",
+        },
+      )
+      expect(questions.at(0)?.[1]).toMatchObject({
+        header: "enabled",
+        options: [
+          { label: "Yes", description: "true" },
+          { label: "No", description: "false" },
+        ],
+        custom: false,
+      })
+      expect(questions.at(0)?.[2]).toMatchObject({
+        header: "color",
+        options: [
+          { label: "Red", description: "red" },
+          { label: "Blue", description: "blue" },
+        ],
+      })
+      expect(questions.at(0)?.[3]).toMatchObject({ header: "tags", multiple: true, custom: false })
+      expect(server.state.elicitationResult).toEqual({
+        action: "accept",
+        content: { count: 7, enabled: false, color: "blue", tags: ["a", "b"], note: "fallback" },
+      })
+    }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("runs Claude ElicitationResult and notification hooks when the user cancels", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.elicitation = {
+      mode: "form",
+      message: "Enter a code",
+      requestedSchema: {
+        type: "object",
+        properties: { code: { type: "string" } },
+      },
+    }
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("cancel-elicit", remote(server.url))
+    const events: string[] = []
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [QuestionV2.node, Layer.mock(QuestionV2.Service, { ask: () => Effect.fail(new QuestionV2.RejectedError()) })],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () => Effect.succeed({ executions: [], blockingErrors: [] }),
+          elicitationResult: (input) =>
+            Effect.sync(() => {
+              events.push(`result:${input.action}`)
+              return { executions: [], blockingErrors: [] }
+            }),
+          notification: (input) =>
+            Effect.sync(() => {
+              events.push(input.notificationType)
+              return {
+                executions: [],
+                blockingErrors: [],
+                preventContinuation: false,
+                additionalContexts: [],
+              }
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_cancel_elicit"))).get("cancel-elicit_test_tool") ??
+        (yield* Effect.die("missing cancel-elicit_test_tool"))
+      yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-cancel-elicit", name: "cancel-elicit_test_tool", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_cancel_elicit"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_cancel_elicit"),
+          toolCallID: "call-cancel-elicit",
+        },
+      )
+      yield* pollWithTimeout(
+        Effect.sync(() => (events.includes("elicitation_response") ? true : undefined)),
+        "cancel notification hook was not fired",
+      )
+      expect(server.state.elicitationResult).toEqual({ action: "cancel" })
+      expect(events).toEqual(["result:cancel", "elicitation_response"])
+    }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("returns cancel when an MCP elicitation request is aborted", () =>
+  Effect.gen(function* () {
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    const readyFile = path.join(test.directory, "abort-elicitation-ready")
+    const cancelledFile = path.join(test.directory, "abort-elicitation-cancelled")
+    const added = yield* mcp.add("abort-elicit", {
+      type: "local",
+      command: [process.execPath, stdioFixture, "--elicit-abort"],
+      environment: {
+        MCP_ELICITATION_READY_FILE: readyFile,
+        MCP_ELICITATION_CANCELLED_FILE: cancelledFile,
+      },
+    })
+    expect(statusName(added.status, "abort-elicit")).toBe("connected")
+    const actions: ElicitResult["action"][] = []
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: () => Effect.never,
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () =>
+            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(
+              Effect.as({ executions: [], blockingErrors: [] }),
+            ),
+          elicitationResult: (input) =>
+            Effect.promise(async () => {
+              await Bun.write(cancelledFile, input.action)
+              actions.push(input.action)
+              return { executions: [], blockingErrors: [] }
+            }),
+          notification: () =>
+            Effect.succeed({
+              executions: [],
+              blockingErrors: [],
+              preventContinuation: false,
+              additionalContexts: [],
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_abort_elicit"))).get("abort-elicit_elicit_abort") ??
+        (yield* Effect.die("missing abort-elicit_elicit_abort"))
+      yield* Effect.exit(
+        CoreTool.settle(
+          tool,
+          { type: "tool-call", id: "call-abort-elicit", name: "abort-elicit_elicit_abort", input: {} },
+          {
+            sessionID: SessionV2.ID.make("ses_mcp_abort_elicit"),
+            agent: AgentV2.ID.make("build"),
+            assistantMessageID: SessionMessage.ID.make("msg_mcp_abort_elicit"),
+            toolCallID: "call-abort-elicit",
+          },
+        ),
+      )
+      yield* pollWithTimeout(
+        Effect.sync(() => (actions.includes("cancel") ? true : undefined)),
+        "aborted elicitation did not run ElicitationResult with cancel",
+      )
+      expect(actions).toContain("cancel")
+      expect(yield* Effect.promise(() => Bun.file(cancelledFile).text())).toBe("cancel")
+    }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.instance("accepts an early MCP URL completion notification and runs Claude hooks", () =>
+  Effect.gen(function* () {
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    const readyFile = path.join(test.directory, "elicitation-ready")
+    const added = yield* mcp.add("url-elicit", {
+      type: "local",
+      command: [process.execPath, stdioFixture, "--elicit-url"],
+      environment: { MCP_ELICITATION_READY_FILE: readyFile },
+    })
+    expect(statusName(added.status, "url-elicit")).toBe("connected")
+    let questions = 0
+    const events: string[] = []
+    const completionObserved = yield* Deferred.make<void>()
+    const layer = AppNodeBuilder.build(MCPInstructionsAdapter.toolsNode({ mcp, instances }), [
+      [
+        Location.node,
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of({
+            directory: AbsolutePath.make(test.directory),
+            project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+          }),
+        ),
+      ],
+      [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+      [
+        QuestionV2.node,
+        Layer.mock(QuestionV2.Service, {
+          ask: () => {
+            questions++
+            if (questions === 1) return Effect.succeed([["Open/continue"]])
+            return Deferred.await(completionObserved).pipe(Effect.as([["Skip confirmation"]]))
+          },
+        }),
+      ],
+      [
+        Hook.node,
+        Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () =>
+            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(
+              Effect.as({ executions: [], blockingErrors: [] }),
+            ),
+          elicitationResult: (input) =>
+            Effect.sync(() => {
+              events.push(`result:${input.action}`)
+              return { executions: [], blockingErrors: [] }
+            }),
+          notification: (input) =>
+            Effect.gen(function* () {
+              events.push(input.notificationType)
+              if (input.notificationType === "elicitation_complete") yield* Deferred.succeed(completionObserved, undefined)
+              return {
+                executions: [],
+                blockingErrors: [],
+                preventContinuation: false,
+                additionalContexts: [],
+              }
+            }),
+        }),
+      ],
+    ])
+    yield* Effect.gen(function* () {
+      const service = yield* MCPTools.Service
+      const available = yield* service.list(SessionV2.ID.make("ses_mcp_url_elicit"))
+      const tool = available.get("url-elicit_elicit_url") ??
+        (yield* Effect.die(`missing url-elicit_elicit_url; available: ${Array.from(available.keys()).join(", ")}`))
+      const output = yield* CoreTool.settle(
+        tool,
+        { type: "tool-call", id: "call-url-elicit", name: "url-elicit_elicit_url", input: {} },
+        {
+          sessionID: SessionV2.ID.make("ses_mcp_url_elicit"),
+          agent: AgentV2.ID.make("build"),
+          assistantMessageID: SessionMessage.ID.make("msg_mcp_url_elicit"),
+          toolCallID: "call-url-elicit",
+        },
+      )
+      yield* pollWithTimeout(
+        Effect.sync(() => (events.includes("elicitation_response") ? true : undefined)),
+        "URL elicitation response notification hook was not fired",
+      )
+      expect(questions).toBe(1)
+      expect(output.content).toEqual([{ type: "text", text: '{"action":"accept"}' }])
+      expect(events).toContain("elicitation_complete")
+      expect(events).toContain("result:accept")
+      expect(events).toContain("elicitation_response")
+    }).pipe(Effect.provide(layer))
   }),
 )
 
@@ -491,6 +1401,53 @@ it.instance("tools() prefixes sanitized server and tool names", () =>
     yield* mcp.add("my.special-server", remote(server.url))
 
     expect(Object.keys(yield* mcp.tools())).toEqual(["my_special-server_tool-a", "my_special-server_tool_b"])
+  }),
+)
+
+it.instance("calls a session MCP permission tool directly without the model tool registry", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    yield* mcp.configureSession("ses_permission_prompt", { "permission-server": remote(server.url) }, true)
+
+    expect(
+      yield* mcp.callTool("ses_permission_prompt", "mcp__permission-server__test_tool", {
+        tool_name: "Bash",
+        input: { command: "pwd" },
+        tool_use_id: "call-1",
+      }),
+    ).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: 'called:{"tool_name":"Bash","input":{"command":"pwd"},"tool_use_id":"call-1"}',
+        },
+      ],
+    })
+    const missing = yield* mcp
+      .callTool("ses_permission_prompt", "mcp__permission-server__missing", {})
+      .pipe(Effect.flip)
+    expect(missing).toMatchObject({
+      _tag: "MCP.ToolNotFoundError",
+      available: ["permission-server_test_tool"],
+    })
+  }),
+)
+
+it.instance("interrupts a direct MCP permission tool call with the caller signal", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    server.state.toolCallDelay = 5_000
+    const mcp = yield* MCP.Service
+    yield* mcp.configureSession("ses_permission_abort", { permissions: remote(server.url) }, true)
+    const controller = new AbortController()
+    const promise = Effect.runPromiseExit(
+      mcp.callTool("ses_permission_abort", "mcp__permissions__test_tool", {}),
+      { signal: controller.signal },
+    )
+    controller.abort()
+
+    expect(Exit.isFailure(yield* Effect.promise(() => promise))).toBe(true)
   }),
 )
 

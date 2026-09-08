@@ -35,6 +35,7 @@ export const Prompt = Schema.Struct({
 export const Info = Schema.Struct({
   $schema: Schema.optional(Schema.String),
   theme: Schema.optional(Schema.String),
+  syntax_highlighting_disabled: Schema.optional(Schema.Boolean),
   keybinds: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   leader_timeout: Schema.optional(LeaderTimeout),
   attention: Schema.optional(Attention),

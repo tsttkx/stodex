@@ -1,8 +1,8 @@
 import { Box, NoSelect, RawAnsi, useTheme } from "@anthropic/ink"
 import type { StructuredPatchHunk } from "diff"
 import React, { memo } from "react"
-import { ColorDiff } from "../src-ccb/_packages/color-diff-napi/src/index"
-import sliceAnsi from "../src-ccb/utils/sliceAnsi"
+import { ColorDiff } from "./claude/color-diff"
+import sliceAnsi from "./claude/sliceAnsi"
 
 type Props = {
   patch: StructuredPatchHunk

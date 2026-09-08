@@ -76,32 +76,87 @@ Positionals:
   message  message to send                                                     [array] [default: []]
 
 Options:
-  -h, --help        show help                                                              [boolean]
-  -v, --version     show version number                                                    [boolean]
-      --print-logs  print logs to stderr                                                   [boolean]
-      --log-level   log level                   [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
-      --pure        run without external plugins                                           [boolean]
-      --command     the command to run, use message for args                                [string]
-  -c, --continue    continue the last session                                              [boolean]
-  -s, --session     session id to continue                                                  [string]
-      --fork        fork the session before continuing (requires --continue or --session)  [boolean]
-      --share       share the session                                                      [boolean]
-  -m, --model       model to use in the format of provider/model                            [string]
-      --agent       agent to use                                                            [string]
-      --format      format: default (formatted) or json (raw JSON events)
+  -h, --help                                 show help                                     [boolean]
+  -v, --version                              show version number                           [boolean]
+      --print-logs                           print logs to stderr                          [boolean]
+      --log-level                            log level
+                                                [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
+      --pure                                 run without external plugins                  [boolean]
+      --command                              the command to run, use message for args       [string]
+  -c, --continue                             continue the last session                     [boolean]
+  -s, --session                              session id to continue                         [string]
+      --fork                                 fork the session before continuing (requires --continue
+                                             or --session)                                 [boolean]
+      --share                                share the session                             [boolean]
+  -m, --model                                model to use in the format of provider/model   [string]
+      --agent                                agent to use                                   [string]
+      --format                               format: default (formatted) or json (raw JSON events)
                                           [string] [choices: "default", "json"] [default: "default"]
-  -f, --file        file(s) to attach to message                                             [array]
-      --title       title for the session (uses truncated prompt if no value provided)      [string]
-      --attach      attach to a running opencode server (e.g., http://localhost:4096)       [string]
-  -p, --password    basic auth password (defaults to OPENCODE_SERVER_PASSWORD)              [string]
-  -u, --username    basic auth username (defaults to OPENCODE_SERVER_USERNAME or 'opencode')[string]
-      --dir         directory to run in, path on remote server if attaching                 [string]
-      --port        port for the local server (defaults to random port if no value provided)[number]
-      --variant     model variant (provider-specific reasoning effort, e.g., high, max, minimal)
+      --fork-session                         fork the session before continuing (Claude-compatible
+                                             alias)                                        [boolean]
+      --resume                               resume a session by id (Claude-compatible alias for
+                                             --session)                                     [string]
+      --session-id                           use a specific unused UUID for the Claude-compatible
+                                             session ID                                     [string]
+      --output-format                        Claude-compatible headless output format
+                                                   [string] [choices: "text", "json", "stream-json"]
+      --json-schema                          JSON Schema for structured output              [string]
+      --include-partial-messages             include partial text updates with
+                                             --output-format=stream-json  [boolean] [default: false]
+      --include-hook-events                  include all hook lifecycle events with
+                                             --output-format=stream-json  [boolean] [default: false]
+      --verbose                              include verbose SDK messages with
+                                             --output-format=stream-json  [boolean] [default: false]
+      --input-format                         headless input format
+                                         [string] [choices: "text", "stream-json"] [default: "text"]
+      --replay-user-messages                 re-emit stream-json user messages for acknowledgment
+                                                                          [boolean] [default: false]
+      --max-turns                            maximum number of agentic turns in headless mode
+                                                                                            [number]
+      --max-budget-usd                       maximum dollar amount to spend on API calls in headless
+                                             mode                                           [number]
+      --task-budget                          API-side task budget in tokens                 [number]
+      --permission-mode                      permission mode for the headless session
+        [string] [choices: "default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"]
+      --allowed-tools, --allowedTools        comma or space-separated tool rules to allow (for
+                                             example "Bash(git:*) Edit")                     [array]
+      --tools                                available built-in tools; use "" for none, "default"
+                                             for all, or names such as "Bash,Edit,Read"      [array]
+      --disallowed-tools, --disallowedTools  comma or space-separated tool rules to deny (for
+                                             example "Bash(git:*) Edit")                     [array]
+      --mcp-config                           load MCP servers from JSON files or strings
+                                             (space-separated)                               [array]
+      --strict-mcp-config                    only use MCP servers from --mcp-config, ignoring all
+                                             other MCP configurations     [boolean] [default: false]
+      --system-prompt                        replace the default system prompt              [string]
+      --append-system-prompt                 append text to the system prompt               [string]
+      --system-prompt-file                   replace the default system prompt with file contents
                                                                                             [string]
-      --thinking    show thinking blocks                                                   [boolean]
-      --auto        auto-approve permissions that are not explicitly denied (dangerous!)
-                                                                          [boolean] [default: false]"
+      --append-system-prompt-file            append file contents to the system prompt      [string]
+  -f, --file                                 file(s) to attach to message                    [array]
+      --title                                title for the session (uses truncated prompt if no
+                                             value provided)                                [string]
+  -n, --name                                 set the Claude-compatible display name for this session
+                                                                                            [string]
+      --attach                               attach to a running opencode server (e.g.,
+                                             http://localhost:4096)                         [string]
+  -p, --password                             basic auth password (defaults to
+                                             OPENCODE_SERVER_PASSWORD)                      [string]
+  -u, --username                             basic auth username (defaults to
+                                             OPENCODE_SERVER_USERNAME or 'opencode')        [string]
+      --dir                                  directory to run in, path on remote server if attaching
+                                                                                            [string]
+      --port                                 port for the local server (defaults to random port if
+                                             no value provided)                             [number]
+      --variant                              model variant (provider-specific reasoning effort,
+                                             e.g., high, max, minimal)                      [string]
+      --thinking                             thinking mode: enabled/adaptive or disabled
+                                               [string] [choices: "enabled", "adaptive", "disabled"]
+      --effort                               effort level for the current session
+                                                  [string] [choices: "low", "medium", "high", "max"]
+      --fallback-model                       model to use after repeated capacity failures  [string]
+      --auto                                 auto-approve permissions that are not explicitly denied
+                                             (dangerous!)                 [boolean] [default: false]"
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode debug --help 1`] = `

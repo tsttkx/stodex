@@ -3,6 +3,7 @@ import { appendFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { JournalStore } from '../ports.js'
 import type { AgentRunParams, JournalEntry } from '../types.js'
+import { requireWorkflowRunId } from './paths.js'
 
 /** Canonical parameter string after removing display-only fields. */
 function canonicalParams(params: AgentRunParams): string {
@@ -22,7 +23,8 @@ export function agentCallKey(prompt: string, params: AgentRunParams): string {
 
 /** File-based JournalStore (jsonl, one directory per run). Pure fs, no core dependencies. */
 export function createFileJournalStore(runsDir: string): JournalStore {
-  const pathOf = (runId: string) => join(runsDir, runId, 'journal.jsonl')
+  const directoryOf = (runId: string) => join(runsDir, requireWorkflowRunId(runId))
+  const pathOf = (runId: string) => join(directoryOf(runId), 'journal.jsonl')
 
   return {
     async read(runId): Promise<JournalEntry[]> {
@@ -40,11 +42,11 @@ export function createFileJournalStore(runsDir: string): JournalStore {
       }
     },
     async append(runId, entry) {
-      await mkdir(join(runsDir, runId), { recursive: true })
+      await mkdir(directoryOf(runId), { recursive: true })
       await appendFile(pathOf(runId), JSON.stringify(entry) + '\n', 'utf-8')
     },
     async truncate(runId) {
-      await rm(join(runsDir, runId), { recursive: true, force: true })
+      await rm(directoryOf(runId), { recursive: true, force: true })
     },
   }
 }

@@ -1,7 +1,7 @@
-const modelsUrl = process.env.OPENCODE_MODELS_URL || "https://models.dev"
+import path from "path"
 
-export const modelsData = process.env.MODELS_DEV_API_JSON
-  ? await Bun.file(process.env.MODELS_DEV_API_JSON).text()
-  : await fetch(`${modelsUrl}/api.json`).then((response) => response.text())
+export const modelsData = await Bun.file(
+  process.env.MODELS_DEV_API_JSON ?? path.resolve(import.meta.dirname, "../../core/data/models-dev.json"),
+).text()
 
-console.log("Loaded models.dev snapshot")
+console.log("Loaded bundled models.dev snapshot")

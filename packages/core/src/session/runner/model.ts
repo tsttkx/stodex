@@ -8,11 +8,13 @@ import * as OpenAIResponses from "@opencode-ai/llm/protocols/openai-responses"
 import { Auth, type AnyRoute } from "@opencode-ai/llm/route"
 import { Context, Effect, Layer, Schema } from "effect"
 import { produce } from "immer"
+import { AgentV2 } from "../../agent"
 import { Catalog } from "../../catalog"
 import { Credential } from "../../credential"
 import { Integration } from "../../integration"
 import { ModelV2 } from "../../model"
 import { ProviderV2 } from "../../provider"
+import { BaseInstructions } from "../base-instructions"
 import { SessionSchema } from "../schema"
 
 export class ModelNotSelectedError extends Schema.TaggedErrorClass<ModelNotSelectedError>()(
@@ -64,21 +66,65 @@ export class UnsupportedApiError extends Schema.TaggedErrorClass<UnsupportedApiE
   }
 }
 
+export class InvalidFallbackModelError extends Schema.TaggedErrorClass<InvalidFallbackModelError>()(
+  "SessionRunnerModel.InvalidFallbackModelError",
+  {
+    providerID: ProviderV2.ID,
+    modelID: ModelV2.ID,
+  },
+) {
+  override get message() {
+    return `Fallback model cannot be the current model: ${this.providerID}/${this.modelID}`
+  }
+}
+
 export type Error =
   | ModelNotSelectedError
   | ModelUnavailableError
   | VariantUnavailableError
   | UnsupportedApiError
+  | InvalidFallbackModelError
   | Integration.AuthorizationError
 
 export interface Interface {
-  readonly resolve: (session: SessionSchema.Info) => Effect.Effect<Model, Error>
+  readonly resolve: (session: SessionSchema.Info, agent?: AgentV2.Selection) => Effect.Effect<Model, Error>
+  readonly resolveHook: (session: SessionSchema.Info, configured?: string) => Effect.Effect<Model, Error>
+  readonly baseInstructions: (model: Model) => ReadonlyArray<string>
+  readonly cost: (model: Model, tokens: UsageTokens) => Effect.Effect<number>
+}
+
+export type UsageTokens = {
+  readonly input: number
+  readonly output: number
+  readonly reasoning: number
+  readonly cache: { readonly read: number; readonly write: number }
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionRunnerModel") {}
 
 /** Test or embedding seam for supplying a model resolver directly. */
-export const layerWith = (resolve: Interface["resolve"]) => Layer.succeed(Service, Service.of({ resolve }))
+export const layerWith = (
+  resolve: Interface["resolve"],
+  resolveHook: Interface["resolveHook"] = (session) => resolve(session),
+  baseInstructions: Interface["baseInstructions"] = (model) => BaseInstructions.select(model.id),
+  cost: Interface["cost"] = () => Effect.succeed(0),
+) => Layer.succeed(Service, Service.of({ resolve, resolveHook, baseInstructions, cost }))
+
+export function usageCost(model: ModelV2.Info, tokens: UsageTokens) {
+  const contextTokens = tokens.input + tokens.cache.read + tokens.cache.write
+  const pricing =
+    model.cost
+      .filter((item) => item.tier?.type === "context" && contextTokens > item.tier.size)
+      .sort((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0] ?? model.cost.find((item) => !item.tier)
+  if (!pricing) return 0
+  return (
+    (tokens.input * pricing.input +
+      (tokens.output + tokens.reasoning) * pricing.output +
+      tokens.cache.read * pricing.cache.read +
+      tokens.cache.write * pricing.cache.write) /
+    1_000_000
+  )
+}
 
 const apiKey = (model: ModelV2.Info, credential?: Credential.Value) => {
   if (credential?.type === "key") return Auth.value(credential.key)
@@ -128,6 +174,78 @@ const withVariant = (
 const apiName = (model: ModelV2.Info) =>
   model.api.type === "aisdk" ? `${model.api.type}:${model.api.package}` : model.api.type
 
+const openAIProviderOptions = (model: ModelV2.Info) => {
+  const body = model.request.body
+  const reasoning =
+    typeof body.reasoning === "object" && body.reasoning !== null && !Array.isArray(body.reasoning)
+      ? (body.reasoning as Record<string, unknown>)
+      : undefined
+  const effort =
+    typeof reasoning?.effort === "string" &&
+    ["none", "minimal", "low", "medium", "high", "xhigh"].includes(reasoning.effort)
+      ? reasoning.effort
+      : undefined
+  const options = {
+    store: typeof body.store === "boolean" ? body.store : undefined,
+    include: Array.isArray(body.include) ? body.include : undefined,
+    reasoningEffort: effort,
+    reasoningSummary: reasoning?.summary === "auto" ? ("auto" as const) : undefined,
+  }
+  if (Object.values(options).every((value) => value === undefined)) return undefined
+  return { openai: options }
+}
+
+const anthropicProviderOptions = (model: ModelV2.Info) => {
+  const configured = model.request.body.thinking
+  const thinking =
+    typeof configured === "object" && configured !== null && !Array.isArray(configured)
+      ? (configured as Record<string, unknown>)
+      : undefined
+  const configuredBudget =
+    typeof thinking?.budgetTokens === "number"
+      ? thinking.budgetTokens
+      : typeof thinking?.budget_tokens === "number"
+        ? thinking.budget_tokens
+        : undefined
+  const id = model.api.id.toLowerCase()
+  const disabled = (value: string | undefined) =>
+    value !== undefined && ["1", "true", "yes", "on"].includes(value.toLowerCase())
+  const maxThinkingTokens =
+    process.env.MAX_THINKING_TOKENS === undefined ? undefined : Number.parseInt(process.env.MAX_THINKING_TOKENS, 10)
+  const selected =
+    thinking?.type === "disabled"
+      ? ({ type: "disabled" } as const)
+      : thinking?.type === "enabled" && configuredBudget !== undefined
+        ? ({ type: "enabled", budgetTokens: configuredBudget } as const)
+        : thinking?.type === "adaptive"
+          ? ({ type: "adaptive" } as const)
+          : maxThinkingTokens === 0
+            ? ({ type: "disabled" } as const)
+            : maxThinkingTokens !== undefined && maxThinkingTokens > 0
+              ? ({ type: "enabled", budgetTokens: maxThinkingTokens } as const)
+              : ({ type: "adaptive" } as const)
+  if (selected.type === "disabled" || disabled(process.env.CLAUDE_CODE_DISABLE_THINKING))
+    return { anthropic: { thinking: { type: "disabled" } } }
+  const capability = { id, provider: model.providerID, baseURL: model.api.url }
+  if (!AnthropicMessages.modelSupportsThinking(capability)) return undefined
+  if (
+    AnthropicMessages.modelSupportsAdaptiveThinking(capability) &&
+    !disabled(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)
+  )
+    return { anthropic: { thinking: { type: "adaptive" } } }
+  return {
+    anthropic: {
+      thinking: {
+        type: "enabled",
+        budgetTokens: Math.min(
+          model.limit.output - 1,
+          selected.type === "enabled" ? selected.budgetTokens : model.limit.output - 1,
+        ),
+      },
+    },
+  }
+}
+
 export const fromCatalogModel = (
   model: ModelV2.Info,
   credential?: Credential.Value,
@@ -142,6 +260,7 @@ export const fromCatalogModel = (
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/openai") {
     return Effect.succeed(
       withDefaults(resolved, OpenAIResponses.route)
+        .with({ providerOptions: openAIProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.bearer(key) })
         .model({ id: resolved.api.id }),
     )
@@ -149,6 +268,7 @@ export const fromCatalogModel = (
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/anthropic") {
     return Effect.succeed(
       withDefaults(resolved, AnthropicMessages.route)
+        .with({ providerOptions: anthropicProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.header("x-api-key", key) })
         .model({ id: resolved.api.id }),
     )
@@ -169,6 +289,71 @@ export const fromCatalogModel = (
   )
 }
 
+export const runtimeOptions = (model: Model) => {
+  const anthropicThinking =
+    model.defaults?.providerOptions?.anthropic?.thinking ?? model.route.defaults.providerOptions?.anthropic?.thinking
+  const thinking =
+    typeof anthropicThinking === "object" && anthropicThinking !== null && !Array.isArray(anthropicThinking)
+      ? (anthropicThinking as Record<string, unknown>)
+      : undefined
+  const configuredBudget =
+    typeof thinking?.budgetTokens === "number"
+      ? thinking.budgetTokens
+      : typeof thinking?.budget_tokens === "number"
+        ? thinking.budget_tokens
+        : undefined
+  const resolvedThinking =
+    thinking?.type === "adaptive"
+      ? ({ type: "adaptive" } as const)
+      : thinking?.type === "enabled" && configuredBudget !== undefined
+        ? ({ type: "enabled", budgetTokens: configuredBudget } as const)
+        : thinking?.type === "disabled"
+          ? ({ type: "disabled" } as const)
+          : undefined
+  const body = model.defaults?.http?.body ?? model.route.defaults.http?.body
+  const reasoning =
+    typeof body?.reasoning === "object" && body.reasoning !== null && !Array.isArray(body.reasoning)
+      ? (body.reasoning as Record<string, unknown>)
+      : undefined
+  const outputConfig =
+    typeof body?.output_config === "object" && body.output_config !== null && !Array.isArray(body.output_config)
+      ? (body.output_config as Record<string, unknown>)
+      : undefined
+  const configuredEffort =
+    model.defaults?.providerOptions?.openai?.reasoningEffort ??
+    model.route.defaults.providerOptions?.openai?.reasoningEffort ??
+    reasoning?.effort ??
+    outputConfig?.effort ??
+    body?.reasoning_effort
+  const envEffort = (() => {
+    if (model.route.protocol !== "anthropic-messages" || configuredEffort !== undefined) return undefined
+    const value = process.env.CLAUDE_CODE_EFFORT_LEVEL
+    if (!value || value.toLowerCase() === "unset" || value.toLowerCase() === "auto") return undefined
+    const normalized = value.toLowerCase()
+    if (["low", "medium", "high", "max"].includes(normalized)) return normalized
+    const numeric = Number.parseInt(normalized, 10)
+    return Number.isNaN(numeric) || process.env.USER_TYPE !== "ant" ? undefined : numeric
+  })()
+  const effort = configuredEffort ?? envEffort
+  const values =
+    model.route.protocol === "anthropic-messages"
+      ? ["low", "medium", "high", "max"]
+      : ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  const resolvedEffort =
+    model.route.protocol === "anthropic-messages" &&
+    effort === "max" &&
+    !AnthropicMessages.modelSupportsMaxEffort(model)
+      ? "high"
+      : effort
+  return {
+    thinking: resolvedThinking,
+    effort:
+      typeof resolvedEffort === "number" || values.includes(String(resolvedEffort))
+        ? (resolvedEffort as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | number)
+        : undefined,
+  }
+}
+
 export const resolve = (session: SessionSchema.Info, model: ModelV2.Info, credential?: Credential.Value) =>
   withVariant(model, session.model?.variant).pipe(Effect.flatMap((model) => fromCatalogModel(model, credential)))
 
@@ -184,32 +369,74 @@ export const locationLayer = Layer.effect(
   Effect.gen(function* () {
     const catalog = yield* Catalog.Service
     const integrations = yield* Integration.Service
+    const selected = Effect.fn("SessionRunnerModel.selected")(function* (
+      session: SessionSchema.Info,
+      agent?: AgentV2.Selection,
+    ) {
+      const reference = session.model ?? agent?.info?.model
+      const defaultModel = reference ? undefined : yield* catalog.model.default()
+      const value = reference
+        ? (yield* catalog.model.available()).find(
+            (model) => model.providerID === reference.providerID && model.id === reference.id,
+          )
+        : defaultModel && supported(defaultModel)
+          ? defaultModel
+          : (yield* catalog.model.available()).find(supported)
+      if (!value && reference)
+        return yield* new ModelUnavailableError({
+          providerID: reference.providerID,
+          modelID: reference.id,
+        })
+      if (!value) return yield* new ModelNotSelectedError({ sessionID: session.id })
+      return value
+    })
+    const resolveSelected = Effect.fn("SessionRunnerModel.resolveSelected")(function* (
+      session: SessionSchema.Info,
+      model: ModelV2.Info,
+      variant?: ModelV2.VariantID,
+      agent?: AgentV2.Selection,
+    ) {
+      const provider = yield* catalog.provider.get(model.providerID)
+      const connection = yield* integrations.connection.active(
+        provider?.integrationID ?? Integration.ID.make(model.providerID),
+      )
+      return yield* resolve(
+        { ...session, model: { id: model.id, providerID: model.providerID, variant } },
+        agent?.info
+          ? produce(model, (draft) => {
+              Object.assign(draft.request.headers, agent.info?.request.headers)
+              Object.assign(draft.request.body, agent.info?.request.body)
+            })
+          : model,
+        connection ? yield* integrations.connection.resolve(connection) : undefined,
+      )
+    })
     return Service.of({
-      resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session) {
-        // Location plugins populate and filter the catalog asynchronously during layer startup.
-        const defaultModel = session.model ? undefined : yield* catalog.model.default()
-        const selected = session.model
+      baseInstructions: (model) => BaseInstructions.select(model.id),
+      cost: Effect.fn("SessionRunnerModel.cost")(function* (model, tokens) {
+        const info = yield* catalog.model.get(ProviderV2.ID.make(model.provider), ModelV2.ID.make(model.id))
+        return info ? usageCost(info, tokens) : 0
+      }),
+      resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, agent) {
+        const reference = session.model ?? agent?.info?.model
+        return yield* resolveSelected(session, yield* selected(session, agent), reference?.variant, agent)
+      }),
+      resolveHook: Effect.fn("SessionRunnerModel.resolveHook")(function* (session, configured) {
+        const current = yield* selected(session)
+        const ref = configured
+          ? configured.includes("/")
+            ? ModelV2.parse(configured)
+            : { providerID: current.providerID, modelID: ModelV2.ID.make(configured) }
+          : undefined
+        const hookModel = ref
           ? (yield* catalog.model.available()).find(
-              (model) => model.providerID === session.model?.providerID && model.id === session.model.id,
+              (model) => model.providerID === ref.providerID && model.id === ref.modelID,
             )
-          : defaultModel && supported(defaultModel)
-            ? defaultModel
-            : (yield* catalog.model.available()).find(supported)
-        if (!selected && session.model)
-          return yield* new ModelUnavailableError({
-            providerID: session.model.providerID,
-            modelID: session.model.id,
-          })
-        if (!selected) return yield* new ModelNotSelectedError({ sessionID: session.id })
-        const provider = yield* catalog.provider.get(selected.providerID)
-        const connection = yield* integrations.connection.active(
-          provider?.integrationID ?? Integration.ID.make(selected.providerID),
-        )
-        return yield* resolve(
-          session,
-          selected,
-          connection ? yield* integrations.connection.resolve(connection) : undefined,
-        )
+          : ((yield* catalog.model.small(current.providerID)) ?? current)
+        if (!hookModel && ref)
+          return yield* new ModelUnavailableError({ providerID: ref.providerID, modelID: ref.modelID })
+        if (!hookModel) return yield* new ModelNotSelectedError({ sessionID: session.id })
+        return yield* resolveSelected(session, hookModel)
       }),
     })
   }),

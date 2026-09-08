@@ -15,6 +15,7 @@ import { SessionV2 } from "@opencode-ai/core/session"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { WriteTool } from "@opencode-ai/core/tool/write"
+import { ReadState } from "@opencode-ai/core/tool/read-state"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -75,6 +76,7 @@ const withTool = <A, E, R>(directory: string, body: (registry: ToolRegistry.Inte
           ToolRegistry.toolsNode,
           LocationMutation.node,
           FileMutation.node,
+          ReadState.node,
           WriteTool.node,
         ]),
         [
@@ -93,6 +95,21 @@ const call = (input: typeof WriteTool.Input.Type, id = "call-write") => ({
   ...toolIdentity,
   call: { type: "tool-call" as const, id, name: "write", input },
 })
+
+const primeRead = (pathName: string, content: string) =>
+  Effect.gen(function* () {
+    const state = yield* ReadState.Service
+    const canonical = path.resolve(pathName)
+    const info = yield* Effect.promise(() => fs.stat(canonical))
+    yield* state.set({
+      sessionID,
+      agent: toolIdentity.agent,
+      path: canonical,
+      content,
+      timestamp: info.mtimeMs,
+      isPartialView: false,
+    })
+  })
 
 const it = testEffect(Layer.empty)
 
@@ -114,6 +131,11 @@ describe("WriteTool", () => {
                   target: path.join(yield* Effect.promise(() => fs.realpath(tmp.path)), "src", "new.txt"),
                   resource: "src/new.txt",
                   existed: false,
+                  type: "create",
+                  filePath: "src/new.txt",
+                  content: "created",
+                  structuredPatch: [],
+                  originalFile: null,
                 },
                 content: [{ type: "text", text: "Created file successfully: src/new.txt" }],
               },
@@ -137,7 +159,11 @@ describe("WriteTool", () => {
         reset()
         return Effect.promise(() => fs.writeFile(path.join(tmp.path, "existing.txt"), "before")).pipe(
           Effect.andThen(
-            withTool(tmp.path, (registry) => settleTool(registry, call({ path: "existing.txt", content: "after" }))),
+            withTool(tmp.path, (registry) =>
+              primeRead(path.join(tmp.path, "existing.txt"), "before").pipe(
+                Effect.andThen(settleTool(registry, call({ path: "existing.txt", content: "after" }))),
+              ),
+            ),
           ),
           Effect.andThen((settled) =>
             Effect.gen(function* () {
@@ -168,7 +194,9 @@ describe("WriteTool", () => {
           Effect.andThen(
             withTool(tmp.path, (registry) =>
               Effect.gen(function* () {
+                yield* primeRead(preserved, "before")
                 yield* settleTool(registry, call({ path: "preserved.txt", content: "after" }, "call-preserved"))
+                yield* primeRead(deduplicated, "before")
                 yield* settleTool(
                   registry,
                   call({ path: "deduplicated.txt", content: "\uFEFFafter" }, "call-deduplicated"),
@@ -176,6 +204,33 @@ describe("WriteTool", () => {
 
                 expect(yield* Effect.promise(() => fs.readFile(preserved, "utf8"))).toBe("\uFEFFafter")
                 expect(yield* Effect.promise(() => fs.readFile(deduplicated, "utf8"))).toBe("\uFEFFafter")
+              }),
+            ),
+          ),
+        )
+      },
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
+  it.live("rejects an existing file that changed after the last read", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => {
+        reset()
+        const target = path.join(tmp.path, "stale.txt")
+        return Effect.promise(() => fs.writeFile(target, "before")).pipe(
+          Effect.andThen(
+            withTool(tmp.path, (registry) =>
+              Effect.gen(function* () {
+                yield* primeRead(target, "before")
+                yield* Effect.promise(() => fs.writeFile(target, "changed"))
+                const result = yield* executeTool(registry, call({ path: "stale.txt", content: "after" }))
+                expect(result).toEqual({
+                  type: "error",
+                  value: "File has been modified since read. Read it again before writing to it.",
+                })
+                expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("changed")
               }),
             ),
           ),
@@ -298,8 +353,8 @@ test("keeps the locked write schema, semantics docstring, and deferred UX TODOs 
     "Add formatter integration after V2 formatter runtime exists.",
     "Publish watcher/file-edit events after V2 watcher integration exists.",
     "Add snapshots / undo after design exists.",
-    "Add LSP notification and diagnostics after V2 LSP runtime exists.",
   ]) {
     expect(source).toContain(`TODO: ${todo}`)
   }
+  expect(source).toContain("LSP notification and diagnostics are returned by FileMutation's Location host adapter.")
 })

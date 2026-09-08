@@ -271,7 +271,7 @@ const lowerToolResultContent = Effect.fn("BedrockConverse.lowerToolResultContent
   if (part.result.type === "json") return [{ json: part.result.value }]
 
   const content: Array<Schema.Schema.Type<typeof BedrockToolResultContentItem>> = []
-  for (const item of part.result.value) {
+  for (const item of ProviderShared.withoutToolReferences(part.result.value)) {
     if (item.type === "text") {
       content.push({ text: item.text })
       continue

@@ -1,1 +1,9 @@
-export { AgentAttachment, FileAttachment, Prompt, Source } from "@opencode-ai/schema/prompt"
+export {
+  AgentAttachment,
+  FileAttachment,
+  OutputFormat,
+  OutputFormatJsonSchema,
+  OutputFormatText,
+  Prompt,
+  Source,
+} from "@opencode-ai/schema/prompt"

@@ -24,6 +24,9 @@ export interface RunOptions {
   readonly combineOutput?: boolean
   readonly maxOutputBytes?: number
   readonly maxErrorBytes?: number
+  readonly onStart?: () => void
+  readonly onStdout?: (chunk: Uint8Array) => void
+  readonly onStderr?: (chunk: Uint8Array) => void
   readonly signal?: AbortSignal
   readonly timeout?: Duration.Input
   readonly stdin?: string | Uint8Array | Stream.Stream<Uint8Array, PlatformError>
@@ -119,11 +122,16 @@ const normalizeStdin = (
       ? Stream.make(input)
       : input
 
-export const collectStream = (stream: Stream.Stream<Uint8Array, PlatformError>, maxOutputBytes: number | undefined) =>
+export const collectStream = (
+  stream: Stream.Stream<Uint8Array, PlatformError>,
+  maxOutputBytes: number | undefined,
+  onChunk?: (chunk: Uint8Array) => void,
+) =>
   Stream.runFold(
     stream,
     () => ({ chunks: [] as Uint8Array[], bytes: 0, truncated: false }),
     (acc, chunk) => {
+      onChunk?.(chunk)
       if (maxOutputBytes === undefined) {
         acc.chunks.push(chunk)
         acc.bytes += chunk.length
@@ -147,9 +155,10 @@ const layer = Layer.effect(
       const collect = Effect.scoped(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
+          options?.onStart?.()
           if (options?.combineOutput) {
             const [output, exitCode] = yield* Effect.all(
-              [collectStream(handle.all, options.maxOutputBytes), handle.exitCode],
+              [collectStream(handle.all, options.maxOutputBytes, options.onStdout), handle.exitCode],
               { concurrency: "unbounded" },
             )
             return {
@@ -165,8 +174,8 @@ const layer = Layer.effect(
           }
           const [stdout, stderr, exitCode] = yield* Effect.all(
             [
-              collectStream(handle.stdout, options?.maxOutputBytes),
-              collectStream(handle.stderr, options?.maxErrorBytes),
+              collectStream(handle.stdout, options?.maxOutputBytes, options?.onStdout),
+              collectStream(handle.stderr, options?.maxErrorBytes, options?.onStderr),
               handle.exitCode,
             ],
             { concurrency: "unbounded" },

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "src/*": ["./src-claude/*"]
+    }
+  },
+  "include": [
+    "../ink/src/types/**/*.d.ts",
+    "../ink/types/**/*.d.ts",
+    "src-claude/**/*.ts",
+    "src-claude/**/*.tsx"
+  ]
+}

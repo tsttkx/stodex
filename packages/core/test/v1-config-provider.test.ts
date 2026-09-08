@@ -42,8 +42,15 @@ test("model API protocol routing is explicit", () => {
   expect(ConfigModelAPI.packageName("openai_chat")).toBe("@ai-sdk/openai-compatible")
   expect(ConfigModelAPI.packageName("openai_responses")).toBe("@ai-sdk/openai")
   expect(ConfigModelAPI.packageName("anthropic_messages")).toBe("@ai-sdk/anthropic")
+  expect(ConfigModelAPI.requestBody("openai_responses")).toEqual({
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    reasoning: { summary: "auto" },
+  })
   expect(ConfigModelAPI.variantBody("openai_responses", "high")).toEqual({
-    reasoning: { effort: "high" },
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    reasoning: { effort: "high", summary: "auto" },
   })
   expect(ConfigModelAPI.variantBody("anthropic_messages", "high")).toEqual({
     output_config: { effort: "high" },

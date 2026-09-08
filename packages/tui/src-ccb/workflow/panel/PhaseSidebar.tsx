@@ -4,6 +4,7 @@ import type { Theme } from '@anthropic/ink';
 import type { AgentProgress } from '../progress/store.js';
 import { PHASE_COLOR, PHASE_MARK, type PhaseStatus } from './status.js';
 import { ALL_PHASE, type MergedPhase } from './selectors.js';
+import { useSelectionWindow } from './useSelectionWindow.js';
 
 const SPINNER_FRAMES = ['·', '✢', '✱', '✶', '✻', '✽'];
 const FRAME_MS = 120;
@@ -26,35 +27,38 @@ export function PhaseSidebar({
   agents,
   selectedIndex,
   focused,
+  visibleCount = phases.length + 1,
 }: {
   phases: MergedPhase[];
   agents: AgentProgress[];
   selectedIndex: number;
   focused: boolean;
+  visibleCount?: number;
 }): React.ReactNode {
   const [ref, time] = useAnimationFrame(FRAME_MS);
   const frame = SPINNER_FRAMES[Math.floor(time / FRAME_MS) % SPINNER_FRAMES.length];
   const totalAgents = agents.length;
   const doneAgents = agents.filter(a => a.status === 'done').length;
   const rows: PhaseRow[] = [{ title: ALL_PHASE, done: doneAgents, total: totalAgents }, ...phases];
+  const window = useSelectionWindow(selectedIndex, rows.length, visibleCount);
 
   return (
     <Box ref={ref} flexDirection="column">
-      {rows.map((row, i) => {
-        const selected = i === selectedIndex;
+      {rows.slice(window.start, window.end).map((row, i) => {
+        const selected = window.start + i === selectedIndex;
         const highlighted = selected && focused;
         const running = row.status === 'running';
         const mark = running ? frame : row.status ? PHASE_MARK[row.status] : ' ';
         const color = (row.status ? PHASE_COLOR[row.status] : 'subtle') as keyof Theme;
         return (
-          <Box key={row.title} backgroundColor={highlighted ? 'selectionBg' : undefined} justifyContent="space-between">
-            <Box>
+          <Box key={row.title} height={1} flexShrink={0} backgroundColor={highlighted ? 'selectionBg' : undefined} justifyContent="space-between">
+            <Box minWidth={0}>
               <Text color={selected ? 'claude' : undefined}>{highlighted ? '>' : ' '}</Text>
               <Text> </Text>
               <Text color={color}>{mark}</Text>
-              <Text> {row.title}</Text>
+              <Text wrap="truncate"> {row.title}</Text>
             </Box>
-            <Text color="subtle">
+            <Text color="subtle" wrap="truncate">
               {row.done}/{row.total}
             </Text>
           </Box>

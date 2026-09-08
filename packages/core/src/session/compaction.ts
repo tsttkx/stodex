@@ -1,18 +1,53 @@
 export * as SessionCompaction from "./compaction"
 
-import { LLM, LLMError, LLMEvent, Message, type LLMRequest, type Model } from "@opencode-ai/llm"
-import { DateTime, Effect, Stream } from "effect"
+import {
+  LLM,
+  LLMError,
+  LLMEvent,
+  Message,
+  SystemPart,
+  isContextOverflowFailure,
+  type LLMRequest,
+  type Model,
+  type ProviderErrorEvent,
+  type ToolContent,
+  type ToolResultValue,
+} from "@opencode-ai/llm"
+import { DateTime, Effect, Exit, Stream } from "effect"
 import type { Config } from "../config"
+import type { SkillV2 } from "../skill"
 import type { EventV2 } from "../event"
+import type { Hook } from "../hook"
 import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
+import { SessionRunnerModel } from "./runner/model"
+import { DeferredTools } from "./runner/deferred-tools"
 import { SessionSchema } from "./schema"
 import { Token } from "../util/token"
+import { CompactionPrompt } from "./compaction-prompt"
+import { PairToolResults } from "./runner/pair-tool-results"
+import { PlanModePrompt } from "./plan-mode-prompt"
+import { AgentListing } from "./runner/agent-listing"
+import { MCPInstructionsDelta } from "./runner/mcp-instructions-delta"
+import { SessionMemoryCompaction } from "./runner/session-memory-compaction"
+import { SessionMemoryPrompt } from "./runner/session-memory-prompt"
 
 const DEFAULT_BUFFER = 20_000
 const DEFAULT_KEEP_TOKENS = 8_000
 const TOOL_OUTPUT_MAX_CHARS = 2_000
-const SUMMARY_OUTPUT_TOKENS = 4_096
+const MAX_OUTPUT_TOKENS_FOR_SUMMARY = 20_000
+const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
+const MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3
+const MAX_PROMPT_TOO_LONG_RETRIES = 3
+const PROMPT_TOO_LONG_RETRY_MARKER = "[earlier conversation truncated for compaction retry]"
+export const POST_COMPACT_MAX_TOKENS_PER_SKILL = 5_000
+export const POST_COMPACT_SKILLS_TOKEN_BUDGET = 25_000
+export const POST_COMPACT_MAX_FILES_TO_RESTORE = 5
+export const POST_COMPACT_TOKEN_BUDGET = 50_000
+export const POST_COMPACT_MAX_TOKENS_PER_FILE = 5_000
+const SKILL_TRUNCATION_MARKER =
+  "\n\n[... skill content truncated for compaction; use Read on the skill path if you need the full text]"
+export const PROMPT_TOO_LONG_ERROR_MESSAGE = "Prompt is too long"
 const SUMMARY_TEMPLATE = `Output exactly the Markdown structure shown inside <template> and keep the section order unchanged. Do not include the <template> tags in your response.
 <template>
 ## Objective
@@ -58,20 +93,418 @@ type Settings = {
 
 type Dependencies = {
   readonly events: EventV2.Interface
+  readonly hooks: Hook.Interface
   readonly llm: {
     readonly stream: (request: LLMRequest) => Stream.Stream<LLMEvent, LLMError>
   }
   readonly config: readonly Config.Entry[]
+  readonly sessionMemory: {
+    readonly waitForExtraction: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+    readonly memory: (sessionID: SessionSchema.ID) => Effect.Effect<string | undefined>
+    readonly empty: (content: string) => Effect.Effect<boolean>
+    readonly memoryPath: (sessionID: SessionSchema.ID) => string
+    readonly lastSummarizedMessageID: (sessionID: SessionSchema.ID) => SessionMessage.ID | undefined
+    readonly resetLastSummarizedMessageID: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  }
 }
 
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly entries: readonly Entry[]
+  readonly prefix?: readonly Message[]
   readonly model: Model
   readonly request: LLMRequest
+  readonly reason?: "auto" | "manual"
+  readonly customInstructions?: string
+  readonly transcriptPath?: string
+  readonly agentType?: string
+  readonly availableTools?: LLMRequest["tools"]
+  readonly availableSkills?: readonly SkillV2.Info[]
+  readonly restoreFile?: (filename: string) => Effect.Effect<ToolResultValue | undefined>
+  readonly excludedFilePaths?: Effect.Effect<ReadonlySet<string>>
+  readonly normalizeFilePath?: (filename: string) => string
+  readonly planFile?: Effect.Effect<{ readonly path: string; readonly content: string } | undefined>
+  readonly planMode?: Effect.Effect<{ readonly path: string; readonly exists: boolean } | undefined>
+  readonly asyncAgents?: Effect.Effect<readonly AsyncAgentState[]>
+  readonly agentListing?: Effect.Effect<
+    { readonly delta: AgentListing.Delta; readonly message: string } | undefined
+  >
+  readonly mcpInstructions?: Effect.Effect<
+    { readonly delta: MCPInstructionsDelta.Delta; readonly message: string } | undefined
+  >
+}
+
+type BlockingLimitInput = Pick<Input, "model" | "request"> & {
+  readonly auto: boolean
 }
 
 const estimate = (value: unknown) => Token.estimate(JSON.stringify(value))
+
+type InvokedSkill = {
+  readonly name: string
+  readonly path: string
+  readonly content: string
+  readonly invokedAt: number
+}
+
+type InvokedSkillsAttachment = {
+  readonly type: "invoked_skills"
+  readonly skills: readonly InvokedSkill[]
+}
+
+type DeferredToolsAttachment = {
+  readonly type: "deferred_tools_delta"
+  readonly addedNames: readonly string[]
+  readonly removedNames: readonly string[]
+}
+
+type FileAttachment = {
+  readonly type: "file"
+  readonly filename: string
+  readonly result: ToolResultValue
+}
+
+type CompactFileReferenceAttachment = {
+  readonly type: "compact_file_reference"
+  readonly filename: string
+}
+
+type PlanFileReferenceAttachment = {
+  readonly type: "plan_file_reference"
+  readonly planFilePath: string
+  readonly planContent: string
+}
+
+type PlanModeAttachment = {
+  readonly type: "plan_mode"
+  readonly reminderType: "full"
+  readonly isSubAgent: false
+  readonly planFilePath: string
+  readonly planExists: boolean
+}
+
+export type AsyncAgentState = {
+  readonly agentID: string
+  readonly description: string
+  readonly status: "pending" | "running" | "completed" | "failed" | "killed"
+  readonly retrieved: boolean
+  readonly deltaSummary: string | null
+  readonly outputFilePath: string
+}
+
+type TaskStatusAttachment = {
+  readonly type: "task_status"
+  readonly taskId: string
+  readonly taskType: "local_agent"
+  readonly description: string
+  readonly status: AsyncAgentState["status"]
+  readonly deltaSummary: string | null
+  readonly outputFilePath: string
+}
+
+type AgentListingDeltaAttachment = { readonly type: "agent_listing_delta" } & AgentListing.Delta
+
+type MCPInstructionsDeltaAttachment = { readonly type: "mcp_instructions_delta" } & MCPInstructionsDelta.Delta
+
+export type PostCompactAttachment = {
+  readonly texts: readonly string[]
+  readonly attachment:
+    | InvokedSkillsAttachment
+    | DeferredToolsAttachment
+    | FileAttachment
+    | CompactFileReferenceAttachment
+    | PlanFileReferenceAttachment
+    | PlanModeAttachment
+    | TaskStatusAttachment
+    | AgentListingDeltaAttachment
+    | MCPInstructionsDeltaAttachment
+  readonly metadata: Record<string, unknown>
+}
+
+const truncateSkill = (content: string) => {
+  if (Token.estimate(content) <= POST_COMPACT_MAX_TOKENS_PER_SKILL) return content
+  return (
+    content.slice(0, POST_COMPACT_MAX_TOKENS_PER_SKILL * 4 - SKILL_TRUNCATION_MARKER.length) +
+    SKILL_TRUNCATION_MARKER
+  )
+}
+
+const invokedSkillsFromMetadata = (metadata: Readonly<Record<string, unknown>> | undefined) => {
+  const attachment = metadata?.compactionAttachment
+  if (typeof attachment !== "object" || attachment === null || !("type" in attachment)) return []
+  if (attachment.type !== "invoked_skills" || !("skills" in attachment) || !Array.isArray(attachment.skills)) return []
+  return attachment.skills.flatMap((skill): InvokedSkill[] => {
+    if (typeof skill !== "object" || skill === null) return []
+    if (!("name" in skill) || typeof skill.name !== "string") return []
+    if (!("path" in skill) || typeof skill.path !== "string") return []
+    if (!("content" in skill) || typeof skill.content !== "string") return []
+    return [
+      {
+        name: skill.name,
+        path: skill.path,
+        content: skill.content,
+        invokedAt: "invokedAt" in skill && typeof skill.invokedAt === "number" ? skill.invokedAt : 0,
+      },
+    ]
+  })
+}
+
+export const createSkillAttachmentIfNeeded = (
+  entries: readonly Entry[],
+  availableSkills: readonly SkillV2.Info[] = [],
+): PostCompactAttachment | undefined => {
+  const invoked = new Map<string, InvokedSkill>()
+  for (const entry of entries) {
+    for (const skill of invokedSkillsFromMetadata(entry.message.metadata)) invoked.set(skill.name, skill)
+    if (entry.message.type !== "assistant") continue
+    for (const part of entry.message.content) {
+      if (part.type !== "tool" || part.name !== "skill" || part.state.status !== "completed") continue
+      const name = part.state.input.name
+      if (typeof name !== "string") continue
+      const content = part.state.content
+        .flatMap((item) => (item.type === "text" ? [item.text] : []))
+        .join("\n\n")
+      if (!content) continue
+      invoked.set(name, {
+        name,
+        path: availableSkills.find((skill) => skill.name === name)?.location ?? invoked.get(name)?.path ?? name,
+        content,
+        invokedAt: DateTime.toEpochMillis(part.time.completed ?? part.time.created),
+      })
+    }
+  }
+  let usedTokens = 0
+  const skills = [...invoked.values()]
+    .toSorted((a, b) => b.invokedAt - a.invokedAt)
+    .map((skill) => ({ ...skill, content: truncateSkill(skill.content) }))
+    .filter((skill) => {
+      const tokens = Token.estimate(skill.content)
+      if (usedTokens + tokens > POST_COMPACT_SKILLS_TOKEN_BUDGET) return false
+      usedTokens += tokens
+      return true
+    })
+  if (skills.length === 0) return
+  const attachment = { type: "invoked_skills" as const, skills }
+  const text = [
+    "The following skills were invoked in this session. Continue to follow these guidelines:",
+    "",
+    skills.map((skill) => `### Skill: ${skill.name}\nPath: ${skill.path}\n\n${skill.content}`).join("\n\n---\n\n"),
+  ].join("\n")
+  return {
+    texts: [`<system-reminder>\n${text}\n</system-reminder>`],
+    attachment,
+    metadata: { modelVisible: true, compactionAttachment: attachment },
+  }
+}
+
+export const createDeferredToolsAttachment = (input: {
+  readonly model: Model
+  readonly tools: LLMRequest["tools"]
+}): PostCompactAttachment | undefined => {
+  const prepared = DeferredTools.prepare({ model: input.model, tools: input.tools, messages: [] })
+  if (!prepared.delta) return
+  const text = DeferredTools.deltaMessage(prepared.delta)
+  const attachment = { type: "deferred_tools_delta" as const, ...prepared.delta }
+  return {
+    texts: [text],
+    attachment,
+    metadata: {
+      modelVisible: true,
+      compactionAttachment: attachment,
+      deferredToolsDelta: {
+        addedNames: [...prepared.delta.addedNames],
+        removedNames: [...prepared.delta.removedNames],
+      },
+    },
+  }
+}
+
+export const createPlanAttachmentIfNeeded = (plan: {
+  readonly path: string
+  readonly content: string
+}): PostCompactAttachment | undefined => {
+  if (!plan.content) return
+  const attachment = {
+    type: "plan_file_reference" as const,
+    planFilePath: plan.path,
+    planContent: plan.content,
+  }
+  return {
+    texts: [
+      `<system-reminder>\nA plan file exists from plan mode at: ${plan.path}\n\nPlan contents:\n\n${plan.content}\n\nIf this plan is relevant to the current work and not already complete, continue working on it.\n</system-reminder>`,
+    ],
+    attachment,
+    metadata: { modelVisible: true, compactionAttachment: attachment },
+  }
+}
+
+export const createPlanModeAttachmentIfNeeded = (plan: {
+  readonly path: string
+  readonly exists: boolean
+}): PostCompactAttachment => {
+  const attachment = {
+    type: "plan_mode" as const,
+    reminderType: "full" as const,
+    isSubAgent: false as const,
+    planFilePath: plan.path,
+    planExists: plan.exists,
+  }
+  return {
+    texts: [PlanModePrompt.render(plan)],
+    attachment,
+    metadata: { modelVisible: true, compactionAttachment: attachment },
+  }
+}
+
+export const createAsyncAgentAttachmentsIfNeeded = (input: {
+  readonly agents: readonly AsyncAgentState[]
+  readonly currentAgentID?: string
+}): PostCompactAttachment[] =>
+  input.agents.flatMap((agent) => {
+    if (agent.retrieved || agent.status === "pending" || agent.agentID === input.currentAgentID) return []
+    const attachment = {
+      type: "task_status" as const,
+      taskId: agent.agentID,
+      taskType: "local_agent" as const,
+      description: agent.description,
+      status: agent.status,
+      deltaSummary: agent.deltaSummary,
+      outputFilePath: agent.outputFilePath,
+    }
+    const text =
+      agent.status === "killed"
+        ? `Task "${agent.description}" (${agent.agentID}) was stopped by the user.`
+        : agent.status === "running"
+          ? [
+              `Background agent "${agent.description}" (${agent.agentID}) is still running.`,
+              ...(agent.deltaSummary ? [`Progress: ${agent.deltaSummary}`] : []),
+              `Do NOT spawn a duplicate. You will be notified when it completes. You can read partial output at ${agent.outputFilePath}.`,
+            ].join(" ")
+          : [
+              `Task ${agent.agentID}`,
+              `(type: local_agent)`,
+              `(status: ${agent.status})`,
+              `(description: ${agent.description})`,
+              ...(agent.deltaSummary ? [`Delta: ${agent.deltaSummary}`] : []),
+              `Read the output file to retrieve the result: ${agent.outputFilePath}`,
+            ].join(" ")
+    return [
+      {
+        texts: [`<system-reminder>\n${text}\n</system-reminder>`],
+        attachment,
+        metadata: { modelVisible: true, compactionAttachment: attachment },
+      },
+    ]
+  })
+
+export const createAgentListingAttachment = (prepared: {
+  readonly delta: AgentListing.Delta
+  readonly message: string
+}): PostCompactAttachment => {
+  const attachment = { type: "agent_listing_delta" as const, ...prepared.delta }
+  return {
+    texts: [prepared.message],
+    attachment,
+    metadata: {
+      modelVisible: true,
+      compactionAttachment: attachment,
+      agentListingDelta: prepared.delta,
+    },
+  }
+}
+
+export const createMCPInstructionsAttachment = (prepared: {
+  readonly delta: MCPInstructionsDelta.Delta
+  readonly message: string
+}): PostCompactAttachment => {
+  const attachment = { type: "mcp_instructions_delta" as const, ...prepared.delta }
+  return {
+    texts: [prepared.message],
+    attachment,
+    metadata: {
+      modelVisible: true,
+      compactionAttachment: attachment,
+      mcpInstructionsDelta: prepared.delta,
+    },
+  }
+}
+
+const fileStateFromMetadata = (metadata: Readonly<Record<string, unknown>> | undefined) => {
+  const attachment = metadata?.compactionAttachment
+  if (typeof attachment !== "object" || attachment === null || !("type" in attachment)) return
+  if (attachment.type !== "file" && attachment.type !== "compact_file_reference") return
+  if (!("filename" in attachment) || typeof attachment.filename !== "string") return
+  return attachment.filename
+}
+
+const fileResultText = (result: ToolResultValue) => {
+  if (result.type === "text" || result.type === "error") return String(result.value)
+  return JSON.stringify(result.value)
+}
+
+const hasFileContent = (result: ToolResultValue) =>
+  result.type === "content" && result.value.some((item: ToolContent) => item.type === "file")
+
+export const createPostCompactFileAttachments = Effect.fn("SessionCompaction.createPostCompactFileAttachments")(
+  function* (input: {
+    readonly entries: readonly Entry[]
+    readonly restore: (filename: string) => Effect.Effect<ToolResultValue | undefined>
+    readonly maxFiles?: number
+    readonly exclude?: (filename: string) => boolean
+  }) {
+    const readFileState = new Map<string, number>()
+    for (const entry of input.entries) {
+      const restored = fileStateFromMetadata(entry.message.metadata)
+      if (restored) readFileState.set(restored, DateTime.toEpochMillis(entry.message.time.created))
+      if (entry.message.type !== "assistant") continue
+      for (const part of entry.message.content) {
+        if (part.type !== "tool" || part.name !== "read" || part.state.status !== "completed") continue
+        const filename = part.state.input.path
+        if (typeof filename !== "string") continue
+        readFileState.set(filename, DateTime.toEpochMillis(part.time.completed ?? part.time.created))
+      }
+    }
+    const recentFiles = [...readFileState]
+      .map(([filename, timestamp]) => ({ filename, timestamp }))
+      .filter((file) => !input.exclude?.(file.filename))
+      .toSorted((a, b) => b.timestamp - a.timestamp)
+      .slice(0, input.maxFiles ?? POST_COMPACT_MAX_FILES_TO_RESTORE)
+    const results = yield* Effect.forEach(
+      recentFiles,
+      (file) => input.restore(file.filename).pipe(Effect.map((result) => ({ file, result }))),
+      { concurrency: "unbounded" },
+    )
+    let usedTokens = 0
+    return results.flatMap(({ file, result }): PostCompactAttachment[] => {
+      if (!result) return []
+      const attachment =
+        hasFileContent(result) || Token.estimate(JSON.stringify(result)) <= POST_COMPACT_MAX_TOKENS_PER_FILE
+          ? ({ type: "file", filename: file.filename, result } as const)
+          : ({ type: "compact_file_reference", filename: file.filename } as const)
+      const texts =
+        attachment.type === "file"
+          ? [
+              `<system-reminder>\nCalled the read tool with the following input: ${JSON.stringify({ path: file.filename })}\n</system-reminder>`,
+              hasFileContent(attachment.result)
+                ? ""
+                : `<system-reminder>\nResult of calling the read tool:\n${fileResultText(attachment.result)}\n</system-reminder>`,
+            ]
+          : [
+              `<system-reminder>\nNote: ${file.filename} was read before the last conversation was summarized, but the contents are too large to include. Use read tool if you need to access it.\n</system-reminder>`,
+            ]
+      const tokens = Token.estimate(JSON.stringify({ attachment, texts }))
+      if (usedTokens + tokens > POST_COMPACT_TOKEN_BUDGET) return []
+      usedTokens += tokens
+      return [
+        {
+          texts,
+          attachment,
+          metadata: { modelVisible: true, compactionAttachment: attachment },
+        },
+      ]
+    })
+  },
+)
 
 const truncate = (value: string) =>
   value.length <= TOOL_OUTPUT_MAX_CHARS ? value : `${value.slice(0, TOOL_OUTPUT_MAX_CHARS)}\n[truncated]`
@@ -79,7 +512,11 @@ const truncate = (value: string) =>
 export const serializeToolContent = (content: SessionMessage.ToolStateCompleted["content"]) =>
   content
     .map((item) =>
-      item.type === "text" ? item.text : `[Attached ${item.mime}${item.name === undefined ? "" : `: ${item.name}`}]`,
+      item.type === "text"
+        ? item.text
+        : item.type === "tool-reference"
+          ? `[Deferred tool loaded: ${item.name}]`
+          : `[Attached ${item.mime}${item.name === undefined ? "" : `: ${item.name}`}]`,
     )
     .join("\n")
 
@@ -111,6 +548,46 @@ const serialize = (message: SessionMessage.Message) => {
   return ""
 }
 
+const serializeLLM = (message: Message) => {
+  if (message.role === "user") {
+    return message.content
+      .flatMap((part) => {
+        if (part.type === "text") return [`[User]: ${part.text}`]
+        if (part.type === "media") return [`[Attached ${part.mediaType}: ${part.filename ?? "media"}]`]
+        return []
+      })
+      .join("\n")
+  }
+  if (message.role === "assistant") {
+    return message.content
+      .flatMap((part) => {
+        if (part.type === "text") return [`[Assistant]: ${part.text}`]
+        if (part.type === "reasoning") return part.text ? [`[Assistant reasoning]: ${part.text}`] : []
+        if (part.type === "tool-call") return [`[Assistant tool call]: ${part.name}(${JSON.stringify(part.input)})`]
+        return []
+      })
+      .join("\n")
+  }
+  if (message.role === "tool") {
+    return message.content
+      .flatMap((part) =>
+        part.type === "tool-result"
+          ? [
+              part.result.type === "error"
+                ? `[Tool error]: ${truncate(String(part.result.value))}`
+                : `[Tool result]: ${truncate(
+                    part.result.type === "text" ? String(part.result.value) : JSON.stringify(part.result.value),
+                  )}`,
+            ]
+          : [],
+      )
+      .join("\n")
+  }
+  return message.content
+    .flatMap((part) => (part.type === "text" ? [`[System update]: ${part.text}`] : []))
+    .join("\n")
+}
+
 const settings = (documents: readonly Config.Entry[]) => {
   const configured = documents
     .filter((entry): entry is Config.Document => entry.type === "document")
@@ -128,24 +605,34 @@ const settings = (documents: readonly Config.Entry[]) => {
 const select = (
   entries: readonly Entry[],
   tokens: number,
-): { readonly head: string; readonly recent: string } | undefined => {
-  const conversation = entries
-    .filter((entry) => entry.message.type !== "compaction")
-    .map((entry) => serialize(entry.message))
-    .filter(Boolean)
+  prefix: readonly Message[] = [],
+): { readonly head: ReadonlyArray<ReadonlyArray<string>>; readonly recent: string } | undefined => {
+  const conversation = [
+    ...prefix.map((message) => ({
+      text: serializeLLM(message),
+      assistantID: message.role === "assistant" ? message.id : undefined,
+    })),
+    ...entries
+      .filter((entry) => entry.message.type !== "compaction")
+      .map((entry) => ({
+        text: serialize(entry.message),
+        assistantID: entry.message.type === "assistant" ? entry.message.id : undefined,
+      })),
+  ]
+    .filter((entry) => entry.text.length > 0)
   if (conversation.length === 0) return
   let total = 0
   let split = conversation.length
-  let splitPrefix = ""
+  let splitPrefix: (typeof conversation)[number] | undefined
   let splitSuffix = ""
   for (let index = conversation.length - 1; index >= 0; index--) {
-    const next = total + Token.estimate(conversation[index])
+    const next = total + Token.estimate(conversation[index].text)
     if (next > tokens) {
       const remaining = Math.max(0, tokens - total) * 4
       if (remaining > 0) {
-        splitPrefix = conversation[index].slice(0, -remaining)
-        splitSuffix = conversation[index].slice(-remaining)
-        split = index + 1
+        splitPrefix = { ...conversation[index], text: conversation[index].text.slice(0, -remaining) }
+        splitSuffix = conversation[index].text.slice(-remaining)
+        split = index
       }
       break
     }
@@ -153,9 +640,53 @@ const select = (
     split = index
   }
   return {
-    head: [...conversation.slice(0, split), splitPrefix].filter(Boolean).join("\n\n"),
-    recent: [splitSuffix, ...conversation.slice(split)].filter(Boolean).join("\n\n"),
+    head: groupByAPIRound([...conversation.slice(0, split), ...(splitPrefix?.text ? [splitPrefix] : [])]),
+    recent: [
+      splitSuffix,
+      ...conversation.slice(splitPrefix ? split + 1 : split).map((entry) => entry.text),
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   }
+}
+
+const groupByAPIRound = (
+  messages: ReadonlyArray<{ readonly text: string; readonly assistantID: string | undefined }>,
+) => {
+  const groups: Array<Array<string>> = []
+  let current: string[] = []
+  let lastAssistantID: string | undefined
+  for (const message of messages) {
+    if (message.assistantID !== undefined && message.assistantID !== lastAssistantID && current.length > 0) {
+      groups.push(current)
+      current = [message.text]
+    } else current.push(message.text)
+    if (message.assistantID !== undefined) lastAssistantID = message.assistantID
+  }
+  if (current.length > 0) groups.push(current)
+  return groups
+}
+
+export const truncateHeadForPTLRetry = (
+  groups: ReadonlyArray<ReadonlyArray<string>>,
+  tokenGap?: number,
+): ReadonlyArray<ReadonlyArray<string>> | undefined => {
+  const input = groups[0]?.length === 1 && groups[0][0] === PROMPT_TOO_LONG_RETRY_MARKER ? groups.slice(1) : groups
+  if (input.length < 2) return
+  const dropCount = Math.min(
+    tokenGap === undefined
+      ? Math.max(1, Math.floor(input.length * 0.2))
+      : input.reduce(
+          (state, group) =>
+            state.tokens >= tokenGap
+              ? state
+              : { count: state.count + 1, tokens: state.tokens + Token.estimate(group.join("\n\n")) },
+          { count: 0, tokens: 0 },
+        ).count,
+    input.length - 1,
+  )
+  if (dropCount < 1) return
+  return [[PROMPT_TOO_LONG_RETRY_MARKER], ...input.slice(dropCount)]
 }
 
 export const buildPrompt = (input: { readonly previousSummary?: string; readonly context: readonly string[] }) =>
@@ -167,60 +698,356 @@ export const buildPrompt = (input: { readonly previousSummary?: string; readonly
     ...input.context,
   ].join("\n\n")
 
+export const getCompactPrompt = CompactionPrompt.getCompactPrompt
+
+export const mergeHookInstructions = (
+  userInstructions: string | undefined,
+  hookInstructions: string | undefined,
+) => {
+  if (!hookInstructions) return userInstructions || undefined
+  if (!userInstructions) return hookInstructions
+  return `${userInstructions}\n\n${hookInstructions}`
+}
+
+export const isAtBlockingLimit = (input: BlockingLimitInput) => {
+  if (input.auto) return false
+  if (input.request.querySource === "compact" || input.request.querySource === "session_memory") return false
+  const context = input.model.route.defaults.limits?.context
+  if (context === undefined || context <= 0) return false
+  const output = input.model.route.defaults.limits?.output ?? 0
+  return (
+    estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }) >=
+    context - Math.min(output, MAX_OUTPUT_TOKENS_FOR_SUMMARY) - MANUAL_COMPACT_BUFFER_TOKENS
+  )
+}
+
 export const make = (dependencies: Dependencies) => {
   const config = settings(dependencies.config)
-  const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")(function* (input: Input) {
-    const context = input.model.route.defaults.limits?.context
-    if (context === undefined || context <= 0) return false
-    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    const selected = select(input.entries, config.tokens)
-    const previousSummary = input.entries.find((entry) => entry.message.type === "compaction")?.message
-    if (!selected || (selected.head.length === 0 && previousSummary?.type !== "compaction")) return false
-    const summaryPrompt = buildPrompt({
-      previousSummary: previousSummary?.type === "compaction" ? previousSummary.summary : undefined,
-      context: [previousSummary?.type === "compaction" ? previousSummary.recent : "", selected.head].filter(Boolean),
+  const consecutiveFailures = new Map<SessionSchema.ID, number>()
+  const streamSummary = Effect.fn("SessionCompaction.streamSummary")(function* (request: LLMRequest) {
+    const chunks: string[] = []
+    let providerFailure: ProviderErrorEvent | undefined
+    let calledTool = false
+    yield* dependencies.llm.stream(request).pipe(
+      Stream.runForEach((event) => {
+        if (LLMEvent.is.providerError(event)) providerFailure = event
+        if (LLMEvent.is.toolCall(event)) calledTool = true
+        if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
+        return Effect.void
+      }),
+    )
+    return { text: chunks.join(""), providerFailure, calledTool }
+  })
+  const groupMessagesByAPIRound = (messages: ReadonlyArray<Message>) => {
+    const groups: Array<Array<Message>> = []
+    let current: Message[] = []
+    let lastAssistantID: string | undefined
+    for (const message of messages) {
+      if (message.role === "assistant" && message.id !== lastAssistantID && current.length > 0) {
+        groups.push(current)
+        current = [message]
+      } else current.push(message)
+      if (message.role === "assistant") lastAssistantID = message.id
+    }
+    if (current.length > 0) groups.push(current)
+    return groups
+  }
+  const truncateMessagesForPTLRetry = (messages: ReadonlyArray<Message>) => {
+    const groups = groupMessagesByAPIRound(messages)
+    if (groups.length < 2) return
+    const dropCount = Math.min(Math.max(1, Math.floor(groups.length * 0.2)), groups.length - 1)
+    const sliced = groups.slice(dropCount).flat()
+    return PairToolResults.repair(
+      sliced[0]?.role === "assistant" || sliced[0]?.role === "tool"
+        ? [Message.user(PROMPT_TOO_LONG_RETRY_MARKER), ...sliced]
+        : sliced,
+    )
+  }
+  const publishHookExecution = Effect.fn("SessionCompaction.publishHookExecution")(function* (
+    sessionID: SessionSchema.ID,
+    event: Hook.Event,
+    execution: Hook.Execution,
+  ) {
+    yield* dependencies.events.publish(SessionEvent.Synthetic, {
+      sessionID,
+      messageID: SessionMessage.ID.create(),
+      timestamp: yield* DateTime.now,
+      text: "",
+      metadata: {
+        modelVisible: false,
+        hook: {
+          event,
+          command: execution.command,
+          outcome: execution.outcome,
+          stdout: execution.stdout,
+          stderr: execution.stderr,
+          exitCode: execution.exitCode,
+          durationMs: execution.durationMs,
+          statusMessage: execution.statusMessage,
+          systemMessage: execution.systemMessage,
+          additionalContext: execution.additionalContext,
+          backgrounded: execution.backgrounded,
+        },
+      },
     })
-    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS)
-    if (Token.estimate(summaryPrompt) > context - summaryOutput) return false
+  })
+  const compactWithSessionMemory = Effect.fn("SessionCompaction.compactWithSessionMemory")(function* (
+    input: Input,
+  ) {
+    yield* dependencies.sessionMemory.waitForExtraction(input.sessionID)
+    const memory = yield* dependencies.sessionMemory.memory(input.sessionID)
+    if (!memory || (yield* dependencies.sessionMemory.empty(memory))) return false
+    const recent = SessionMemoryCompaction.prepare({
+      messages: input.request.messages,
+      lastSummarizedMessageID: dependencies.sessionMemory.lastSummarizedMessageID(input.sessionID),
+    })
+    if (!recent) return false
+    const truncated = SessionMemoryPrompt.truncateForCompact(memory)
+    const summary =
+      truncated.truncatedContent +
+      (truncated.wasTruncated
+        ? `\n\nSome session memory sections were truncated for length. The full session memory can be viewed at: ${dependencies.sessionMemory.memoryPath(input.sessionID)}`
+        : "")
+    const summaryMessage = Message.user(
+      CompactionPrompt.getCompactUserSummaryMessage({
+        summary,
+        suppressFollowUpQuestions: (input.reason ?? "auto") === "auto",
+        transcriptPath: input.transcriptPath,
+        recentMessagesPreserved: true,
+      }),
+    )
+    const context = input.model.route.defaults.limits?.context
+    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
+    if (
+      input.reason !== "manual" &&
+      context !== undefined &&
+      context > 0 &&
+      estimate({ messages: [summaryMessage, ...recent] }) >= context - Math.max(output, config.buffer)
+    )
+      return false
+
+    const reason = input.reason ?? "auto"
     const messageID = SessionMessage.ID.create()
     yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
       sessionID: input.sessionID,
       messageID,
       timestamp: yield* DateTime.now,
-      reason: "auto",
+      reason,
     })
-
-    const chunks: string[] = []
-    let failed = false
-    const summarized = yield* dependencies.llm
-      .stream(
-        LLM.request({
-          model: input.model,
-          messages: [Message.user(summaryPrompt)],
-          tools: [],
-          generation: { maxTokens: summaryOutput },
-        }),
-      )
-      .pipe(
-        Stream.runForEach((event) => {
-          if (LLMEvent.is.providerError(event)) failed = true
-          if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
-          return Effect.void
-        }),
-        Effect.as(true),
-        Effect.catchTag("LLM.Error", () => Effect.succeed(false)),
-      )
-    const summary = chunks.join("")
-    if (!summarized || failed || !summary.trim()) return false
+    const planFile = input.planFile ? yield* input.planFile : undefined
+    const planMode = input.planMode ? yield* input.planMode : undefined
+    const planAttachments = [
+      planFile ? createPlanAttachmentIfNeeded(planFile) : undefined,
+      planMode ? createPlanModeAttachmentIfNeeded(planMode) : undefined,
+    ].filter((attachment): attachment is PostCompactAttachment => attachment !== undefined)
+    const sessionStart = yield* dependencies.hooks.sessionStart({
+      sessionID: input.sessionID,
+      source: "compact",
+      transcriptPath: input.transcriptPath,
+      agentType: input.agentType,
+      model: `${input.model.provider}/${input.model.id}`,
+    })
+    const restored = [
+      ...planAttachments.flatMap((attachment) => attachment.texts.map((text) => Message.user(text))),
+      ...sessionStart.executions.flatMap((execution) =>
+        execution.outcome === "success" && execution.modelVisibleOutput
+          ? [Message.user(`<system-reminder>\nSessionStart:compact hook success: ${execution.modelVisibleOutput}\n</system-reminder>`)]
+          : [],
+      ),
+      ...(sessionStart.additionalContexts.length > 0
+        ? [
+            Message.user(
+              `<system-reminder>\nSessionStart hook additional context: ${sessionStart.additionalContexts.join("\n")}\n</system-reminder>`,
+            ),
+          ]
+        : []),
+    ]
+    const discovered = [...DeferredTools.extractDiscoveredToolNames(input.request.messages)].toSorted()
     yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
       sessionID: input.sessionID,
       messageID,
       timestamp: yield* DateTime.now,
-      reason: "auto",
+      reason,
       text: summary,
-      recent: selected.recent,
+      recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [...restored, ...recent] }),
+      transcriptPath: input.transcriptPath,
+      discoveredTools: discovered.length > 0 ? discovered : undefined,
     })
+    for (const execution of sessionStart.executions)
+      yield* publishHookExecution(input.sessionID, "SessionStart", execution)
+    yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
     return true
+  })
+  const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, useSessionMemory: boolean) {
+    if (input.request.messages.length === 0) return false
+    if (useSessionMemory && !input.customInstructions?.trim() && (yield* compactWithSessionMemory(input))) return true
+    const reason = input.reason ?? "auto"
+    const messageID = SessionMessage.ID.create()
+    const preCompact = yield* dependencies.hooks.preCompact({
+      sessionID: input.sessionID,
+      trigger: reason,
+      customInstructions: input.customInstructions,
+      transcriptPath: input.transcriptPath,
+    })
+    for (const execution of preCompact.executions)
+      yield* publishHookExecution(input.sessionID, "PreCompact", execution)
+    yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
+      sessionID: input.sessionID,
+      messageID,
+      timestamp: yield* DateTime.now,
+      reason,
+    })
+
+    const prompt = CompactionPrompt.getCompactPrompt(
+      mergeHookInstructions(input.customInstructions, preCompact.newCustomInstructions),
+    )
+    let messages = [...input.request.messages]
+    let summary = ""
+    let promptTooLongAttempts = 0
+    while (!summary.trim()) {
+      const shared = yield* streamSummary(
+        LLM.request({
+          ...input.request,
+          querySource: "compact",
+          cache: { tools: true, system: true },
+          messages: [...messages, Message.user(prompt)],
+        }),
+      ).pipe(Effect.exit)
+      const result =
+        Exit.isSuccess(shared) &&
+        shared.value.text.trim() &&
+        !shared.value.calledTool &&
+        !shared.value.providerFailure
+          ? shared.value
+          : yield* streamSummary(
+              LLM.request({
+                model: input.model,
+                querySource: "compact",
+                ...SessionRunnerModel.runtimeOptions(input.model),
+                thinking: { type: "disabled" },
+                system: [SystemPart.make("You are a helpful AI assistant tasked with summarizing conversations.")],
+                messages: [...messages, Message.user(prompt)],
+                tools: [],
+                generation: {
+                  maxTokens: Math.min(
+                    MAX_OUTPUT_TOKENS_FOR_SUMMARY,
+                    input.model.route.defaults.limits?.output ?? MAX_OUTPUT_TOKENS_FOR_SUMMARY,
+                  ),
+                },
+              }),
+            )
+      if (result.providerFailure && isContextOverflowFailure(result.providerFailure)) {
+        promptTooLongAttempts++
+        const truncated =
+          promptTooLongAttempts <= MAX_PROMPT_TOO_LONG_RETRIES
+            ? truncateMessagesForPTLRetry(messages)
+            : undefined
+        if (!truncated) return false
+        messages = truncated
+        continue
+      }
+      if (result.providerFailure || result.calledTool) return false
+      summary = result.text
+      if (!summary.trim()) return false
+    }
+    const excludedFilePaths = input.excludedFilePaths ? yield* input.excludedFilePaths : new Set<string>()
+    const [fileAttachments, asyncAgentAttachments] = yield* Effect.all([
+      input.restoreFile
+        ? createPostCompactFileAttachments({
+            entries: input.entries,
+            restore: input.restoreFile,
+            exclude: (filename) => excludedFilePaths.has(input.normalizeFilePath?.(filename) ?? filename),
+          })
+        : Effect.succeed([]),
+      input.asyncAgents
+        ? input.asyncAgents.pipe(
+            Effect.map((agents) =>
+              createAsyncAgentAttachmentsIfNeeded({ agents, currentAgentID: input.sessionID }),
+            ),
+          )
+        : Effect.succeed([]),
+    ])
+    const planFile = input.planFile ? yield* input.planFile : undefined
+    const planMode = input.planMode ? yield* input.planMode : undefined
+    const agentListing = input.agentListing ? yield* input.agentListing : undefined
+    const mcpInstructions = input.mcpInstructions ? yield* input.mcpInstructions : undefined
+    const postCompactAttachments = [
+      ...fileAttachments,
+      ...asyncAgentAttachments,
+      planFile ? createPlanAttachmentIfNeeded(planFile) : undefined,
+      planMode ? createPlanModeAttachmentIfNeeded(planMode) : undefined,
+      createSkillAttachmentIfNeeded(input.entries, input.availableSkills),
+      input.availableTools ? createDeferredToolsAttachment({ model: input.model, tools: input.availableTools }) : undefined,
+      agentListing ? createAgentListingAttachment(agentListing) : undefined,
+      mcpInstructions ? createMCPInstructionsAttachment(mcpInstructions) : undefined,
+    ].filter((attachment): attachment is PostCompactAttachment => attachment !== undefined)
+    const sessionStart = yield* dependencies.hooks.sessionStart({
+      sessionID: input.sessionID,
+      source: "compact",
+      transcriptPath: input.transcriptPath,
+      agentType: input.agentType,
+      model: `${input.model.provider}/${input.model.id}`,
+    })
+    const discovered = [...DeferredTools.extractDiscoveredToolNames(input.request.messages)].toSorted()
+    yield* dependencies.events.publish(
+      SessionEvent.Compaction.Ended,
+      {
+        sessionID: input.sessionID,
+        messageID,
+        timestamp: yield* DateTime.now,
+        reason,
+        text: summary,
+        recent: "",
+        transcriptPath: input.transcriptPath,
+        discoveredTools: discovered.length > 0 ? discovered : undefined,
+      },
+    )
+    for (const attachment of postCompactAttachments)
+      for (const [index, text] of attachment.texts.entries())
+        yield* dependencies.events.publish(SessionEvent.Synthetic, {
+          sessionID: input.sessionID,
+          messageID: SessionMessage.ID.create(),
+          timestamp: yield* DateTime.now,
+          text,
+          metadata:
+            index === attachment.texts.length - 1
+              ? attachment.metadata
+              : { modelVisible: true, compactionAttachmentPart: attachment.attachment.type },
+        })
+    for (const execution of sessionStart.executions) {
+      yield* publishHookExecution(input.sessionID, "SessionStart", execution)
+      if (execution.outcome !== "success" || !execution.modelVisibleOutput) continue
+      yield* dependencies.events.publish(SessionEvent.Synthetic, {
+        sessionID: input.sessionID,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text: `<system-reminder>\nSessionStart:compact hook success: ${execution.modelVisibleOutput}\n</system-reminder>`,
+        metadata: { modelVisible: true, hook: { event: "SessionStart", outcome: execution.outcome } },
+      })
+    }
+    if (sessionStart.additionalContexts.length > 0)
+      yield* dependencies.events.publish(SessionEvent.Synthetic, {
+        sessionID: input.sessionID,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text: `<system-reminder>\nSessionStart hook additional context: ${sessionStart.additionalContexts.join("\n")}\n</system-reminder>`,
+        metadata: { modelVisible: true, hook: { event: "SessionStart", additionalContext: true } },
+      })
+    const postCompact = yield* dependencies.hooks.postCompact({
+      sessionID: input.sessionID,
+      trigger: reason,
+      compactSummary: summary,
+      transcriptPath: input.transcriptPath,
+    })
+    for (const execution of postCompact.executions)
+      yield* publishHookExecution(input.sessionID, "PostCompact", execution)
+    yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
+    return true
+  })
+  const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")(function* (input: Input) {
+    const compacted = yield* compact(input, false).pipe(Effect.catch(() => Effect.succeed(false)))
+    if (compacted) consecutiveFailures.delete(input.sessionID)
+    return compacted
   })
   const compactIfNeeded = Effect.fn("SessionCompaction.compactIfNeeded")(function* (input: Input) {
     if (!config.auto) return false
@@ -232,10 +1059,20 @@ export const make = (dependencies: Dependencies) => {
       context - Math.max(output, config.buffer)
     )
       return false
-    return yield* compactAfterOverflow(input)
+    if ((consecutiveFailures.get(input.sessionID) ?? 0) >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) return false
+    const compacted = yield* compact(input, true).pipe(Effect.catch(() => Effect.succeed(false)))
+    if (compacted) {
+      consecutiveFailures.delete(input.sessionID)
+      return true
+    }
+    consecutiveFailures.set(input.sessionID, (consecutiveFailures.get(input.sessionID) ?? 0) + 1)
+    return false
   })
   return {
+    compactNow: (input: Input) => compact(input, true),
     compactIfNeeded,
     compactAfterOverflow,
+    isAtBlockingLimit: (input: Pick<Input, "model" | "request">) =>
+      isAtBlockingLimit({ ...input, auto: config.auto }),
   }
 }

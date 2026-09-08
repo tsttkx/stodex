@@ -112,6 +112,20 @@ const writeCache = (data: object, mtimeMs?: number) => writeCacheText(JSON.strin
 const provided = <A, E>(state: Ref.Ref<MockState>, eff: Effect.Effect<A, E, ModelsDev.Service>) =>
   eff.pipe(Effect.provide(buildLayer(state)))
 
+const withFetchEnabled = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous = Flag.OPENCODE_DISABLE_MODELS_FETCH
+      Flag.OPENCODE_DISABLE_MODELS_FETCH = false
+      return previous
+    }),
+    () => effect,
+    (previous) =>
+      Effect.sync(() => {
+        Flag.OPENCODE_DISABLE_MODELS_FETCH = previous
+      }),
+  )
+
 beforeEach(async () => {
   await rm(cacheFile, { force: true })
 })
@@ -141,38 +155,42 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("get() returns empty catalog when disk empty, fetch disabled, and no bundled snapshot is injected", () =>
+  it.live("get() starts offline from the repository snapshot without fetching", () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(initialState)
       const result = yield* provided(
         state,
         ModelsDev.Service.use((s) => s.get()),
       )
-      expect(result).toEqual({})
+      expect(Object.keys(result).length).toBeGreaterThan(0)
+      expect(result.openai?.models).toBeDefined()
+      expect(result.openai?.models["gpt-5.6-sol"]?.id).toBe("gpt-5.6-sol")
+      expect(result.openai?.models["gpt-5.6-terra"]?.id).toBe("gpt-5.6-terra")
+      expect(result.openai?.models["gpt-5.6-luna"]?.id).toBe("gpt-5.6-luna")
+      expect(result.openai?.models["gpt-5.5"]?.id).toBe("gpt-5.5")
+      expect(result.xai?.models["grok-4.6"]?.id).toBe("grok-4.6")
+      expect(result.deepseek?.models["deepseek-v4-flash"]?.id).toBe("deepseek-v4-flash")
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
     }),
   )
 
-  it.live("get() recovers from a corrupted cache file by fetching a fresh catalog", () =>
+  it.live("get() recovers from a corrupted cache file using the snapshot without fetching", () =>
     Effect.gen(function* () {
       yield* writeCacheText("{")
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      const context = yield* Layer.build(buildLayer(state))
-      const result = yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          Flag.OPENCODE_DISABLE_MODELS_FETCH = false
+      const result = yield* provided(
+        state,
+        Effect.gen(function* () {
+          const models = yield* ModelsDev.Service
+          return { catalog: yield* models.get(), status: yield* models.status() }
         }),
-        () => ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context)),
-        () =>
-          Effect.sync(() => {
-            Flag.OPENCODE_DISABLE_MODELS_FETCH = true
-          }),
       )
-      expect(result).toEqual(fixture2)
-      expect(yield* Effect.promise(() => readFile(cacheFile, "utf8"))).toBe(JSON.stringify(fixture2))
+      expect(result.catalog.openai?.models).toBeDefined()
+      expect(result.status.source).toBe("snapshot")
+      expect(yield* Effect.promise(() => readFile(cacheFile, "utf8").catch(() => undefined))).toBeUndefined()
       const final = yield* Ref.get(state)
-      expect(final.calls.length).toBe(1)
+      expect(final.calls).toEqual([])
     }),
   )
 
@@ -219,15 +237,18 @@ describe("ModelsDev Service", () => {
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
       const result = yield* provided(
         state,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          const before = yield* svc.get()
-          yield* svc.refresh(true)
-          const after = yield* svc.get()
-          return { before, after }
-        }),
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            const before = yield* svc.get()
+            const refresh = yield* svc.refresh(true)
+            const after = yield* svc.get()
+            return { before, refresh, after }
+          }),
+        ),
       )
       expect(result.before).toEqual(fixture)
+      expect(result.refresh.status).toBe("updated")
       expect(result.after).toEqual(fixture2)
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -241,10 +262,11 @@ describe("ModelsDev Service", () => {
       // Fresh: mtime within the 5-minute TTL.
       yield* writeCache(fixture, Date.now() - 1000)
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      yield* provided(
+      const result = yield* provided(
         state,
-        ModelsDev.Service.use((s) => s.refresh(false)),
+        withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(false))),
       )
+      expect(result.status).toBe("not_modified")
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
     }),
@@ -255,36 +277,108 @@ describe("ModelsDev Service", () => {
       // Stale: mtime 10 minutes ago, beyond the 5-minute TTL.
       yield* writeCache(fixture, Date.now() - 10 * 60 * 1000)
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      const after = yield* provided(
+      const result = yield* provided(
         state,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(false)
-          return yield* svc.get()
-        }),
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            const refresh = yield* svc.refresh(false)
+            return { refresh, catalog: yield* svc.get() }
+          }),
+        ),
       )
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
-      expect(after).toEqual(fixture2)
+      expect(result.refresh.status).toBe("updated")
+      expect(result.catalog).toEqual(fixture2)
     }),
   )
 
-  it.live("refresh swallows HTTP errors and leaves cache intact", () =>
+  it.live("refresh reports HTTP errors and leaves cache intact", () =>
     Effect.gen(function* () {
       yield* writeCache(fixture)
       const state = yield* Ref.make({ ...initialState, status: 500, body: "boom" })
       const result = yield* provided(
         state,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          return yield* svc.get()
-        }),
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            const refresh = yield* svc.refresh(true)
+            return { refresh, catalog: yield* svc.get() }
+          }),
+        ),
       )
-      expect(result).toEqual(fixture)
+      expect(result.refresh.status).toBe("fetch_failed")
+      expect(result.catalog).toEqual(fixture)
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  it.live("refresh rejects invalid JSON and preserves the current cache", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const state = yield* Ref.make({ ...initialState, body: "{" })
+      const result = yield* provided(
+        state,
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            const refresh = yield* svc.refresh(true)
+            return { refresh, catalog: yield* svc.get() }
+          }),
+        ),
+      )
+      expect(result.refresh.status).toBe("validation_failed")
+      expect(result.catalog).toEqual(fixture)
+      expect(yield* Effect.promise(() => readFile(cacheFile, "utf8"))).toBe(JSON.stringify(fixture))
+    }),
+  )
+
+  it.live("refresh adopts a fresh cache written by another process", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(initialState)
+      const result = yield* provided(
+        state,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          const before = yield* svc.status()
+          yield* writeCache(fixture)
+          const refresh = yield* withFetchEnabled(svc.refresh(false))
+          return { before, refresh, catalog: yield* svc.get() }
+        }),
+      )
+      expect(result.before.source).toBe("snapshot")
+      expect(result.refresh).toMatchObject({ status: "updated", source: "cache" })
+      expect(result.catalog).toEqual(fixture)
+      expect((yield* Ref.get(state)).calls).toEqual([])
+    }),
+  )
+
+  it.live("refresh rejects identity mismatches and preserves the current cache", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const state = yield* Ref.make({
+        ...initialState,
+        body: JSON.stringify({ acme: { ...fixture.acme, id: "different" } }),
+      })
+      const result = yield* provided(
+        state,
+        withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(true))),
+      )
+      expect(result.status).toBe("validation_failed")
+      expect(yield* Effect.promise(() => readFile(cacheFile, "utf8"))).toBe(JSON.stringify(fixture))
+    }),
+  )
+
+  it.live("refresh is disabled by OPENCODE_DISABLE_MODELS_FETCH", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const state = yield* Ref.make(initialState)
+      const result = yield* provided(state, ModelsDev.Service.use((s) => s.refresh(true)))
+      expect(result.status).toBe("fetch_disabled")
+      expect((yield* Ref.get(state)).calls).toEqual([])
     }),
   )
 })

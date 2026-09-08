@@ -887,18 +887,16 @@ function scrollDown(s: ScrollBoxHandle, amount: number): boolean {
   return false;
 }
 
-// Wheel-up past scrollTop=0 clamps via scrollTo(0), clearing
-// pendingScrollDelta so aggressive wheel bursts (e.g. MX Master free-spin)
-// don't accumulate an unbounded negative delta. Without this clamp,
-// useVirtualScroll's [effLo, effHi] span grows past what MAX_MOUNTED_ITEMS
-// can cover and intermediate drain frames render at scrollTops with no
-// mounted children — blank viewport.
+// Wheel-up past scrollTop=0 clamps the pending target to exactly 0.
+// Keep the target in scrollBy's pending pipeline so useVirtualScroll can
+// cover each intermediate drain frame instead of jumping ahead of the
+// newly mounted range and briefly rendering a blank viewport.
 export function scrollUp(s: ScrollBoxHandle, amount: number): void {
   // Include pendingDelta: scrollBy accumulates without updating scrollTop,
   // so getScrollTop() alone is stale within a batch of wheel events.
   const effectiveTop = s.getScrollTop() + s.getPendingDelta();
   if (effectiveTop - amount <= 0) {
-    s.scrollTo(0);
+    s.scrollBy(-effectiveTop);
     return;
   }
   s.scrollBy(-amount);

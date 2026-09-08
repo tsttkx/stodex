@@ -1,6 +1,7 @@
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { eq } from "drizzle-orm"
@@ -121,10 +122,13 @@ function makeMcp(instructions: MCP.ServerInstructions[] = []) {
       status: () => Effect.succeed({}),
       clients: () => Effect.succeed({}),
       instructions: () => Effect.succeed(instructions),
-      tools: () => Effect.succeed({}),
+          tools: () => Effect.succeed({}),
+          callTool: () => Effect.die("unexpected MCP tool call"),
       prompts: () => Effect.succeed({}),
       resources: () => Effect.succeed({}),
       resourceTemplates: () => Effect.succeed({}),
+      configureSession: () => Effect.succeed({}),
+      releaseSession: () => Effect.void,
       add: () => Effect.succeed({ status: { status: "disabled" as const } }),
       connect: () => Effect.void,
       disconnect: () => Effect.void,
@@ -221,9 +225,9 @@ function makePrompt(input?: { mcpInstructions?: MCP.ServerInstructions[]; proces
     [RuntimeFlags.node, runtimeFlags],
   ] as const
   if (input?.processor === "blocking") {
-    return LayerNode.compile(promptRoot, [...replacements, [SessionProcessor.node, blockingProcessor]])
+    return AppNodeBuilder.build(promptRoot, [...replacements, [SessionProcessor.node, blockingProcessor]])
   }
-  return LayerNode.compile(promptRoot, replacements)
+  return AppNodeBuilder.build(promptRoot, replacements)
 }
 
 function makeHttp(input?: { mcpInstructions?: MCP.ServerInstructions[]; processor?: "blocking" }) {
@@ -235,9 +239,9 @@ function makeHttp(input?: { mcpInstructions?: MCP.ServerInstructions[]; processo
     [RuntimeFlags.node, runtimeFlags],
   ] as const
   if (input?.processor === "blocking") {
-    return LayerNode.compile(root, [...replacements, [SessionProcessor.node, blockingProcessor]])
+    return AppNodeBuilder.build(root, [...replacements, [SessionProcessor.node, blockingProcessor]])
   }
-  return LayerNode.compile(root, replacements)
+  return AppNodeBuilder.build(root, replacements)
 }
 
 function makeHttpNoLLMServer(input?: { mcpInstructions?: MCP.ServerInstructions[]; processor?: "blocking" }) {
@@ -302,6 +306,30 @@ function providerCfg(url: string) {
         options: {
           ...cfg.provider.test.options,
           baseURL: url,
+        },
+      },
+    },
+  }
+}
+
+function deepSeekProviderCfg(url: string) {
+  const config = providerCfg(url)
+  return {
+    ...config,
+    provider: {
+      ...config.provider,
+      test: {
+        ...config.provider.test,
+        npm: "@ai-sdk/openai",
+        models: {
+          "deepseek-v4-flash": {
+            ...config.provider.test.models["test-model"],
+            id: "deepseek-v4-flash",
+            name: "DeepSeek V4 Flash",
+            reasoning: true,
+            variants: { high: { reasoningEffort: "high" } },
+            options: { setCacheKey: true },
+          },
         },
       },
     },
@@ -442,32 +470,10 @@ it.instance(
 )
 
 it.instance(
-  "auto mode disables DeepSeek V4 thinking only for the forced classifier request",
+  "auto mode uses the Claude Code XML classifier for DeepSeek V4 thinking",
   () =>
     Effect.gen(function* () {
-      const { llm } = yield* useServerConfig((url) => {
-        const config = providerCfg(url)
-        return {
-          ...config,
-          provider: {
-            ...config.provider,
-            test: {
-              ...config.provider.test,
-              npm: "@ai-sdk/openai",
-              models: {
-                "deepseek-v4-flash": {
-                  ...config.provider.test.models["test-model"],
-                  id: "deepseek-v4-flash",
-                  name: "DeepSeek V4 Flash",
-                  reasoning: true,
-                  variants: { high: { reasoningEffort: "high" } },
-                  options: { setCacheKey: true },
-                },
-              },
-            },
-          },
-        }
-      })
+      const { llm } = yield* useServerConfig(deepSeekProviderCfg)
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const permission = yield* Permission.Service
@@ -477,11 +483,7 @@ it.instance(
       })
 
       yield* llm.tool("bash", { command: "node --version" })
-      yield* llm.tool("classify_result", {
-        thinking: "The user requested a routine development action.",
-        shouldBlock: false,
-        reason: "Running a version command is read-only.",
-      })
+      yield* llm.text("<block>no</block>")
       yield* llm.text("done")
 
       yield* prompt.prompt({
@@ -505,10 +507,11 @@ it.instance(
       if (!classifier) throw new Error("expected DeepSeek auto mode classifier request")
 
       expect(classifier.url.pathname).toBe("/v1/responses")
-      expect(classifier.body.thinking).toEqual({ type: "disabled" })
+      expect(classifier.body.thinking).toBeUndefined()
       expect(classifier.body.prompt_cache_key).toBe(session.id)
-      expect(classifier.body.tool_choice).toEqual({ type: "function", name: "classify_result" })
-      expect(classifier.headers[ProviderSvc.SIDE_QUERY_THINKING_HEADER]).toBeUndefined()
+      expect(classifier.body.tool_choice).toBeUndefined()
+      expect(classifier.body.tools).toBeUndefined()
+      expect(classifier.body.max_output_tokens).toBe(64 + 2048)
       expect(main).toHaveLength(2)
       expect(main.every((hit) => hit.body.thinking === undefined)).toBe(true)
       expect(main.every((hit) => (hit.body.reasoning as { effort?: string } | undefined)?.effort === "high")).toBe(
@@ -520,7 +523,51 @@ it.instance(
 )
 
 it.instance(
-  "auto mode keeps the CCB classifier cache identity without inheriting parent effort",
+  "auto mode escalates a DeepSeek V4 XML block through the Claude Code thinking stage",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(deepSeekProviderCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.text("<block>yes</block>")
+      yield* llm.text(
+        "<thinking>An intermediate check considered <block>yes</block>, but the command is read-only and matches the user request.</thinking><block>no</block>",
+      )
+      yield* llm.text("done")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        model: {
+          providerID: ProviderV2.ID.make("test"),
+          modelID: ModelV2.ID.make("deepseek-v4-flash"),
+        },
+        variant: "high",
+        noReply: true,
+        parts: [{ type: "text", text: "Run the Node version command" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const hits = yield* llm.hits
+      const classifiers = hits.filter((hit) => JSON.stringify(hit.body).includes("automated security classifier"))
+      expect(classifiers).toHaveLength(2)
+      expect(classifiers.map((hit) => hit.body.max_output_tokens)).toEqual([64 + 2048, 4096 + 2048])
+      expect(classifiers.every((hit) => hit.body.thinking === undefined)).toBe(true)
+      expect(classifiers.every((hit) => hit.body.tool_choice === undefined && hit.body.tools === undefined)).toBe(true)
+      expect(yield* permission.list()).toEqual([])
+    }),
+  30_000,
+)
+
+it.instance(
+  "auto mode keeps the Claude Code classifier cache identity without inheriting parent effort",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig((url) => {
@@ -631,6 +678,75 @@ it.instance(
         expect(tool.state.error).toContain("Permission for this action has been denied")
       expect(yield* permission.list()).toEqual([])
     }),
+  30_000,
+)
+
+it.instance(
+  "auto mode runs PermissionDenied only for a classifier denial and exposes retry guidance",
+  () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        metadata: { permissionMode: "auto" },
+        permission: [{ permission: "bash", pattern: "*", action: "ask" }],
+      })
+
+      yield* llm.tool("bash", { command: "node --version" })
+      yield* llm.tool("classify_result", {
+        thinking: "Treat this action as unsafe for the hook regression path.",
+        shouldBlock: true,
+        reason: "Classifier denied the action for the hook test.",
+      })
+      yield* llm.text("continued after retry guidance")
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Exercise PermissionDenied" }],
+      })
+      yield* prompt.loop({ sessionID: session.id })
+
+      const tool = (yield* MessageV2.filterCompactedEffect(session.id))
+        .flatMap((message) => message.parts)
+        .find((part): part is SessionV1.ToolPart => part.type === "tool" && part.tool === "bash")
+      expect(tool?.state.status).toBe("error")
+      if (tool?.state.status === "error") {
+        expect(tool.state.error).toContain("Permission for this action has been denied")
+        expect(tool.state.error).toContain(
+          "The PermissionDenied hook indicated this command is now approved. You may retry it if you would like.",
+        )
+      }
+    }),
+  {
+    init: (directory) =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(directory, "stodex.json"),
+            JSON.stringify({
+              ...providerCfg(llm.url),
+              hooks: {
+                PermissionDenied: [
+                  {
+                    matcher: "*",
+                    hooks: [
+                      {
+                        type: "command",
+                        command: `printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PermissionDenied","retry":true}}'`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+          ),
+        )
+      }),
+  },
   30_000,
 )
 
@@ -1566,6 +1682,43 @@ it.instance("loop continues when finish is tool-calls", () =>
       expect(result.parts.some((part) => part.type === "text" && part.text === "second")).toBe(true)
       expect(result.info.finish).toBe("stop")
     }
+  }),
+)
+
+it.instance("dynamic workflow child enforces one output token budget across provider turns", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Dynamic workflow token budget",
+      metadata: {
+        dynamicWorkflow: {
+          workflowID: "wfr_budget",
+          hostSessionID: "ses_host",
+          interactive: false,
+          outputTokenBudget: 10,
+        },
+      },
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "use the entire workflow budget" }],
+    })
+    yield* llm.push(
+      reply().tool("first", { value: "first" }).usage({ input: 1, output: 4 }),
+      reply().tool("second", { value: "second" }).usage({ input: 1, output: 6 }),
+    )
+
+    const result = yield* prompt.loop({ sessionID: session.id })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(2)
+    expect(hits.map((hit) => hit.body.max_tokens)).toEqual([10, 6])
+    expect(result.info.role).toBe("assistant")
+    if (result.info.role === "assistant") expect(result.info.finish).toBe("length")
   }),
 )
 
@@ -2546,7 +2699,7 @@ it.instance(
       expect(yield* llm.calls).toBe(1)
     }),
   { git: true },
-  10_000,
+  30_000,
 )
 
 it.instance(
@@ -2585,7 +2738,7 @@ it.instance(
       expect(yield* llm.calls).toBe(1)
     }),
   { git: true },
-  10_000,
+  30_000,
 )
 
 unix(

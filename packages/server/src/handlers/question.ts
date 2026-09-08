@@ -41,7 +41,13 @@ export const QuestionHandler = HttpApiBuilder.group(Api, "server.question", (han
         Effect.fn(function* (ctx) {
           yield* withOwnedQuestion(ctx.params.sessionID, ctx.params.requestID, (question) =>
             question
-              .reply({ requestID: ctx.params.requestID, answers: ctx.payload.answers })
+              .reply({
+                requestID: ctx.params.requestID,
+                answers: ctx.payload.answers,
+                annotations: ctx.payload.annotations,
+                attachments: ctx.payload.attachments,
+                feedback: ctx.payload.feedback,
+              })
               .pipe(Effect.catchTag("QuestionV2.NotFoundError", () => missingRequest(ctx.params.requestID))),
           )
           return HttpApiSchema.NoContent.make()

@@ -5,16 +5,21 @@ import { Catalog } from "./catalog"
 import { CommandV2 } from "./command"
 import { Config } from "./config"
 import { LayerNode } from "./effect/layer-node"
-import { Node } from "./effect/app-node"
+import { Node as AppNode } from "./effect/app-node"
 import { FileMutation } from "./file-mutation"
+import { FileMutationHooks } from "./file-mutation-hooks"
 import { FileSystem } from "./filesystem"
 import { FileSystemSearch } from "./filesystem/search"
 import { Watcher } from "./filesystem/watcher"
 import { Image } from "./image"
 import { Integration } from "./integration"
+import { Hook } from "./hook"
 import { Location } from "./location"
 import { LocationMutation } from "./location-mutation"
 import { LocationServiceMap } from "./location-service-map"
+import { MCPInstructions } from "./mcp-instructions"
+import { MCPResource } from "./mcp-resource"
+import { MCPTools } from "./mcp-tools"
 import { PermissionV2 } from "./permission"
 import { PluginV2 } from "./plugin"
 import { PluginInternal } from "./plugin/internal"
@@ -27,6 +32,7 @@ import { ReferenceGuidance } from "./reference/guidance"
 import * as SessionRunnerLLM from "./session/runner/llm"
 import { SessionRunnerModel } from "./session/runner/model"
 import { SessionTodo } from "./session/todo"
+import { SessionShell } from "./session/shell"
 import { SkillV2 } from "./skill"
 import { SkillGuidance } from "./skill/guidance"
 import { Snapshot } from "./snapshot"
@@ -34,8 +40,11 @@ import { SystemContextBuiltIns } from "./system-context/builtins"
 import { SystemContextRegistry } from "./system-context/registry"
 import { BuiltInTools } from "./tool/builtins"
 import { ReadToolFileSystem } from "./tool/read-filesystem"
+import { ReadState } from "./tool/read-state"
 import { ToolRegistry } from "./tool/registry"
 import { ToolOutputStore } from "./tool-output-store"
+import { TaskStore } from "./task-store"
+import { TeamStore } from "./team-store"
 
 export { LocationServiceMap } from "./location-service-map"
 
@@ -47,6 +56,7 @@ export const locationServices = LayerNode.group([
   CommandV2.node,
   Reference.node,
   Integration.node,
+  Hook.node,
   Catalog.node,
   AISDK.node,
   PluginV2.node,
@@ -61,7 +71,11 @@ export const locationServices = LayerNode.group([
   SystemContextRegistry.node,
   SystemContextBuiltIns.node,
   LocationMutation.node,
+  MCPInstructions.node,
+  MCPResource.node,
+  MCPTools.node,
   FileMutation.node,
+  FileMutationHooks.node,
   PermissionV2.node,
   ToolOutputStore.node,
   ToolRegistry.node,
@@ -70,9 +84,13 @@ export const locationServices = LayerNode.group([
   SkillGuidance.node,
   ReferenceGuidance.node,
   SessionTodo.node,
+  SessionShell.node,
   QuestionV2.node,
   ReadToolFileSystem.node,
+  ReadState.node,
   BuiltInTools.node,
+  TaskStore.node,
+  TeamStore.node,
   SessionRunnerModel.node,
   Snapshot.node,
   SessionRunnerLLM.node,
@@ -83,6 +101,8 @@ export type LocationError = LayerNode.Error<typeof locationServices>
 
 export function buildLocationServiceMap(
   replacements: LayerNode.Replacements = [],
+  /** Host adapters may add Location-scoped services without coupling Core to the host package. */
+  extras: ReadonlyArray<LayerNode.Node<unknown, unknown, LayerNode.Tag | undefined>> = [],
 ): Layer.Layer<LocationServiceMap.Service> {
   return Layer.effect(
     LocationServiceMap.Service,
@@ -93,7 +113,8 @@ export function buildLocationServiceMap(
         // introduce new tagged dependencies (Location.boundNode depends on
         // Project), and the hoist walk is the only pass that can still slice
         // those back out.
-        const location = LayerNode.hoist(locationServices, Node.tags.values.global, allReplacements)
+        const root = LayerNode.group([locationServices, ...extras]) as unknown as typeof locationServices
+        const location = LayerNode.hoist(root, AppNode.tags.values.global, allReplacements)
 
         return LayerNode.compile(location.node).pipe(
           Layer.fresh,
@@ -103,7 +124,7 @@ export function buildLocationServiceMap(
               workspaceID: ref.workspaceID,
             }),
           ),
-          Layer.provide(LayerNode.compile(location.hoisted)),
+          Layer.provide(LayerNode.compile(location.hoisted, undefined, { allowUnbound: true })),
         )
       },
       { idleTimeToLive: "60 minutes" },

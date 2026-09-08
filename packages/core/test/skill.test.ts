@@ -2,7 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { AgentV2 } from "@opencode-ai/core/agent"
+import { ConfigHook } from "@opencode-ai/core/config/hook"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -24,7 +24,7 @@ const discovery = Layer.succeed(
   }),
 )
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([SkillV2.node, AgentV2.node]), [[SkillDiscovery.node, discovery]]),
+  AppNodeBuilder.build(LayerNode.group([SkillV2.node]), [[SkillDiscovery.node, discovery]]),
 )
 
 function write(directory: string, name: string, description: string) {
@@ -39,6 +39,35 @@ description: ${description}
 }
 
 describe("SkillV2", () => {
+  it.live("loads explicit add-dir skills without mutating Location sources", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const skills = path.join(tmp.path, ".stodex", "skills")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(skills, "attached"), { recursive: true })
+            await write(skills, "attached", "Attached project workflow")
+          })
+
+          const skill = yield* SkillV2.Service
+          expect(yield* skill.listAdditional([tmp.path])).toEqual([
+            SkillV2.Info.make({
+              name: "attached",
+              description: "Attached project workflow",
+              location: AbsolutePath.make(path.join(skills, "attached", "SKILL.md")),
+              content: "# attached",
+            }),
+          ])
+          expect(yield* skill.sources()).toEqual([])
+          expect(yield* skill.list()).toEqual([])
+        }),
+      ),
+    ),
+  )
+
   it.live("registers sources and resolves later source precedence", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -50,9 +79,24 @@ describe("SkillV2", () => {
           const second = path.join(tmp.path, "second")
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(first, "review"), { recursive: true })
+            await fs.mkdir(path.join(first, "hooked"), { recursive: true })
             await fs.mkdir(path.join(second, "review"), { recursive: true })
             await write(first, "review", "First")
             await write(second, "review", "Second")
+            await fs.writeFile(
+              path.join(first, "hooked", "SKILL.md"),
+              `---
+name: hooked
+description: Hooked
+hooks:
+  Stop:
+    - hooks:
+        - type: command
+          command: echo done
+          once: true
+---
+# hooked`,
+            )
             await fs.writeFile(path.join(first, "foo.md"), "---\nslash: true\n---\n# foo")
           })
 
@@ -78,6 +122,19 @@ describe("SkillV2", () => {
               location: AbsolutePath.make(path.join(first, "foo.md")),
               content: "# foo",
             }),
+            SkillV2.Info.make({
+              name: "hooked",
+              description: "Hooked",
+              hooks: new ConfigHook.Info({
+                Stop: [
+                  new ConfigHook.Matcher({
+                    hooks: [new ConfigHook.Command({ type: "command", command: "echo done", once: true })],
+                  }),
+                ],
+              }),
+              location: AbsolutePath.make(path.join(first, "hooked", "SKILL.md")),
+              content: "# hooked",
+            }),
             {
               name: "review",
               description: "Second",
@@ -90,7 +147,7 @@ describe("SkillV2", () => {
     ),
   )
 
-  it.live("loads URL sources and filters skills for agents", () =>
+  it.live("loads and caches URL sources", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
@@ -104,20 +161,12 @@ describe("SkillV2", () => {
           pulls = 0
           urls.set("https://example.test/skills/", [AbsolutePath.make(tmp.path)])
 
-          const agents = yield* AgentV2.Service
-          yield* agents.transform((editor) =>
-            editor.update(AgentV2.ID.make("reviewer"), (agent) => {
-              agent.permissions.push({ action: "skill", resource: "deploy", effect: "deny" })
-            }),
-          )
-
           const skill = yield* SkillV2.Service
           yield* skill.transform((editor) => editor.source({ type: "url", url: "https://example.test/skills/" }))
 
           expect((yield* skill.list()).map((item) => item.name)).toEqual(["deploy"])
           expect((yield* skill.list()).map((item) => item.name)).toEqual(["deploy"])
           expect(pulls).toBe(1)
-          expect(SkillV2.available(yield* skill.list(), (yield* agents.get(AgentV2.ID.make("reviewer")))!)).toEqual([])
         }),
       ),
     ),

@@ -11,10 +11,12 @@ import { SessionEvent } from "../session/event"
 import { SessionSchema } from "../session/schema"
 import { SessionStore } from "../session/store"
 import { AbsolutePath, RelativePath } from "../schema"
+import { WorkspaceV2 } from "../workspace"
 import path from "path"
 
 export const Destination = Schema.Struct({
   directory: AbsolutePath,
+  workspaceID: Schema.optional(WorkspaceV2.ID),
 }).annotate({ identifier: "MoveSession.Destination" })
 export type Destination = typeof Destination.Type
 
@@ -22,6 +24,8 @@ export const Input = Schema.Struct({
   sessionID: SessionSchema.ID,
   destination: Destination,
   moveChanges: Schema.optional(Schema.Boolean),
+  /** Optional durable session metadata update bundled with the move. */
+  metadata: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).pipe(Schema.optional),
 }).annotate({ identifier: "MoveSession.Input" })
 export type Input = typeof Input.Type
 
@@ -105,8 +109,9 @@ const layer = Layer.effect(
 
       yield* events.publish(SessionEvent.Moved, {
         sessionID: input.sessionID,
-        location: Location.Ref.make({ directory }),
+        location: Location.Ref.make({ directory, workspaceID: input.destination.workspaceID }),
         subdirectory: RelativePath.make(path.relative(destination.directory, directory).replaceAll("\\", "/")),
+        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
         timestamp: yield* DateTime.now,
       })
 

@@ -1,14 +1,19 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { Database } from "@opencode-ai/core/database/database"
+import { EventV2 } from "@opencode-ai/core/event"
 import { FileMutation } from "@opencode-ai/core/file-mutation"
+import { FileMutationHooks } from "@opencode-ai/core/file-mutation-hooks"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Location } from "@opencode-ai/core/location"
 import { LocationMutation } from "@opencode-ai/core/location-mutation"
 import { AbsolutePath } from "@opencode-ai/core/schema"
+import { FileSystem } from "@opencode-ai/schema/filesystem"
+import { FileSystemWatcher } from "@opencode-ai/schema/filesystem-watcher"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -26,6 +31,33 @@ function provide(directory: string, filesystemLayer = LayerNode.compile(FSUtil.n
   )
 }
 
+function provideWithEvents(directory: string) {
+  const activeLocation = Layer.succeed(
+    Location.Service,
+    Location.Service.of(location({ directory: AbsolutePath.make(directory) })),
+  )
+  return Effect.provide(
+    AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node, LocationMutation.node, FileMutation.node]), [
+      [Location.node, activeLocation],
+      [FSUtil.node, LayerNode.compile(FSUtil.node)],
+    ]),
+  )
+}
+
+function provideWithHooks(directory: string, hooks: FileMutationHooks.Interface) {
+  const activeLocation = Layer.succeed(
+    Location.Service,
+    Location.Service.of(location({ directory: AbsolutePath.make(directory) })),
+  )
+  return Effect.provide(
+    AppNodeBuilder.build(LayerNode.group([LocationMutation.node, FileMutation.node]), [
+      [Location.node, activeLocation],
+      [FSUtil.node, LayerNode.compile(FSUtil.node)],
+      [FileMutationHooks.node, Layer.succeed(FileMutationHooks.Service, hooks)],
+    ]),
+  )
+}
+
 function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
   return Effect.acquireRelease(
     Effect.promise(() => tmpdir()),
@@ -34,6 +66,43 @@ function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
 }
 
 describe("FileMutation", () => {
+  it.live("runs the optional host hook after text writes and returns diagnostics", () =>
+    withTmp((directory) => {
+      const calls: Array<{ path: string; content: string; operation: string }> = []
+      return Effect.gen(function* () {
+        const target = yield* (yield* LocationMutation.Service).resolve({ path: "diagnostic.txt" })
+        const result = yield* (yield* FileMutation.Service).write({ target, content: "next" })
+        expect(calls).toEqual([{ path: target.canonical, content: "next", operation: "add" }])
+        expect(result.diagnostics).toEqual([
+          { file: target.canonical, severity: "error", line: 1, character: 2, message: "example" },
+        ])
+      }).pipe(
+        provideWithHooks(directory, {
+          afterWrite: (input) =>
+            Effect.sync(() => {
+              calls.push({ path: input.target.canonical, content: input.content, operation: input.operation })
+              return [{ file: input.target.canonical, severity: "error", line: 1, character: 2, message: "example" }]
+            }),
+        }),
+      )
+    }),
+  )
+  it.live("publishes file edit and watcher events after a successful write", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const events = yield* EventV2.Service
+        const edited = yield* events.subscribe(FileSystem.Event.Edited).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+        const updated = yield* events.subscribe(FileSystemWatcher.Event.Updated).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+        const target = yield* (yield* LocationMutation.Service).resolve({ path: "event.txt" })
+
+        yield* (yield* FileMutation.Service).write({ target, content: "content" })
+
+        expect(Array.from(yield* Fiber.join(edited))[0]?.data).toEqual({ file: target.canonical })
+        expect(Array.from(yield* Fiber.join(updated))[0]?.data).toEqual({ file: target.canonical, event: "add" })
+      }).pipe(provideWithEvents(directory)),
+    ),
+  )
+
   it.live("writes an existing internal file and returns a stable result", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

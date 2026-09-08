@@ -4,13 +4,26 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "noUncheckedIndexedAccess": false
+    "noUncheckedIndexedAccess": false,
+    "paths": {
+      "src/*": ["./src-claude/*", "./src-ccb/*"],
+      "@claude-code-best/builtin-tools/*": ["./src-ccb/_packages/builtin-tools/src/*"],
+      "@claude-code-best/builtin-tools": ["./src-ccb/_packages/builtin-tools/src/index.ts"],
+      "@claude-code-best/agent-tools/*": ["./src-ccb/_packages/agent-tools/src/*"],
+      "@claude-code-best/agent-tools": ["./src-ccb/_packages/agent-tools/src/index.ts"],
+      "@claude-code-best/mcp-client/*": ["./src-ccb/_packages/mcp-client/src/*"],
+      "@claude-code-best/mcp-client": ["./src-ccb/_packages/mcp-client/src/index.ts"],
+      "@claude-code-best/workflow-engine/*": ["./src-ccb/_packages/workflow-engine/src/*"],
+      "@claude-code-best/workflow-engine": ["./src-ccb/_packages/workflow-engine/src/index.ts"]
+    }
   },
   "include": [
     "../ink/src/types/**/*.d.ts",
     "../ink/types/**/*.d.ts",
+    "src-claude/stodex/**/*.ts",
+    "src-claude/stodex/**/*.tsx",
+    "src-claude/global.d.ts",
     "src-ink/**/*.ts",
     "src-ink/**/*.tsx"
   ]
 }
-

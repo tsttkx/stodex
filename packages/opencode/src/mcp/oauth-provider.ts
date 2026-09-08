@@ -1,10 +1,12 @@
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
+import type { OAuthDiscoveryState } from "@modelcontextprotocol/sdk/client/auth.js"
 import type {
   OAuthClientMetadata,
   OAuthTokens,
   OAuthClientInformation,
   OAuthClientInformationFull,
 } from "@modelcontextprotocol/sdk/shared/auth.js"
+import { OAuthMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js"
 import { Effect } from "effect"
 import { McpAuth } from "./auth"
 
@@ -17,6 +19,7 @@ export interface McpOAuthConfig {
   scope?: string
   callbackPort?: number
   redirectUri?: string
+  authServerMetadataUrl?: string
 }
 
 export interface McpOAuthCallbacks {
@@ -24,6 +27,8 @@ export interface McpOAuthCallbacks {
 }
 
 export class McpOAuthProvider implements OAuthClientProvider {
+  private configuredDiscovery?: Promise<OAuthDiscoveryState>
+
   constructor(
     protected mcpName: string,
     protected serverUrl: string,
@@ -50,6 +55,25 @@ export class McpOAuthProvider implements OAuthClientProvider {
       token_endpoint_auth_method: this.config.clientSecret ? "client_secret_post" : "none",
       ...(this.config.scope ? { scope: this.config.scope } : {}),
     }
+  }
+
+  discoveryState(): Promise<OAuthDiscoveryState> | undefined {
+    if (!this.config.authServerMetadataUrl) return undefined
+    this.configuredDiscovery ??= fetch(this.config.authServerMetadataUrl, {
+      headers: { Accept: "application/json" },
+    }).then(async (response) => {
+      if (!response.ok) {
+        throw new Error(
+          `HTTP ${response.status} fetching configured auth server metadata from ${this.config.authServerMetadataUrl}`,
+        )
+      }
+      const metadata = OAuthMetadataSchema.parse(await response.json())
+      return {
+        authorizationServerUrl: metadata.issuer,
+        authorizationServerMetadata: metadata,
+      }
+    })
+    return this.configuredDiscovery
   }
 
   async clientInformation(): Promise<OAuthClientInformation | undefined> {

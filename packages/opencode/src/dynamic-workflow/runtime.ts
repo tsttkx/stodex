@@ -1,6 +1,5 @@
 import {
   AgentAdapterRegistry,
-  WORKFLOW_COMPAT_DIR_NAME,
   WORKFLOW_DIR_NAME,
   WorkflowAbortedError,
   createFileJournalStore,
@@ -8,6 +7,7 @@ import {
   listNamedWorkflows,
   parseScript,
   persistInlineScript,
+  requireWorkflowRunId,
   resolveNamedWorkflow,
   runWorkflow,
   unwrapHostHandle,
@@ -199,6 +199,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
     // workflow is background-owned, so sample cancellation before launch without subscribing the run to it.
     if (host.context.abort.aborted) throw new WorkflowAbortedError()
     const input = prepared.input
+    if (input.resumeFromRunId) requireWorkflowRunId(input.resumeFromRunId)
     const handle = createHostHandle(host)
     const registered = ports.taskRegistrar.register(
       {
@@ -249,9 +250,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
       return store.get(runId) ?? (await readDynamicWorkflowRun(directory, runId))
     },
     async listNamed() {
-      const primary = await listNamedWorkflows(path.join(directory, WORKFLOW_DIR_NAME))
-      const compatibility = await listNamedWorkflows(path.join(directory, WORKFLOW_COMPAT_DIR_NAME))
-      return [...new Set([...primary, ...compatibility])].sort()
+      return listNamedWorkflows(path.join(directory, WORKFLOW_DIR_NAME))
     },
     control(input) {
       const binding = bindings.get(input.runId)
@@ -311,6 +310,7 @@ function makeStodexAdapter(): AgentAdapter {
                 dynamicWorkflowHostSessionID: host.context.sessionID,
                 dynamicWorkflowInteractive: host.interactive,
                 dynamicWorkflowModel: params.model,
+                dynamicWorkflowMaxTokens: params.maxTokens,
                 dynamicWorkflowAllowedTools: normalizeAllowedTools(params.allowedTools),
               },
             },
@@ -371,7 +371,12 @@ function agentResult(
   usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
 ): AgentRunResult {
   if (text.trim().length === 0) {
-    return { kind: "dead", reason: "no-structured-output", detail: "Agent completed without output" }
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: "Agent completed without output",
+      usage: { outputTokens: usage.outputTokens },
+    }
   }
   if (!params.schema) {
     return {
@@ -385,10 +390,22 @@ function agentResult(
     }
   }
   const output = findJsonObject(text)
-  if (!output) return { kind: "dead", reason: "no-structured-output", detail: text.slice(0, 200) }
+  if (!output) {
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: text.slice(0, 200),
+      usage: { outputTokens: usage.outputTokens },
+    }
+  }
   const validation = validateAgainstSchema(output, params.schema)
   if (!validation.valid) {
-    return { kind: "dead", reason: "no-structured-output", detail: validation.errors.join(", ").slice(0, 200) }
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: validation.errors.join(", ").slice(0, 200),
+      usage: { outputTokens: usage.outputTokens },
+    }
   }
   return {
     kind: "ok",
@@ -410,9 +427,7 @@ async function resolveSource(directory: string, input: WorkflowInput) {
     return { script: await Bun.file(resolved).text(), workflowFile: resolved, workflowName }
   }
   if (input.name) {
-    const found =
-      (await resolveNamedWorkflow(path.join(directory, WORKFLOW_DIR_NAME), input.name)) ??
-      (await resolveNamedWorkflow(path.join(directory, WORKFLOW_COMPAT_DIR_NAME), input.name))
+    const found = await resolveNamedWorkflow(path.join(directory, WORKFLOW_DIR_NAME), input.name)
     if (!found) throw new Error(`Named workflow "${input.name}" was not found in ${WORKFLOW_DIR_NAME}`)
     return { script: found.content, workflowFile: found.path, workflowName: input.name }
   }

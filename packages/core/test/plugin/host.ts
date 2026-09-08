@@ -8,7 +8,8 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import type { IntegrationEnvMethod, IntegrationKeyMethod, IntegrationOAuthMethod } from "@opencode-ai/sdk/v2/types"
 import { Effect } from "effect"
 
-type Overrides = Partial<Omit<PluginContext, "options">>
+
+type Overrides = Partial<Omit<PluginContext, "options" | "skill">> & { skill?: unknown }
 
 export function host(overrides: Overrides = {}): PluginContext {
   return {
@@ -37,6 +38,9 @@ export function host(overrides: Overrides = {}): PluginContext {
         resolve: () => Effect.die("unused integration.connection.resolve"),
       },
     },
+    hook: overrides.hook ?? {
+      register: () => Effect.die("unused hook.register"),
+    },
     plugin: overrides.plugin ?? {
       add: () => Effect.die("unused plugin.add"),
       remove: () => Effect.die("unused plugin.remove"),
@@ -45,9 +49,19 @@ export function host(overrides: Overrides = {}): PluginContext {
       transform: () => Effect.die("unused reference.transform"),
       reload: () => Effect.die("unused reference.reload"),
     },
-    skill: overrides.skill ?? {
+    session: overrides.session ?? {
+      message: () => Effect.die("unused session.message"),
+      messages: () => Effect.die("unused session.messages"),
+      system: () => Effect.die("unused session.system"),
+      params: () => Effect.die("unused session.params"),
+      headers: () => Effect.die("unused session.headers"),
+    },
+    skill: (overrides.skill as PluginContext["skill"] | undefined) ?? {
       transform: () => Effect.die("unused skill.transform"),
       reload: () => Effect.die("unused skill.reload"),
+    },
+    tool: overrides.tool ?? {
+      register: () => Effect.die("unused tool.register"),
     },
   }
 }
@@ -266,7 +280,31 @@ function agentInfo(value: AgentV2.Info) {
     model: value.model && { ...value.model },
     request: { headers: { ...value.request.headers }, body: { ...value.request.body } },
     permissions: value.permissions.map((permission) => ({ ...permission })),
+    hooks:
+      value.hooks === undefined
+        ? undefined
+        : {
+            Stop: hookMatchers(value.hooks.Stop),
+            PreCompact: hookMatchers(value.hooks.PreCompact),
+            PostCompact: hookMatchers(value.hooks.PostCompact),
+            SessionStart: hookMatchers(value.hooks.SessionStart),
+          },
   }
+}
+
+function hookMatchers(matchers: NonNullable<AgentV2.Info["hooks"]>["Stop"]) {
+  return matchers?.map((matcher) => ({
+    ...matcher,
+    hooks: matcher.hooks.map((hook) =>
+      hook.type === "http"
+        ? {
+            ...hook,
+            headers: hook.headers && { ...hook.headers },
+            allowedEnvVars: hook.allowedEnvVars && [...hook.allowedEnvVars],
+          }
+        : { ...hook },
+    ),
+  }))
 }
 
 function providerInfo(value: ProviderV2.MutableInfo) {

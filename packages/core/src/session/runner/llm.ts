@@ -3,42 +3,238 @@ import {
   LLMClient,
   LLMError,
   LLMEvent,
+  type LLMRequest,
   Message,
+  type Model,
+  type QuerySource,
   SystemPart,
+  ToolDefinition,
+  ToolOutput,
   isContextOverflowFailure,
   type ProviderErrorEvent,
 } from "@opencode-ai/llm"
-import { Cause, DateTime, Effect, FiberSet, Layer, Option, Semaphore, Stream } from "effect"
+import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
+import { SessionContext } from "@opencode-ai/schema/session-context"
+import { Cause, DateTime, Effect, FiberSet, Layer, Option, Schema, Scope, Semaphore, Stream } from "effect"
+import { and, asc, eq } from "drizzle-orm"
+import path from "node:path"
 import { AgentV2 } from "../../agent"
+import { BackgroundJob } from "../../background-job"
 import { Config } from "../../config"
+import { ConfigOutputStyle } from "../../config/output-style"
+import { ClaudeInstructions } from "../../claude-instructions"
 import { Database } from "../../database/database"
 import { EventV2 } from "../../event"
+import { Watcher } from "../../filesystem/watcher"
+import { FSUtil } from "../../fs-util"
+import { Global } from "../../global"
+import { InstructionContext } from "../../instruction-context"
 import { Location } from "../../location"
+import { MCPInstructions } from "../../mcp-instructions"
 import { ModelV2 } from "../../model"
 import { PermissionV2 } from "../../permission"
 import { ProviderV2 } from "../../provider"
-import { QuestionV2 } from "../../question"
 import { SystemContext } from "../../system-context/index"
 import { SystemContextRegistry } from "../../system-context/registry"
 import { SkillGuidance } from "../../skill/guidance"
+import { SkillV2 } from "../../skill"
 import { ReferenceGuidance } from "../../reference/guidance"
 import { ToolRegistry } from "../../tool/registry"
+import { Tool } from "../../tool/tool"
 import { ToolOutputStore } from "../../tool-output-store"
 import { SessionContextEpoch } from "../context-epoch"
 import { SessionCompaction } from "../compaction"
 import { SessionEvent } from "../event"
 import { SessionHistory } from "../history"
 import { SessionInput } from "../input"
+import { SessionRecovery } from "../recovery"
+import { SessionMessage } from "../message"
+import { Prompt } from "../prompt"
+import { PlanModePrompt } from "../plan-mode-prompt"
+import { SessionPlan } from "../plan"
 import { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
-import { type RunError, Service } from "./index"
+import { SessionExecution } from "../execution"
+import { SessionTable } from "../sql"
+import {
+  CompactionFailedError,
+  type CacheSafeParams,
+  type QueryParams,
+  type RunError,
+  type TaskBudget,
+  Service,
+} from "./index"
 import { SessionRunnerModel } from "./model"
 import { createLLMEventPublisher } from "./publish-llm-event"
 import { toLLMMessages } from "./to-llm-message"
-import { MAX_STEPS_PROMPT } from "./max-steps"
 import { Snapshot } from "../../snapshot"
 import { makeLocationNode } from "../../effect/app-node"
 import { llmClient } from "../../effect/app-node-platform"
+import { ToolResultBudget } from "./tool-result-budget"
+import { EventTable } from "../../event/sql"
+import { Microcompact } from "./microcompact"
+import { PairToolResults } from "./pair-tool-results"
+import { DeferredTools } from "./deferred-tools"
+import { AgentListing } from "./agent-listing"
+import { MCPInstructionsDelta } from "./mcp-instructions-delta"
+import { PromptCacheBreak } from "./prompt-cache-break"
+import { MemoryMaintenance } from "./memory-maintenance"
+import { SessionMemoryMaintenance } from "./session-memory-maintenance"
+import { AutoDreamMaintenance } from "./auto-dream-maintenance"
+import { ReadState } from "../../tool/read-state"
+import { Hook } from "../../hook"
+import { SessionTranscript } from "../transcript"
+import { SessionFork } from "../fork"
+import { TaskNotification } from "../task-notification"
+import { StructuredOutput } from "../structured-output"
+import { NestedMemory } from "./nested-memory"
+import { generateSessionTitle, isDefaultSessionTitle, isSessionTitlePrompt } from "./session-title"
+import { SessionPlugin } from "../../plugin/session"
+import type { DeepMutable } from "../../schema"
+
+const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 3
+const MAX_OUTPUT_TOKENS_RECOVERY_PROMPT =
+  "Output token limit hit. Resume directly — no apology, no recap of what you were doing. " +
+  "Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces."
+const PROMPT_HOOK_SYSTEM = `You are evaluating a hook in Claude Code.
+
+Your response must be a JSON object matching one of the following schemas:
+1. If the condition is met, return: {"ok": true}
+2. If the condition is not met, return: {"ok": false, "reason": "Reason for why it is not met"}`
+const PROMPT_HOOK_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    reason: { type: "string" },
+  },
+  required: ["ok"],
+  additionalProperties: false,
+} as const
+const AGENT_HOOK_OUTPUT_TOOL = "StructuredOutput"
+const AGENT_HOOK_MAX_TURNS = 50
+const AGENT_HOOK_ENFORCEMENT = `You MUST call the ${AGENT_HOOK_OUTPUT_TOOL} tool to complete this request. Call this tool now.`
+const AGENT_HOOK_DISALLOWED_TOOLS = new Set([
+  "TaskOutput",
+  "ExitPlanMode",
+  "EnterPlanMode",
+  "Agent",
+  "Task",
+  "task",
+  "AskUserQuestion",
+  "question",
+  "TaskStop",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
+  "Workflow",
+  "workflow",
+])
+const SUBAGENT_DISALLOWED_TOOLS = new Set([
+  "Agent",
+  "task",
+  "Task",
+  "TaskOutput",
+  "TaskStop",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
+  "question",
+  "AskUserQuestion",
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "Workflow",
+  "workflow",
+])
+const decodeHookResponse = Schema.decodeUnknownOption(Hook.Response)
+const agentHookSystem = (transcriptPath: string) =>
+  `You are verifying a stop condition in Claude Code. Your task is to verify that the agent completed the given plan. The conversation transcript is available at: ${transcriptPath}\nYou can read this file to analyze the conversation history if needed.
+
+Use the available tools to inspect the codebase and verify the condition.
+Use as few steps as possible - be efficient and direct.
+
+When done, return your result using the ${AGENT_HOOK_OUTPUT_TOOL} tool with:
+- ok: true if the condition is met
+- ok: false with reason if the condition is not met`
+const slash = (value: string) => value.replaceAll("\\", "/")
+
+type FallbackState = {
+  consecutiveCapacityFailures: number
+  used: boolean
+}
+
+const contextRequestView = (
+  request: LLMRequest,
+  availableTools: ReadonlyArray<ToolDefinition>,
+): SessionContext.Request => {
+  const convertTool = (tool: ToolDefinition): SessionContext.Tool => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    outputSchema: tool.outputSchema,
+    deferLoading: tool.deferLoading,
+    isMcp: tool.isMcp,
+  })
+  const names = new Set(availableTools.map((tool) => tool.name))
+  return {
+    model: {
+      providerID: request.model.provider,
+      modelID: request.model.id,
+      context: request.model.defaults?.limits?.context ?? request.model.route.defaults.limits?.context ?? 0,
+      output: request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output ?? 0,
+    },
+    system: request.system.map((part) => part.text),
+    messages: request.messages.map((message) => ({
+      role: message.role,
+      content: message.content.map((part): SessionContext.ContentPart => {
+        if (part.type === "text" || part.type === "reasoning") return { type: part.type, text: part.text }
+        if (part.type === "media")
+          return {
+            type: "media",
+            mediaType: part.mediaType,
+            dataLength: typeof part.data === "string" ? part.data.length : part.data.byteLength,
+            filename: part.filename,
+          }
+        if (part.type === "tool-call") return { type: "tool-call", id: part.id, name: part.name, input: part.input }
+        return {
+          type: "tool-result",
+          id: part.id,
+          name: part.name,
+          resultType: part.result.type,
+          result: part.result.value,
+        }
+      }),
+    })),
+    tools: request.tools.map(convertTool),
+    availableTools: [...availableTools, ...request.tools.filter((tool) => !names.has(tool.name))].map(convertTool),
+  }
+}
+
+const isCapacityFailure = (failure: LLMError | ProviderErrorEvent | undefined) =>
+  failure instanceof LLMError
+    ? failure.reason._tag === "ProviderInternal" && failure.reason.status === 529
+    : failure?.classification === "capacity"
+
+const retryError = (error: LLMError): SessionEvent.RetryError => {
+  const reason = error.reason
+  const http = "http" in reason ? reason.http : undefined
+  const statusCode = "status" in reason ? reason.status : http?.response?.status
+  const metadata = {
+    module: error.module,
+    method: error.method,
+    reason: reason._tag,
+    ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: String(error.retryAfterMs) }),
+  }
+  return {
+    message: reason.message,
+    statusCode,
+    isRetryable: error.retryable,
+    responseHeaders: http?.response?.headers,
+    responseBody: http?.body,
+    metadata,
+  }
+}
 
 /**
  * Runs one durable coding-agent Session until it settles.
@@ -60,10 +256,10 @@ import { llmClient } from "../../effect/app-node-platform"
  * - One provider turn
  *   - [x] Translate every projected V2 Session message variant into canonical
  *     `@opencode-ai/llm` messages.
- *   - [ ] Resolve policy-filtered built-in, MCP, plugin, and structured-output tool definitions.
+ *   - [x] Resolve policy-filtered built-in, MCP, plugin, and structured-output tool definitions.
  *   - [x] Stream exactly one `llm.stream(request)` provider turn.
  *   - [x] Persist assistant text and usage events incrementally as they arrive.
- *   - [ ] Persist snapshots, patches, and retry notices incrementally as they arrive.
+ *   - [ ] Persist snapshots and patches incrementally as they arrive; retry notices are durable.
  *   - [x] Persist reasoning, provider errors, and tool-call events incrementally as they arrive.
  *
  * - Tool settlement and continuation
@@ -93,20 +289,163 @@ import { llmClient } from "../../effect/app-node-platform"
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const layerScope = yield* Scope.Scope
     const events = yield* EventV2.Service
     const llm = yield* LLMClient.Service
     const agents = yield* AgentV2.Service
+    const backgroundJobs = yield* BackgroundJob.Service
     const tools = yield* ToolRegistry.Service
+    const permissionService = yield* PermissionV2.Service
+    const outputStore = yield* ToolOutputStore.Service
     const models = yield* SessionRunnerModel.Service
     const store = yield* SessionStore.Service
+    const recovery = yield* SessionRecovery.Service
     const location = yield* Location.Service
+    const mcpInstructions = yield* MCPInstructions.Service
     const systemContext = yield* SystemContextRegistry.Service
     const skillGuidance = yield* SkillGuidance.Service
+    const skills = yield* SkillV2.Service
     const referenceGuidance = yield* ReferenceGuidance.Service
     const config = yield* Config.Service
     const snapshots = yield* Snapshot.Service
-    const db = (yield* Database.Service).db
-    const compaction = SessionCompaction.make({ events, llm, config: yield* config.entries() })
+    const hooks = yield* Hook.Service
+    const watcher = yield* Watcher.Service
+    const sessionPlugin = (yield* SessionPlugin.Service).at(location)
+    const transcripts = yield* SessionTranscript.Service
+    const database = yield* Database.Service
+    const db = database.db
+    const configEntries = yield* config.entries()
+    const outputStyle = yield* ConfigOutputStyle.load({
+      directory: location.project.directory,
+      selected: ConfigOutputStyle.selected(configEntries),
+    })
+    const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
+    const readState = yield* ReadState.Service
+    const memoryExtractions = yield* FiberSet.make<void>()
+    const initializedSessions = new Set<SessionSchema.ID>()
+    const titleInitializedSessions = new Set<SessionSchema.ID>()
+    const titleEligibleSessions = new Set<SessionSchema.ID>()
+    const titleGenerationSessions = new Set<SessionSchema.ID>()
+    const instructionsLoadedSessions = new Set<SessionSchema.ID>()
+    const instructionsLoadedReasons = new Map<SessionSchema.ID, "session_start" | "compact">()
+    const memoryMaintenance = MemoryMaintenance.make({
+      config,
+      events,
+      fs,
+      global,
+      location,
+      agents,
+      database,
+      hooks,
+      store,
+    })
+    const sessionMemoryMaintenance = SessionMemoryMaintenance.make({
+      config,
+      events,
+      fs,
+      global,
+      location,
+      agents,
+      database,
+      hooks,
+      readState,
+      store,
+    })
+    const compaction = SessionCompaction.make({
+      events,
+      hooks,
+      llm,
+      config: configEntries,
+      sessionMemory: sessionMemoryMaintenance,
+    })
+    const autoDreamMaintenance = AutoDreamMaintenance.make({
+      config,
+      events,
+      fs,
+      global,
+      location,
+      agents,
+      database,
+      hooks,
+      store,
+      transcripts,
+      backgroundJobs,
+    })
+    const microcompactSettings = Microcompact.settings(configEntries)
+    const publishHookExecution = Effect.fn("SessionRunner.publishHookExecution")(function* (
+      sessionID: SessionSchema.ID,
+      event: Hook.Event,
+      execution: Hook.Execution,
+    ) {
+      yield* events.publish(SessionEvent.Synthetic, {
+        sessionID,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text: execution.systemMessage ?? "",
+        metadata: {
+          modelVisible: false,
+          hook: {
+            hookID: execution.hookID,
+            hookName: execution.hookName,
+            event,
+            phase: "response",
+            toolUseID: execution.toolUseID,
+            command: execution.command,
+            outcome: execution.outcome,
+            stdout: execution.stdout,
+            stderr: execution.stderr,
+            exitCode: execution.exitCode,
+            durationMs: execution.durationMs,
+            statusMessage: execution.statusMessage,
+            preventContinuation: execution.preventContinuation,
+            stopReason: execution.stopReason,
+            additionalContext: execution.additionalContext,
+            initialUserMessage: execution.initialUserMessage,
+            watchPaths: execution.watchPaths,
+            backgrounded: execution.backgrounded,
+            asyncRewake: execution.asyncRewake,
+          },
+        },
+      })
+    })
+    const publishHookProgress = Effect.fn("SessionRunner.publishHookProgress")(function* (
+      sessionID: SessionSchema.ID,
+      event: Hook.Event,
+      progress: Hook.HookProgress,
+      toolUseID?: string,
+    ) {
+      yield* events.publish(SessionEvent.Synthetic, {
+        sessionID,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text: "",
+        metadata: {
+          modelVisible: false,
+          hook: {
+            event,
+            command: progress.command,
+            phase: "progress",
+            toolUseID,
+            statusMessage: progress.statusMessage,
+          },
+        },
+      })
+    })
+    const publishHookVisible = Effect.fn("SessionRunner.publishHookVisible")(function* (
+      sessionID: SessionSchema.ID,
+      event: Hook.Event,
+      text: string,
+      metadata: Readonly<Record<string, unknown>>,
+    ) {
+      yield* events.publish(SessionEvent.Synthetic, {
+        sessionID,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text,
+        metadata: { modelVisible: true, hook: { event, ...metadata } },
+      })
+    })
     const getSession = Effect.fn("SessionRunner.getSession")(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(`Session not found: ${sessionID}`)
@@ -115,6 +454,113 @@ const layer = Layer.effect(
 
     const getContext = Effect.fn("SessionRunner.getContext")(function* (sessionID: SessionSchema.ID) {
       return yield* store.context(sessionID)
+    })
+
+    const initializeSession = Effect.fn("SessionRunner.initializeSession")(function* (
+      sessionID: SessionSchema.ID,
+      context: ReadonlyArray<SessionMessage.Message>,
+    ) {
+      if (initializedSessions.has(sessionID)) return
+      const source = context.length === 0 ? ("startup" as const) : ("resume" as const)
+      const session = yield* getSession(sessionID)
+      yield* watcher.initialize({ sessionID, cwd: location.directory })
+      const publishVisible = Effect.fnUntraced(function* (text: string, metadata: Record<string, unknown>) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID,
+          messageID: SessionMessage.ID.create(),
+          timestamp: yield* DateTime.now,
+          text,
+          metadata: { modelVisible: true, hook: metadata },
+        })
+      })
+      const publishAsync = (completion: Hook.AsyncCompletion) =>
+        Effect.gen(function* () {
+          yield* publishHookExecution(sessionID, "SessionStart", completion.execution)
+          if (completion.execution.outcome === "success" && completion.execution.modelVisibleOutput)
+            yield* publishVisible(
+              `<system-reminder>\nSessionStart:${source} hook success: ${completion.execution.modelVisibleOutput}\n</system-reminder>`,
+              { event: "SessionStart", source, outcome: completion.execution.outcome, async: true },
+            )
+          if (completion.execution.additionalContext)
+            yield* publishVisible(
+              `<system-reminder>\nSessionStart hook additional context: ${completion.execution.additionalContext}\n</system-reminder>`,
+              { event: "SessionStart", source, additionalContext: true, async: true },
+            )
+          if (completion.execution.initialUserMessage)
+            yield* publishVisible(completion.execution.initialUserMessage, {
+              event: "SessionStart",
+              source,
+              initialUserMessage: true,
+              async: true,
+            })
+        })
+      const result = yield* hooks.sessionStart({
+        sessionID,
+        source,
+        transcriptPath: yield* transcripts.path(sessionID),
+        agentType: session.agent,
+        model: session.model ? `${session.model.providerID}/${session.model.id}` : undefined,
+        onAsyncComplete: publishAsync,
+      })
+      for (const execution of result.executions) {
+        yield* publishHookExecution(sessionID, "SessionStart", execution)
+        if (execution.outcome !== "success" || !execution.modelVisibleOutput) continue
+        yield* publishVisible(
+          `<system-reminder>\nSessionStart:${source} hook success: ${execution.modelVisibleOutput}\n</system-reminder>`,
+          { event: "SessionStart", source, outcome: execution.outcome },
+        )
+      }
+      if (result.additionalContexts.length > 0)
+        yield* publishVisible(
+          `<system-reminder>\nSessionStart hook additional context: ${result.additionalContexts.join("\n")}\n</system-reminder>`,
+          { event: "SessionStart", source, additionalContext: true },
+        )
+      if (result.initialUserMessage)
+        yield* publishVisible(result.initialUserMessage, { event: "SessionStart", source, initialUserMessage: true })
+      const setup = hooks.setup
+        ? yield* hooks.setup({
+            sessionID,
+            trigger: "init",
+            transcriptPath: yield* transcripts.path(sessionID),
+            agentType: session.agent,
+          })
+        : undefined
+      if (setup?.additionalContexts.length)
+        yield* publishVisible(
+          `<system-reminder>\nSetup hook additional context: ${setup.additionalContexts.join("\n")}\n</system-reminder>`,
+          { event: "Setup", trigger: "init", additionalContext: true },
+        )
+      initializedSessions.add(sessionID)
+    })
+    const replacementState = Effect.fn("SessionRunner.replacementState")(function* (
+      sessionID: SessionSchema.ID,
+      messages: ReadonlyArray<Message>,
+      inheritedReplacements?: ReadonlyMap<string, string>,
+    ) {
+      const rows = yield* db
+        .select({ data: EventTable.data })
+        .from(EventTable)
+        .where(
+          and(
+            eq(EventTable.aggregate_id, sessionID),
+            eq(EventTable.type, EventV2.versionedType("session.next.content.replacement", 1)),
+          ),
+        )
+        .orderBy(asc(EventTable.seq))
+        .all()
+        .pipe(Effect.orDie)
+      const records = rows.flatMap((row) =>
+        row.data.toolUseID !== undefined && row.data.replacement !== undefined
+          ? [
+              {
+                kind: "tool-result" as const,
+                toolUseId: String(row.data.toolUseID),
+                replacement: String(row.data.replacement),
+              },
+            ]
+          : [],
+      )
+      return ToolResultBudget.reconstruct(messages, records, inheritedReplacements)
     })
     const failInterruptedTools = Effect.fn("SessionRunner.failInterruptedTools")(function* (
       sessionID: SessionSchema.ID,
@@ -141,19 +587,19 @@ const layer = Layer.effect(
     const awaitToolFibers = (fibers: FiberSet.FiberSet<void, ToolOutputStore.Error>) =>
       Effect.raceFirst(FiberSet.join(fibers), FiberSet.awaitEmpty(fibers))
 
-    // Match V1: declining a user prompt halts the loop instead of becoming model-facing tool output.
-    const isUserDeclined = (cause: Cause.Cause<unknown>) =>
-      cause.reasons.some(
-        (reason) =>
-          Cause.isDieReason(reason) &&
-          (reason.defect instanceof PermissionV2.DeclinedError || reason.defect instanceof QuestionV2.RejectedError),
-      )
-
     type TurnTransition =
       // Automatic compaction completed; rebuild the request from compacted history.
-      | { readonly _tag: "ContinueAfterCompaction"; readonly step: number }
+      | { readonly _tag: "ContinueAfterCompaction"; readonly step: number; readonly taskBudget?: TaskBudget }
       // Overflow compaction completed; rebuild once through the path without overflow recovery.
-      | { readonly _tag: "ContinueAfterOverflowCompaction"; readonly step: number }
+      | { readonly _tag: "ContinueAfterOverflowCompaction"; readonly step: number; readonly taskBudget?: TaskBudget }
+      // Claude fallback switched the model; replay the same provider turn from durable history.
+      | {
+          readonly _tag: "ContinueAfterFallback"
+          readonly step: number
+          readonly messageID?: SessionMessage.ID
+          readonly fallbackModel: NonNullable<QueryParams["fallbackModel"]>
+          readonly model: Model
+        }
 
     class TurnTransitionError extends Error {
       constructor(readonly transition: TurnTransition) {
@@ -161,63 +607,1118 @@ const layer = Layer.effect(
       }
     }
 
-    const continueAfterCompaction = (step: number) => new TurnTransitionError({ _tag: "ContinueAfterCompaction", step })
-    const continueAfterOverflowCompaction = (step: number) =>
-      new TurnTransitionError({ _tag: "ContinueAfterOverflowCompaction", step })
+    const continueAfterCompaction = (step: number, taskBudget?: TaskBudget) =>
+      new TurnTransitionError({ _tag: "ContinueAfterCompaction", step, taskBudget })
+    const continueAfterOverflowCompaction = (step: number, taskBudget?: TaskBudget) =>
+      new TurnTransitionError({ _tag: "ContinueAfterOverflowCompaction", step, taskBudget })
+    const continueAfterFallback = (
+      step: number,
+      fallbackModel: NonNullable<QueryParams["fallbackModel"]>,
+      model: Model,
+      messageID: SessionMessage.ID | undefined,
+    ) => new TurnTransitionError({ _tag: "ContinueAfterFallback", step, fallbackModel, model, messageID })
 
-    const loadSystemContext = (agent: AgentV2.Selection) =>
-      Effect.all([systemContext.load(), skillGuidance.load(agent), referenceGuidance.load()], {
+    const taskBudgetAfterCompaction = (
+      entries: ReadonlyArray<{ readonly message: SessionMessage.Message }>,
+      taskBudget: TaskBudget | undefined,
+    ) => {
+      if (taskBudget === undefined) return undefined
+      const assistant = entries.findLast((entry) => entry.message.type === "assistant")?.message
+      if (!assistant || assistant.type !== "assistant" || assistant.tokens === undefined) return taskBudget
+      const contextTokens = assistant.tokens.input + assistant.tokens.output + assistant.tokens.reasoning
+      return {
+        ...taskBudget,
+        remaining: Math.max(0, (taskBudget.remaining ?? taskBudget.total) - contextTokens),
+      }
+    }
+
+    const applyFallback = Effect.fn("SessionRunner.applyFallback")(function* (
+      sessionID: SessionSchema.ID,
+      transition: Extract<TurnTransition, { readonly _tag: "ContinueAfterFallback" }>,
+      cacheSafeParams: CacheSafeParams | undefined,
+      fallbackState: FallbackState,
+    ) {
+      if (transition.messageID !== undefined)
+        yield* events.publish(SessionEvent.MessageRemoved, {
+          sessionID,
+          timestamp: yield* DateTime.now,
+          messageID: transition.messageID,
+        })
+      const session = yield* getSession(sessionID)
+      const cached = cacheSafeParams ?? latestCacheSafeParams.get(sessionID)
+      yield* events.publish(
+        SessionEvent.ModelSwitched,
+        {
+          sessionID,
+          messageID: SessionMessage.ID.create(),
+          timestamp: yield* DateTime.now,
+          model: transition.fallbackModel,
+        },
+        {
+          metadata: {
+            reason: "capacity",
+            fallbackFrom:
+              session.model ??
+              (cached
+                ? {
+                    providerID: String(cached.toolUseContext.model.provider),
+                    id: String(cached.toolUseContext.model.id),
+                  }
+                : undefined),
+          },
+        },
+      )
+      fallbackState.used = true
+      fallbackState.consecutiveCapacityFailures = 0
+      if (!cached) return undefined
+      const updated = {
+        ...cached,
+        toolUseContext: { ...cached.toolUseContext, model: transition.model },
+        forkContextMessages: cached.forkContextMessages.map((message) =>
+          message.role === "assistant" || message.role === "tool"
+            ? Message.make({
+                ...message,
+                content: message.content.map((part) =>
+                  "providerMetadata" in part ? { ...part, providerMetadata: undefined } : part,
+                ),
+              })
+            : message,
+        ),
+      }
+      latestCacheSafeParams.set(sessionID, updated)
+      return cacheSafeParams === undefined ? undefined : updated
+    })
+
+    const loadSystemContext = (agent: AgentV2.Selection, permissions: PermissionV2.Ruleset) =>
+      Effect.all([systemContext.load(), skillGuidance.load(agent, permissions), referenceGuidance.load()], {
         concurrency: "unbounded",
       }).pipe(Effect.map(SystemContext.combine))
+
+    const fireInstructionsLoaded = Effect.fn("SessionRunner.fireInstructionsLoaded")(function* (
+      sessionID: SessionSchema.ID,
+    ) {
+      if (instructionsLoadedSessions.has(sessionID)) return
+      const resolved = yield* InstructionContext.resolvePaths({ fs, config, global, location })
+      if (!Array.isArray(resolved.claude)) return
+      instructionsLoadedSessions.add(sessionID)
+      const loadReason = instructionsLoadedReasons.get(sessionID) ?? "session_start"
+      instructionsLoadedReasons.delete(sessionID)
+      yield* Effect.forEach(
+        resolved.claude,
+        (file) =>
+          hooks.instructionsLoaded?.({
+            sessionID,
+            filePath: String(file.path),
+            memoryType: file.scope,
+            loadReason: file.parent === undefined ? loadReason : "include",
+            globs: file.globs,
+            parentFilePath: file.parent === undefined ? undefined : String(file.parent),
+          }) ?? Effect.void,
+        { concurrency: "unbounded", discard: true },
+      )
+    })
+
+    const latestCacheSafeParams = new Map<SessionSchema.ID, CacheSafeParams>()
+    const latestContextRequests = new Map<SessionSchema.ID, SessionContext.Request>()
+    const prepareCacheSafeParams = Effect.fn("SessionRunner.prepareCacheSafeParams")(function* (
+      sessionID: SessionSchema.ID,
+      observed?: {
+        readonly session: SessionSchema.Info
+        readonly agent: AgentV2.Selection
+        readonly permissions: PermissionV2.Ruleset
+        readonly initialized: { readonly baseline: string; readonly baselineSeq: number } | undefined
+        readonly forkTranscript: SessionStore.ForkTranscript | undefined
+      },
+      modelOverride?: ModelV2.Ref,
+    ) {
+      const session = observed ? observed.session : yield* getSession(sessionID)
+      if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
+        return yield* Effect.interrupt
+      const forkTranscript = observed ? observed.forkTranscript : yield* store.forkTranscript(session.id)
+      const additionalDirectoryContext =
+        (yield* SessionInput.latestAdditionalDirectoryContext(db, session.id)) ??
+        forkTranscript?.additionalDirectoryContext
+      const agent = observed ? observed.agent : yield* agents.select(forkTranscript?.agent ?? session.agent)
+      const permissions = observed
+        ? observed.permissions
+        : PermissionV2.merge(agent.info?.permissions ?? [], yield* store.permissions(session.id))
+      const initialized = observed
+        ? observed.initialized
+        : yield* SessionContextEpoch.initialize(db, loadSystemContext(agent, permissions), session.id)
+      const system =
+        initialized ??
+        (yield* SessionContextEpoch.prepare(db, events, loadSystemContext(agent, permissions), session.id))
+      yield* fireInstructionsLoaded(session.id).pipe(Effect.catch(() => Effect.void), Effect.forkIn(layerScope))
+      const model = yield* models.resolve(
+        modelOverride
+          ? {
+              ...session,
+              model: {
+                providerID: modelOverride.providerID,
+                id: ModelV2.ID.make(modelOverride.id),
+                variant: modelOverride.variant,
+              },
+            }
+          : session,
+        agent,
+      )
+      const entries = yield* SessionHistory.entriesForRunner(db, session.id, system.baselineSeq)
+      const materializedTools = yield* tools.materializeForSession(session.id, permissions)
+      const toolMaterialization = forkTranscript?.querySource?.startsWith("agent:")
+        ? ToolRegistry.without(materializedTools, SUBAGENT_DISALLOWED_TOOLS)
+        : materializedTools
+      const runtimeOptions = SessionRunnerModel.runtimeOptions(model)
+      const messages = toLLMMessages(
+        entries.map((entry) => entry.message),
+        model,
+      )
+      const inheritedMessages = entries.some((entry) => entry.message.type === "compaction")
+        ? []
+        : (forkTranscript?.messages ?? [])
+      const additionalSkills = additionalDirectoryContext?.additionalDirectories.length
+        ? yield* skills.listAdditional(additionalDirectoryContext.additionalDirectories)
+        : []
+      const discoveredAdditionalInstructions = additionalDirectoryContext?.additionalDirectoryInstructions
+        ? yield* ClaudeInstructions.discoverAdditional({
+            fs,
+            config,
+            global,
+            location,
+            entries: configEntries,
+            directories: additionalDirectoryContext.additionalDirectories,
+          })
+        : []
+      const inheritedSystemContext =
+        forkTranscript?.systemContext ?? (system.baseline.length > 0 ? { baseline: system.baseline } : {})
+      const additionalSystemContext = Object.fromEntries(
+        Object.entries(inheritedSystemContext).filter(
+          ([key]) => key !== "core/claude-add-dir-instructions" && key !== "core/claude-add-dir-skills",
+        ),
+      )
+      if (Array.isArray(discoveredAdditionalInstructions) && discoveredAdditionalInstructions.length > 0)
+        additionalSystemContext["core/claude-add-dir-instructions"] = ClaudeInstructions.render(
+          discoveredAdditionalInstructions,
+        )
+      if (additionalSkills.length > 0 && agent.info && ToolRegistry.isVisible("skill", permissions)) {
+        const available = new Map((yield* skills.list()).map((skill) => [skill.name, skill]))
+        for (const skill of additionalSkills) available.set(skill.name, skill)
+        additionalSystemContext["core/claude-add-dir-skills"] = SkillGuidance.renderOverride(
+          Array.from(available.values()),
+        )
+      }
+      const cacheSafeParams: CacheSafeParams = {
+        systemPrompt: forkTranscript?.systemPrompt ?? [
+          ...(agent.info?.system
+            ? [SystemPart.make(agent.info.system)]
+            : models.baseInstructions(model).map(SystemPart.make)),
+          ...(ConfigOutputStyle.systemPrompt(outputStyle)
+            ? [SystemPart.make(ConfigOutputStyle.systemPrompt(outputStyle)!)]
+            : []),
+        ],
+        userContext: forkTranscript?.userContext ?? {},
+        systemContext: additionalSystemContext,
+        additionalDirectoryContext,
+        toolUseContext: {
+          agent: agent.id,
+          model,
+          toolMaterialization,
+          thinking: runtimeOptions.thinking,
+          effort: runtimeOptions.effort,
+          promptCacheKey:
+            forkTranscript?.promptCacheKey ??
+            (/^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id),
+          contentReplacementState:
+            latestCacheSafeParams.get(session.id)?.toolUseContext.contentReplacementState ??
+            (yield* replacementState(
+              session.id,
+              [...inheritedMessages, ...messages],
+              forkTranscript
+                ? new Map(forkTranscript.contentReplacements.map((record) => [record.toolUseID, record.replacement]))
+                : undefined,
+            )),
+        },
+        forkContextMessages: [...inheritedMessages, ...messages],
+      }
+      return { session, agent, permissions, entries, inheritedMessages, cacheSafeParams }
+    })
+
+    const refreshCacheSafeParams = Effect.fn("SessionRunner.refreshCacheSafeParams")(function* (
+      sessionID: SessionSchema.ID,
+      prefix: ReadonlyArray<Message>,
+    ) {
+      const cached = latestCacheSafeParams.get(sessionID)
+      if (!cached) return
+      latestCacheSafeParams.set(sessionID, {
+        ...cached,
+        forkContextMessages: [...prefix, ...toLLMMessages(yield* getContext(sessionID), cached.toolUseContext.model)],
+      })
+    })
 
     const runTurnAttempt = Effect.fn("SessionRunner.runTurn")(function* (
       sessionID: SessionSchema.ID,
       promotion: SessionInput.Delivery | undefined,
       step: number,
+      querySource: QuerySource,
+      maxOutputTokensOverride: number | undefined,
+      taskBudget: QueryParams["taskBudget"],
+      skipCacheWrite: boolean | undefined,
+      inheritedCacheSafeParams: CacheSafeParams | undefined,
+      canUseTool: QueryParams["canUseTool"],
+      fallbackModel: QueryParams["fallbackModel"],
+      fallbackState: FallbackState,
       recoverOverflow?: typeof compaction.compactAfterOverflow,
+      manualCompact?: {
+        readonly customInstructions?: string
+        readonly model?: ModelV2.Ref
+        readonly reason?: "auto" | "manual"
+      },
     ) {
-      const session = yield* getSession(sessionID)
-      if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
-        return yield* Effect.interrupt
-      const agent = yield* agents.select(session.agent)
-      const initialized = yield* SessionContextEpoch.initialize(db, loadSystemContext(agent), session.id)
       const toolFibers = yield* FiberSet.make<void, ToolOutputStore.Error>()
+      const execution = yield* Effect.serviceOption(SessionExecution.Service)
+      const interruptSession = execution._tag === "Some" ? execution.value.interrupt : undefined
+      const observedSession = yield* getSession(sessionID)
+      if (
+        observedSession.location.directory !== location.directory ||
+        observedSession.location.workspaceID !== location.workspaceID
+      )
+        return yield* Effect.interrupt
+      const forkTranscript = yield* store.forkTranscript(observedSession.id)
+      const observedAgent = yield* agents.select(forkTranscript?.agent ?? observedSession.agent)
+      const observedPermissions = PermissionV2.merge(
+        observedAgent.info?.permissions ?? [],
+        yield* store.permissions(observedSession.id),
+      )
+      const initialized = yield* SessionContextEpoch.initialize(
+        db,
+        loadSystemContext(observedAgent, observedPermissions),
+        observedSession.id,
+      )
       let needsContinuation = false
       let currentStep = step
-      if (promotion) {
-        const cutoff = yield* EventV2.latestSequence(db, session.id)
-        let promoted = 0
-        if (promotion === "steer") promoted = yield* SessionInput.promoteSteers(db, events, session.id, cutoff)
-        if (promotion === "queue") {
-          promoted += Number(yield* SessionInput.promoteNextQueued(db, events, session.id))
-          promoted += yield* SessionInput.promoteSteers(db, events, session.id, cutoff)
+      const contextBeforePromotion = promotion ? yield* getContext(sessionID) : []
+      const cutoff = promotion ? yield* EventV2.latestSequence(db, sessionID) : 0
+      const queuedInput =
+        promotion === "queue" ? yield* SessionInput.promoteNextQueuedInput(db, events, sessionID) : undefined
+      const promotedInputs =
+        promotion === "steer"
+          ? yield* SessionInput.promoteSteerInputs(db, events, sessionID, cutoff)
+          : promotion === "queue"
+            ? [
+                ...(queuedInput ? [queuedInput] : []),
+                ...(yield* SessionInput.promoteSteerInputs(db, events, sessionID, cutoff)),
+              ]
+            : []
+      const promoted = promotedInputs.length
+      if (promoted > 0) currentStep = 1
+      let blockedPrompts = 0
+      for (const promotedInput of promotedInputs) {
+        const result = yield* hooks.userPromptSubmit({
+          sessionID,
+          transcriptPath: yield* transcripts.path(sessionID),
+          agentID: querySource.startsWith("agent:") ? querySource.slice("agent:".length) : undefined,
+          agentType: observedAgent.id,
+          messages: yield* getContext(sessionID),
+          prompt: promotedInput.prompt.text,
+          onProgress: (progress) => publishHookProgress(sessionID, "UserPromptSubmit", progress),
+          onAsyncComplete: (completion) =>
+            Effect.gen(function* () {
+              yield* publishHookExecution(sessionID, "UserPromptSubmit", completion.execution)
+              if (completion.execution.additionalContext)
+                yield* publishHookVisible(
+                  sessionID,
+                  "UserPromptSubmit",
+                  `<system-reminder>\n${completion.execution.additionalContext}\n</system-reminder>`,
+                  { outcome: completion.execution.outcome, additionalContext: true, async: true },
+                )
+            }),
+        })
+        for (const execution of result.executions) yield* publishHookExecution(sessionID, "UserPromptSubmit", execution)
+        if (result.blockingErrors.length > 0 || result.preventContinuation) {
+          blockedPrompts++
+          yield* events.publish(SessionEvent.MessageRemoved, {
+            sessionID,
+            timestamp: yield* DateTime.now,
+            messageID: promotedInput.id,
+          })
+          continue
         }
-        if (promoted > 0) currentStep = 1
+        for (const context of result.additionalContexts)
+          yield* publishHookVisible(
+            sessionID,
+            "UserPromptSubmit",
+            `<system-reminder>\n${context}\n</system-reminder>`,
+            { outcome: "success", additionalContext: true },
+          )
       }
-      const system =
-        initialized ?? (yield* SessionContextEpoch.prepare(db, events, loadSystemContext(agent), session.id))
-      const model = yield* models.resolve(session)
-      const entries = yield* SessionHistory.entriesForRunner(db, session.id, system.baselineSeq)
-      const context = entries.map((entry) => entry.message)
-      const isLastStep = agent.info?.steps !== undefined && currentStep >= agent.info.steps
-      const toolMaterialization = isLastStep ? undefined : yield* tools.materialize(agent.info?.permissions)
-      const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id
-      const request = LLM.request({
-        model,
-        providerOptions: { openai: { promptCacheKey } },
-        system: [agent.info?.system, system.baseline]
-          .filter((part): part is string => part !== undefined && part.length > 0)
-          .map(SystemPart.make),
-        messages: [...toLLMMessages(context, model), ...(isLastStep ? [Message.assistant(MAX_STEPS_PROMPT)] : [])],
-        tools: toolMaterialization?.definitions ?? [],
-        toolChoice: isLastStep ? "none" : undefined,
+      if (
+        promoted > 0 &&
+        blockedPrompts === promoted &&
+        contextBeforePromotion.findLast((message) => message.type === "assistant")?.finish !== "tool-calls"
+      )
+        return {
+          needsContinuation: false,
+          finish: undefined,
+          promoted: false,
+          step: currentStep,
+          maxTurns: observedAgent.info?.steps,
+          taskBudget,
+        }
+      const prepared = yield* prepareCacheSafeParams(
+        sessionID,
+        {
+          session: observedSession,
+          agent: observedAgent,
+          permissions: observedPermissions,
+          initialized,
+          forkTranscript,
+        },
+        manualCompact?.model,
+      )
+      const session = prepared.session
+      const agent = prepared.agent
+      const permissions = prepared.permissions
+      const entries = prepared.entries
+      const historyMessages = entries.map((entry) => entry.message)
+      const planFileState = yield* Effect.cached(
+        Effect.gen(function* () {
+          const row = yield* db
+            .select({ slug: SessionTable.slug, timeCreated: SessionTable.time_created })
+            .from(SessionTable)
+            .where(eq(SessionTable.id, session.id))
+            .get()
+            .pipe(Effect.orDie)
+          if (!row) return
+          const planFilePath = SessionPlan.getPlanFilePath(row)
+          return {
+            path: planFilePath,
+            content: yield* fs.readFileStringSafe(planFilePath).pipe(Effect.catch(() => Effect.succeed(undefined))),
+          }
+        }),
+      )
+      const cacheSafeParams = inheritedCacheSafeParams?.useExactTools === false
+        ? {
+            ...inheritedCacheSafeParams,
+            toolUseContext: {
+              ...inheritedCacheSafeParams.toolUseContext,
+              toolMaterialization: prepared.cacheSafeParams.toolUseContext.toolMaterialization,
+            },
+          }
+        : (inheritedCacheSafeParams ?? prepared.cacheSafeParams)
+      const model = cacheSafeParams.toolUseContext.model
+      const additionalSkills = cacheSafeParams.additionalDirectoryContext?.additionalDirectories.length
+        ? yield* skills.listAdditional(cacheSafeParams.additionalDirectoryContext.additionalDirectories)
+        : []
+      const availableSkills = new Map((yield* skills.list()).map((skill) => [skill.name, skill]))
+      for (const skill of additionalSkills) availableSkills.set(skill.name, skill)
+      const spawnAgent = (spawn: Tool.SpawnInput): Effect.Effect<Tool.SpawnResult, unknown> =>
+        Effect.gen(function* () {
+          const childAgent = spawn.agent ?? AgentV2.ID.make("general")
+          const childID = SessionSchema.ID.create()
+          const startedAt = Date.now()
+          const agentResultContent = (messages: ReadonlyArray<SessionMessage.Message>) => {
+            const message = messages.findLast(
+              (message) =>
+                message.type === "assistant" && message.content.some((part) => part.type === "text"),
+            )
+            if (!message || message.type !== "assistant") return []
+            return message.content.flatMap((part) =>
+              part.type === "text" ? [{ type: "text" as const, text: part.text }] : [],
+            )
+          }
+          const fork = SessionFork.run(
+            {
+              id: childID,
+              parent: session,
+              prompt: Prompt.make({ text: spawn.prompt }),
+              teamMemberName: spawn.name,
+              cacheSafeParams: {
+                ...cacheSafeParams,
+                toolUseContext: { ...cacheSafeParams.toolUseContext, agent: childAgent },
+                forkContextMessages: [...cacheSafeParams.forkContextMessages],
+              },
+              querySource: `agent:builtin:${childAgent}`,
+              forkLabel: spawn.description,
+              agent: childAgent,
+              maxTurns: spawn.maxTurns,
+              runStopHooks: false,
+              useExactTools: false,
+            },
+            { query, releaseCacheSafeParams },
+          ).pipe(
+            Effect.provideService(AgentV2.Service, agents),
+            Effect.provideService(Database.Service, database),
+            Effect.provideService(EventV2.Service, events),
+            Effect.provideService(Hook.Service, hooks),
+            Effect.provideService(Location.Service, location),
+            Effect.provideService(SessionStore.Service, store),
+            Effect.map((result) => {
+              const content = agentResultContent(result.messages)
+              const totalToolUseCount = result.messages.reduce(
+                (count, message) =>
+                  count +
+                  (message.type === "assistant" ? message.content.filter((part) => part.type === "tool").length : 0),
+                0,
+              )
+              return {
+                taskID: result.session.id,
+                agentId: result.agentId,
+                prompt: spawn.prompt,
+                output: content.map((part) => part.text).join("\n"),
+                content,
+                totalToolUseCount,
+                totalDurationMs: Date.now() - startedAt,
+                totalTokens:
+                  result.totalUsage.tokens.input + result.totalUsage.tokens.output + result.totalUsage.tokens.reasoning,
+                usage: {
+                  input_tokens: result.totalUsage.tokens.input,
+                  output_tokens: result.totalUsage.tokens.output,
+                  cache_creation_input_tokens: result.totalUsage.tokens.cache.write,
+                  cache_read_input_tokens: result.totalUsage.tokens.cache.read,
+                  server_tool_use: null,
+                  service_tier: null,
+                  cache_creation: null,
+                },
+              }
+            }),
+          )
+          if (spawn.runInBackground !== true) {
+            const result = yield* fork
+            return { status: "completed" as const, ...result }
+          }
+          const notify = (input: {
+            status: TaskNotification.Status
+            summary: string
+            result?: string
+            usage?: { totalTokens: number; toolUses: number; durationMs: number }
+          }) =>
+            Effect.uninterruptible(
+              SessionInput.admit(database.db, events, {
+                id: SessionMessage.ID.make(`msg_task_notification_${childID}`),
+                sessionID: session.id,
+                prompt: Prompt.make({
+                  text: TaskNotification.render({
+                    taskID: childID,
+                    ...(spawn.toolCallID ? { toolUseID: spawn.toolCallID } : {}),
+                    outputFile: `task:${childID}`,
+                    ...input,
+                  }),
+                }),
+                delivery: "steer",
+                metadata: { origin: { kind: "task-notification" }, taskNotification: true },
+              }).pipe(Effect.ignore),
+            )
+          const job = yield* backgroundJobs.start({
+            id: childID,
+            type: "task",
+            title: spawn.description,
+            metadata: {
+              parentSessionId: session.id,
+              sessionId: childID,
+              agent: childAgent,
+              prompt: spawn.prompt,
+              ...(spawn.name ? { name: spawn.name } : {}),
+              background: true,
+            },
+            onCancel: store.context(childID).pipe(
+              Effect.catch(() => Effect.succeed([])),
+              Effect.map(agentResultContent),
+              Effect.flatMap((content) =>
+                notify({
+                  status: "killed",
+                  summary: `Agent "${spawn.description}" was stopped`,
+                  ...(content.length > 0 ? { result: content.map((part) => part.text).join("\n") } : {}),
+                }),
+              ),
+            ),
+            run: fork.pipe(
+              Effect.matchCauseEffect({
+                onFailure: (cause) => {
+                  if (Cause.hasInterruptsOnly(cause))
+                    return notify({ status: "killed", summary: `Agent "${spawn.description}" was stopped` }).pipe(
+                      Effect.andThen(Effect.failCause(cause)),
+                    )
+                  const error = Cause.squash(cause)
+                  return notify({
+                    status: "failed",
+                    summary: `Agent "${spawn.description}" failed: ${error instanceof Error ? error.message : String(error)}`,
+                  }).pipe(Effect.andThen(Effect.failCause(cause)))
+                },
+                onSuccess: (result) =>
+                  notify({
+                    status: "completed",
+                    summary: `Agent "${spawn.description}" completed`,
+                    ...(result.output ? { result: result.output } : {}),
+                    usage: {
+                      totalTokens: result.totalTokens,
+                      toolUses: result.totalToolUseCount,
+                      durationMs: result.totalDurationMs,
+                    },
+                  }).pipe(Effect.as(result.output)),
+              }),
+            ),
+          })
+          return {
+            status: "async_launched" as const,
+            taskID: job.id,
+            agentId: childID,
+            description: spawn.description,
+            prompt: spawn.prompt,
+            outputFile: `task:${job.id}`,
+            canReadOutputFile: false,
+          }
+        })
+      const lastUserIndex = entries.findLastIndex((entry) => entry.message.type === "user")
+      const lastUser = lastUserIndex < 0 ? undefined : entries[lastUserIndex]?.message
+      const toolOverrides = lastUser?.type === "user" ? lastUser.tools : undefined
+      const unfilteredToolMaterialization = cacheSafeParams.toolUseContext.toolMaterialization
+      const filtersTools = Object.values(toolOverrides ?? {}).includes(false)
+      const filteredDefinitions = filtersTools
+        ? unfilteredToolMaterialization?.definitions.filter((definition) => {
+            const override = toolOverrides?.[definition.name]
+            if (override !== undefined) return override
+            if (toolOverrides?.["*"] === false && definition.isMcp !== true) return false
+            return true
+          })
+        : unfilteredToolMaterialization?.definitions
+      const baseToolMaterialization: ToolRegistry.Materialization | undefined =
+        unfilteredToolMaterialization && filtersTools
+          ? {
+              definitions: filteredDefinitions ?? [],
+              settle: (input) => unfilteredToolMaterialization.settle({ ...input, definitions: filteredDefinitions }),
+            }
+          : unfilteredToolMaterialization
+      const format = lastUser?.type === "user" ? lastUser.format : undefined
+      const structuredFormat = format?.type === "json_schema" ? format : undefined
+      const structuredResult = structuredFormat ? StructuredOutput.create(structuredFormat.schema) : undefined
+      if (structuredResult && "error" in structuredResult) {
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* events.publish(SessionEvent.Step.Started, {
+          sessionID: session.id,
+          timestamp: yield* DateTime.now,
+          assistantMessageID,
+          agent: agent.id,
+          model: {
+            id: ModelV2.ID.make(model.id),
+            providerID: ProviderV2.ID.make(model.provider),
+            ...(session.model?.variant === undefined ? {} : { variant: session.model.variant }),
+          },
+        })
+        yield* events.publish(SessionEvent.Step.Failed, {
+          sessionID: session.id,
+          timestamp: yield* DateTime.now,
+          assistantMessageID,
+          error: {
+            type: "structured_output",
+            message: `Invalid structured output schema: ${structuredResult.error}`,
+            retries: 0,
+          },
+        })
+        return {
+          needsContinuation: false,
+          finish: undefined,
+          promoted: promoted > 0,
+          step: currentStep,
+          maxTurns: agent.info?.steps,
+          taskBudget,
+        }
+      }
+      const structuredState = {
+        provided: false,
+        output: undefined as unknown,
+        calls: 0,
+      }
+      const structuredTool = structuredResult && "tool" in structuredResult ? structuredResult.tool : undefined
+      const definitions = structuredTool
+        ? [
+            ...(baseToolMaterialization?.definitions.filter(
+              (definition) => definition.name !== StructuredOutput.NAME,
+            ) ?? []),
+            Tool.definition(StructuredOutput.NAME, structuredTool),
+          ]
+        : baseToolMaterialization?.definitions
+      const toolMaterialization: ToolRegistry.Materialization | undefined = structuredTool
+        ? {
+            definitions: definitions ?? [],
+            settle: (input) => {
+              if (input.call.name !== StructuredOutput.NAME)
+                return baseToolMaterialization
+                  ? baseToolMaterialization.settle({ ...input, definitions })
+                  : Effect.succeed({
+                      result: { type: "error" as const, value: `Unknown tool: ${input.call.name}` },
+                    })
+              structuredState.calls++
+              return Tool.settle(structuredTool, input.call, {
+                sessionID: input.sessionID,
+                agent: input.agent,
+                assistantMessageID: input.assistantMessageID,
+                toolCallID: input.call.id,
+                tools: definitions,
+                skills: additionalSkills,
+                spawnAgent,
+                interruptSession,
+              }).pipe(
+                Effect.map((output) => {
+                  structuredState.provided = true
+                  structuredState.output = output.structured
+                  return { result: ToolOutput.toResultValue(output), output }
+                }),
+                Effect.catchTag("LLM.ToolFailure", (error) =>
+                  Effect.succeed({ result: { type: "error" as const, value: error.message } }),
+                ),
+              )
+            },
+          }
+        : baseToolMaterialization
+      const previousStructuredCalls = entries
+        .slice(lastUserIndex + 1)
+        .flatMap((entry) =>
+          entry.message.type === "assistant"
+            ? entry.message.content.filter((part) => part.type === "tool" && part.name === StructuredOutput.NAME)
+            : [],
+        ).length
+      const messages = inheritedCacheSafeParams
+        ? [...inheritedCacheSafeParams.forkContextMessages, ...prepared.cacheSafeParams.forkContextMessages]
+        : [...prepared.cacheSafeParams.forkContextMessages]
+      const budget = cacheSafeParams.toolUseContext.contentReplacementState
+        ? yield* ToolResultBudget.apply({
+            sessionID: session.id,
+            messages,
+            state: cacheSafeParams.toolUseContext.contentReplacementState,
+            store: outputStore,
+          })
+        : { messages, newlyReplaced: [] }
+      const microcompact = Microcompact.apply({
+        messages: budget.messages,
+        querySource,
+        lastAssistantTime: entries
+          .findLast((entry) => entry.message.type === "assistant")
+          ?.message.time.created.pipe(DateTime.toEpochMillis),
+        settings: microcompactSettings,
       })
-      if (yield* compaction.compactIfNeeded({ sessionID: session.id, entries, model, request }))
-        return yield* Effect.die(continueAfterCompaction(currentStep))
+      const repairedMessages = PairToolResults.repair(microcompact.messages)
+      const nestedMemory = yield* NestedMemory.prepare({
+        messages: historyMessages,
+        root: location.directory,
+        fs,
+        config,
+        global,
+        location,
+        onClaudeInstructionLoaded: (loaded) =>
+          (hooks.instructionsLoaded?.({
+            sessionID: session.id,
+            filePath: String(loaded.file.path),
+            memoryType: loaded.file.scope,
+            loadReason: loaded.loadReason,
+            globs: loaded.file.globs,
+            triggerFilePath: loaded.triggerPath,
+            parentFilePath: loaded.file.parent === undefined ? undefined : String(loaded.file.parent),
+          }) ?? Effect.void).pipe(
+            Effect.catch(() => Effect.void),
+            Effect.forkIn(layerScope),
+            Effect.asVoid,
+          ),
+      })
+      const nestedMemoryMessages = nestedMemory
+        ? nestedMemory.attachments.map((attachment) => {
+            const messageID = SessionMessage.ID.create()
+            const text = NestedMemory.message(attachment)
+            const metadata = NestedMemory.attachmentMetadata(attachment)
+            return { messageID, text, metadata }
+          })
+        : []
+      for (const nested of nestedMemoryMessages) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: nested.messageID,
+          timestamp: yield* DateTime.now,
+          text: nested.text,
+          metadata: nested.metadata,
+        })
+      }
+      if (nestedMemory) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: SessionMessage.ID.create(),
+          timestamp: yield* DateTime.now,
+          text: "",
+          metadata: NestedMemory.processedMetadata(nestedMemory.processedTriggerIDs),
+        })
+      }
+      const messagesWithNestedMemory = [
+        ...repairedMessages,
+        ...nestedMemoryMessages.map((nested) =>
+          Message.make({
+            id: nested.messageID,
+            role: "user",
+            content: nested.text,
+            metadata: nested.metadata,
+          }),
+        ),
+      ]
+      const needsPlanModeContext = PlanModePrompt.needsContext(historyMessages, agent.id)
+      const planModeContext = needsPlanModeContext ? yield* planFileState : undefined
+      const planModeReminders = planModeContext
+        ? PlanModePrompt.prepare({
+            messages: historyMessages,
+            agent: agent.id,
+            path: planModeContext.path,
+            exists: planModeContext.content !== undefined,
+          })
+        : []
+      for (const planMode of planModeReminders) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: SessionMessage.ID.create(),
+          timestamp: yield* DateTime.now,
+          text: planMode.text,
+          metadata: planMode.metadata,
+        })
+      }
+      const messagesWithPlanMode = [
+        ...messagesWithNestedMemory,
+        ...planModeReminders.map((planMode) =>
+          Message.make({ role: "user", content: planMode.text, metadata: planMode.metadata }),
+        ),
+      ]
+      const deferred = DeferredTools.prepare({
+        model,
+        tools: toolMaterialization?.definitions ?? [],
+        messages: messagesWithPlanMode,
+      })
+      const agentListing = AgentListing.prepare({
+        agents: yield* agents.all(),
+        tools: toolMaterialization?.definitions ?? [],
+        permissions,
+        messages: deferred.messages,
+      })
+      const mcpInstructionsDelta = MCPInstructionsDelta.enabled()
+        ? MCPInstructionsDelta.prepare({
+            servers: yield* mcpInstructions.list(session.id),
+            messages: deferred.messages,
+          })
+        : undefined
+      const deferredDeltaMessage = deferred.delta ? DeferredTools.deltaMessage(deferred.delta) : undefined
+      const deferredDeltaMessageID = deferredDeltaMessage ? SessionMessage.ID.create() : undefined
+      const deferredDeltaMetadata = deferred.delta
+        ? {
+            deferredToolsDelta: {
+              addedNames: [...deferred.delta.addedNames],
+              removedNames: [...deferred.delta.removedNames],
+            },
+          }
+        : undefined
+      if (deferred.delta && deferredDeltaMessage && deferredDeltaMessageID) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: deferredDeltaMessageID,
+          timestamp: yield* DateTime.now,
+          text: deferredDeltaMessage,
+          metadata: deferredDeltaMetadata,
+        })
+      }
+      const agentListingMessageID = agentListing ? SessionMessage.ID.create() : undefined
+      const agentListingMetadata = agentListing
+        ? {
+            agentListingDelta: agentListing.delta,
+          }
+        : undefined
+      if (agentListing && agentListingMessageID) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: agentListingMessageID,
+          timestamp: yield* DateTime.now,
+          text: agentListing.message,
+          metadata: agentListingMetadata,
+        })
+      }
+      const mcpInstructionsMessageID = mcpInstructionsDelta ? SessionMessage.ID.create() : undefined
+      const mcpInstructionsMetadata = mcpInstructionsDelta
+        ? {
+            mcpInstructionsDelta: mcpInstructionsDelta.delta,
+          }
+        : undefined
+      if (mcpInstructionsDelta && mcpInstructionsMessageID) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id,
+          messageID: mcpInstructionsMessageID,
+          timestamp: yield* DateTime.now,
+          text: mcpInstructionsDelta.message,
+          metadata: mcpInstructionsMetadata,
+        })
+      }
+      const messagesWithDeferredDelta =
+        deferredDeltaMessage && deferredDeltaMessageID
+          ? [
+              ...deferred.messages,
+              Message.make({
+                id: deferredDeltaMessageID,
+                role: "user",
+                content: deferredDeltaMessage,
+                metadata: deferredDeltaMetadata,
+              }),
+            ]
+          : deferred.messages
+      const requestMessages =
+        agentListing && agentListingMessageID
+          ? [
+              ...messagesWithDeferredDelta,
+              Message.make({
+                id: agentListingMessageID,
+                role: "user",
+                content: agentListing.message,
+                metadata: agentListingMetadata,
+              }),
+            ]
+          : messagesWithDeferredDelta
+      const messagesWithMCPInstructions =
+        mcpInstructionsDelta && mcpInstructionsMessageID
+          ? [
+              ...requestMessages,
+              Message.make({
+                id: mcpInstructionsMessageID,
+                role: "user",
+                content: mcpInstructionsDelta.message,
+                metadata: mcpInstructionsMetadata,
+              }),
+            ]
+          : requestMessages
+      const thinking =
+        lastUser?.type === "user"
+          ? (lastUser.execution?.thinking ?? cacheSafeParams.toolUseContext.thinking)
+          : cacheSafeParams.toolUseContext.thinking
+      const effort =
+        lastUser?.type === "user"
+          ? (lastUser.execution?.effort ?? cacheSafeParams.toolUseContext.effort)
+          : cacheSafeParams.toolUseContext.effort
+      const anthropicBetas = [
+        deferred.enabled ? DeferredTools.TOOL_SEARCH_BETA_HEADER : undefined,
+        AnthropicMessages.effortBetaHeader(model, effort),
+        AnthropicMessages.taskBudgetBetaHeader(model, taskBudget),
+      ].filter((header): header is string => header !== undefined)
+      const anthropicBeta = anthropicBetas.length > 0 ? DeferredTools.betaHeader(model, anthropicBetas) : undefined
+      const request = yield* sessionPlugin.transformRequest({
+        sessionID: session.id,
+        agent: agent.id,
+        variant: session.model?.variant ?? agent.info?.model?.variant,
+        message:
+          lastUser?.type === "user"
+            ? {
+                id: lastUser.id,
+                prompt: Prompt.fromUserMessage(lastUser) as DeepMutable<ReturnType<typeof Prompt.fromUserMessage>>,
+              }
+            : undefined,
+        request: LLM.request({
+          model,
+          querySource,
+          thinking,
+          effort,
+          http: anthropicBeta ? { headers: { "anthropic-beta": anthropicBeta } } : undefined,
+          generation: maxOutputTokensOverride === undefined ? undefined : { maxTokens: maxOutputTokensOverride },
+          providerOptions: {
+            openai: { promptCacheKey: cacheSafeParams.toolUseContext.promptCacheKey },
+            ...(taskBudget === undefined ? {} : { anthropic: { taskBudget } }),
+          },
+          cache: skipCacheWrite ? { tools: true, system: true } : undefined,
+          system: [
+            ...cacheSafeParams.systemPrompt.filter(
+              (part) => !/^You are powered by the model [^/\s]+\/[^\s]+\.$/.test(part.text),
+            ),
+            ...(lastUser?.type === "user" && lastUser.system ? [SystemPart.make(lastUser.system)] : []),
+            ...Object.values(cacheSafeParams.systemContext)
+              .filter((part) => part.length > 0)
+              .map(SystemPart.make),
+            ...(structuredFormat ? [SystemPart.make(StructuredOutput.SYSTEM_PROMPT)] : []),
+            SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
+          ],
+          messages: messagesWithMCPInstructions,
+          tools: deferred.tools,
+          toolChoice: structuredFormat ? "required" : undefined,
+        }),
+      })
+      PromptCacheBreak.record({ request, querySource, trackingID: session.id })
+      const restoreFile = toolMaterialization
+        ? (filename: string) =>
+            toolMaterialization
+              .settle({
+                sessionID: session.id,
+                agent: agent.id,
+                assistantMessageID: SessionMessage.ID.create(),
+                call: {
+                  type: "tool-call",
+                  id: `post-compact-read-${SessionMessage.ID.create()}`,
+                  name: "read",
+                  input: { path: filename },
+                },
+                definitions: toolMaterialization.definitions,
+              })
+              .pipe(
+                Effect.map((settlement) => (settlement.result.type === "error" ? undefined : settlement.result)),
+                Effect.catch(() => Effect.succeed(undefined)),
+              )
+        : undefined
+      const postCompactContext = yield* Effect.cached(
+        Effect.gen(function* () {
+          const instructions = yield* InstructionContext.resolvePaths({ fs, config, global, location }).pipe(
+            Effect.map((resolved) => [...resolved.paths, ...resolved.configuredPaths, ...resolved.claudePaths]),
+            Effect.catch(() => Effect.succeed([])),
+          )
+          const plan = yield* planFileState
+          return {
+            excludedFilePaths: new Set(
+              [...instructions, ...(plan ? [plan.path] : [])].map((file) => path.resolve(file)),
+            ),
+            planFile: plan?.content ? { path: plan.path, content: plan.content } : undefined,
+            planMode:
+              agent.id === AgentV2.ID.make("plan") && plan
+                ? { path: plan.path, exists: plan.content !== undefined }
+                : undefined,
+            asyncAgents: yield* backgroundJobs.list().pipe(
+              Effect.map((jobs) =>
+                jobs.filter(
+                  (job) =>
+                    job.type === "task" &&
+                    job.id !== session.id &&
+                    job.metadata?.parentSessionId === session.id &&
+                    job.metadata?.background === true,
+                ),
+              ),
+              Effect.flatMap((jobs) =>
+                Effect.forEach(jobs, (job) =>
+                  transcripts.path(SessionSchema.ID.make(job.id)).pipe(
+                    Effect.map((outputFilePath) => ({
+                      agentID: job.id,
+                      description: job.title ?? job.id,
+                      status:
+                        job.status === "error"
+                          ? ("failed" as const)
+                          : job.status === "cancelled"
+                            ? ("killed" as const)
+                            : job.status,
+                      retrieved: job.metadata?.retrieved === true,
+                      deltaSummary:
+                        job.status === "running" && typeof job.metadata?.progressSummary === "string"
+                          ? job.metadata.progressSummary
+                          : (job.error ?? null),
+                      outputFilePath,
+                    })),
+                  ),
+                ),
+              ),
+            ),
+            agentListing: AgentListing.prepare({
+              agents: yield* agents.all(),
+              tools: toolMaterialization?.definitions ?? [],
+              permissions: PermissionV2.merge(agent.info?.permissions ?? [], yield* store.permissions(session.id)),
+              messages: [],
+            }),
+            mcpInstructions: MCPInstructionsDelta.enabled()
+              ? MCPInstructionsDelta.prepare({
+                  servers: yield* mcpInstructions.list(session.id),
+                  messages: [],
+                })
+              : undefined,
+          }
+        }),
+      )
+      for (const record of budget.newlyReplaced) {
+        yield* events.publish(SessionEvent.ContentReplacement, {
+          sessionID: session.id,
+          timestamp: yield* DateTime.now,
+          messageID: SessionMessage.ID.create(),
+          toolUseID: record.toolUseId,
+          replacement: record.replacement,
+        })
+      }
+      for (const replacement of microcompact.replacements) {
+        cacheSafeParams.toolUseContext.contentReplacementState?.seenIds.add(replacement.toolUseID)
+        cacheSafeParams.toolUseContext.contentReplacementState?.replacements.set(
+          replacement.toolUseID,
+          replacement.replacement,
+        )
+        yield* events.publish(SessionEvent.ContentReplacement, {
+          sessionID: session.id,
+          timestamp: yield* DateTime.now,
+          messageID: SessionMessage.ID.create(),
+          toolUseID: replacement.toolUseID,
+          replacement: replacement.replacement,
+        })
+      }
+      latestCacheSafeParams.set(session.id, {
+        systemPrompt: request.system,
+        userContext: cacheSafeParams.userContext,
+        systemContext: {},
+        additionalDirectoryContext: cacheSafeParams.additionalDirectoryContext,
+        toolUseContext: {
+          ...cacheSafeParams.toolUseContext,
+          agent: agent.id,
+          model,
+          toolMaterialization: baseToolMaterialization,
+        },
+        forkContextMessages: request.messages,
+      })
+      if (manualCompact) {
+        const compacted = yield* compaction.compactNow({
+          sessionID: session.id,
+          entries,
+          prefix: prepared.inheritedMessages,
+          model,
+          request,
+          customInstructions: manualCompact.customInstructions,
+          reason: manualCompact.reason ?? "manual",
+          transcriptPath: yield* transcripts.path(session.id),
+          agentType: agent.id,
+          availableTools: toolMaterialization?.definitions ?? [],
+          availableSkills: Array.from(availableSkills.values()),
+          restoreFile,
+          excludedFilePaths: postCompactContext.pipe(Effect.map((context) => context.excludedFilePaths)),
+          normalizeFilePath: (filename) => path.resolve(location.directory, filename),
+          planFile: postCompactContext.pipe(Effect.map((context) => context.planFile)),
+          planMode: postCompactContext.pipe(Effect.map((context) => context.planMode)),
+          asyncAgents: postCompactContext.pipe(Effect.map((context) => context.asyncAgents)),
+          agentListing: postCompactContext.pipe(Effect.map((context) => context.agentListing)),
+          mcpInstructions: postCompactContext.pipe(Effect.map((context) => context.mcpInstructions)),
+        })
+        if (!compacted) return yield* new CompactionFailedError({ sessionID: session.id })
+        PromptCacheBreak.notifyCompaction(querySource, session.id)
+        latestCacheSafeParams.delete(session.id)
+        instructionsLoadedSessions.delete(session.id)
+        instructionsLoadedReasons.set(session.id, "compact")
+        return {
+          needsContinuation: false,
+          finish: undefined,
+          promoted: false,
+          step: currentStep,
+          maxTurns: agent.info?.steps,
+          taskBudget,
+        }
+      }
+      const proactivelyCompacted = yield* compaction.compactIfNeeded({
+        sessionID: session.id,
+        entries,
+        prefix: prepared.inheritedMessages,
+        model,
+        request,
+        transcriptPath: yield* transcripts.path(session.id),
+        agentType: agent.id,
+        availableTools: toolMaterialization?.definitions ?? [],
+        availableSkills: Array.from(availableSkills.values()),
+        restoreFile,
+        excludedFilePaths: postCompactContext.pipe(Effect.map((context) => context.excludedFilePaths)),
+        normalizeFilePath: (filename) => path.resolve(location.directory, filename),
+        planFile: postCompactContext.pipe(Effect.map((context) => context.planFile)),
+        planMode: postCompactContext.pipe(Effect.map((context) => context.planMode)),
+        asyncAgents: postCompactContext.pipe(Effect.map((context) => context.asyncAgents)),
+        agentListing: postCompactContext.pipe(Effect.map((context) => context.agentListing)),
+        mcpInstructions: postCompactContext.pipe(Effect.map((context) => context.mcpInstructions)),
+      })
+      if (proactivelyCompacted) {
+        PromptCacheBreak.notifyCompaction(querySource, session.id)
+        return yield* Effect.die(continueAfterCompaction(currentStep, taskBudgetAfterCompaction(entries, taskBudget)))
+      }
       const startSnapshot = yield* snapshots.capture()
       const publisher = createLLMEventPublisher(events, {
         sessionID: session.id,
-        agent: agent.id,
+        agent: cacheSafeParams.toolUseContext.agent,
         model: {
           id: ModelV2.ID.make(model.id),
           providerID: ProviderV2.ID.make(model.provider),
@@ -228,77 +1729,339 @@ const layer = Layer.effect(
       const withPublication = Semaphore.makeUnsafe(1).withPermit
       const publish = (event: LLMEvent, outputPaths: ReadonlyArray<string> = []) =>
         withPublication(publisher.publish(event, outputPaths))
+      const publishToolHookResult = Effect.fnUntraced(function* (
+        event: Hook.Event,
+        result: {
+          readonly executions: ReadonlyArray<Hook.Execution>
+          readonly additionalContexts?: ReadonlyArray<string>
+          readonly blockingErrors?: ReadonlyArray<string>
+          readonly preventContinuation?: boolean
+          readonly stopReason?: string
+        },
+        publishBlockingErrors: boolean,
+      ) {
+        for (const execution of result.executions) yield* publishHookExecution(session.id, event, execution)
+        for (const context of result.additionalContexts ?? [])
+          yield* publishHookVisible(session.id, event, `<system-reminder>\n${context}\n</system-reminder>`, {
+            outcome: "success",
+            additionalContext: true,
+          })
+        if (publishBlockingErrors)
+          for (const blockingError of result.blockingErrors ?? [])
+            yield* publishHookVisible(session.id, event, `${event} hook feedback:\n${blockingError}`, {
+              outcome: "blocking",
+            })
+        if (result.preventContinuation)
+          yield* publishHookVisible(
+            session.id,
+            event,
+            `<system-reminder>\n${result.stopReason ?? `Execution stopped by ${event} hook`}\n</system-reminder>`,
+            { outcome: "blocking", preventContinuation: true },
+          )
+      })
+      const onToolHookAsyncComplete = (event: Hook.Event) => (completion: Hook.AsyncCompletion) =>
+        Effect.gen(function* () {
+          yield* publishHookExecution(session.id, event, completion.execution)
+          if (completion.execution.additionalContext)
+            yield* publishHookVisible(
+              session.id,
+              event,
+              `<system-reminder>\n${completion.execution.additionalContext}\n</system-reminder>`,
+              { outcome: completion.execution.outcome, additionalContext: true, async: true },
+            )
+          if (completion.execution.systemMessage)
+            yield* publishHookVisible(
+              session.id,
+              event,
+              `<system-reminder>\n${completion.execution.systemMessage}\n</system-reminder>`,
+              { outcome: completion.execution.outcome, systemMessage: true, async: true },
+            )
+        })
+      if (compaction.isAtBlockingLimit({ model, request })) {
+        yield* publish(LLMEvent.providerError({ message: SessionCompaction.PROMPT_TOO_LONG_ERROR_MESSAGE }))
+        return {
+          needsContinuation: false,
+          finish: undefined,
+          promoted: promoted > 0,
+          step: currentStep,
+          maxTurns: agent.info?.steps,
+          taskBudget,
+        }
+      }
+      latestContextRequests.set(session.id, contextRequestView(request, toolMaterialization?.definitions ?? []))
       let overflowFailure: ProviderErrorEvent | undefined
-      const providerStream = llm.stream(request).pipe(
-        Stream.runForEach((event) =>
-          Effect.gen(function* () {
-            if (overflowFailure || publisher.hasProviderError()) return
-            if (LLMEvent.is.providerError(event)) {
-              if (isContextOverflowFailure(event) && !publisher.hasAssistantStarted()) {
-                overflowFailure = event
+      let fallbackFailure: ProviderErrorEvent | undefined
+      const providerStream = llm
+        .stream(request, {
+          onRetry: (retry) =>
+            Effect.gen(function* () {
+              if (fallbackModel !== undefined && !fallbackState.used)
+                fallbackState.consecutiveCapacityFailures = isCapacityFailure(retry.error)
+                  ? fallbackState.consecutiveCapacityFailures + 1
+                  : 0
+              yield* events.publish(SessionEvent.Retried, {
+                sessionID: session.id,
+                timestamp: yield* DateTime.now,
+                attempt: retry.attempt,
+                maxRetries: retry.maxRetries,
+                delayMs: retry.delayMs,
+                error: retryError(retry.error),
+              })
+            }),
+        })
+        .pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (overflowFailure || fallbackFailure || publisher.hasProviderError()) return
+              if (LLMEvent.is.providerError(event)) {
+                if (isContextOverflowFailure(event) && !publisher.hasAssistantStarted()) {
+                  overflowFailure = event
+                  return
+                }
+                if (fallbackModel !== undefined && !fallbackState.used && isCapacityFailure(event)) {
+                  fallbackState.consecutiveCapacityFailures++
+                  fallbackFailure = event
+                  return
+                }
+              }
+              yield* publish(event)
+              if (event.type !== "tool-call" || event.providerExecuted) return
+              if (!toolMaterialization) {
+                yield* withPublication(publisher.failUnsettledTools("Tools are disabled after the maximum agent steps"))
                 return
               }
-            }
-            yield* publish(event)
-            if (event.type !== "tool-call" || event.providerExecuted) return
-            if (!toolMaterialization) {
-              yield* withPublication(publisher.failUnsettledTools("Tools are disabled after the maximum agent steps"))
-              return
-            }
-            needsContinuation = true
-            const assistantMessageID = yield* publisher.assistantMessageID(event.id)
-            yield* Effect.uninterruptibleMask((restore) =>
-              restore(
-                toolMaterialization.settle({
+              needsContinuation = true
+              const assistantMessageID = yield* publisher.assistantMessageID(event.id)
+              const tool = toolMaterialization.definitions.find((definition) => definition.name === event.name)
+              const transcriptPath = yield* transcripts.path(session.id)
+              const hookInput = {
+                sessionID: session.id,
+                transcriptPath,
+                agentID: querySource.startsWith("agent:") ? querySource.slice("agent:".length) : undefined,
+                agentType: agent.id,
+                onProgress: (progress: Hook.HookProgress) => publishHookProgress(session.id, "PreToolUse", progress, event.id),
+                onAsyncComplete: onToolHookAsyncComplete("PreToolUse"),
+                toolName: event.name,
+                toolInput: event.input,
+                toolUseID: event.id,
+              }
+              const preTool = yield* hooks.preToolUse(hookInput)
+              yield* publishToolHookResult("PreToolUse", preTool, false)
+              if (preTool.preventContinuation) {
+                needsContinuation = false
+                yield* publish(
+                  LLMEvent.toolResult({
+                    id: event.id,
+                    name: event.name,
+                    result: {
+                      type: "error",
+                      value: preTool.stopReason ?? "Execution stopped by PreToolUse hook",
+                    },
+                  }),
+                )
+                return
+              }
+              if (preTool.permissionDecision === "deny" || preTool.blockingErrors.length > 0) {
+                yield* publish(
+                  LLMEvent.toolResult({
+                    id: event.id,
+                    name: event.name,
+                    result: {
+                      type: "error",
+                      value:
+                        preTool.blockingErrors.at(-1) ??
+                        preTool.permissionDecisionReason ??
+                        `PreToolUse hook denied ${event.name}`,
+                    },
+                  }),
+                )
+                return
+              }
+              const preToolInput = preTool.updatedInput ?? event.input
+              const permission = canUseTool && tool ? yield* canUseTool(tool, preToolInput) : undefined
+              if (permission?.behavior === "deny") {
+                yield* publish(
+                  LLMEvent.toolResult({
+                    id: event.id,
+                    name: event.name,
+                    result: { type: "error", value: permission.message },
+                  }),
+                )
+                return
+              }
+              if (preTool.permissionDecision === "allow" || preTool.permissionDecision === "ask")
+                yield* permissionService.setToolHookDecision?.({
                   sessionID: session.id,
-                  agent: agent.id,
-                  assistantMessageID,
-                  call: event,
-                }),
-              ).pipe(
-                Effect.flatMap((settlement) =>
-                  publish(
-                    LLMEvent.toolResult({
-                      id: event.id,
-                      name: event.name,
-                      result: settlement.result,
-                      output: settlement.output,
+                  callID: event.id,
+                  behavior: preTool.permissionDecision,
+                  reason: preTool.permissionDecisionReason,
+                }) ?? Effect.void
+              yield* permissionService.setToolPermissionRequestHook?.({
+                sessionID: session.id,
+                callID: event.id,
+                availableTools: toolMaterialization.definitions.map((definition) => definition.name),
+                run: () =>
+                  Effect.gen(function* () {
+                    const result = yield* hooks.permissionRequest({
+                      ...hookInput,
+                          onProgress: (progress) => publishHookProgress(session.id, "PermissionRequest", progress, event.id),
+                      onAsyncComplete: onToolHookAsyncComplete("PermissionRequest"),
+                      toolInput: preToolInput,
+                    })
+                    yield* publishToolHookResult("PermissionRequest", result, false)
+                    return result.decision
+                  }),
+              }) ?? Effect.void
+              const settledInput = permission?.behavior === "allow" ? permission.updatedInput : preToolInput
+              yield* Effect.uninterruptibleMask((restore) =>
+                restore(
+                  toolMaterialization
+                    .settle({
+                      sessionID: session.id,
+                      agent: cacheSafeParams.toolUseContext.agent,
+                      assistantMessageID,
+                      call: { ...event, input: settledInput },
+                      skills: additionalSkills,
+                      onProgress: (progress) =>
+                        withPublication(
+                          Effect.gen(function* () {
+                            yield* events.publish(SessionEvent.Tool.Progress, {
+                              sessionID: session.id,
+                              timestamp: yield* DateTime.now,
+                              assistantMessageID,
+                              callID: event.id,
+                              structured: progress.structured,
+                              content: progress.content,
+                            })
+                          }),
+                        ),
+                      spawnAgent,
+                      interruptSession,
+                    })
+                    .pipe(Effect.ensuring(permissionService.clearToolCall?.(session.id, event.id) ?? Effect.void)),
+                ).pipe(
+                  Effect.flatMap((settlement) =>
+                    Effect.gen(function* () {
+                      if (settlement.result.type === "error") {
+                        const postFailure = yield* hooks.postToolUseFailure({
+                          ...hookInput,
+                          onProgress: (progress) => publishHookProgress(session.id, "PostToolUseFailure", progress, event.id),
+                          onAsyncComplete: onToolHookAsyncComplete("PostToolUseFailure"),
+                          toolInput: settledInput,
+                          error: String(settlement.result.value),
+                        })
+                        yield* publish(
+                          LLMEvent.toolResult({
+                            id: event.id,
+                            name: event.name,
+                            result: settlement.result,
+                            output: settlement.output,
+                          }),
+                          settlement.outputPaths ?? [],
+                        )
+                        yield* publishToolHookResult("PostToolUseFailure", postFailure, true)
+                        if (postFailure.preventContinuation) needsContinuation = false
+                        return
+                      }
+                      const postTool = yield* hooks.postToolUse({
+                        ...hookInput,
+                        onProgress: (progress) => publishHookProgress(session.id, "PostToolUse", progress, event.id),
+                        onAsyncComplete: onToolHookAsyncComplete("PostToolUse"),
+                        toolInput: settledInput,
+                        toolResponse: settlement.output?.structured ?? settlement.result.value,
+                      })
+                      const output =
+                        tool?.isMcp === true && postTool.updatedMCPToolOutput !== undefined
+                          ? ToolOutput.make(postTool.updatedMCPToolOutput)
+                          : settlement.output
+                      yield* publish(
+                        LLMEvent.toolResult({
+                          id: event.id,
+                          name: event.name,
+                          result: output ? ToolOutput.toResultValue(output) : settlement.result,
+                          output,
+                        }),
+                        settlement.outputPaths ?? [],
+                      )
+                      yield* publishToolHookResult("PostToolUse", postTool, true)
+                      if (postTool.preventContinuation) needsContinuation = false
                     }),
-                    settlement.outputPaths ?? [],
                   ),
                 ),
-              ),
-            ).pipe(FiberSet.run(toolFibers))
-          }),
-        ),
-        Effect.ensuring(withPublication(publisher.flush())),
-      )
+              ).pipe(FiberSet.run(toolFibers))
+            }),
+          ),
+          Effect.ensuring(withPublication(publisher.flush())),
+        )
 
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const stream = yield* restore(providerStream).pipe(Effect.exit)
           const failure =
             stream._tag === "Failure" ? Option.getOrUndefined(Cause.findErrorOption(stream.cause)) : undefined
+          const llmFailure = failure instanceof LLMError ? failure : undefined
           if (
             recoverOverflow &&
             !publisher.hasAssistantStarted() &&
             isContextOverflowFailure(overflowFailure ?? failure) &&
-            (yield* restore(recoverOverflow({ sessionID: session.id, entries, model, request })))
-          )
-            return yield* Effect.die(continueAfterOverflowCompaction(currentStep))
+            (yield* restore(
+              recoverOverflow({
+                sessionID: session.id,
+                entries,
+                prefix: prepared.inheritedMessages,
+                model,
+                request,
+                transcriptPath: yield* transcripts.path(session.id),
+                agentType: agent.id,
+                availableTools: toolMaterialization?.definitions ?? [],
+                availableSkills: Array.from(availableSkills.values()),
+                restoreFile,
+                excludedFilePaths: postCompactContext.pipe(Effect.map((context) => context.excludedFilePaths)),
+                normalizeFilePath: (filename) => path.resolve(location.directory, filename),
+                planFile: postCompactContext.pipe(Effect.map((context) => context.planFile)),
+                planMode: postCompactContext.pipe(Effect.map((context) => context.planMode)),
+                asyncAgents: postCompactContext.pipe(Effect.map((context) => context.asyncAgents)),
+                agentListing: postCompactContext.pipe(Effect.map((context) => context.agentListing)),
+              }),
+            ))
+          ) {
+            PromptCacheBreak.notifyCompaction(querySource, session.id)
+            return yield* Effect.die(
+              continueAfterOverflowCompaction(currentStep, taskBudgetAfterCompaction(entries, taskBudget)),
+            )
+          }
+          if (isCapacityFailure(llmFailure)) {
+            fallbackState.consecutiveCapacityFailures++
+          } else if (stream._tag === "Success" && fallbackFailure === undefined) {
+            fallbackState.consecutiveCapacityFailures = 0
+          }
+          if (
+            fallbackModel !== undefined &&
+            !fallbackState.used &&
+            fallbackState.consecutiveCapacityFailures >= 3 &&
+            (llmFailure !== undefined || fallbackFailure !== undefined) &&
+            !publisher.hasProviderError()
+          ) {
+            const fallback = yield* models.resolve({ ...session, model: fallbackModel }, agent)
+            yield* FiberSet.clear(toolFibers)
+            return yield* Effect.die(continueAfterFallback(currentStep, fallbackModel, fallback, publisher.messageID()))
+          }
           if (overflowFailure) yield* publish(overflowFailure)
-          const llmFailure = failure instanceof LLMError ? failure : undefined
+          if (fallbackFailure) yield* publish(fallbackFailure)
+          if (llmFailure && hooks.stopFailure)
+            yield* hooks.stopFailure({
+              sessionID: session.id,
+              transcriptPath: yield* transcripts.path(session.id),
+              agentType: agent.id,
+              error: llmFailure.reason.message,
+              lastAssistantMessage: undefined,
+            })
           if (llmFailure && !publisher.hasProviderError()) {
             yield* withPublication(publisher.failUnsettledTools("Provider did not return a tool result", true))
             yield* withPublication(publisher.failAssistant(llmFailure.reason.message))
           }
           if (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) yield* FiberSet.clear(toolFibers)
           const settled = yield* restore(awaitToolFibers(toolFibers)).pipe(Effect.exit)
-          if (settled._tag === "Failure" && isUserDeclined(settled.cause)) {
-            yield* FiberSet.clear(toolFibers)
-            yield* withPublication(publisher.failUnsettledTools("Tool execution interrupted"))
-            return yield* Effect.interrupt
-          }
           if (
             (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) ||
             (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
@@ -313,8 +2076,38 @@ const layer = Layer.effect(
             const message = failure instanceof Error ? failure.message : String(failure)
             yield* withPublication(publisher.failUnsettledTools(`Tool execution failed: ${message}`))
           }
+          const structuredRetries = previousStructuredCalls + structuredState.calls
+          if (structuredState.provided) needsContinuation = false
           const stepSettlement = publisher.stepSettlement()
-          if (stepSettlement && !publisher.hasProviderError()) {
+          const structuredFailure =
+            structuredFormat !== undefined &&
+            !structuredState.provided &&
+            !publisher.hasProviderError() &&
+            (structuredRetries >= (structuredFormat.retryCount ?? StructuredOutput.DEFAULT_MAX_RETRIES) ||
+              (!needsContinuation && stepSettlement !== undefined))
+          if (structuredFailure) {
+            needsContinuation = false
+            yield* withPublication(
+              publisher.failAssistant({
+                type: "structured_output",
+                message: "Model did not produce structured output",
+                retries: structuredRetries,
+              }),
+            )
+          }
+          if (stepSettlement && !publisher.hasProviderError() && !structuredFailure) {
+            const cacheBreak = yield* Effect.promise(() =>
+              PromptCacheBreak.check({
+                querySource,
+                trackingID: session.id,
+                cacheReadTokens: stepSettlement.tokens.cache.read,
+                cacheCreationTokens: stepSettlement.tokens.cache.write,
+                lastAssistantTime: entries
+                  .findLast((entry) => entry.message.type === "assistant")
+                  ?.message.time.created.pipe(DateTime.toEpochMillis),
+              }),
+            )
+            if (cacheBreak) yield* Effect.logDebug(cacheBreak.summary)
             const endSnapshot = yield* snapshots.capture()
             const files =
               startSnapshot && endSnapshot
@@ -328,8 +2121,9 @@ const layer = Layer.effect(
                 timestamp: yield* DateTime.now,
                 assistantMessageID: yield* publisher.startAssistant(),
                 finish: stepSettlement.finish,
-                cost: 0,
+                cost: yield* models.cost(model, stepSettlement.tokens),
                 tokens: stepSettlement.tokens,
+                structured: structuredState.provided ? structuredState.output : undefined,
                 snapshot: endSnapshot,
                 files,
               }),
@@ -342,7 +2136,14 @@ const layer = Layer.effect(
           if (stream._tag === "Failure") return yield* Effect.failCause(stream.cause)
           if (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
             return yield* Effect.failCause(settled.cause)
-          return { needsContinuation: !publisher.hasProviderError() && needsContinuation, step: currentStep }
+          return {
+            needsContinuation: !publisher.hasProviderError() && needsContinuation,
+            finish: structuredFailure ? undefined : stepSettlement?.finish,
+            promoted: promoted > 0,
+            step: currentStep,
+            maxTurns: agent.info?.steps,
+            taskBudget,
+          }
         }),
       )
     }, Effect.scoped)
@@ -350,33 +2151,644 @@ const layer = Layer.effect(
       sessionID: SessionSchema.ID,
       promotion: SessionInput.Delivery | undefined,
       step: number,
-    ) => Effect.Effect<{ readonly needsContinuation: boolean; readonly step: number }, RunError>
+      querySource: QuerySource,
+      maxOutputTokensOverride: number | undefined,
+      taskBudget: QueryParams["taskBudget"],
+      skipCacheWrite: boolean | undefined,
+      cacheSafeParams: CacheSafeParams | undefined,
+      canUseTool: QueryParams["canUseTool"],
+      fallbackModel: QueryParams["fallbackModel"],
+      fallbackState: FallbackState,
+    ) => Effect.Effect<
+      {
+        readonly needsContinuation: boolean
+        readonly finish: string | undefined
+        readonly promoted: boolean
+        readonly step: number
+        readonly maxTurns: number | undefined
+        readonly taskBudget: TaskBudget | undefined
+      },
+      RunError
+    >
 
-    const runAfterOverflowCompaction: RunTurn = Effect.fnUntraced(function* (sessionID, promotion, step) {
-      return yield* runTurnAttempt(sessionID, promotion, step).pipe(
-        Effect.catchDefect(
-          Effect.fnUntraced(function* (defect) {
-            if (!(defect instanceof TurnTransitionError)) return yield* Effect.die(defect)
-            if (defect.transition._tag === "ContinueAfterOverflowCompaction")
-              return yield* Effect.die("Post-compaction provider attempt cannot recover another overflow")
-            yield* Effect.yieldNow
-            return yield* runAfterOverflowCompaction(sessionID, undefined, defect.transition.step)
-          }),
-        ),
-      )
+    const runAfterOverflowCompaction: RunTurn = Effect.fnUntraced(
+      function* (
+        sessionID,
+        promotion,
+        step,
+        querySource,
+        maxOutputTokensOverride,
+        taskBudget,
+        skipCacheWrite,
+        cacheSafeParams,
+        canUseTool,
+        fallbackModel,
+        fallbackState,
+      ) {
+        return yield* runTurnAttempt(
+          sessionID,
+          promotion,
+          step,
+          querySource,
+          maxOutputTokensOverride,
+          taskBudget,
+          skipCacheWrite,
+          cacheSafeParams,
+          canUseTool,
+          fallbackModel,
+          fallbackState,
+        ).pipe(
+          Effect.catchDefect(
+            Effect.fnUntraced(function* (defect) {
+              if (!(defect instanceof TurnTransitionError)) return yield* Effect.die(defect)
+              if (
+                defect.transition._tag === "ContinueAfterOverflowCompaction" ||
+                defect.transition._tag === "ContinueAfterCompaction"
+              ) {
+                instructionsLoadedSessions.delete(sessionID)
+                instructionsLoadedReasons.set(sessionID, "compact")
+              }
+              if (defect.transition._tag === "ContinueAfterOverflowCompaction")
+                return yield* Effect.die("Post-compaction provider attempt cannot recover another overflow")
+              const nextCacheSafeParams =
+                defect.transition._tag === "ContinueAfterFallback"
+                  ? yield* applyFallback(sessionID, defect.transition, cacheSafeParams, fallbackState)
+                  : cacheSafeParams
+              yield* Effect.yieldNow
+              return yield* runAfterOverflowCompaction(
+                sessionID,
+                undefined,
+                defect.transition.step,
+                querySource,
+                maxOutputTokensOverride,
+                defect.transition._tag === "ContinueAfterCompaction" ? defect.transition.taskBudget : taskBudget,
+                skipCacheWrite,
+                nextCacheSafeParams,
+                canUseTool,
+                fallbackModel,
+                fallbackState,
+              )
+            }),
+          ),
+        )
+      },
+    )
+
+    const runTurn: RunTurn = Effect.fnUntraced(
+      function* (
+        sessionID,
+        promotion,
+        step,
+        querySource,
+        maxOutputTokensOverride,
+        taskBudget,
+        skipCacheWrite,
+        cacheSafeParams,
+        canUseTool,
+        fallbackModel,
+        fallbackState,
+      ) {
+        return yield* runTurnAttempt(
+          sessionID,
+          promotion,
+          step,
+          querySource,
+          maxOutputTokensOverride,
+          taskBudget,
+          skipCacheWrite,
+          cacheSafeParams,
+          canUseTool,
+          fallbackModel,
+          fallbackState,
+          compaction.compactAfterOverflow,
+        ).pipe(
+          Effect.catchDefect(
+            Effect.fnUntraced(function* (defect) {
+              if (!(defect instanceof TurnTransitionError)) return yield* Effect.die(defect)
+              if (
+                defect.transition._tag === "ContinueAfterOverflowCompaction" ||
+                defect.transition._tag === "ContinueAfterCompaction"
+              ) {
+                instructionsLoadedSessions.delete(sessionID)
+                instructionsLoadedReasons.set(sessionID, "compact")
+              }
+              yield* Effect.yieldNow
+              const nextCacheSafeParams =
+                defect.transition._tag === "ContinueAfterFallback"
+                  ? yield* applyFallback(sessionID, defect.transition, cacheSafeParams, fallbackState)
+                  : cacheSafeParams
+              if (defect.transition._tag === "ContinueAfterOverflowCompaction")
+                return yield* runAfterOverflowCompaction(
+                  sessionID,
+                  undefined,
+                  defect.transition.step,
+                  querySource,
+                  maxOutputTokensOverride,
+                  defect.transition.taskBudget,
+                  skipCacheWrite,
+                  nextCacheSafeParams,
+                  canUseTool,
+                  fallbackModel,
+                  fallbackState,
+                )
+              return yield* runTurn(
+                sessionID,
+                undefined,
+                defect.transition.step,
+                querySource,
+                maxOutputTokensOverride,
+                defect.transition._tag === "ContinueAfterCompaction" ? defect.transition.taskBudget : taskBudget,
+                skipCacheWrite,
+                nextCacheSafeParams,
+                canUseTool,
+                fallbackModel,
+                fallbackState,
+              )
+            }),
+          ),
+        )
+      },
+    )
+
+    const query: (input: QueryParams) => Effect.Effect<void, RunError> = Effect.fn("SessionRunner.query")(function* (
+      input: QueryParams,
+    ) {
+      const hasSteer = yield* SessionInput.hasPending(db, input.sessionID, "steer")
+      const hasQueue = hasSteer ? false : yield* SessionInput.hasPending(db, input.sessionID, "queue")
+      const pending = hasSteer
+        ? yield* SessionInput.nextPending(db, input.sessionID, "steer")
+        : hasQueue
+          ? yield* SessionInput.nextPending(db, input.sessionID, "queue")
+          : undefined
+      if (
+        pending &&
+        titleEligibleSessions.has(input.sessionID) &&
+        !titleGenerationSessions.has(input.sessionID) &&
+        isSessionTitlePrompt(pending.prompt.text)
+      ) {
+        titleGenerationSessions.add(input.sessionID)
+        yield* generateSessionTitle({
+          sessionID: input.sessionID,
+          text: pending.prompt.text,
+          llm,
+          models,
+          store,
+          events,
+        }).pipe(
+          Effect.tap(() => Effect.sync(() => titleEligibleSessions.delete(input.sessionID))),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("session title generation failed", { sessionID: input.sessionID, cause }),
+          ),
+          Effect.ensuring(Effect.sync(() => titleGenerationSessions.delete(input.sessionID))),
+          Effect.forkIn(layerScope),
+        )
+      }
+      const validateFallbackModel = Effect.fn("SessionRunner.validateFallbackModel")(function* (
+        fallbackModel: ModelV2.Ref | undefined,
+      ) {
+        if (fallbackModel === undefined) return
+        const selected = (yield* getSession(input.sessionID)).model
+        if (
+          selected?.providerID === fallbackModel.providerID &&
+          selected.id === fallbackModel.id &&
+          (selected.variant ?? "default") === (fallbackModel.variant ?? "default")
+        )
+          return yield* new SessionRunnerModel.InvalidFallbackModelError({
+            providerID: fallbackModel.providerID,
+            modelID: fallbackModel.id,
+          })
+      })
+      const execution = pending?.prompt.execution
+      let fallbackModel = input.fallbackModel ?? execution?.fallbackModel
+      let maxTurns = input.maxTurns ?? execution?.maxTurns
+      let maxBudgetUsd = input.maxBudgetUsd ?? execution?.maxBudgetUsd
+      yield* validateFallbackModel(fallbackModel)
+      if (!input.force && !hasSteer && !hasQueue) return
+      yield* failInterruptedTools(input.sessionID)
+      let promotion: SessionInput.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
+      let shouldRun = input.force || hasSteer || hasQueue
+      let turnCount = 0
+      let taskBudget =
+        input.taskBudget ?? (execution?.taskBudget === undefined ? undefined : { total: execution.taskBudget })
+      let stopHookActive = false
+      const fallbackState: FallbackState = { consecutiveCapacityFailures: 0, used: false }
+      let initialCost = (yield* getSession(input.sessionID)).cost
+      const forkPrefix = input.cacheSafeParams?.forkContextMessages ?? []
+      const emittedMessageIDs = new Set((yield* getContext(input.sessionID)).map((message) => message.id))
+      while (shouldRun) {
+        let needsContinuation = true
+        let step = 1
+        let maxOutputTokensRecoveryCount = 0
+        while (needsContinuation) {
+          const result = yield* runTurn(
+            input.sessionID,
+            promotion,
+            step,
+            input.querySource,
+            input.maxOutputTokensOverride,
+            taskBudget,
+            input.skipCacheWrite,
+            fallbackState.used
+              ? (latestCacheSafeParams.get(input.sessionID) ?? input.cacheSafeParams)
+              : input.cacheSafeParams,
+            input.canUseTool,
+            fallbackModel,
+            fallbackState,
+          )
+          taskBudget = result.taskBudget
+          if (input.onMessage) {
+            for (const message of yield* getContext(input.sessionID)) {
+              if (emittedMessageIDs.has(message.id)) continue
+              emittedMessageIDs.add(message.id)
+              yield* input.onMessage(message)
+            }
+          }
+          if (result.finish !== undefined && input.querySource === "repl_main_thread") {
+            yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+            const cacheSafeParams = latestCacheSafeParams.get(input.sessionID)
+            if (cacheSafeParams)
+              yield* sessionMemoryMaintenance
+                .extract({
+                  parent: yield* getSession(input.sessionID),
+                  messages: yield* getContext(input.sessionID),
+                  cacheSafeParams,
+                  runner: { query, releaseCacheSafeParams },
+                })
+                .pipe(Effect.forkIn(layerScope))
+          }
+          if (input.shouldStop?.()) {
+            yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+            return
+          }
+          const recoverMaxOutputTokens =
+            !result.needsContinuation &&
+            result.finish === "length" &&
+            maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
+          // Output-length recovery is an in-turn retry in Claude's loop; it
+          // must not consume the agentic turn allowance.
+          if (!recoverMaxOutputTokens) turnCount++
+          if (result.promoted || result.needsContinuation) maxOutputTokensRecoveryCount = 0
+          if (recoverMaxOutputTokens) {
+            maxOutputTokensRecoveryCount++
+            yield* events.publish(SessionEvent.Synthetic, {
+              sessionID: input.sessionID,
+              messageID: SessionMessage.ID.create(),
+              timestamp: yield* DateTime.now,
+              text: MAX_OUTPUT_TOKENS_RECOVERY_PROMPT,
+            })
+          }
+          needsContinuation = result.needsContinuation || recoverMaxOutputTokens
+          if (needsContinuation) stopHookActive = false
+          step = result.step + 1
+          promotion = "steer"
+          const agentMaxTurnsReached =
+            result.needsContinuation && result.maxTurns !== undefined && result.step >= result.maxTurns
+              ? { maxTurns: result.maxTurns, turnCount: result.step + 1 }
+              : undefined
+          const inputMaxTurnsExhausted = !recoverMaxOutputTokens && maxTurns !== undefined && turnCount >= maxTurns
+          const spent = (yield* getSession(input.sessionID)).cost - initialCost
+          const maxBudgetReached = maxBudgetUsd !== undefined && spent >= maxBudgetUsd
+          if (maxBudgetReached) {
+            yield* events.publish(SessionEvent.Synthetic, {
+              sessionID: input.sessionID,
+              messageID: SessionMessage.ID.create(),
+              timestamp: yield* DateTime.now,
+              text: "",
+              metadata: { modelVisible: false, maxBudgetUsd, spent },
+            })
+            break
+          }
+          if (!agentMaxTurnsReached && !needsContinuation)
+            needsContinuation = yield* SessionInput.hasPending(db, input.sessionID, "steer")
+          if (!agentMaxTurnsReached && !needsContinuation && result.finish !== undefined) {
+            const continuation = input.onStop?.()
+            if (continuation) {
+              yield* events.publish(SessionEvent.Synthetic, {
+                sessionID: input.sessionID,
+                messageID: SessionMessage.ID.create(),
+                timestamp: yield* DateTime.now,
+                text: continuation,
+              })
+              needsContinuation = true
+            }
+          }
+          const maxTurnsReached =
+            agentMaxTurnsReached ??
+            (inputMaxTurnsExhausted && needsContinuation && maxTurns !== undefined
+              ? { maxTurns, turnCount: turnCount + 1 }
+              : undefined)
+          if (maxTurnsReached) {
+            yield* events.publish(SessionEvent.Synthetic, {
+              sessionID: input.sessionID,
+              messageID: SessionMessage.ID.create(),
+              timestamp: yield* DateTime.now,
+              text: "",
+              metadata: { modelVisible: false, maxTurnsReached },
+            })
+            needsContinuation = false
+          }
+          if (needsContinuation) stopHookActive = false
+          if (
+            !maxTurnsReached &&
+            !inputMaxTurnsExhausted &&
+            !needsContinuation &&
+            result.finish !== undefined &&
+            input.querySource === "repl_main_thread"
+          ) {
+            yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+            const parent = yield* getSession(input.sessionID)
+            const cacheSafeParams = latestCacheSafeParams.get(input.sessionID)
+            if (cacheSafeParams)
+              yield* memoryMaintenance
+                .extract({
+                  parent,
+                  messages: yield* getContext(input.sessionID),
+                  cacheSafeParams,
+                  runner: { query, releaseCacheSafeParams },
+                })
+                .pipe(FiberSet.run(memoryExtractions))
+            if (cacheSafeParams)
+              yield* autoDreamMaintenance
+                .run({ parent, cacheSafeParams, runner: { query, releaseCacheSafeParams } })
+                .pipe(Effect.forkIn(layerScope))
+          }
+          if (
+            !maxTurnsReached &&
+            !inputMaxTurnsExhausted &&
+            !needsContinuation &&
+            result.finish !== undefined &&
+            input.runStopHooks !== false &&
+            hooks.hasStop
+          ) {
+            const context = yield* getContext(input.sessionID)
+            const assistant = context.findLast((message) => message.type === "assistant")
+            const transcriptPath = yield* transcripts.path(input.sessionID)
+            const hookResult = yield* hooks.stop({
+              sessionID: input.sessionID,
+              stopHookActive,
+              transcriptPath,
+              messages: context,
+              lastAssistantMessage:
+                assistant?.type === "assistant"
+                  ? assistant.content
+                      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                      .join("\n")
+                      .trim() || undefined
+                  : undefined,
+              evaluatePrompt: ({ prompt, model, signal }) =>
+                Effect.gen(function* () {
+                  const session = yield* getSession(input.sessionID)
+                  const hookModel = yield* models.resolveHook(session, model)
+                  const cached = latestCacheSafeParams.get(input.sessionID)
+                  const agent = yield* agents.select(cached?.toolUseContext.agent ?? session.agent)
+                  const materialization =
+                    cached?.toolUseContext.toolMaterialization ??
+                    (yield* tools.materializeForSession(
+                      session.id,
+                      PermissionV2.merge(agent.info?.permissions ?? [], yield* store.permissions(session.id)),
+                    ))
+                  if (signal.aborted) return yield* Effect.interrupt
+                  const response = yield* llm.generate(
+                    LLM.request({
+                      model: hookModel,
+                      querySource: "hook_prompt",
+                      thinking: { type: "disabled" },
+                      system: [SystemPart.make(PROMPT_HOOK_SYSTEM)],
+                      messages: [...forkPrefix, ...toLLMMessages(context, hookModel), Message.user(prompt)],
+                      tools: materialization.definitions,
+                      responseFormat: { type: "json", schema: PROMPT_HOOK_RESPONSE_SCHEMA },
+                    }),
+                  )
+                  const failure = response.events.find(LLMEvent.is.providerError)
+                  if (failure) return yield* Effect.fail(new Error(failure.message))
+                  return response.text
+                }),
+              evaluateAgent: ({ prompt, model, signal, transcriptPath }) =>
+                Effect.gen(function* () {
+                  if (signal.aborted) return yield* Effect.interrupt
+                  const parent = yield* getSession(input.sessionID)
+                  const hookModel = yield* models.resolveHook(parent, model)
+                  const cached =
+                    latestCacheSafeParams.get(input.sessionID) ??
+                    (yield* prepareCacheSafeParams(input.sessionID)).cacheSafeParams
+                  const agent = yield* agents.select(cached.toolUseContext.agent)
+                  const parentPermissions = PermissionV2.merge(
+                    agent.info?.permissions ?? [],
+                    yield* store.permissions(parent.id),
+                  )
+                  const materialization =
+                    cached.toolUseContext.toolMaterialization ??
+                    (yield* tools.materializeForSession(parent.id, parentPermissions))
+                  let structuredOutput: Hook.Response | undefined
+                  const definitions = [
+                    ...materialization.definitions.filter(
+                      (definition) =>
+                        definition.name !== AGENT_HOOK_OUTPUT_TOOL && !AGENT_HOOK_DISALLOWED_TOOLS.has(definition.name),
+                    ),
+                    new ToolDefinition({
+                      name: AGENT_HOOK_OUTPUT_TOOL,
+                      description:
+                        "Use this tool to return your verification result. You MUST call this tool exactly once at the end of your response.",
+                      inputSchema: {
+                        type: "object",
+                        properties: {
+                          ok: { type: "boolean", description: "Whether the condition was met" },
+                          reason: { type: "string", description: "Reason, if the condition was not met" },
+                        },
+                        required: ["ok"],
+                        additionalProperties: false,
+                      },
+                    }),
+                  ]
+                  const hookMaterialization: ToolRegistry.Materialization = {
+                    definitions,
+                    settle: (settlement) => {
+                      if (settlement.call.name !== AGENT_HOOK_OUTPUT_TOOL)
+                        return materialization.settle({ ...settlement, definitions })
+                      const response = Option.getOrUndefined(decodeHookResponse(settlement.call.input))
+                      if (!response)
+                        return Effect.succeed({
+                          result: { type: "error", value: "Invalid StructuredOutput hook response" },
+                        })
+                      structuredOutput = response
+                      return Effect.succeed({
+                        result: { type: "text", value: "Structured output provided successfully" },
+                        output: { structured: response, content: [] },
+                      })
+                    },
+                  }
+                  const permissions: PermissionV2.Ruleset = [
+                    { action: "*", resource: "*", effect: "deny" },
+                    ...parentPermissions.map((rule) =>
+                      rule.effect === "ask" ? { ...rule, effect: "deny" as const } : rule,
+                    ),
+                    {
+                      action: "external_directory",
+                      resource: slash(path.join(path.dirname(transcriptPath), "*")),
+                      effect: "allow",
+                    },
+                    { action: "read", resource: slash(transcriptPath), effect: "allow" },
+                  ]
+                  yield* SessionFork.run(
+                    {
+                      parent,
+                      prompt: Prompt.make({ text: prompt }),
+                      cacheSafeParams: {
+                        systemPrompt: [SystemPart.make(agentHookSystem(transcriptPath))],
+                        userContext: {},
+                        systemContext: {},
+                        toolUseContext: {
+                          ...cached.toolUseContext,
+                          agent: agent.id,
+                          model: hookModel,
+                          toolMaterialization: hookMaterialization,
+                          thinking: { type: "disabled" },
+                          effort: undefined,
+                        },
+                        forkContextMessages: [],
+                      },
+                      querySource: "hook_agent",
+                      forkLabel: "Agent hook",
+                      agent: agent.id,
+                      permissions,
+                      maxTurns: AGENT_HOOK_MAX_TURNS,
+                      shouldStop: () => structuredOutput !== undefined,
+                      onStop: () => (structuredOutput === undefined ? AGENT_HOOK_ENFORCEMENT : undefined),
+                      runStopHooks: false,
+                    },
+                    { query, releaseCacheSafeParams },
+                  ).pipe(
+                    Effect.provideService(AgentV2.Service, agents),
+                    Effect.provideService(Database.Service, database),
+                    Effect.provideService(EventV2.Service, events),
+                    Effect.provideService(Hook.Service, hooks),
+                    Effect.provideService(Location.Service, location),
+                    Effect.provideService(SessionStore.Service, store),
+                  )
+                  if (signal.aborted) return yield* Effect.interrupt
+                  return structuredOutput
+                }),
+              onProgress: (progress) => publishHookProgress(input.sessionID, "Stop", progress),
+              onAsyncComplete: (completion) =>
+                Effect.gen(function* () {
+                  yield* publishHookExecution(input.sessionID, "Stop", completion.execution)
+                  if (!completion.asyncRewake && completion.execution.systemMessage)
+                    yield* events.publish(SessionEvent.Synthetic, {
+                      sessionID: input.sessionID,
+                      messageID: SessionMessage.ID.create(),
+                      timestamp: yield* DateTime.now,
+                      text: `<system-reminder>\n${completion.execution.systemMessage}\n</system-reminder>`,
+                      metadata: {
+                        modelVisible: true,
+                        hook: { event: "Stop", outcome: completion.execution.outcome, async: true },
+                      },
+                    })
+                  if (!completion.asyncRewake && completion.execution.additionalContext)
+                    yield* events.publish(SessionEvent.Synthetic, {
+                      sessionID: input.sessionID,
+                      messageID: SessionMessage.ID.create(),
+                      timestamp: yield* DateTime.now,
+                      text: `<system-reminder>\n${completion.execution.additionalContext}\n</system-reminder>`,
+                      metadata: {
+                        modelVisible: true,
+                        hook: { event: "Stop", outcome: completion.execution.outcome, async: true },
+                      },
+                    })
+                  if (completion.rewake)
+                    yield* SessionInput.admit(db, events, {
+                      id: SessionMessage.ID.create(),
+                      sessionID: input.sessionID,
+                      prompt: Prompt.make({ text: `<system-reminder>\n${completion.rewake}\n</system-reminder>` }),
+                      delivery: "steer",
+                      metadata: { hookAsyncRewake: true },
+                    })
+                }),
+            })
+            for (const execution of hookResult.executions) {
+              yield* publishHookExecution(input.sessionID, "Stop", execution)
+            }
+            if (hookResult.preventContinuation) {
+              yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+              return
+            }
+            for (const blockingError of hookResult.blockingErrors) {
+              yield* events.publish(SessionEvent.Synthetic, {
+                sessionID: input.sessionID,
+                messageID: SessionMessage.ID.create(),
+                timestamp: yield* DateTime.now,
+                text: `Stop hook feedback:\n${blockingError}`,
+                metadata: {
+                  hook: { event: "Stop", outcome: "blocking" },
+                  modelVisible: true,
+                },
+              })
+            }
+            if (hookResult.blockingErrors.length > 0) {
+              needsContinuation = true
+              stopHookActive = true
+            } else {
+              stopHookActive = false
+            }
+          }
+        }
+        const queued = yield* SessionInput.nextPending(db, input.sessionID, "queue")
+        if (!queued) {
+          yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+          return
+        }
+        const execution = queued.prompt.execution
+        fallbackModel = input.fallbackModel ?? execution?.fallbackModel
+        maxTurns = input.maxTurns ?? execution?.maxTurns
+        maxBudgetUsd = input.maxBudgetUsd ?? execution?.maxBudgetUsd
+        taskBudget =
+          input.taskBudget ?? (execution?.taskBudget === undefined ? undefined : { total: execution.taskBudget })
+        yield* validateFallbackModel(fallbackModel)
+        fallbackState.consecutiveCapacityFailures = 0
+        fallbackState.used = false
+        initialCost = (yield* getSession(input.sessionID)).cost
+        turnCount = 0
+        shouldRun = true
+        promotion = "queue"
+      }
+      yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
     })
 
-    const runTurn: RunTurn = Effect.fnUntraced(function* (sessionID, promotion, step) {
-      return yield* runTurnAttempt(sessionID, promotion, step, compaction.compactAfterOverflow).pipe(
-        Effect.catchDefect(
-          Effect.fnUntraced(function* (defect) {
-            if (!(defect instanceof TurnTransitionError)) return yield* Effect.die(defect)
-            yield* Effect.yieldNow
-            if (defect.transition._tag === "ContinueAfterOverflowCompaction")
-              return yield* runAfterOverflowCompaction(sessionID, undefined, defect.transition.step)
-            return yield* runTurn(sessionID, undefined, defect.transition.step)
-          }),
-        ),
+    const cacheSafeParams = Effect.fn("SessionRunner.cacheSafeParams")(function* (sessionID: SessionSchema.ID) {
+      const cached = latestCacheSafeParams.get(sessionID)
+      if (cached) return cached
+      const prepared = yield* prepareCacheSafeParams(sessionID)
+      latestCacheSafeParams.set(sessionID, prepared.cacheSafeParams)
+      return prepared.cacheSafeParams
+    })
+    const contextRequest = (sessionID: SessionSchema.ID) => Effect.sync(() => latestContextRequests.get(sessionID))
+    const releaseCacheSafeParams = (sessionID: SessionSchema.ID) =>
+      Effect.sync(() => {
+        latestCacheSafeParams.delete(sessionID)
+        latestContextRequests.delete(sessionID)
+        instructionsLoadedSessions.delete(sessionID)
+        instructionsLoadedReasons.delete(sessionID)
+      })
+
+    const compact = Effect.fn("SessionRunner.compact")(function* (input: {
+      readonly sessionID: SessionSchema.ID
+      readonly customInstructions?: string
+      readonly model?: ModelV2.Ref
+      readonly reason?: "auto" | "manual"
+    }) {
+      yield* runTurnAttempt(
+        input.sessionID,
+        undefined,
+        1,
+        "compact",
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        { consecutiveCapacityFailures: 0, used: false },
+        undefined,
+        { customInstructions: input.customInstructions, model: input.model, reason: input.reason },
       )
     })
 
@@ -384,28 +2796,48 @@ const layer = Layer.effect(
       readonly sessionID: SessionSchema.ID
       readonly force: boolean
     }) {
-      const hasSteer = yield* SessionInput.hasPending(db, input.sessionID, "steer")
-      const hasQueue = hasSteer ? false : yield* SessionInput.hasPending(db, input.sessionID, "queue")
-      if (!input.force && !hasSteer && !hasQueue) return
-      yield* failInterruptedTools(input.sessionID)
-      let promotion: SessionInput.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
-      let shouldRun = input.force || hasSteer || hasQueue
-      while (shouldRun) {
-        let needsContinuation = true
-        let step = 1
-        while (needsContinuation) {
-          const result = yield* runTurn(input.sessionID, promotion, step)
-          needsContinuation = result.needsContinuation
-          step = result.step + 1
-          promotion = "steer"
-          if (!needsContinuation) needsContinuation = yield* SessionInput.hasPending(db, input.sessionID, "steer")
+      const context = yield* store.context(input.sessionID)
+      if (!titleInitializedSessions.has(input.sessionID)) {
+        titleInitializedSessions.add(input.sessionID)
+        const session = yield* store.get(input.sessionID)
+        if (
+          session &&
+          !session.parentID &&
+          isDefaultSessionTitle(session.title) &&
+          !context.some((message) => message.type === "user")
+        ) {
+          titleEligibleSessions.add(input.sessionID)
         }
-        shouldRun = yield* SessionInput.hasPending(db, input.sessionID, "queue")
-        promotion = shouldRun ? "queue" : undefined
       }
+      yield* initializeSession(input.sessionID, context)
+      if (input.force && recovery.enabled()) {
+        const interruption = SessionRecovery.detectTurnInterruption(context)
+        if (interruption.kind === "interrupted_turn")
+          yield* events.publish(SessionEvent.Synthetic, {
+            sessionID: input.sessionID,
+            messageID: SessionMessage.ID.create(),
+            timestamp: yield* DateTime.now,
+            text: SessionRecovery.CONTINUATION_PROMPT,
+            metadata: { modelVisible: true, recovery: { type: "interrupted_turn" } },
+          })
+      }
+      const forkTranscript = yield* store.forkTranscript(input.sessionID)
+      yield* query({
+        ...input,
+        querySource: forkTranscript?.querySource ?? "repl_main_thread",
+      })
     })
 
+    const drainMemoryExtraction = (timeoutMs = 60_000) =>
+      FiberSet.awaitEmpty(memoryExtractions).pipe(Effect.timeoutOption(timeoutMs), Effect.asVoid)
+
     return Service.of({
+      cacheSafeParams,
+      contextRequest,
+      drainMemoryExtraction,
+      query,
+      releaseCacheSafeParams,
+      compact,
       run,
     })
   }),
@@ -416,17 +2848,30 @@ export const node = makeLocationNode({
   layer,
   deps: [
     EventV2.node,
+    BackgroundJob.node,
     llmClient,
     AgentV2.node,
     ToolRegistry.node,
+    PermissionV2.node,
+    ReadState.node,
+    ToolOutputStore.node,
     SessionRunnerModel.node,
     SessionStore.node,
+    SessionRecovery.node,
     Location.node,
+    MCPInstructions.node,
     SystemContextRegistry.node,
     SkillGuidance.node,
+    SkillV2.node,
     ReferenceGuidance.node,
     Config.node,
+    FSUtil.node,
+    Global.node,
     Snapshot.node,
+    Hook.node,
+    Watcher.node,
+    SessionPlugin.node,
+    SessionTranscript.node,
     Database.node,
   ],
 })

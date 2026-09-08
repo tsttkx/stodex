@@ -25,7 +25,6 @@ import PROMPT_COORDINATOR from "./prompt/coordinator.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
-import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import path from "path"
 import { Plugin } from "@/plugin"
 import { Skill } from "../skill"
@@ -42,6 +41,7 @@ import { Location } from "@opencode-ai/core/location"
 import { PluginV2 } from "@opencode-ai/core/plugin"
 import { AgentMemorySnapshot } from "@/memory/agent-snapshot"
 import { MemoryPaths } from "@/memory/paths"
+import { StatusLine } from "@opencode-ai/core/status-line"
 
 export const DEFAULT_AGENT = "general"
 
@@ -109,6 +109,7 @@ export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly defaultInfo: () => Effect.Effect<Info>
   readonly defaultAgent: () => Effect.Effect<string>
+  readonly reload: () => Effect.Effect<void>
   readonly generate: (input: {
     description: string
     model?: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
@@ -122,7 +123,7 @@ export interface Interface {
   >
 }
 
-type State = Omit<Interface, "generate">
+type State = Omit<Interface, "generate" | "reload">
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Agent") {}
 
@@ -146,7 +147,7 @@ const layer = Layer.effect(
           ? yield* Effect.gen(function* () {
               yield* (yield* PluginV2.Service).wait(PluginV2.ID.make("core/config-reference"))
               return (yield* (yield* Reference.Service).list()).map((reference) => reference.path)
-            }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(ctx.directory) }))))
+            }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(ctx.directory) })).pipe(Layer.orDie)))
           : []
         const whitelistedDirs = [
           Truncate.GLOB,
@@ -178,7 +179,7 @@ const layer = Layer.effect(
           },
         })
 
-        const user = Permission.fromConfig(cfg.permission ?? {})
+        const user = Permission.merge(permissionModeRules(cfg.permission_mode), Permission.fromConfig(cfg.permission ?? {}))
 
         const agents: Record<string, Info> = {
           plan: {
@@ -195,12 +196,11 @@ const layer = Layer.effect(
                   general: "deny",
                 },
                 external_directory: {
-                  [path.join(Global.Path.data, "plans", "*")]: "allow",
+                  [path.join(Global.make().plans, "*")]: "allow",
                 },
                 edit: {
                   "*": "deny",
-                  [path.join(ConfigDirectory.primary, "plans", "*.md")]: "allow",
-                  [path.relative(ctx.worktree, path.join(Global.Path.data, path.join("plans", "*.md")))]: "allow",
+                  [path.relative(ctx.worktree, path.join(Global.make().plans, "*.md"))]: "allow",
                 },
               }),
               user,
@@ -252,6 +252,29 @@ const layer = Layer.effect(
             options: {},
             mode: "subagent",
             native: true,
+          },
+          "statusline-setup": {
+            name: "statusline-setup",
+            description: "Use this agent to configure the user's Stodex status line setting.",
+            permission: Permission.merge(
+              defaults,
+              user,
+              Permission.fromConfig({
+                "*": "deny",
+                external_directory: {
+                  [path.join(Global.Path.home, "*")]: "allow",
+                },
+                read: "allow",
+                edit: {
+                  [path.join(Global.make().config, "*")]: "allow",
+                },
+              }),
+            ),
+            prompt: StatusLine.setupAgentPrompt(Global.make().config),
+            options: {},
+            mode: "subagent",
+            native: true,
+            color: "orange",
           },
           compaction: {
             name: "compaction",
@@ -584,6 +607,9 @@ const layer = Layer.effect(
       defaultAgent: Effect.fn("Agent.defaultAgent")(function* () {
         return yield* InstanceState.useEffect(state, (s) => s.defaultAgent())
       }),
+      reload: Effect.fn("Agent.reload")(function* () {
+        yield* InstanceState.invalidate(state)
+      }),
       generate: Effect.fn("Agent.generate")(function* (input: {
         description: string
         model?: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
@@ -662,6 +688,19 @@ const locationServiceMapNode = LayerNode.make({
   layer: locationServiceMapLayer,
   deps: [],
 })
+
+function permissionModeRules(mode: Config.PermissionMode | undefined): PermissionV1.Ruleset {
+  if (!mode || mode === "default") return []
+  if (mode === "acceptEdits") return [{ permission: "edit", action: "allow", pattern: "*" }]
+  if (mode === "plan") {
+    return [
+      { permission: "edit", action: "deny", pattern: "*" },
+      { permission: "bash", action: "deny", pattern: "*" },
+    ]
+  }
+  if (mode === "dontAsk") return [{ permission: "*", action: "deny", pattern: "*" }]
+  return [{ permission: "*", action: "allow", pattern: "*" }]
+}
 
 export const node = LayerNode.make({
   service: Service,

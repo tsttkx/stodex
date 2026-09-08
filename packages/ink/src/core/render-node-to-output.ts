@@ -1,24 +1,39 @@
-import indentString from "indent-string"
-import { applyTextStyles } from "./colorize.js"
-import type { DOMElement } from "./dom.js"
-import getMaxWidth from "./get-max-width.js"
-import type { Rectangle } from "./layout/geometry.js"
-import { LayoutDisplay, LayoutEdge, type LayoutNode } from "./layout/node.js"
-import { nodeCache, pendingClears } from "./node-cache.js"
-import type Output from "./output.js"
-import renderBorder from "./render-border.js"
-import type { Screen } from "./screen.js"
-import { type StyledSegment, squashTextNodesToSegments } from "./squash-text-nodes.js"
-import type { Color } from "./styles.js"
-import { isXtermJs } from "./terminal.js"
-import { widestLine } from "./widest-line.js"
-import wrapText from "./wrap-text.js"
+import indentString from 'indent-string'
+import { applyTextStyles } from './colorize.js'
+import type { DOMElement } from './dom.js'
+import getMaxWidth from './get-max-width.js'
+import type { Rectangle } from './layout/geometry.js'
+import { LayoutDisplay, LayoutEdge, type LayoutNode } from './layout/node.js'
+import { nodeCache, pendingClears } from './node-cache.js'
+import type Output from './output.js'
+import renderBorder from './render-border.js'
+import type { Screen } from './screen.js'
+import {
+  type StyledSegment,
+  squashTextNodesToSegments,
+} from './squash-text-nodes.js'
+import type { Color } from './styles.js'
+import { isXtermJs } from './terminal.js'
+import { widestLine } from './widest-line.js'
+import wrapText from './wrap-text.js'
+
+// Like the source node/StructuredDiff caches, keep prepared output with its
+// owner. Scrolling changes placement, not text; resize/style/content changes
+// invalidate this entry. Weak keys release unmounted transcript content.
+const textRenderCache = new WeakMap<DOMElement, {
+  width: number
+  backgroundColor?: Color
+  paddingX: number
+  paddingY: number
+  text: string
+  softWrap?: boolean[]
+}>()
 
 // Matches detectXtermJsWheel() in ScrollKeybindingHandler.tsx — the curve
 // and drain must agree on terminal detection. TERM_PROGRAM check is the sync
 // fallback; isXtermJs() is the authoritative XTVERSION-probe result.
 function isXtermJsHost(): boolean {
-  return process.env.TERM_PROGRAM === "vscode" || isXtermJs()
+  return process.env.TERM_PROGRAM === 'vscode' || isXtermJs()
 }
 
 // Per-frame scratch: set when any node's yoga position/size differs from
@@ -118,7 +133,11 @@ const SCROLL_STEP_HIGH = 3 // pending ≥ HIGH: fast flick
 const SCROLL_MAX_PENDING = 30 // snap excess beyond this
 
 // xterm.js adaptive drain. Returns rows applied; mutates pendingScrollDelta.
-function drainAdaptive(node: DOMElement, pending: number, innerHeight: number): number {
+function drainAdaptive(
+  node: DOMElement,
+  pending: number,
+  innerHeight: number,
+): number {
   const sign = pending > 0 ? 1 : -1
   let abs = Math.abs(pending)
   let applied = 0
@@ -128,7 +147,12 @@ function drainAdaptive(node: DOMElement, pending: number, innerHeight: number): 
     abs = SCROLL_MAX_PENDING
   }
   // ≤5: drain all (slow click = instant). Above: small fixed step.
-  const step = abs <= SCROLL_INSTANT_THRESHOLD ? abs : abs < SCROLL_HIGH_PENDING ? SCROLL_STEP_MED : SCROLL_STEP_HIGH
+  const step =
+    abs <= SCROLL_INSTANT_THRESHOLD
+      ? abs
+      : abs < SCROLL_HIGH_PENDING
+        ? SCROLL_STEP_MED
+        : SCROLL_STEP_HIGH
   applied += sign * step
   const rem = abs - step
   // Cap total at innerHeight-1 so DECSTBM blit+shift fast path fires
@@ -146,7 +170,11 @@ function drainAdaptive(node: DOMElement, pending: number, innerHeight: number): 
 
 // Native proportional drain. step = max(MIN, floor(abs*3/4)), capped at
 // innerHeight-1 so DECSTBM + blit+shift fast path fire.
-function drainProportional(node: DOMElement, pending: number, innerHeight: number): number {
+function drainProportional(
+  node: DOMElement,
+  pending: number,
+  innerHeight: number,
+): number {
   const abs = Math.abs(pending)
   const cap = Math.max(1, innerHeight - 1)
   const step = Math.min(cap, Math.max(SCROLL_MIN_PER_FRAME, (abs * 3) >> 2))
@@ -162,8 +190,8 @@ function drainProportional(node: DOMElement, pending: number, innerHeight: numbe
 // OSC 8 hyperlink escape sequences. Empty params (;;) — ansi-tokenize only
 // recognizes this exact prefix. The id= param (for grouping wrapped lines)
 // is added at terminal-output time in termio/osc.ts link().
-const OSC = "\u001B]"
-const BEL = "\u0007"
+const OSC = '\u001B]'
+const BEL = '\u0007'
 
 function wrapWithOsc8Link(text: string, url: string): string {
   return `${OSC}8;;${url}${BEL}${text}${OSC}8;;${BEL}`
@@ -199,7 +227,7 @@ function applyStylesToWrappedText(
   originalPlain: string,
   trimEnabled: boolean = false,
 ): string {
-  const lines = wrappedPlain.split("\n")
+  const lines = wrappedPlain.split('\n')
   const resultLines: string[] = []
 
   let charIndex = 0
@@ -212,17 +240,21 @@ function applyStylesToWrappedText(
     // whitespace was preserved and we shouldn't skip.
     if (trimEnabled && line.length > 0) {
       const lineStartsWithWhitespace = /\s/.test(line[0]!)
-      const originalHasWhitespace = charIndex < originalPlain.length && /\s/.test(originalPlain[charIndex]!)
+      const originalHasWhitespace =
+        charIndex < originalPlain.length && /\s/.test(originalPlain[charIndex]!)
 
       // Only skip if original has whitespace but line doesn't
       if (originalHasWhitespace && !lineStartsWithWhitespace) {
-        while (charIndex < originalPlain.length && /\s/.test(originalPlain[charIndex]!)) {
+        while (
+          charIndex < originalPlain.length &&
+          /\s/.test(originalPlain[charIndex]!)
+        ) {
           charIndex++
         }
       }
     }
 
-    let styledLine = ""
+    let styledLine = ''
     let runStart = 0
     let runSegmentIndex = charToSegment[charIndex] ?? 0
 
@@ -269,7 +301,12 @@ function applyStylesToWrappedText(
     // wrapping-inserted newlines). Without this, charIndex gets out of sync
     // because the newline is in originalPlain/charToSegment but not in the
     // split lines.
-    if (charIndex < originalPlain.length && originalPlain[charIndex] === "\n") {
+    // A CRLF source break consumes two characters in the segment map, even
+    // though wrapping emits one LF. The pair can span styled segments.
+    if (originalPlain[charIndex] === '\r' && originalPlain[charIndex + 1] === '\n') {
+      charIndex++
+    }
+    if (charIndex < originalPlain.length && originalPlain[charIndex] === '\n') {
       charIndex++
     }
 
@@ -283,9 +320,15 @@ function applyStylesToWrappedText(
       const nextLineFirstChar = nextLine.length > 0 ? nextLine[0] : null
 
       // Skip whitespace until we hit a char that matches the next line's first char
-      while (charIndex < originalPlain.length && /\s/.test(originalPlain[charIndex]!)) {
+      while (
+        charIndex < originalPlain.length &&
+        /\s/.test(originalPlain[charIndex]!)
+      ) {
         // Stop if we found the character that starts the next line
-        if (nextLineFirstChar !== null && originalPlain[charIndex] === nextLineFirstChar) {
+        if (
+          nextLineFirstChar !== null &&
+          originalPlain[charIndex] === nextLineFirstChar
+        ) {
           break
         }
         charIndex++
@@ -293,7 +336,7 @@ function applyStylesToWrappedText(
     }
   }
 
-  return resultLines.join("\n")
+  return resultLines.join('\n')
 }
 
 /**
@@ -311,23 +354,25 @@ function wrapWithSoftWrap(
   maxWidth: number,
   textWrap: Parameters<typeof wrapText>[2],
 ): { wrapped: string; softWrap: boolean[] | undefined } {
-  if (textWrap !== "wrap" && textWrap !== "wrap-trim") {
+  if (textWrap !== 'wrap' && textWrap !== 'wrap-trim') {
     return {
       wrapped: wrapText(plainText, maxWidth, textWrap),
       softWrap: undefined,
     }
   }
-  const origLines = plainText.split("\n")
+  // Consume CRLF as one source break. Passing a trailing CR to wrapText
+  // turns it into another LF before the pieces are joined below.
+  const origLines = plainText.split(/\r?\n/)
   const outLines: string[] = []
   const softWrap: boolean[] = []
   for (const orig of origLines) {
-    const pieces = wrapText(orig, maxWidth, textWrap).split("\n")
+    const pieces = wrapText(orig, maxWidth, textWrap).split('\n')
     for (let i = 0; i < pieces.length; i++) {
       outLines.push(pieces[i]!)
       softWrap.push(i > 0)
     }
   }
-  return { wrapped: outLines.join("\n"), softWrap }
+  return { wrapped: outLines.join('\n'), softWrap }
 }
 
 // If parent container is `<Box>`, text nodes will be treated as separate nodes in
@@ -336,13 +381,17 @@ function wrapWithSoftWrap(
 // and use it as offset for the rest of the nodes
 // Only first node is taken into account, because other text nodes can't have margin or padding,
 // so their coordinates will be relative to the first node anyway
-function applyPaddingToText(node: DOMElement, text: string, softWrap?: boolean[]): string {
+function applyPaddingToText(
+  node: DOMElement,
+  text: string,
+  softWrap?: boolean[],
+): string {
   const yogaNode = node.childNodes[0]?.yogaNode
 
   if (yogaNode) {
     const offsetX = yogaNode.getComputedLeft()
     const offsetY = yogaNode.getComputedTop()
-    text = "\n".repeat(offsetY) + indentString(text, offsetX)
+    text = '\n'.repeat(offsetY) + indentString(text, offsetX)
     if (softWrap && offsetY > 0) {
       // Prepend `false` for each padding line so indices stay aligned
       // with text.split('\n'). Mutate in place — caller owns the array.
@@ -415,7 +464,7 @@ function renderNodeToOutput(
     // (best matches in an autocomplete). By clamping to 0, we shift the element
     // down so the top rows are visible and the bottom overflows below — the
     // opaque prop ensures it paints over whatever is underneath.
-    if (y < 0 && node.style.position === "absolute") {
+    if (y < 0 && node.style.position === 'absolute') {
       y = 0
     }
 
@@ -438,7 +487,7 @@ function renderNodeToOutput(
       const fw = Math.floor(width)
       const fh = Math.floor(height)
       output.blit(prevScreen, fx, fy, fw, fh)
-      if (node.style.position === "absolute") {
+      if (node.style.position === 'absolute') {
         absoluteRectsCur.push(cached)
       }
       // Absolute descendants can paint outside this node's layout bounds
@@ -455,7 +504,11 @@ function renderNodeToOutput(
     // Dirty: content changed. Moved: position/size changed (e.g., sibling
     // above changed height), old cells still on the terminal.
     const positionChanged =
-      cached !== undefined && (cached.x !== x || cached.y !== y || cached.width !== width || cached.height !== height)
+      cached !== undefined &&
+      (cached.x !== x ||
+        cached.y !== y ||
+        cached.width !== width ||
+        cached.height !== height)
     if (positionChanged) {
       layoutShifted = true
     }
@@ -467,7 +520,7 @@ function renderNodeToOutput(
           width: Math.floor(cached.width),
           height: Math.floor(cached.height),
         },
-        node.style.position === "absolute",
+        node.style.position === 'absolute',
       )
     }
 
@@ -504,88 +557,107 @@ function renderNodeToOutput(
       return
     }
 
-    if (node.nodeName === "ink-raw-ansi") {
+    if (node.nodeName === 'ink-raw-ansi') {
       // Pre-rendered ANSI content. The producer already wrapped to width and
       // emitted terminal-ready escape codes. Skip squash, measure, wrap, and
       // style re-application — output.write() parses ANSI directly into cells.
-      const text = node.attributes["rawText"] as string
+      const text = node.attributes['rawText'] as string
       if (text) {
         output.write(x, y, text)
       }
-    } else if (node.nodeName === "ink-text") {
-      const segments = squashTextNodesToSegments(
-        node,
-        inheritedBackgroundColor ? { backgroundColor: inheritedBackgroundColor } : undefined,
-      )
+    } else if (node.nodeName === 'ink-text') {
+      const maxWidth = Math.min(getMaxWidth(yogaNode), output.width - x)
+      const paddingX = node.childNodes[0]?.yogaNode?.getComputedLeft() ?? 0
+      const paddingY = node.childNodes[0]?.yogaNode?.getComputedTop() ?? 0
+      const prepared = textRenderCache.get(node)
+      if (!node.dirty && prepared?.width === maxWidth &&
+          prepared.backgroundColor === inheritedBackgroundColor &&
+          prepared.paddingX === paddingX && prepared.paddingY === paddingY) {
+        output.write(x, y, prepared.text, prepared.softWrap)
+      } else {
+        const segments = squashTextNodesToSegments(
+          node,
+          inheritedBackgroundColor
+            ? { backgroundColor: inheritedBackgroundColor }
+            : undefined,
+        )
 
-      // First, get plain text to check if wrapping is needed
-      const plainText = segments.map((s) => s.text).join("")
+        // First, get plain text to check if wrapping is needed
+        const plainText = segments.map(s => s.text).join('')
 
-      if (plainText.length > 0) {
-        // Upstream Ink uses getMaxWidth(yogaNode) unclamped here. That
-        // width comes from Yoga's AtMost pass and can exceed the actual
-        // screen space (see getMaxWidth docstring). Yoga's height for this
-        // node already reflects the constrained Exactly pass, so clamping
-        // the wrap width here keeps line count consistent with layout.
-        // Without this, characters past the screen edge are dropped by
-        // setCellAt's bounds check.
-        const maxWidth = Math.min(getMaxWidth(yogaNode), output.width - x)
-        const textWrap = node.style.textWrap ?? "wrap"
+        if (plainText.length > 0) {
+          // Upstream Ink uses getMaxWidth(yogaNode) unclamped here. That
+          // width comes from Yoga's AtMost pass and can exceed the actual
+          // screen space (see getMaxWidth docstring). Yoga's height for this
+          // node already reflects the constrained Exactly pass, so clamping
+          // the wrap width here keeps line count consistent with layout.
+          // Without this, characters past the screen edge are dropped by
+          // setCellAt's bounds check.
+          const textWrap = node.style.textWrap ?? 'wrap'
 
-        // Check if wrapping is needed
-        const needsWrapping = widestLine(plainText) > maxWidth
+          // Check if wrapping is needed
+          const needsWrapping = widestLine(plainText) > maxWidth
 
-        let text: string
-        let softWrap: boolean[] | undefined
-        if (needsWrapping && segments.length === 1) {
-          // Single segment: wrap plain text first, then apply styles to each line
-          const segment = segments[0]!
-          const w = wrapWithSoftWrap(plainText, maxWidth, textWrap)
-          softWrap = w.softWrap
-          text = w.wrapped
-            .split("\n")
-            .map((line) => {
-              let styled = applyTextStyles(line, segment.styles)
-              // Apply OSC 8 hyperlink per-line so each line is independently
-              // clickable. output.ts splits on newlines and tokenizes each
-              // line separately, so a single wrapper around the whole block
-              // would only apply the hyperlink to the first line.
-              if (segment.hyperlink) {
-                styled = wrapWithOsc8Link(styled, segment.hyperlink)
-              }
-              return styled
-            })
-            .join("\n")
-        } else if (needsWrapping) {
-          // Multiple segments with wrapping: wrap plain text first, then re-apply
-          // each segment's styles based on character positions. This preserves
-          // per-segment styles even when text wraps across lines.
-          const w = wrapWithSoftWrap(plainText, maxWidth, textWrap)
-          softWrap = w.softWrap
-          const charToSegment = buildCharToSegmentMap(segments)
-          text = applyStylesToWrappedText(w.wrapped, segments, charToSegment, plainText, textWrap === "wrap-trim")
-          // Hyperlinks are handled per-run in applyStylesToWrappedText via
-          // wrapWithOsc8Link, similar to how styles are applied per-run.
+          let text: string
+          let softWrap: boolean[] | undefined
+          if (needsWrapping && segments.length === 1) {
+            // Single segment: wrap plain text first, then apply styles to each line
+            const segment = segments[0]!
+            const w = wrapWithSoftWrap(plainText, maxWidth, textWrap)
+            softWrap = w.softWrap
+            text = w.wrapped
+              .split('\n')
+              .map(line => {
+                let styled = applyTextStyles(line, segment.styles)
+                // Apply OSC 8 hyperlink per-line so each line is independently
+                // clickable. output.ts splits on newlines and tokenizes each
+                // line separately, so a single wrapper around the whole block
+                // would only apply the hyperlink to the first line.
+                if (segment.hyperlink) {
+                  styled = wrapWithOsc8Link(styled, segment.hyperlink)
+                }
+                return styled
+              })
+              .join('\n')
+          } else if (needsWrapping) {
+            // Multiple segments with wrapping: wrap plain text first, then re-apply
+            // each segment's styles based on character positions. This preserves
+            // per-segment styles even when text wraps across lines.
+            const w = wrapWithSoftWrap(plainText, maxWidth, textWrap)
+            softWrap = w.softWrap
+            const charToSegment = buildCharToSegmentMap(segments)
+            text = applyStylesToWrappedText(
+              w.wrapped,
+              segments,
+              charToSegment,
+              plainText,
+              textWrap === 'wrap-trim',
+            )
+            // Hyperlinks are handled per-run in applyStylesToWrappedText via
+            // wrapWithOsc8Link, similar to how styles are applied per-run.
+          } else {
+            // No wrapping needed: apply styles directly
+            text = segments
+              .map(segment => {
+                let styledText = applyTextStyles(segment.text, segment.styles)
+                if (segment.hyperlink) {
+                  styledText = wrapWithOsc8Link(styledText, segment.hyperlink)
+                }
+                return styledText
+              })
+              .join('')
+          }
+
+          text = applyPaddingToText(node, text, softWrap)
+          textRenderCache.set(node, { width: maxWidth, backgroundColor: inheritedBackgroundColor, paddingX, paddingY, text, softWrap })
+          output.write(x, y, text, softWrap)
         } else {
-          // No wrapping needed: apply styles directly
-          text = segments
-            .map((segment) => {
-              let styledText = applyTextStyles(segment.text, segment.styles)
-              if (segment.hyperlink) {
-                styledText = wrapWithOsc8Link(styledText, segment.hyperlink)
-              }
-              return styledText
-            })
-            .join("")
+          textRenderCache.delete(node)
         }
-
-        text = applyPaddingToText(node, text, softWrap)
-
-        output.write(x, y, text, softWrap)
       }
-    } else if (node.nodeName === "ink-box") {
-      const boxBackgroundColor = node.style.backgroundColor ?? inheritedBackgroundColor
-      const backgroundChanged = cached !== undefined && cached.backgroundColor !== boxBackgroundColor
+    } else if (node.nodeName === 'ink-box') {
+      const boxBackgroundColor =
+        node.style.backgroundColor ?? inheritedBackgroundColor
 
       // Mark this box's region as non-selectable (fullscreen text
       // selection). noSelect ops are applied AFTER blits/writes in
@@ -601,7 +673,7 @@ function renderNodeToOutput(
       // `  ⎿  ` prefix on row 0 or the blank cells under it on row 1+.
       if (node.style.noSelect) {
         const boxX = Math.floor(x)
-        const fromEdge = node.style.noSelect === "from-left-edge"
+        const fromEdge = node.style.noSelect === 'from-left-edge'
         output.noSelect({
           x: fromEdge ? 0 : boxX,
           y: Math.floor(y),
@@ -612,24 +684,32 @@ function renderNodeToOutput(
 
       const overflowX = node.style.overflowX ?? node.style.overflow
       const overflowY = node.style.overflowY ?? node.style.overflow
-      const clipHorizontally = overflowX === "hidden" || overflowX === "scroll"
-      const clipVertically = overflowY === "hidden" || overflowY === "scroll"
-      const isScrollY = overflowY === "scroll"
+      const clipHorizontally = overflowX === 'hidden' || overflowX === 'scroll'
+      const clipVertically = overflowY === 'hidden' || overflowY === 'scroll'
+      const isScrollY = overflowY === 'scroll'
 
       const needsClip = clipHorizontally || clipVertically
       let y1: number | undefined
       let y2: number | undefined
       if (needsClip) {
-        const x1 = clipHorizontally ? x + yogaNode.getComputedBorder(LayoutEdge.Left) : undefined
-
-        const x2 = clipHorizontally
-          ? x + yogaNode.getComputedWidth() - yogaNode.getComputedBorder(LayoutEdge.Right)
+        const x1 = clipHorizontally
+          ? x + yogaNode.getComputedBorder(LayoutEdge.Left)
           : undefined
 
-        y1 = clipVertically ? y + yogaNode.getComputedBorder(LayoutEdge.Top) : undefined
+        const x2 = clipHorizontally
+          ? x +
+            yogaNode.getComputedWidth() -
+            yogaNode.getComputedBorder(LayoutEdge.Right)
+          : undefined
+
+        y1 = clipVertically
+          ? y + yogaNode.getComputedBorder(LayoutEdge.Top)
+          : undefined
 
         y2 = clipVertically
-          ? y + yogaNode.getComputedHeight() - yogaNode.getComputedBorder(LayoutEdge.Bottom)
+          ? y +
+            yogaNode.getComputedHeight() -
+            yogaNode.getComputedBorder(LayoutEdge.Bottom)
           : undefined
 
         output.clip({ x1, x2, y1, y2 })
@@ -645,10 +725,15 @@ function renderNodeToOutput(
         const padTop = yogaNode.getComputedPadding(LayoutEdge.Top)
         const innerHeight = Math.max(
           0,
-          (y2 ?? y + height) - (y1 ?? y) - padTop - yogaNode.getComputedPadding(LayoutEdge.Bottom),
+          (y2 ?? y + height) -
+            (y1 ?? y) -
+            padTop -
+            yogaNode.getComputedPadding(LayoutEdge.Bottom),
         )
 
-        const content = node.childNodes.find((c) => (c as DOMElement).yogaNode) as DOMElement | undefined
+        const content = node.childNodes.find(c => (c as DOMElement).yogaNode) as
+          | DOMElement
+          | undefined
         const contentYoga = content?.yogaNode
         // scrollHeight is the intrinsic height of the content wrapper.
         // Do NOT add getComputedTop() — that's the wrapper's offset
@@ -699,14 +784,16 @@ function renderNodeToOutput(
         // active text selection by the same delta (native terminal behavior:
         // view keeps scrolling, highlight walks up with the text).
         const scrollTopBeforeFollow = node.scrollTop ?? 0
-        const sticky = node.stickyScroll ?? Boolean(node.attributes["stickyScroll"])
+        const sticky =
+          node.stickyScroll ?? Boolean(node.attributes['stickyScroll'])
         const prevMaxScroll = Math.max(0, prevScrollHeight - prevInnerHeight)
         // Positional check only valid when content grew — virtualization can
         // transiently SHRINK scrollHeight (tail unmount + stale heightCache
         // spacer) making scrollTop >= prevMaxScroll true by artifact, not
         // because the user was at bottom.
         const grew = scrollHeight >= prevScrollHeight
-        const atBottom = sticky || (grew && scrollTopBeforeFollow >= prevMaxScroll)
+        const atBottom =
+          sticky || (grew && scrollTopBeforeFollow >= prevMaxScroll)
         if (atBottom && (node.pendingScrollDelta ?? 0) >= 0) {
           node.scrollTop = maxScroll
           node.pendingScrollDelta = undefined
@@ -720,7 +807,10 @@ function renderNodeToOutput(
           // undefined (never set by user action) leave it alone — setting it
           // would make the sticky flag sticky-by-default and lock out
           // direct scrollTop writes (e.g. the alt-screen-perf test).
-          if (node.stickyScroll === false && scrollTopBeforeFollow >= prevMaxScroll) {
+          if (
+            node.stickyScroll === false &&
+            scrollTopBeforeFollow >= prevMaxScroll
+          ) {
             node.stickyScroll = true
           }
         }
@@ -758,9 +848,13 @@ function renderNodeToOutput(
           // perceived stall at the edge). Past-clamp drain caps at ~4 rows/
           // frame, roughly matching React's slide rate so the gap stays
           // bounded and catch-up is quick once input stops.
-          const pastClamp = haveClamp && ((pending < 0 && cur < cMin) || (pending > 0 && cur > cMax))
+          const pastClamp =
+            haveClamp &&
+            ((pending < 0 && cur < cMin) || (pending > 0 && cur > cMax))
           const eff = pastClamp ? Math.min(4, innerHeight >> 3) : innerHeight
-          cur += isXtermJsHost() ? drainAdaptive(node, pending, eff) : drainProportional(node, pending, eff)
+          cur += isXtermJsHost()
+            ? drainAdaptive(node, pending, eff)
+            : drainProportional(node, pending, eff)
         } else if (pending === 0) {
           // Opposite scrollBy calls cancelled to zero — clear so we don't
           // schedule an infinite loop of no-op drain frames.
@@ -775,7 +869,9 @@ function renderNodeToOutput(
         // the right range. Not scheduling scrollDrainNode here keeps the
         // clamp passive — React's commit → resetAfterCommit → onRender will
         // paint again with fresh bounds.
-        const clamped = haveClamp ? Math.max(cMin, Math.min(scrollTop, cMax)) : scrollTop
+        const clamped = haveClamp
+          ? Math.max(cMin, Math.min(scrollTop, cMax))
+          : scrollTop
         node.scrollTop = scrollTop
         // Clamp hitting top/bottom consumes any remainder. Set drainPending
         // only after clamp so a wasted no-op frame isn't scheduled.
@@ -798,18 +894,15 @@ function renderNodeToOutput(
           let hint: ScrollHint | null = null
           if (contentCached && contentCached.y !== contentY) {
             // delta = newScrollTop - oldScrollTop (positive = scrolled down).
-            // Capture a DECSTBM hint if the container itself didn't move,
-            // spans the complete terminal width, and the shift fits within
-            // the viewport. DECSTBM only has vertical margins, so using it
-            // for one column of a split view would scroll adjacent columns.
+            // Capture a DECSTBM hint if the container itself didn't move
+            // and the shift fits within the viewport — otherwise the full
+            // rewrite is needed anyway, and layoutShifted stays the fallback.
             const delta = contentCached.y - contentY
             const regionTop = Math.floor(y + contentYoga.getComputedTop())
             const regionBottom = regionTop + innerHeight - 1
             if (
               cached?.y === y &&
               cached.height === height &&
-              Math.floor(x) === 0 &&
-              Math.floor(width) === output.width &&
               innerHeight > 0 &&
               Math.abs(delta) < innerHeight
             ) {
@@ -842,7 +935,10 @@ function renderNodeToOutput(
           const scrollHeight = contentYoga.getComputedHeight()
           const prevHeight = contentCached?.height ?? scrollHeight
           const heightDelta = scrollHeight - prevHeight
-          const safeForFastPath = !hint || heightDelta === 0 || (hint.delta > 0 && heightDelta === hint.delta)
+          const safeForFastPath =
+            !hint ||
+            heightDelta === 0 ||
+            (hint.delta > 0 && heightDelta === hint.delta)
           // scrollHint is set above when hint is captured. If safeForFastPath
           // is false the full path renders a next.screen that doesn't match
           // the DECSTBM shift — emitting DECSTBM leaves stale rows (seen as
@@ -872,7 +968,7 @@ function renderNodeToOutput(
             // pass clears dirty flags, and edge-spanning children would be
             // missed by the second pass without this snapshot.
             const dirtyChildren = content.dirty
-              ? new Set(content.childNodes.filter((c) => (c as DOMElement).dirty))
+              ? new Set(content.childNodes.filter(c => (c as DOMElement).dirty))
               : null
             renderScrolledChildren(
               content,
@@ -908,7 +1004,7 @@ function renderNodeToOutput(
             if (dirtyChildren) {
               const edgeTopLocal = edgeTop - contentY
               const edgeBottomLocal = edgeBottom + 1 - contentY
-              const spaces = " ".repeat(w)
+              const spaces = ' '.repeat(w)
               // Track cumulative height change of children iterated so far.
               // A clean child's yogaTop is unchanged iff this is zero (no
               // sibling above it grew/shrank/mounted). When zero, the skip
@@ -941,9 +1037,14 @@ function renderNodeToOutput(
                   cumHeightShift += childH - (prev ? prev.height : 0)
                 }
                 // Skip culled children (outside viewport)
-                if (childBottom <= scrollTop || childTop >= scrollTop + innerHeight) continue
+                if (
+                  childBottom <= scrollTop ||
+                  childTop >= scrollTop + innerHeight
+                )
+                  continue
                 // Skip children entirely within edge rows (already rendered)
-                if (childTop >= edgeTopLocal && childBottom <= edgeBottomLocal) continue
+                if (childTop >= edgeTopLocal && childBottom <= edgeBottomLocal)
+                  continue
                 const screenY = Math.floor(contentY + childTop)
                 // Clean children reaching here have cumHeightShift ≠ 0 OR
                 // no cache. Re-check precisely: cached.y − delta is where
@@ -953,7 +1054,10 @@ function renderNodeToOutput(
                 // painted it → render.
                 if (!isDirty) {
                   const childCached = nodeCache.get(childElem)
-                  if (childCached && Math.floor(childCached.y) - delta === screenY) {
+                  if (
+                    childCached &&
+                    Math.floor(childCached.y) - delta === screenY
+                  ) {
                     continue
                   }
                 }
@@ -967,7 +1071,7 @@ function renderNodeToOutput(
                 if (screenY < screenBottom) {
                   const fill = Array(screenBottom - screenY)
                     .fill(spaces)
-                    .join("\n")
+                    .join('\n')
                   output.write(Math.floor(x), screenY, fill)
                   output.clip({
                     x1: undefined,
@@ -993,17 +1097,21 @@ function renderNodeToOutput(
             // pixels sit at (rect.y - delta) — neither edge render nor the
             // overlay's own re-render covers them. Wipe and re-render
             // ScrollBox content so the diff writes correct cells.
-            const spaces = absoluteRectsPrev.length ? " ".repeat(w) : ""
+            const spaces = absoluteRectsPrev.length ? ' '.repeat(w) : ''
             for (const r of absoluteRectsPrev) {
               if (r.y >= bottom + 1 || r.y + r.height <= top) continue
               const shiftedTop = Math.max(top, Math.floor(r.y) - delta)
-              const shiftedBottom = Math.min(bottom + 1, Math.floor(r.y + r.height) - delta)
+              const shiftedBottom = Math.min(
+                bottom + 1,
+                Math.floor(r.y + r.height) - delta,
+              )
               // Skip if entirely within edge rows (already rendered).
-              if (shiftedTop >= edgeTop && shiftedBottom <= edgeBottom + 1) continue
+              if (shiftedTop >= edgeTop && shiftedBottom <= edgeBottom + 1)
+                continue
               if (shiftedTop >= shiftedBottom) continue
               const fill = Array(shiftedBottom - shiftedTop)
                 .fill(spaces)
-                .join("\n")
+                .join('\n')
               output.write(Math.floor(x), shiftedTop, fill)
               output.clip({
                 x1: undefined,
@@ -1091,11 +1199,11 @@ function renderNodeToOutput(
           const innerWidth = Math.floor(width) - borderLeft - borderRight
           const innerHeight = Math.floor(height) - borderTop - borderBottom
           if (innerWidth > 0 && innerHeight > 0) {
-            const spaces = " ".repeat(innerWidth)
+            const spaces = ' '.repeat(innerWidth)
             const fillLine = ownBackgroundColor
               ? applyTextStyles(spaces, { backgroundColor: ownBackgroundColor })
               : spaces
-            const fill = Array(innerHeight).fill(fillLine).join("\n")
+            const fill = Array(innerHeight).fill(fillLine).join('\n')
             output.write(x + borderLeft, y + borderTop, fill)
           }
         }
@@ -1106,12 +1214,14 @@ function renderNodeToOutput(
           x,
           y,
           hasRemovedChild,
-          // backgroundColor and opaque disable child blit because their fill
-          // overwrites the interior. A changed effective background also
-          // disables it for this frame: clean child cells in prevScreen still
-          // carry the old inherited background even when this box no longer
-          // paints one.
-          ownBackgroundColor || node.style.opaque || backgroundChanged ? undefined : prevScreen,
+          // backgroundColor and opaque both disable child blit: the fill
+          // overwrites the entire interior each render, so any child whose
+          // layout position shifted would blit stale cells from prevScreen
+          // on top of the fresh fill. Previously opaque kept blit enabled
+          // on the assumption that plain-space fill + unchanged children =
+          // valid composite, but children CAN reposition (ScrollBox remeasure
+          // on re-render → /permissions body blanked on Down arrow, #25436).
+          ownBackgroundColor || node.style.opaque ? undefined : prevScreen,
           boxBackgroundColor,
         )
       }
@@ -1124,23 +1234,22 @@ function renderNodeToOutput(
       // clearing operations. When a child shrinks, it clears its old area,
       // which may overlap with where the parent's border now is.
       renderBorder(x, y, node, output)
-    } else if (node.nodeName === "ink-root") {
-      renderChildren(node, output, x, y, hasRemovedChild, prevScreen, inheritedBackgroundColor)
+    } else if (node.nodeName === 'ink-root') {
+      renderChildren(
+        node,
+        output,
+        x,
+        y,
+        hasRemovedChild,
+        prevScreen,
+        inheritedBackgroundColor,
+      )
     }
 
     // Cache layout bounds for dirty tracking
-    const rect = {
-      x,
-      y,
-      width,
-      height,
-      top: yogaTop,
-      ...(node.nodeName === "ink-box"
-        ? { backgroundColor: node.style.backgroundColor ?? inheritedBackgroundColor }
-        : {}),
-    }
+    const rect = { x, y, width, height, top: yogaTop }
     nodeCache.set(node, rect)
-    if (node.style.position === "absolute") {
+    if (node.style.position === 'absolute') {
       absoluteRectsCur.push(rect)
     }
     node.dirty = false
@@ -1190,7 +1299,7 @@ function renderChildren(
     const childElem = childNode as DOMElement
     // Capture dirty before rendering — renderNodeToOutput clears the flag
     const wasDirty = childElem.dirty
-    const isAbsolute = childElem.style.position === "absolute"
+    const isAbsolute = childElem.style.position === 'absolute'
     renderNodeToOutput(childElem, output, {
       offsetX,
       offsetY,
@@ -1198,7 +1307,10 @@ function renderChildren(
       // Short-circuits on seenDirtyClipped (false in the common case) so
       // the opaque/bg reads don't happen per-child per-frame.
       skipSelfBlit:
-        seenDirtyClipped && isAbsolute && !childElem.style.opaque && childElem.style.backgroundColor === undefined,
+        seenDirtyClipped &&
+        isAbsolute &&
+        !childElem.style.opaque &&
+        childElem.style.backgroundColor === undefined,
       inheritedBackgroundColor,
     })
     if (wasDirty && !seenDirtyChild) {
@@ -1214,7 +1326,9 @@ function renderChildren(
 function clipsBothAxes(node: DOMElement): boolean {
   const ox = node.style.overflowX ?? node.style.overflow
   const oy = node.style.overflowY ?? node.style.overflow
-  return (ox === "hidden" || ox === "scroll") && (oy === "hidden" || oy === "scroll")
+  return (
+    (ox === 'hidden' || ox === 'scroll') && (oy === 'hidden' || oy === 'scroll')
+  )
 }
 
 // When Yoga squeezes a box to h=0, the ghost only happens if a sibling
@@ -1262,9 +1376,9 @@ function blitEscapingAbsoluteDescendants(
   const pr = px + pw
   const pb = py + ph
   for (const child of node.childNodes) {
-    if (child.nodeName === "#text") continue
+    if (child.nodeName === '#text') continue
     const elem = child as DOMElement
-    if (elem.style.position === "absolute") {
+    if (elem.style.position === 'absolute') {
       const cached = nodeCache.get(elem)
       if (cached) {
         absoluteRectsCur.push(cached)
@@ -1321,7 +1435,11 @@ function renderScrolledChildren(
       const cached = nodeCache.get(childElem)
       let top: number
       let height: number
-      if (cached?.top !== undefined && !childElem.dirty && cumHeightShift === 0) {
+      if (
+        cached?.top !== undefined &&
+        !childElem.dirty &&
+        cumHeightShift === 0
+      ) {
         top = cached.top
         height = cached.height
       } else {
@@ -1362,7 +1480,7 @@ function renderScrolledChildren(
 function dropSubtreeCache(node: DOMElement): void {
   nodeCache.delete(node)
   for (const child of node.childNodes) {
-    if (child.nodeName !== "#text") {
+    if (child.nodeName !== '#text') {
       dropSubtreeCache(child as DOMElement)
     }
   }

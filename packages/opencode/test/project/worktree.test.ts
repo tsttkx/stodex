@@ -1,5 +1,6 @@
 import { afterEach, describe, expect } from "bun:test"
 import path from "path"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
@@ -12,7 +13,7 @@ import { disposeAllInstances, provideInstance, TestInstance } from "../fixture/f
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
-  LayerNode.compile(LayerNode.group([Worktree.node, FSUtil.node, Git.node]), [
+  AppNodeBuilder.build(LayerNode.group([Worktree.node, FSUtil.node, Git.node, InstanceBootstrap.node]), [
     [InstanceStore.bootstrapNode, InstanceBootstrap.node],
   ]),
 )
@@ -186,6 +187,37 @@ describe("Worktree", () => {
             expect(info.name).toBeDefined()
             expect(info.branch ?? "").toStartWith("opencode/")
             expect(info.directory).toBeDefined()
+          }),
+        ),
+      { git: true },
+    )
+
+    it.instance(
+      "records the creation baseline and reports uncommitted and committed changes",
+      () =>
+        withCreatedWorktree(undefined, ({ info }) =>
+          Effect.gen(function* () {
+            const svc = yield* Worktree.Service
+            expect(info.baseCommit).toMatch(/^[0-9a-f]{7,}$/)
+
+            const file = path.join(info.directory, "worktree-changes.txt")
+            yield* Effect.promise(() => Bun.write(file, "change"))
+            const dirty = yield* svc.changes({ directory: info.directory, baseCommit: info.baseCommit })
+            expect(dirty.changedFiles).toBe(1)
+            expect(dirty.commits).toBe(0)
+
+            yield* git(info.directory, ["add", "worktree-changes.txt"])
+            yield* git(info.directory, [
+              "-c",
+              "user.name=Stodex",
+              "-c",
+              "user.email=stodex@example.invalid",
+              "commit",
+              "-m",
+              "change",
+            ])
+            const committed = yield* svc.changes({ directory: info.directory, baseCommit: info.baseCommit })
+            expect(committed.commits).toBe(1)
           }),
         ),
       { git: true },

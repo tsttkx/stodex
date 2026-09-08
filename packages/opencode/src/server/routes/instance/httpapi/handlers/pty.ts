@@ -52,7 +52,9 @@ export const ptyHandlers = HttpApiBuilder.group(InstanceHttpApi, "pty", (handler
     const pty = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
       return yield* effect.pipe(
         Effect.provide(
-          locations.get(Location.Ref.make({ directory: AbsolutePath.make((yield* InstanceState.context).directory) })),
+          locations
+            .get(Location.Ref.make({ directory: AbsolutePath.make((yield* InstanceState.context).directory) }))
+            .pipe(Layer.orDie),
         ),
       )
     })
@@ -173,7 +175,9 @@ export const ptyConnectHandlers = HttpApiBuilder.group(PtyConnectApi, "pty-conne
     const pty = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
       return yield* effect.pipe(
         Effect.provide(
-          locations.get(Location.Ref.make({ directory: AbsolutePath.make((yield* InstanceState.context).directory) })),
+          locations
+            .get(Location.Ref.make({ directory: AbsolutePath.make((yield* InstanceState.context).directory) }))
+            .pipe(Layer.orDie),
         ),
       )
     })

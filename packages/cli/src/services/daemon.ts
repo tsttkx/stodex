@@ -122,6 +122,7 @@ export const layer = Layer.effect(
           spawn(process.execPath, [...(entrypoint ? [entrypoint] : []), "serve", "--register"], {
             detached: true,
             stdio: "ignore",
+            windowsHide: process.platform === "win32",
           }).unref()
         },
         catch: (cause) => new Error("Failed to start server", { cause }),

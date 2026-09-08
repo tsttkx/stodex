@@ -56,7 +56,13 @@ const layer = Layer.effect(
         Identifier.create("tool", "ascending", Date.now() - Duration.toMillis(RETENTION)),
       )
       const entries = yield* fs.readDirectory(TRUNCATION_DIR).pipe(
-        Effect.map((all) => all.filter((name) => name.startsWith("tool_"))),
+        Effect.map((all) =>
+          all.filter((name) => {
+            if (!name.startsWith("tool_")) return false
+            const encoded = name.slice("tool_".length, "tool_".length + 12)
+            return /^[0-9a-f]{12}$/i.test(encoded)
+          }),
+        ),
         Effect.catch(() => Effect.succeed([])),
       )
       for (const entry of entries) {

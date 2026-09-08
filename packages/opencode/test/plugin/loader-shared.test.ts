@@ -46,6 +46,7 @@ function load(dir: string, flags?: Parameters<typeof RuntimeFlags.layer>[0]) {
     return yield* Effect.gen(function* () {
       const plugin = yield* Plugin.Service
       yield* plugin.list()
+      return yield* plugin.errors()
     }).pipe(
       Effect.provide(
         LayerNode.compile(Plugin.node, [
@@ -69,6 +70,25 @@ function load(dir: string, flags?: Parameters<typeof RuntimeFlags.layer>[0]) {
 }
 
 describe("plugin.loader.shared", () => {
+  it.live("preserves plugin initialization errors for doctor diagnostics", () =>
+    withTmp(
+      async (dir) => {
+        const file = path.join(dir, "broken-plugin.ts")
+        await Bun.write(file, 'export default async () => { throw new Error("doctor-plugin-boom") }\n')
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({ plugin: [pathToFileURL(file).href] }, null, 2),
+        )
+      },
+      (tmp) =>
+        Effect.gen(function* () {
+          expect(yield* load(tmp.path)).toEqual([
+            expect.stringContaining("doctor-plugin-boom"),
+          ])
+        }),
+    ),
+  )
+
   it.live("loads a file:// plugin function export", () =>
     withTmp(
       async (dir) => {

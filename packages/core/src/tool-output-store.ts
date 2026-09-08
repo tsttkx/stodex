@@ -1,30 +1,57 @@
 export * as ToolOutputStore from "./tool-output-store"
 
 import path from "path"
+import { constants } from "node:fs"
+import { mkdir, open, unlink } from "node:fs/promises"
 import { Context, Duration, Effect, Layer, Option, Schedule, Schema } from "effect"
 import { Config } from "./config"
 import { FSUtil } from "./fs-util"
 import { Global } from "./global"
 import { makeGlobalNode, makeLocationNode } from "./effect/app-node"
 import { SessionSchema } from "./session/schema"
-import { Identifier } from "./util/identifier"
 import type { ToolOutput } from "@opencode-ai/llm"
+import { decodeProcessOutput } from "./util/process-output"
 
 export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024
 export const RETENTION = Duration.days(7)
 
 export const MANAGED_DIRECTORY = "tool-output"
+export const PREVIEW_SIZE_BYTES = 2_000
+export const PERSISTED_OUTPUT_TAG = "<persisted-output>"
+export const PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+export const TOOL_RESULT_CLEARED_MESSAGE = "[Old tool result content cleared]"
 
 export interface BoundInput {
   readonly sessionID: SessionSchema.ID
   readonly toolCallID: string
+  readonly toolName?: string
   readonly output: ToolOutput
 }
 
 export interface BoundResult {
   readonly output: ToolOutput
   readonly outputPaths: ReadonlyArray<string>
+}
+
+export interface PersistInput {
+  readonly sessionID: SessionSchema.ID
+  readonly toolCallID: string
+  readonly content: string
+  readonly isJson?: boolean
+}
+
+export interface PersistedResult {
+  readonly filepath: string
+  readonly originalSize: number
+  readonly preview: string
+  readonly hasMore: boolean
+}
+
+export interface StreamCapture {
+  readonly append: (chunk: Uint8Array) => void
+  readonly flush: () => Effect.Effect<void, Error>
+  readonly finalize: (input: { readonly persist: boolean }) => Effect.Effect<PersistedResult | undefined, Error>
 }
 
 export class StorageError extends Schema.TaggedErrorClass<StorageError>()("ToolOutputStore.StorageError", {
@@ -41,73 +68,37 @@ export type Error = StorageError
 
 export interface Interface {
   readonly limits: () => Effect.Effect<{ readonly maxLines: number; readonly maxBytes: number }>
+  readonly persist: (input: PersistInput) => Effect.Effect<PersistedResult, Error>
+  /** Captures producer output without removing AppProcess's bounded in-memory preview. */
+  readonly capture?: (input: { readonly sessionID: SessionSchema.ID; readonly toolCallID: string }) => StreamCapture
   readonly bound: (input: BoundInput) => Effect.Effect<BoundResult, Error>
   readonly cleanup: () => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/ToolOutputStore") {}
 
-const takePrefix = (input: string, maximumBytes: number) => {
-  let bytes = 0
-  let content = ""
-  for (const char of input) {
-    const size = Buffer.byteLength(char, "utf-8")
-    if (bytes + size > maximumBytes) break
-    content += char
-    bytes += size
-  }
-  return content
-}
-
-const takeSuffix = (input: string, maximumBytes: number) => {
-  let bytes = 0
-  const content: string[] = []
-  for (const char of Array.from(input).toReversed()) {
-    const size = Buffer.byteLength(char, "utf-8")
-    if (bytes + size > maximumBytes) break
-    content.unshift(char)
-    bytes += size
-  }
-  return content.join("")
-}
-
-const preview = (text: string, maxLines: number, maxBytes: number) => {
-  const lines = text.split("\n")
-  const headLines = Math.ceil(maxLines / 2)
-  const tailLines = Math.floor(maxLines / 2)
-  const sampled =
-    lines.length <= maxLines
-      ? text
-      : [
-          lines.slice(0, headLines).join("\n"),
-          ...(tailLines > 0 ? [lines.slice(lines.length - tailLines).join("\n")] : []),
-        ].join("\n")
-  if (Buffer.byteLength(sampled, "utf-8") <= maxBytes) {
-    return lines.length <= maxLines
-      ? { head: sampled, tail: "" }
-      : {
-          head: lines.slice(0, headLines).join("\n"),
-          tail: tailLines > 0 ? lines.slice(lines.length - tailLines).join("\n") : "",
-        }
-  }
-  const headBytes = Math.ceil(maxBytes / 2)
-  const tailBytes = Math.floor(maxBytes / 2)
-  return { head: takePrefix(sampled, headBytes), tail: takeSuffix(sampled, tailBytes) }
-}
-
-const boundedPreview = (text: string, marker: string, maxLines: number, maxBytes: number) => {
-  const markerOnly = takePrefix(marker, maxBytes).split("\n").slice(0, maxLines).join("\n")
-  const markerBytes = Buffer.byteLength(marker, "utf-8")
-  if (maxLines <= 4 || maxBytes <= markerBytes + 4) return markerOnly
-  const bounded = preview(text, maxLines - 4, maxBytes - markerBytes - 4)
-  return bounded.tail ? `${bounded.head}\n\n${marker}\n\n${bounded.tail}` : `${bounded.head}\n\n${marker}`
-}
-
 const lineCount = (text: string) => {
   let count = 1
   for (const char of text) if (char === "\n") count++
   return count
 }
+
+const formatFileSize = (sizeInBytes: number) => {
+  const kb = sizeInBytes / 1024
+  if (kb < 1) return `${sizeInBytes} bytes`
+  if (kb < 1024) return `${kb.toFixed(1).replace(/\.0$/, "")}KB`
+  const mb = kb / 1024
+  if (mb < 1024) return `${mb.toFixed(1).replace(/\.0$/, "")}MB`
+  return `${(mb / 1024).toFixed(1).replace(/\.0$/, "")}GB`
+}
+
+export const buildPersistedOutput = (result: PersistedResult) =>
+  `${PERSISTED_OUTPUT_TAG}\n` +
+  `Output too large (${formatFileSize(result.originalSize)}). Full output saved to: ${result.filepath}\n\n` +
+  `Preview (first ${formatFileSize(PREVIEW_SIZE_BYTES)}):\n` +
+  result.preview +
+  (result.hasMore ? "\n...\n" : "\n") +
+  PERSISTED_OUTPUT_CLOSING_TAG
 
 const layer = Layer.effect(
   Service,
@@ -126,19 +117,133 @@ const layer = Layer.effect(
       return { maxLines: configured.max_lines ?? MAX_LINES, maxBytes: configured.max_bytes ?? MAX_BYTES }
     })
 
-    const write = Effect.fn("ToolOutputStore.write")(function* (content: string) {
-      const file = path.join(directory, `tool_${Identifier.ascending()}`)
+    const persist = Effect.fn("ToolOutputStore.persist")(function* (input: PersistInput) {
+      const file = path.join(
+        directory,
+        `tool_${encodeURIComponent(input.sessionID)}_${encodeURIComponent(input.toolCallID)}.${input.isJson ? "json" : "txt"}`,
+      )
       yield* fs.ensureDir(directory).pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
       yield* fs
-        .writeFileString(file, content, { flag: "wx" })
+        .writeFileString(file, input.content, { flag: "wx" })
+        .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void))
         .pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
-      return file
+      const truncated = input.content.slice(0, PREVIEW_SIZE_BYTES)
+      const lastNewline = truncated.lastIndexOf("\n")
+      const cutPoint = lastNewline > PREVIEW_SIZE_BYTES * 0.5 ? lastNewline : PREVIEW_SIZE_BYTES
+      return {
+        filepath: file,
+        originalSize: input.content.length,
+        preview: input.content.length <= PREVIEW_SIZE_BYTES ? input.content : input.content.slice(0, cutPoint),
+        hasMore: input.content.length > PREVIEW_SIZE_BYTES,
+      }
     })
+
+    const capture = (input: { readonly sessionID: SessionSchema.ID; readonly toolCallID: string }) => {
+      const filepath = path.join(
+        directory,
+        `tool_${encodeURIComponent(input.sessionID)}_${encodeURIComponent(input.toolCallID)}.txt`,
+      )
+      const maxMemory = MAX_BYTES
+      let memory: Uint8Array[] = []
+      let memoryBytes = 0
+      let totalBytes = 0
+      let fileHandle: Awaited<ReturnType<typeof open>> | undefined
+      let queue: Uint8Array[] = []
+      let spilled = false
+      let draining: Promise<void> | undefined
+      let failure: unknown
+
+      const writeAll = async () => {
+        if (!fileHandle) {
+          await mkdir(directory, { recursive: true })
+          fileHandle = await open(
+            filepath,
+            process.platform === "win32"
+              ? "w"
+              : constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
+          )
+        }
+        while (queue.length > 0) {
+          const chunks = queue.splice(0, queue.length)
+          await fileHandle.appendFile(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))))
+        }
+      }
+
+      const drain = async () => {
+        try {
+          await writeAll()
+        } catch (error) {
+          failure = error
+        } finally {
+          draining = undefined
+        }
+      }
+
+      const append = (chunk: Uint8Array) => {
+        const copy = new Uint8Array(chunk)
+        totalBytes += copy.byteLength
+        if (memoryBytes + copy.byteLength <= maxMemory && !spilled) {
+          memory.push(copy)
+          memoryBytes += copy.byteLength
+          return
+        }
+        if (!spilled) {
+          spilled = true
+          queue = [...memory, copy]
+          memory = []
+          memoryBytes = 0
+        } else queue.push(copy)
+        if (!draining) draining = drain()
+      }
+
+      const flush = Effect.fn("ToolOutputStore.capture.flush")(function* () {
+        const pending = draining
+        if (pending) yield* Effect.promise(() => pending)
+        if (failure) return yield* Effect.fail(new StorageError({ operation: "write", cause: failure }))
+      })
+
+      const finalize = Effect.fn("ToolOutputStore.capture.finalize")(function* (result: { readonly persist: boolean }) {
+        yield* flush()
+        if (result.persist && totalBytes === 0) return undefined
+        if (!result.persist) {
+          if (fileHandle) {
+            yield* Effect.promise(() => fileHandle!.close())
+            fileHandle = undefined
+            yield* Effect.promise(() => unlink(filepath).catch(() => undefined))
+          }
+          return undefined
+        }
+        const content = fileHandle
+          ? yield* Effect.promise(() => Bun.file(filepath).text())
+          : decodeProcessOutput(Buffer.concat(memory.map((chunk) => Buffer.from(chunk))))
+        if (!fileHandle) {
+          return yield* persist({
+            sessionID: input.sessionID,
+            toolCallID: input.toolCallID,
+            content,
+          }).pipe(Effect.map((value) => value))
+        }
+        yield* Effect.promise(() => fileHandle!.close())
+        fileHandle = undefined
+        const preview = content.slice(0, PREVIEW_SIZE_BYTES)
+        const lastNewline = preview.lastIndexOf("\n")
+        const cutPoint = lastNewline > PREVIEW_SIZE_BYTES * 0.5 ? lastNewline : PREVIEW_SIZE_BYTES
+        return {
+          filepath,
+          originalSize: totalBytes,
+          preview: content.length <= PREVIEW_SIZE_BYTES ? content : content.slice(0, cutPoint),
+          hasMore: content.length > PREVIEW_SIZE_BYTES,
+        }
+      })
+
+      return { append, flush, finalize }
+    }
 
     const bound = Effect.fn("ToolOutputStore.bound")(function* (input: BoundInput) {
       const outputLimits = yield* limits()
       const media = input.output.content.filter((item) => item.type === "file")
       const text = input.output.content.filter((item) => item.type === "text")
+      const references = input.output.content.filter((item) => item.type === "tool-reference")
       const contextual =
         input.output.content.length === 0
           ? yield* Effect.try({
@@ -146,6 +251,14 @@ const layer = Layer.effect(
               catch: (cause) => new StorageError({ operation: "encode", cause }),
             })
           : text.map((item) => item.text).join("")
+      if (contextual.trim() === "" && media.length === 0 && references.length === 0)
+        return {
+          output: {
+            structured: input.output.structured,
+            content: [{ type: "text" as const, text: `(${input.toolName ?? "tool"} completed with no output)` }],
+          },
+          outputPaths: [],
+        }
       if (
         lineCount(contextual) <= outputLimits.maxLines &&
         Buffer.byteLength(contextual, "utf-8") <= outputLimits.maxBytes
@@ -155,21 +268,19 @@ const layer = Layer.effect(
           outputPaths: [],
         }
 
-      const outputPath = yield* write(contextual)
-      const marker = `... output truncated; full content saved to ${outputPath} ...`
+      const persisted = yield* persist({
+        sessionID: input.sessionID,
+        toolCallID: input.toolCallID,
+        content: contextual,
+        isJson: input.output.content.length === 0,
+      })
 
       return {
         output: {
           structured: input.output.structured,
-          content: [
-            {
-              type: "text" as const,
-              text: boundedPreview(contextual, marker, outputLimits.maxLines, outputLimits.maxBytes),
-            },
-            ...media,
-          ],
+          content: [{ type: "text" as const, text: buildPersistedOutput(persisted) }, ...media, ...references],
         },
-        outputPaths: [outputPath],
+        outputPaths: [persisted.filepath],
       }
     })
 
@@ -188,7 +299,7 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ limits, bound, cleanup })
+    return Service.of({ limits, persist, capture, bound, cleanup })
   }),
 )
 

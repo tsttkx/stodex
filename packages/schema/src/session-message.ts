@@ -5,7 +5,7 @@ import { optional } from "./schema"
 import { ProviderMetadata, ToolContent } from "./llm"
 import { Model } from "./model"
 import { FileAttachment, Prompt } from "./prompt"
-import { DateTimeUtcFromMillis, RelativePath, statics } from "./schema"
+import { DateTimeUtcFromMillis, NonNegativeInt, RelativePath, statics } from "./schema"
 import { SessionID } from "./session-id"
 import { ascending } from "./identifier"
 
@@ -20,6 +20,16 @@ export const UnknownError = Schema.Struct({
   type: Schema.Literal("unknown"),
   message: Schema.String,
 }).annotate({ identifier: "Session.Error.Unknown" })
+
+export interface StructuredOutputError extends Schema.Schema.Type<typeof StructuredOutputError> {}
+export const StructuredOutputError = Schema.Struct({
+  type: Schema.Literal("structured_output"),
+  message: Schema.String,
+  retries: NonNegativeInt,
+}).annotate({ identifier: "Session.Error.StructuredOutput" })
+
+export const AssistantError = Schema.Union([UnknownError, StructuredOutputError]).pipe(Schema.toTaggedUnion("type"))
+export type AssistantError = UnknownError | StructuredOutputError
 
 const Base = {
   id: ID,
@@ -47,6 +57,12 @@ export const User = Schema.Struct({
   text: Prompt.fields.text,
   files: Prompt.fields.files,
   agents: Prompt.fields.agents,
+  additionalDirectories: Prompt.fields.additionalDirectories,
+  additionalDirectoryInstructions: Prompt.fields.additionalDirectoryInstructions,
+  format: Prompt.fields.format,
+  system: Prompt.fields.system,
+  tools: Prompt.fields.tools,
+  execution: Prompt.fields.execution,
   type: Schema.Literal("user"),
 }).annotate({ identifier: "Session.Message.User" })
 
@@ -72,6 +88,10 @@ export const Shell = Schema.Struct({
   callID: Schema.String,
   command: Schema.String,
   output: Schema.String,
+  stderr: Schema.String.pipe(optional),
+  exitCode: Schema.Number.pipe(optional),
+  interrupted: Schema.Boolean.pipe(optional),
+  persisted: Schema.Boolean.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
     completed: DateTimeUtcFromMillis.pipe(optional),
@@ -181,7 +201,8 @@ export const Assistant = Schema.Struct({
     reasoning: Schema.Finite,
     cache: Schema.Struct({ read: Schema.Finite, write: Schema.Finite }),
   }).pipe(optional),
-  error: UnknownError.pipe(optional),
+  structured: Schema.Unknown.pipe(optional),
+  error: AssistantError.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
     completed: DateTimeUtcFromMillis.pipe(optional),

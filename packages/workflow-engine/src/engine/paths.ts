@@ -24,3 +24,11 @@ export function sanitizeWorkflowName(name: string): string | null {
   if (name === '.' || name === '..') return null
   return name
 }
+
+/** A run ID is always one portable path segment, never a relative path. */
+export const WORKFLOW_RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+
+export function requireWorkflowRunId(runId: string): string {
+  if (WORKFLOW_RUN_ID_PATTERN.test(runId)) return runId
+  throw new Error(`Invalid workflow run ID: ${runId}`)
+}

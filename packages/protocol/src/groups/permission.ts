@@ -121,6 +121,7 @@ export const makePermissionGroup = <
         payload: Schema.Struct({
           reply: Permission.Reply,
           message: Schema.String.pipe(Schema.optional),
+          updatedInput: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, PermissionNotFoundError],

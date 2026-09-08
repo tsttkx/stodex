@@ -1,25 +1,56 @@
 import { Box, Text, useTerminalSize } from "@anthropic/ink"
 import React from "react"
-import { Clawd } from "./clawd"
+import packageInfo from "../package.json"
+import { calculateLayoutDimensions, getLayoutMode } from "../src-claude/utils/logoV2Utils"
+import { StodexLogo } from "./stodex-logo"
 import { selectAgent, selectModel, selectSession, useAppState } from "./state"
-import { truncateToWidth } from "./ccb/truncate"
+import { truncateToWidth } from "./claude/truncate"
 
-export function Welcome() {
+export function Welcome({ version = packageInfo.version, directory }: { version?: string; directory?: string }) {
   const columns = useTerminalSize().columns
   const model = useAppState(selectModel)
   const variant = useAppState((state) => {
     const value = state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant
     return value === "default" ? undefined : value
   })
-  const directory = useAppState((state) => selectSession(state)?.directory)
-  const textWidth = Math.max(columns - 15, 20)
+  const sessionDirectory = useAppState((state) => selectSession(state)?.directory)
+  const sessions = useAppState((state) => state.sessions)
+  const cwd = directory ?? sessionDirectory ?? process.cwd()
+  const activities = sessions.filter(session => session.directory === cwd).slice(0, 3)
+  const layoutMode = getLayoutMode(columns)
+  const dimensions = calculateLayoutDimensions(columns, layoutMode, Math.min(32, Math.floor(columns * 0.3)))
+  const textWidth = layoutMode === "horizontal" ? dimensions.rightWidth : Math.max(1, columns - 4)
+  const accent = "rgb(35,184,153)"
+  const modelLine = `${model?.model.name ?? "Starting"}${variant ? ` · ${variant}` : ""}`
   return (
-    <Box flexDirection="row" gap={2} alignItems="center">
-      <Clawd />
-      <Box flexDirection="column">
-        <Text bold>Stodex</Text>
-        <Text dimColor>{truncateToWidth(`${model?.model.name ?? "Starting"}${variant ? ` · ${variant}` : ""}`, textWidth)}</Text>
-        <Text dimColor>{truncateToWidth(directory ?? process.cwd(), textWidth)}</Text>
+    <Box flexDirection="column" borderStyle="round" borderColor={accent} width={columns} flexShrink={0}
+      borderText={{ content: ` Stodex v${version} `, position: "top", align: "start", offset: 3 }}>
+      <Box flexDirection={layoutMode === "horizontal" ? "row" : "column"} paddingX={1} gap={1}>
+        <Box flexDirection="column" width={layoutMode === "horizontal" ? dimensions.leftWidth : textWidth}
+          alignItems="center" justifyContent="center" minHeight={layoutMode === "horizontal" ? 12 : 8}>
+          <StodexLogo />
+          {layoutMode === "compact" && <>
+            <Text>{truncateToWidth(modelLine, textWidth)}</Text>
+            <Text dimColor>{truncateToWidth(cwd, textWidth)}</Text>
+          </>}
+        </Box>
+        {layoutMode === "horizontal" && <>
+          <Box height="100%" borderStyle="single" borderColor={accent} borderDimColor borderTop={false} borderBottom={false} borderLeft={false} />
+          <Box flexDirection="column" width={textWidth}>
+            <Text bold color={accent}>Tips for getting started</Text>
+            <Text>Press / for commands, @ to mention files.</Text>
+            <Text>Press Ctrl+O to view the transcript.</Text>
+            <Text>Run /terminal-setup to configure your terminal.</Text>
+            <Box flexDirection="column" borderStyle="single" borderColor={accent} borderDimColor borderBottom={false} borderLeft={false} borderRight={false} minHeight={5}>
+              <Text bold color={accent}>Recent activity</Text>
+              {activities.length ? activities.map(session => <Text key={session.id}>{truncateToWidth(session.title, textWidth)}</Text>) : <Text dimColor>No recent activity</Text>}
+            </Box>
+            <Box flexDirection="column" borderStyle="single" borderColor={accent} borderDimColor borderBottom={false} borderLeft={false} borderRight={false}>
+              <Text>{truncateToWidth(modelLine, textWidth)}</Text>
+              <Text dimColor>{truncateToWidth(cwd, textWidth)}</Text>
+            </Box>
+          </Box>
+        </>}
       </Box>
     </Box>
   )

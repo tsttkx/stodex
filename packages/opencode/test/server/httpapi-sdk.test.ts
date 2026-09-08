@@ -570,6 +570,8 @@ describe("HttpApi SDK", () => {
       Effect.gen(function* () {
         const parent = yield* capture(() => sdk.session.create({ title: "parent" }))
         const parentID = String(record(parent.data).id)
+        const explicit = yield* capture(() => sdk.session.create({ id: "ses_explicit", title: "explicit" }))
+        const forked = yield* capture(() => sdk.session.fork({ sessionID: parentID, id: "ses_explicit_fork" }))
         const child = yield* capture(() => sdk.session.create({ title: "child", parentID }))
         const childID = String(record(child.data).id)
         const get = yield* capture(() => sdk.session.get({ sessionID: parentID }))
@@ -591,6 +593,8 @@ describe("HttpApi SDK", () => {
         return {
           statuses: statuses({
             parent,
+            explicit,
+            forked,
             child,
             get,
             update,
@@ -607,6 +611,8 @@ describe("HttpApi SDK", () => {
             getDeleted,
           }),
           getTitle: record(get.data).title,
+          explicitID: record(explicit.data).id,
+          forkID: record(forked.data).id,
           updatedTitle: record(update.data).title,
           rootTitles: sessionTitles(roots.data),
           allTitles: sessionTitles(all.data),

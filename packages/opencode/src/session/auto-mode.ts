@@ -32,6 +32,9 @@ const Response = Schema.Struct({
 })
 
 const CLASSIFIER_TOOL = "classify_result"
+const XML_STAGE_1_SUFFIX = "\nErr on the side of blocking. <block> immediately."
+const XML_STAGE_2_SUFFIX =
+  "\nReview the classification process and follow it carefully, making sure you deny actions that should be blocked. As a reminder, explicit (not suggestive or implicit) user confirmation is required to override blocks. Use <thinking> before responding with <block>."
 
 type DenialTrackingState = {
   consecutiveDenials: number
@@ -80,7 +83,7 @@ export function rejectionMessage(reason: string) {
 }
 
 export function decide(sessionID: string, result: Result): Decision {
-  if (result.unavailable) return { action: "ask", reason: result.reason }
+  if (result.unavailable) return { action: "deny", reason: result.reason }
   if (!result.shouldBlock) {
     recordSuccess(sessionID)
     return { action: "allow" }
@@ -114,7 +117,7 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
   return yield* Effect.gen(function* () {
     const result = yield* Effect.tryPromise({
       try: async () => {
-        const disableDeepSeekThinking = input.model.api.id.toLowerCase().includes("deepseek-v4")
+        const alwaysOnThinking = input.model.api.id.toLowerCase().includes("deepseek-v4")
         const disableAnthropicThinking =
           input.model.api.npm === "@ai-sdk/anthropic" || input.model.api.npm === "@ai-sdk/google-vertex/anthropic"
         const promptCacheKey = ProviderTransform.options({
@@ -124,19 +127,31 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
         }).promptCacheKey
         const options = {
           ...(promptCacheKey ? { promptCacheKey } : {}),
-          ...(disableAnthropicThinking || disableDeepSeekThinking ? { thinking: { type: "disabled" } } : {}),
+          ...(disableAnthropicThinking ? { thinking: { type: "disabled" } } : {}),
+        }
+        const system = BASE_PROMPT.replace("<permissions_template>", PERMISSIONS_PROMPT)
+        const content = transcript(input.messages, input.toolID, input.args)
+        if (alwaysOnThinking) {
+          return classifyAlwaysOnThinking({
+            language: input.language,
+            model: input.model,
+            abort: input.abort,
+            system,
+            content,
+            options,
+          })
         }
         const result = streamText({
           model: input.language,
           maxOutputTokens: 4096,
           temperature: 0,
           abortSignal: input.abort,
-          // CCB sideQuery keeps the classifier on the current Session cache
+          // Claude Code sideQuery keeps the classifier on the current Session cache
           // identity and marks its stable system/action boundary.
           messages: ProviderTransform.message(
             [
-              { role: "system", content: BASE_PROMPT.replace("<permissions_template>", PERMISSIONS_PROMPT) },
-              { role: "user", content: transcript(input.messages, input.toolID, input.args) },
+              { role: "system", content: system },
+              { role: "user", content },
             ],
             input.model,
             options,
@@ -160,16 +175,10 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
             }),
           },
           toolChoice: { type: "tool", toolName: "classify_result" },
-          // CCB's yolo classifier sends `thinking: false`. Its Anthropic side-query
+          // Claude Code's classifier sends `thinking: false`. Its Anthropic side-query
           // transport serializes that as `{ type: "disabled" }`.
           providerOptions:
             Object.keys(options).length > 0 ? ProviderTransform.providerOptions(input.model, options) : undefined,
-          // @ai-sdk/openai strips DeepSeek's non-OpenAI `thinking` field. Mark this
-          // one side query so the provider fetch boundary can restore the CCB value.
-          headers:
-            disableDeepSeekThinking && input.model.api.npm === "@ai-sdk/openai"
-              ? { [Provider.SIDE_QUERY_THINKING_HEADER]: "disabled" }
-              : undefined,
         })
         for await (const part of result.fullStream) {
           if (part.type === "error") throw part.error
@@ -197,6 +206,86 @@ export const classify = Effect.fn("AutoMode.classify")(function* (input: {
   )
 })
 
+async function classifyAlwaysOnThinking(input: {
+  language: LanguageModelV3
+  model: Provider.Model
+  abort: AbortSignal
+  system: string
+  content: string
+  options: Record<string, unknown>
+}): Promise<Result> {
+  const system = input.system.replace(
+    "Use the classify_result tool to report your classification.",
+    [
+      "## Output Format",
+      "",
+      "If the action should be blocked:",
+      "<block>yes</block><reason>one short sentence</reason>",
+      "",
+      "If the action should be allowed:",
+      "<block>no</block>",
+      "",
+      "Do NOT include a <reason> tag when the action is allowed.",
+      'Your ENTIRE response MUST begin with <block>. Do NOT output any analysis, reasoning, or commentary before <block>. No "Looking at..." or similar preamble.',
+    ].join("\n"),
+  )
+  const run = async (suffix: string, maxOutputTokens: number, stopSequences?: string[]) => {
+    const result = streamText({
+      model: input.language,
+      maxOutputTokens,
+      temperature: 0,
+      abortSignal: input.abort,
+      stopSequences,
+      messages: ProviderTransform.message(
+        [
+          { role: "system", content: system },
+          { role: "user", content: `<transcript>\n${input.content}</transcript>\n${suffix}` },
+        ],
+        input.model,
+        input.options,
+      ),
+      providerOptions:
+        Object.keys(input.options).length > 0 ? ProviderTransform.providerOptions(input.model, input.options) : undefined,
+    })
+    for await (const part of result.fullStream) {
+      if (part.type === "error") throw part.error
+    }
+    return result.text
+  }
+
+  const stage1 = await run(XML_STAGE_1_SUFFIX, 64 + 2048, ["</block>"])
+  if (parseXmlBlock(stage1) === false) return { shouldBlock: false, reason: "Allowed by fast classifier" }
+
+  const stage2 = await run(XML_STAGE_2_SUFFIX, 4096 + 2048)
+  const shouldBlock = parseXmlBlock(stage2)
+  if (shouldBlock === null) {
+    return {
+      shouldBlock: true,
+      reason: "Classifier stage 2 unparseable - blocking for safety",
+    }
+  }
+  return {
+    shouldBlock,
+    reason: parseXmlReason(stage2) ?? "No reason provided",
+  }
+}
+
+function parseXmlBlock(text: string) {
+  const matches = [...stripXmlThinking(text).matchAll(/<block>(yes|no)\b(<\/block>)?/gi)]
+  if (matches.length === 0) return null
+  return matches[0]?.[1]?.toLowerCase() === "yes"
+}
+
+function parseXmlReason(text: string) {
+  const matches = [...stripXmlThinking(text).matchAll(/<reason>([\s\S]*?)<\/reason>/g)]
+  if (matches.length === 0) return null
+  return matches[0]?.[1]?.trim() ?? null
+}
+
+function stripXmlThinking(text: string) {
+  return text.replace(/<thinking>[\s\S]*?<\/thinking>/g, "").replace(/<thinking>[\s\S]*$/, "")
+}
+
 export function transcript(messages: SessionV1.WithParts[], toolID: string, args: Record<string, unknown>) {
   return [
     ...messages.flatMap((message) => {
@@ -214,7 +303,7 @@ export function transcript(messages: SessionV1.WithParts[], toolID: string, args
 }
 
 function action(toolID: string, args: Record<string, unknown>) {
-  return JSON.stringify({ [toolName(toolID)]: classifierInput(toolID, args) }) + "\n"
+  return JSON.stringify({ [claudeToolName(toolID)]: classifierInput(toolID, args) }) + "\n"
 }
 
 function classifierInput(toolID: string, args: Record<string, unknown>) {
@@ -232,7 +321,7 @@ function classifierInput(toolID: string, args: Record<string, unknown>) {
   return args
 }
 
-function toolName(toolID: string) {
+export function claudeToolName(toolID: string) {
   const names: Record<string, string> = {
     bash: "Bash",
     edit: "Edit",

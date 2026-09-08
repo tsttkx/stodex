@@ -33,6 +33,7 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 
 type State = {
   hooks: Hooks[]
+  errors: string[]
 }
 
 // Hook names that follow the (input, output) => Promise<void> trigger pattern
@@ -51,7 +52,9 @@ export interface Interface {
     output: Output,
   ) => Effect.Effect<Output>
   readonly list: () => Effect.Effect<Hooks[]>
+  readonly errors: () => Effect.Effect<string[]>
   readonly init: () => Effect.Effect<void>
+  readonly reload: () => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Plugin") {}
@@ -131,9 +134,11 @@ const layer = Layer.effect(
     const state = yield* InstanceState.make<State>(
       Effect.fn("Plugin.state")(function* (ctx) {
         const hooks: Hooks[] = []
+        const errors: string[] = []
         const bridge = yield* EffectBridge.make()
 
         function publishPluginError(message: string) {
+          errors.push(message)
           bridge.fork(events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() }))
         }
 
@@ -226,13 +231,8 @@ const layer = Layer.effect(
             },
           }).pipe(
             Effect.tapError((error) => Effect.logError("failed to load plugin", { path: load.spec, error })),
-            Effect.catch(() => {
-              // TODO: make proper events for this
-              // events.publish(Session.Event.Error, {
-              //   error: new NamedError.Unknown({
-              //     message: `Failed to load plugin ${load.spec}: ${message}`,
-              //   }).toObject(),
-              // })
+            Effect.catch((error) => {
+              publishPluginError(`Failed to load plugin ${load.spec}: ${error}`)
               return Effect.void
             }),
           )
@@ -274,7 +274,7 @@ const layer = Layer.effect(
           ),
         )
 
-        return { hooks }
+        return { hooks, errors }
       }),
     )
 
@@ -298,11 +298,21 @@ const layer = Layer.effect(
       return s.hooks
     })
 
+    const errors = Effect.fn("Plugin.errors")(function* () {
+      const s = yield* InstanceState.get(state)
+      return [...s.errors]
+    })
+
     const init = Effect.fn("Plugin.init")(function* () {
       yield* InstanceState.get(state)
     })
 
-    return Service.of({ trigger, list, init })
+    const reload = Effect.fn("Plugin.reload")(function* () {
+      yield* InstanceState.invalidate(state)
+      yield* InstanceState.get(state)
+    })
+
+    return Service.of({ trigger, list, errors, init, reload })
   }),
 )
 

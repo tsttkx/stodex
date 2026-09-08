@@ -1,7 +1,6 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import path from "path"
 import {
-  WORKFLOW_COMPAT_DIR_NAME,
   WORKFLOW_DIR_NAME,
   listNamedWorkflows,
 } from "@opencode-ai/workflow-engine/named"
@@ -16,6 +15,7 @@ import PROMPT_INITIALIZE from "./template/initialize.txt"
 import PROMPT_REVIEW from "./template/review.txt"
 import { LegacyEvent } from "@opencode-ai/schema/legacy-event"
 import { MemoryPaths } from "@/memory/paths"
+import { StatusLine } from "@opencode-ai/core/status-line"
 
 type State = {
   commands: Record<string, Info>
@@ -57,6 +57,7 @@ export const Default = {
   REMEMBER: "remember",
   LOCAL_MEMORY: "local-memory",
   LOCAL_MEMORY_ALIAS: "lm",
+  STATUSLINE: "statusline",
 } as const
 
 export interface Interface {
@@ -81,22 +82,24 @@ const layer = Layer.effect(
 
       commands[Default.INIT] = {
         name: Default.INIT,
-        description: "guided STODEX.md setup",
+        description: "Initialize a new CLAUDE.md file with codebase documentation",
         source: "command",
-        get template() {
-          return PROMPT_INITIALIZE.replace("${path}", ctx.worktree)
-        },
+        template: PROMPT_INITIALIZE,
         hints: hints(PROMPT_INITIALIZE),
       }
       commands[Default.REVIEW] = {
         name: Default.REVIEW,
-        description: "review changes [commit|branch|pr], defaults to uncommitted",
+        description: "Review a pull request",
         source: "command",
-        get template() {
-          return PROMPT_REVIEW.replace("${path}", ctx.worktree)
-        },
-        subtask: true,
+        template: PROMPT_REVIEW,
         hints: hints(PROMPT_REVIEW),
+      }
+      commands[Default.STATUSLINE] = {
+        name: Default.STATUSLINE,
+        description: "Set up Stodex's status line UI",
+        source: "command",
+        template: "",
+        hints: [],
       }
       commands[Default.SUMMARY] = {
         name: Default.SUMMARY,
@@ -125,7 +128,7 @@ const layer = Layer.effect(
         description: "Manage local memory stores for notes and context",
         source: "command" as const,
         template: "",
-        hints: [],
+        hints: ["[list | create STORE | store STORE KEY VALUE | fetch STORE KEY | entries STORE | archive STORE]"],
       }
       commands[Default.LOCAL_MEMORY] = { name: Default.LOCAL_MEMORY, ...localMemory }
       commands[Default.LOCAL_MEMORY_ALIAS] = { name: Default.LOCAL_MEMORY_ALIAS, ...localMemory }
@@ -194,11 +197,8 @@ const layer = Layer.effect(
         }
       }
 
-      const workflowNames = [
-        ...(yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_DIR_NAME)))),
-        ...(yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_COMPAT_DIR_NAME)))),
-      ]
-      for (const name of [...new Set(workflowNames)]) {
+      const workflowNames = yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_DIR_NAME)))
+      for (const name of workflowNames) {
         if (commands[name]) continue
         const template = [
           `Run the named Dynamic Workflow "${name}" now by calling the workflow tool with name="${name}".`,

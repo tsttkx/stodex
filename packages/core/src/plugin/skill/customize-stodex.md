@@ -47,7 +47,7 @@ already-loaded config until then.
 | Global commands               | `~/.config/stodex/command(s)/<name>.md`                                                                                 |
 | Project skills                | `.stodex/skill(s)/<name>/SKILL.md`                                                                                      |
 | Global skills                 | `~/.config/stodex/skill(s)/<name>/SKILL.md`                                                                             |
-| External skills (auto-loaded) | `~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md`                                                    |
+| External skills (auto-loaded) | `~/.config/stodex/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md`                                              |
 
 Configs from each scope are deep-merged. Project overrides global. Unknown
 top-level keys in `stodex.json` are rejected with `ConfigInvalidError`.
@@ -503,7 +503,7 @@ When a user's config is broken and Stodex won't start, these env vars help:
 - `OPENCODE_PURE=1`: skip external plugins entirely.
 - `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`,
   `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`: skip the external skill scans under
-  `~/.claude/` and `~/.agents/`.
+  `~/.config/stodex/` and `~/.agents/`.
 
 ## When proposing edits
 

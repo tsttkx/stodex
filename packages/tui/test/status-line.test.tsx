@@ -34,6 +34,7 @@ test("StatusLine ignores parent input renders but updates from store changes", a
       },
     ],
     agents: [],
+    pendingInputs: {},
     messages: {
       session: [
         assistantMessage(42_000, () => {
@@ -58,7 +59,6 @@ test("StatusLine ignores parent input renders but updates from store changes", a
       </>
     )
   }
-
   const instance = renderSync(
     <ThemeProvider initialState="dark">
       <AppStoreContext.Provider value={store}>

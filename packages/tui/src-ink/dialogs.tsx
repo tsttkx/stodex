@@ -2,10 +2,12 @@ import { Box, NoSelect, Text, useTerminalSize } from "@anthropic/ink"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
 import { parsePatch } from "diff"
 import { basename, relative } from "node:path"
-import React, { useMemo, useState } from "react"
-import { Select } from "./ccb/CustomSelect/select"
-import type { OptionWithDescription } from "./ccb/CustomSelect/select"
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Select } from "./claude/CustomSelect/select"
+import type { OptionWithDescription } from "./claude/CustomSelect/select"
+import { Markdown } from "./markdown"
 import { useNotifyAfterTimeout } from "./permission-notification"
+import type { PermissionMode } from "./permission-mode"
 import { useAppActions, useAppState } from "./state"
 import { StructuredDiff } from "./structured-diff"
 
@@ -17,9 +19,11 @@ type ToolInput = Record<string, unknown>
 export function PermissionDialog({
   request,
   notifications,
+  setStickyFooter,
 }: {
   request: PermissionRequest
   notifications: boolean
+  setStickyFooter?: (node: React.ReactNode | null) => void
 }) {
   const actions = useAppActions()
   const session = useAppState((state) => state.sessions.find((item) => item.id === request.sessionID))
@@ -35,11 +39,15 @@ export function PermissionDialog({
   const notification = permissionNotification(request, tool)
   useNotifyAfterTimeout(notification, notifications)
 
-  const onReply = (reply: Reply, message?: string) => void actions.replyPermission(request, reply, message)
-  const common = { request, input, worker, onReply }
+  const onReply = (reply: Reply, message?: string, permissionMode?: PermissionMode) =>
+    void actions.replyPermission(request, reply, message, permissionMode)
+  const common = { request, input, worker, onReply, setStickyFooter }
 
   if (request.permission === "workflow.start" && request.metadata.dynamicWorkflow === true) {
     return <WorkflowPermission {...common} />
+  }
+  if (request.permission === "plan_exit" || request.permission === "plan.exit" || tool === "planexit") {
+    return <ExitPlanPermission {...common} />
   }
   if (tool === "bash" || tool === "shell" || request.permission === "bash") {
     return <ShellPermission {...common} />
@@ -63,7 +71,8 @@ type PermissionProps = {
   request: PermissionRequest
   input: ToolInput
   worker?: string
-  onReply: (reply: Reply, message?: string) => void
+  onReply: (reply: Reply, message?: string, permissionMode?: PermissionMode) => void
+  setStickyFooter?: (node: React.ReactNode | null) => void
 }
 
 function PermissionFrame({
@@ -72,18 +81,20 @@ function PermissionFrame({
   worker,
   children,
   innerPaddingX = 1,
+  color = "permission",
 }: {
   title: string
   subtitle?: React.ReactNode
   worker?: string
   children: React.ReactNode
   innerPaddingX?: number
+  color?: "permission" | "planMode"
 }) {
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor="permission"
+      borderColor={color}
       borderLeft={false}
       borderRight={false}
       borderBottom={false}
@@ -91,7 +102,7 @@ function PermissionFrame({
     >
       <Box paddingX={1} flexDirection="column">
         <Box flexDirection="row" gap={1}>
-          <Text bold color="permission">{title}</Text>
+          <Text bold color={color}>{title}</Text>
           {worker ? <Text dimColor>· @{worker}</Text> : null}
         </Box>
         {typeof subtitle === "string" ? <Text dimColor wrap="truncate-start">{subtitle}</Text> : subtitle}
@@ -173,6 +184,95 @@ function PermissionOptions({
         </Text>
       </Box>
     </Box>
+  )
+}
+
+function ExitPlanPermission(props: PermissionProps) {
+  const feedback = useRef("")
+  const onReply = useRef(props.onReply)
+  onReply.current = props.onReply
+  const plan = stringValue(props.request.metadata.plan) ?? ""
+  const options = useMemo<OptionWithDescription<"auto" | "default" | "reject">[]>(
+    () => [
+      { label: "Yes, and use auto mode", value: "auto" },
+      { label: "Yes, manually approve edits", value: "default" },
+      {
+        type: "input",
+        label: "No, keep planning",
+        value: "reject",
+        placeholder: "Tell Stodex what to change",
+        description: "shift+tab to approve with this feedback",
+        onChange: (value) => {
+          feedback.current = value
+        },
+      },
+    ],
+    [],
+  )
+  const handleResponse = useCallback((value: "auto" | "default" | "reject") => {
+    if (value === "reject") {
+      onReply.current("reject", feedback.current.trim() || undefined)
+      return
+    }
+    onReply.current("once", undefined, value)
+  }, [])
+  const useStickyFooter = plan.length > 0 && props.setStickyFooter !== undefined
+  useLayoutEffect(() => {
+    if (!useStickyFooter) return
+    props.setStickyFooter?.(
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="planMode"
+        borderLeft={false}
+        borderRight={false}
+        borderBottom={false}
+        paddingX={1}
+      >
+        <Text dimColor>Would you like to proceed?</Text>
+        <Box marginTop={1}>
+          <Select
+            options={options}
+            onChange={handleResponse}
+            onCancel={() => onReply.current("reject")}
+          />
+        </Box>
+      </Box>,
+    )
+    return () => props.setStickyFooter?.(null)
+  }, [handleResponse, options, props.setStickyFooter, useStickyFooter])
+  return (
+    <PermissionFrame title="Ready to code?" worker={props.worker} innerPaddingX={0} color="planMode">
+      <Box flexDirection="column" marginTop={1}>
+        <Box paddingX={1} flexDirection="column">
+          <Text>Here is Stodex&apos;s plan:</Text>
+        </Box>
+        <Box
+          borderColor="subtle"
+          borderStyle="dashed"
+          flexDirection="column"
+          borderLeft={false}
+          borderRight={false}
+          paddingX={1}
+          marginBottom={1}
+          overflow="hidden"
+        >
+          <Markdown>{plan}</Markdown>
+        </Box>
+        {!useStickyFooter ? (
+          <Box flexDirection="column" paddingX={1}>
+            <Text dimColor>Stodex has written up a plan and is ready to execute. Would you like to proceed?</Text>
+            <Box marginTop={1}>
+              <Select
+                options={options}
+                onChange={handleResponse}
+                onCancel={() => onReply.current("reject")}
+              />
+            </Box>
+          </Box>
+        ) : null}
+      </Box>
+    </PermissionFrame>
   )
 }
 

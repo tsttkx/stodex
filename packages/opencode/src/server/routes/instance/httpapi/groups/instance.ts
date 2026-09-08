@@ -17,6 +17,8 @@ import { described } from "./metadata"
 
 const PathInfo = Schema.Struct({
   home: Schema.String,
+  data: Schema.String,
+  plans: Schema.String,
   state: Schema.String,
   config: Schema.String,
   worktree: Schema.String,

@@ -9,7 +9,9 @@ import {
   type ContentPart,
   type LLMRequest,
   type MediaPart,
+  type ToolContent,
   type ToolFileContent,
+  type ToolTextContent,
   type TextPart,
   type ToolResultPart,
 } from "../schema"
@@ -107,6 +109,16 @@ export const parseJson = (route: string, input: string, message: string) =>
  * `systemInstruction.parts[].text`).
  */
 export const joinText = (parts: ReadonlyArray<{ readonly text: string }>) => parts.map((part) => part.text).join("\n")
+
+type NonReferenceToolContent = ToolTextContent | ToolFileContent
+
+export const withoutToolReferences = (
+  content: ReadonlyArray<ToolContent>,
+): ReadonlyArray<NonReferenceToolContent> => {
+  const filtered = content.filter((item): item is NonReferenceToolContent => item.type !== "tool-reference")
+  if (filtered.length > 0 || content.length === 0) return filtered
+  return [{ type: "text", text: "[Tool references removed - tool search not enabled]" }]
+}
 
 const escapeSystemUpdateText = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")

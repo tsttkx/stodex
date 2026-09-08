@@ -117,7 +117,7 @@ export function ListItem({
       return <Text> </Text>;
     }
 
-    if (isFocused) return <Text> </Text>;
+    if (isFocused) return <Text color="suggestion">{figures.pointer}</Text>;
 
     if (showScrollDown) {
       return <Text dimColor>{figures.arrowDown}</Text>;

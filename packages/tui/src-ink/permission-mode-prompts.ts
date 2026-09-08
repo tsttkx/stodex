@@ -20,6 +20,7 @@ Auto mode is active. The user chose continuous, autonomous execution. You should
 6. **Avoid data exfiltration** — Post even routine messages to chat platforms or work tickets only if the user has directed you to. You must not share secrets (e.g. credentials, internal documentation) unless the user has explicitly authorized both that specific secret and its destination.`
 
 export function permissionModeSystemPrompt(mode: PermissionMode) {
+  if (mode === "bypassPermissions" || mode === "dontAsk") return undefined
   if (mode === "plan") return `${PERMISSION_SYSTEM_PROMPT}\n\n${PLAN_MODE_SYSTEM_PROMPT}`
   if (mode === "auto") return `${PERMISSION_SYSTEM_PROMPT}\n\n${AUTO_MODE_SYSTEM_PROMPT}`
   return PERMISSION_SYSTEM_PROMPT

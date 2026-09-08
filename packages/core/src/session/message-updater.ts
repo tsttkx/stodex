@@ -122,7 +122,9 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           }),
         )
       },
+      "session.next.message.removed": () => Effect.void,
       "session.next.moved": () => Effect.void,
+      "session.next.title.updated": () => Effect.void,
       "session.next.prompted": (event) => {
         return adapter.appendMessage(
           SessionMessage.User.make({
@@ -132,6 +134,12 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             text: event.data.prompt.text,
             files: event.data.prompt.files,
             agents: event.data.prompt.agents,
+            additionalDirectories: event.data.prompt.additionalDirectories,
+            additionalDirectoryInstructions: event.data.prompt.additionalDirectoryInstructions,
+            format: event.data.prompt.format,
+            system: event.data.prompt.system,
+            tools: event.data.prompt.tools,
+            execution: event.data.prompt.execution,
             time: { created: event.data.timestamp },
           }),
         )
@@ -153,10 +161,14 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             text: event.data.text,
             id: event.data.messageID,
             type: "synthetic",
+            metadata: event.data.metadata ?? event.metadata,
             time: { created: event.data.timestamp },
           }),
         )
       },
+      "session.next.hook.started": () => Effect.void,
+      "session.next.hook.progress": () => Effect.void,
+      "session.next.hook.response": () => Effect.void,
       "session.next.shell.started": (event) => {
         return adapter.appendMessage(
           SessionMessage.Shell.make({
@@ -170,6 +182,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           }),
         )
       },
+      "session.next.shell.progress": () => Effect.void,
       "session.next.shell.ended": (event) => {
         return Effect.gen(function* () {
           const currentShell = yield* adapter.getCurrentShell(event.data.callID)
@@ -177,6 +190,10 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             yield* adapter.updateShell(
               produce(currentShell, (draft) => {
                 draft.output = event.data.output
+                draft.stderr = event.data.stderr
+                draft.exitCode = event.data.exitCode
+                draft.interrupted = event.data.interrupted
+                draft.persisted = event.data.persisted
                 draft.time.completed = event.data.timestamp
               }),
             )
@@ -212,6 +229,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           draft.finish = event.data.finish
           draft.cost = event.data.cost
           draft.tokens = event.data.tokens
+          draft.structured = event.data.structured
           if (event.data.snapshot || event.data.files)
             draft.snapshot = {
               ...draft.snapshot,
@@ -372,6 +390,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
         })
       },
       "session.next.retried": () => Effect.void,
+      "session.next.content.replacement": () => Effect.void,
       "session.next.compaction.started": () => Effect.void,
       "session.next.compaction.delta": () => Effect.void,
       "session.next.compaction.ended": (event) => {
@@ -379,7 +398,16 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           SessionMessage.Compaction.make({
             id: event.data.messageID,
             type: "compaction",
-            metadata: event.metadata,
+            metadata:
+              event.metadata || event.data.discoveredTools || event.data.transcriptPath
+                ? {
+                    ...event.metadata,
+                    ...(event.data.discoveredTools
+                      ? { deferredTools: { discovered: event.data.discoveredTools } }
+                      : {}),
+                    ...(event.data.transcriptPath ? { compaction: { transcriptPath: event.data.transcriptPath } } : {}),
+                  }
+                : undefined,
             reason: event.data.reason,
             summary: event.data.text,
             recent: event.data.recent,

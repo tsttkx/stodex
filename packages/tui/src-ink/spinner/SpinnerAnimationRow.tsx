@@ -1,0 +1,191 @@
+import { Box, Byline, getTheme, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
+import type { RGBColor } from "@anthropic/ink"
+import figures from "figures"
+import React, { useMemo, useRef } from "react"
+import { formatDuration, formatNumber } from "../../src-claude/utils/format"
+import { GlimmerMessage } from "../glimmer-message"
+import { SpinnerGlyph } from "../spinner-glyph"
+import type { SpinnerMode } from "../state"
+import type { LocalAgentTask } from "../tasks/types"
+import { useStalledAnimation } from "../use-stalled-animation"
+
+const SEP_WIDTH = stringWidth(" · ")
+const THINKING_BARE_WIDTH = stringWidth("thinking")
+const SHOW_TOKENS_AFTER_MS = 30_000
+const THINKING_INACTIVE = { r: 153, g: 153, b: 153 }
+const THINKING_INACTIVE_SHIMMER = { r: 185, g: 185, b: 185 }
+const THINKING_DELAY_MS = 3_000
+const THINKING_GLOW_PERIOD_S = 2
+type Theme = ReturnType<typeof getTheme>
+
+export function SpinnerAnimationRow({
+  mode,
+  hasActiveTools,
+  responseLengthRef,
+  message,
+  loadingStartTimeRef,
+  verbose,
+  columns,
+  hasRunningTeammates,
+  teammateTokens,
+  foregroundedTeammate,
+  earliestTeammateStart,
+  leaderIsIdle,
+  thinkingStatus,
+  reducedMotion = false,
+}: {
+  mode: SpinnerMode
+  hasActiveTools: boolean
+  responseLengthRef: React.RefObject<number>
+  message: string
+  loadingStartTimeRef: React.RefObject<number>
+  verbose: boolean
+  columns: number
+  hasRunningTeammates: boolean
+  teammateTokens: number
+  foregroundedTeammate?: LocalAgentTask
+  earliestTeammateStart?: number
+  leaderIsIdle: boolean
+  thinkingStatus: "thinking" | number | null
+  reducedMotion?: boolean
+}) {
+  const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50)
+  const now = Date.now()
+  const leaderStart = finiteTime(loadingStartTimeRef.current) ?? now
+  const leaderElapsed = Math.max(0, now - leaderStart)
+  const teammateElapsed = earliestTeammateStart === undefined ? 0 : Math.max(0, now - earliestTeammateStart)
+  const effectiveElapsed = hasRunningTeammates ? Math.max(leaderElapsed, teammateElapsed) : leaderElapsed
+  const currentResponseLength = responseLengthRef.current
+  const { isStalled, stalledIntensity } = useStalledAnimation(
+    time,
+    currentResponseLength,
+    hasActiveTools || leaderIsIdle,
+    reducedMotion,
+  )
+  const frame = reducedMotion ? 0 : Math.floor(time / 120)
+  const messageWidth = useMemo(() => stringWidth(message), [message])
+  const cycleLength = messageWidth + 20
+  const cyclePosition = Math.floor(time / (mode === "requesting" ? 50 : 200))
+  const glimmerIndex = reducedMotion
+    ? -100
+    : isStalled
+      ? -100
+      : mode === "requesting"
+        ? cyclePosition % cycleLength - 10
+        : messageWidth + 10 - cyclePosition % cycleLength
+  const flashOpacity = reducedMotion || mode !== "tool-use"
+    ? 0
+    : (Math.sin((time / 1_000) * Math.PI) + 1) / 2
+
+  const tokenCounterRef = useRef(currentResponseLength)
+  if (reducedMotion) tokenCounterRef.current = currentResponseLength
+  if (!reducedMotion && tokenCounterRef.current < currentResponseLength) {
+    const gap = currentResponseLength - tokenCounterRef.current
+    const increment = gap < 70 ? 3 : gap < 200 ? Math.max(8, Math.ceil(gap * 0.15)) : 50
+    tokenCounterRef.current = Math.min(tokenCounterRef.current + increment, currentResponseLength)
+  }
+  const totalTokens = foregroundedTeammate
+    ? foregroundedTeammate.tokenCount ?? 0
+    : Math.round(tokenCounterRef.current / 4) + teammateTokens
+  const timerText = formatDuration(effectiveElapsed)
+  const tokenCount = formatNumber(totalTokens)
+  const tokensText = hasRunningTeammates ? `${tokenCount} tokens` : `${figures.arrowDown} ${tokenCount} tokens`
+
+  const effortSuffix = ""
+  const fullThinkingText = thinkingStatus === "thinking"
+    ? `thinking${effortSuffix}`
+    : typeof thinkingStatus === "number"
+      ? `thought for ${Math.max(1, Math.round(thinkingStatus / 1_000))}s`
+      : undefined
+  const availableSpace = columns - messageWidth - 7
+  const fullThinkingWidth = fullThinkingText ? stringWidth(fullThinkingText) : 0
+  const showFullThinking = fullThinkingText !== undefined && availableSpace > fullThinkingWidth
+  const thinkingText = showFullThinking
+    ? fullThinkingText
+    : thinkingStatus === "thinking" && availableSpace > THINKING_BARE_WIDTH
+      ? "thinking"
+      : undefined
+  const thinkingWidth = thinkingText ? stringWidth(thinkingText) : 0
+  const usedAfterThinking = thinkingText ? thinkingWidth + SEP_WIDTH : 0
+  const wantsTimerAndTokens = verbose || hasRunningTeammates || effectiveElapsed > SHOW_TOKENS_AFTER_MS
+  const showTimer = wantsTimerAndTokens && availableSpace > usedAfterThinking + stringWidth(timerText)
+  const usedAfterTimer = usedAfterThinking + (showTimer ? stringWidth(timerText) + SEP_WIDTH : 0)
+  const showTokens = wantsTimerAndTokens && totalTokens > 0 && availableSpace > usedAfterTimer + stringWidth(tokensText)
+  const thinkingOnly = thinkingStatus === "thinking" && thinkingText !== undefined && !showTimer && !showTokens
+  const thinkingElapsed = (time - THINKING_DELAY_MS) / 1_000
+  const thinkingOpacity = time < THINKING_DELAY_MS
+    ? 0
+    : (Math.sin((thinkingElapsed * Math.PI * 2) / THINKING_GLOW_PERIOD_S) + 1) / 2
+  const thinkingColor = toRGBColor(interpolateColor(THINKING_INACTIVE, THINKING_INACTIVE_SHIMMER, thinkingOpacity))
+  const parts = [
+    ...(showTimer ? [<Text dimColor key="elapsed">{timerText}</Text>] : []),
+    ...(showTokens ? [
+      <Box flexDirection="row" key="tokens">
+        {!hasRunningTeammates ? <SpinnerModeGlyph mode={mode} /> : null}
+        <Text dimColor>{tokenCount} tokens</Text>
+      </Box>,
+    ] : []),
+    ...(thinkingText ? [
+      thinkingStatus === "thinking" && !reducedMotion
+        ? <Text color={thinkingColor as RGBColor} key="thinking">{thinkingOnly ? `(${thinkingText})` : thinkingText}</Text>
+        : <Text dimColor key="thinking">{thinkingText}</Text>,
+    ] : []),
+  ]
+  const status = foregroundedTeammate ? (
+    <>
+      <Text dimColor>(esc to interrupt </Text>
+      <Text color="cyan_FOR_SUBAGENTS_ONLY">{foregroundedTeammate.name ?? "agent"}</Text>
+      <Text dimColor>)</Text>
+    </>
+  ) : parts.length > 0 ? (
+    thinkingOnly
+      ? <Byline>{parts}</Byline>
+      : <><Text dimColor>(</Text><Byline>{parts}</Byline><Text dimColor>)</Text></>
+  ) : null
+
+  return (
+    <Box ref={viewportRef} flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
+      <SpinnerGlyph
+        frame={frame}
+        messageColor={"claude" as keyof Theme}
+        stalledIntensity={stalledIntensity}
+        reducedMotion={reducedMotion}
+        time={time}
+      />
+      <GlimmerMessage
+        message={message}
+        mode={mode}
+        messageColor={"claude" as keyof Theme}
+        shimmerColor={"claudeShimmer" as keyof Theme}
+        glimmerIndex={glimmerIndex}
+        flashOpacity={flashOpacity}
+        stalledIntensity={stalledIntensity}
+      />
+      {status}
+    </Box>
+  )
+}
+
+function SpinnerModeGlyph({ mode }: { mode: SpinnerMode }) {
+  return (
+    <Box width={2}>
+      <Text dimColor>{mode === "requesting" ? figures.arrowUp : figures.arrowDown}</Text>
+    </Box>
+  )
+}
+
+function finiteTime(value: number | undefined) {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function interpolateColor(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }, t: number) {
+  return {
+    r: Math.round(a.r + (b.r - a.r) * t),
+    g: Math.round(a.g + (b.g - a.g) * t),
+    b: Math.round(a.b + (b.b - a.b) * t),
+  }
+}
+
+function toRGBColor(value: { r: number; g: number; b: number }) {
+  return `rgb(${value.r},${value.g},${value.b})`
+}

@@ -46,8 +46,22 @@ export function packageName(format: ApiFormat) {
   return "@ai-sdk/anthropic"
 }
 
+export function requestBody(format: ApiFormat) {
+  if (format !== "openai_responses") return {}
+  return {
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    reasoning: { summary: "auto" },
+  }
+}
+
 export function variantBody(format: ApiFormat, effort: string) {
   if (format === "anthropic_messages") return { output_config: { effort } }
-  if (format === "openai_responses") return { reasoning: { effort } }
+  if (format === "openai_responses")
+    return {
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      reasoning: { effort, summary: "auto" },
+    }
   return { reasoning_effort: effort }
 }

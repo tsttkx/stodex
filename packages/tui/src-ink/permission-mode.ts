@@ -1,19 +1,34 @@
 import type { PermissionRuleset } from "@opencode-ai/sdk/v2"
+import { PAUSE_ICON } from "../src-claude/constants/figures.js"
 
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto"
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | "dontAsk"
+export type InteractivePermissionMode = Exclude<PermissionMode, "bypassPermissions" | "dontAsk">
 
 export const permissionModes: Record<
+  InteractivePermissionMode,
+  {
+    title: string
+    symbol: string
+    color?: "autoAccept" | "planMode" | "warning" | "error"
+  }
+> = {
+  default: { title: "Manual mode", symbol: PAUSE_ICON },
+  acceptEdits: { title: "Accept edits", symbol: "⏵⏵", color: "autoAccept" },
+  plan: { title: "Plan Mode", symbol: PAUSE_ICON, color: "planMode" },
+  auto: { title: "Auto mode", symbol: "⏵⏵", color: "warning" },
+}
+
+export const permissionModeDisplay: Record<
   PermissionMode,
   {
     title: string
     symbol: string
-    color?: "autoAccept" | "planMode" | "warning"
+    color?: "autoAccept" | "planMode" | "warning" | "error"
   }
 > = {
-  default: { title: "manual mode", symbol: "" },
-  acceptEdits: { title: "accept edits", symbol: "⏵⏵", color: "autoAccept" },
-  plan: { title: "plan mode", symbol: "", color: "planMode" },
-  auto: { title: "auto mode", symbol: "⏵⏵", color: "warning" },
+  ...permissionModes,
+  bypassPermissions: { title: "Bypass Permissions", symbol: "⏵⏵", color: "error" },
+  dontAsk: { title: "Don't Ask", symbol: "⏵⏵", color: "error" },
 }
 
 export function nextPermissionMode(mode: PermissionMode): PermissionMode {
@@ -53,6 +68,8 @@ export function permissionModeRules(mode: PermissionMode, hasPlanAgent = true): 
       ...(hasPlanAgent ? [] : [{ permission: "edit", pattern: "*", action: "deny" as const }]),
     ]
   }
+  if (mode === "dontAsk") return [{ permission: "*", pattern: "*", action: "deny" }]
+  if (mode === "bypassPermissions") return [{ permission: "*", pattern: "*", action: "allow" }]
   // The backend applies CCB's classifier to these ask rules when the session
   // metadata identifies Auto Mode.
   return [
@@ -79,6 +96,8 @@ function stripPermissionModeRules(base: PermissionRuleset): PermissionRuleset {
     permissionModeRules("default"),
     permissionModeRules("acceptEdits"),
     permissionModeRules("auto"),
+    permissionModeRules("bypassPermissions"),
+    permissionModeRules("dontAsk"),
   ]
   const result: PermissionRuleset = []
   for (let index = 0; index < base.length; ) {

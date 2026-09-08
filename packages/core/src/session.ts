@@ -2,7 +2,11 @@ export * as SessionV2 from "./session"
 export * from "./session/schema"
 
 import { DateTime, Effect, Layer, Schema, Context, Stream } from "effect"
+import { HttpClient } from "effect/unstable/http"
 import { ListAnchor } from "@opencode-ai/schema/session"
+import { SessionContext } from "@opencode-ai/schema/session-context"
+import { Permission } from "@opencode-ai/schema/permission"
+import type { QuerySource } from "@opencode-ai/llm"
 import { and, asc, desc, eq, gt, like, lt, or, type SQL } from "drizzle-orm"
 import { ProjectV2 } from "./project"
 import { WorkspaceV2 } from "./workspace"
@@ -16,7 +20,7 @@ import { Database } from "./database/database"
 import { SessionProjector } from "./session/projector"
 import { SessionMessageTable, SessionTable } from "./session/sql"
 import { SessionSchema } from "./session/schema"
-import { AbsolutePath, PositiveInt, RelativePath } from "./schema"
+import { AbsolutePath, type DeepMutable, PositiveInt, RelativePath } from "./schema"
 import { AgentV2 } from "./agent"
 import { SessionV1 } from "./v1/session"
 import { InstallationVersion } from "./installation/version"
@@ -24,10 +28,12 @@ import { Slug } from "./util/slug"
 import { ProjectTable } from "./project/sql"
 import path from "path"
 import { fromRow } from "./session/info"
+import { SessionFork } from "./session/fork"
 import { SessionRunner } from "./session/runner/index"
 import { SessionStore } from "./session/store"
 import { SessionExecution } from "./session/execution"
 import { makeGlobalNode } from "./effect/app-node"
+import { LayerNodePlatform } from "./effect/app-node-platform"
 import { LocationServiceMap } from "./location-service-map"
 import { MessageDecodeError } from "./session/error"
 import { SessionEvent } from "./session/event"
@@ -37,6 +43,11 @@ import { SessionRevert } from "./session/revert"
 import { Revert } from "@opencode-ai/schema/revert"
 import { FSUtil } from "./fs-util"
 import { SessionDurable } from "@opencode-ai/schema/durable-event-manifest"
+import { EventTable } from "./event/sql"
+import { KeyedMutex } from "./effect/keyed-mutex"
+import { PromptExpansion } from "./session/prompt-expansion"
+import { SessionPlugin } from "./plugin/session"
+import { BackgroundJob } from "./background-job"
 
 export const RevertState = Revert.State
 export type RevertState = Revert.State
@@ -78,14 +89,43 @@ export type ListInput = typeof ListInput.Type
 
 type CreateInput = {
   id?: SessionSchema.ID
+  parentID?: SessionSchema.ID
+  title?: string
   agent?: AgentV2.ID
   model?: ModelV2.Ref
+  permissions?: Permission.Ruleset
+  metadata?: Readonly<Record<string, unknown>>
   location: Location.Ref
+}
+
+type ForkInput = {
+  parentSessionID: SessionSchema.ID
+  prompt: PromptInput.Prompt
+  cacheSafeParams: SessionRunner.CacheSafeParams
+  querySource: QuerySource
+  forkLabel: string
+  agent?: AgentV2.ID
+  maxOutputTokensOverride?: number
+  maxTurns?: number
+  fallbackModel?: ModelV2.Ref
+  skipCacheWrite?: boolean
+  skipTranscript?: boolean
+  canUseTool?: SessionRunner.CanUseTool
+  onMessage?: SessionRunner.OnMessage
+  useExactTools?: boolean
+}
+
+type ForkResult = {
+  session: SessionSchema.Info
+  messages: ReadonlyArray<SessionMessage.Message>
+  totalUsage: Pick<SessionSchema.Info, "cost" | "tokens">
 }
 
 type CompactInput = {
   sessionID: SessionSchema.ID
   prompt?: Prompt
+  model?: ModelV2.Ref
+  reason?: "auto" | "manual"
 }
 
 export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Session.NotFoundError", {
@@ -105,14 +145,31 @@ export class PromptConflictError extends Schema.TaggedErrorClass<PromptConflictE
   sessionID: SessionSchema.ID,
   messageID: SessionMessage.ID,
 }) {}
+export class ShellConflictError extends Schema.TaggedErrorClass<ShellConflictError>()("Session.ShellConflictError", {
+  sessionID: SessionSchema.ID,
+  eventID: EventV2.ID,
+}) {}
 export const MessageNotFoundError = SessionRevert.MessageNotFoundError
 export type MessageNotFoundError = SessionRevert.MessageNotFoundError
 
-export type Error = NotFoundError | MessageDecodeError | OperationUnavailableError | PromptConflictError
+export type Error =
+  | NotFoundError
+  | MessageDecodeError
+  | OperationUnavailableError
+  | PromptConflictError
+  | ShellConflictError
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<SessionSchema.Info[]>
   readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info>
+  readonly fork: (
+    input: ForkInput,
+  ) => Effect.Effect<ForkResult, NotFoundError | PromptConflictError | SessionRunner.RunError>
+  readonly sideQuestion: (input: {
+    sessionID: SessionSchema.ID
+    question: string
+    maxOutputTokens?: number
+  }) => Effect.Effect<string | null, NotFoundError | SessionRunner.RunError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
   readonly messages: (input: {
     sessionID: SessionSchema.ID
@@ -130,6 +187,9 @@ export interface Interface {
   readonly context: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<SessionMessage.Message[], NotFoundError | MessageDecodeError>
+  readonly contextRequest: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionContext.Request | undefined, NotFoundError>
   readonly events: (input: {
     sessionID: SessionSchema.ID
     after?: number
@@ -156,15 +216,15 @@ export interface Interface {
     sessionID: SessionSchema.ID
     command: string
     resume?: boolean
-  }) => Effect.Effect<void, OperationUnavailableError>
+  }) => Effect.Effect<void, NotFoundError | ShellConflictError | SessionRunner.RunError>
   readonly skill: (input: {
     id?: EventV2.ID
     sessionID: SessionSchema.ID
     skill: string
     resume?: boolean
   }) => Effect.Effect<void, OperationUnavailableError>
-  readonly compact: (input: CompactInput) => Effect.Effect<void, NotFoundError | OperationUnavailableError>
-  readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError | OperationUnavailableError>
+  readonly compact: (input: CompactInput) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
@@ -189,10 +249,15 @@ const layer = Layer.effect(
     const events = yield* EventV2.Service
     const projects = yield* ProjectV2.Service
     const execution = yield* SessionExecution.Service
+    const background = yield* BackgroundJob.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
+    const sessionPlugin = yield* SessionPlugin.Service
+    const fs = yield* FSUtil.Service
+    const http = yield* HttpClient.HttpClient
     const decodeMessage = Schema.decodeUnknownEffect(SessionMessage.Message)
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
+    const shellMutex = KeyedMutex.makeUnsafe<EventV2.ID>()
     const decode = (row: typeof SessionMessageTable.$inferSelect) =>
       decodeMessage({ ...row.data, id: row.id, type: row.type }).pipe(
         Effect.mapError(
@@ -225,7 +290,8 @@ const layer = Layer.effect(
           directory: input.location.directory,
           path: path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
           workspaceID: input.location.workspaceID ? WorkspaceV2.ID.make(input.location.workspaceID) : undefined,
-          title: `New session - ${new Date(now).toISOString()}`,
+          parentID: input.parentID,
+          title: input.title ?? `New session - ${new Date(now).toISOString()}`,
           agent: input.agent,
           model: input.model
             ? {
@@ -236,6 +302,12 @@ const layer = Layer.effect(
             : undefined,
           cost: 0,
           tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          permission: input.permissions?.map((rule) => ({
+            permission: rule.action,
+            pattern: rule.resource,
+            action: rule.effect,
+          })),
+          metadata: input.metadata,
           time: { created: now, updated: now },
         })
         const projected = yield* events
@@ -259,6 +331,99 @@ const layer = Layer.effect(
         if (projected.type === "existing") return projected.session
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
+      }),
+      fork: Effect.fn("V2Session.fork")(function* (input) {
+        const parent = yield* result.get(input.parentSessionID)
+        const permissions = yield* store.permissions(parent.id)
+        return yield* Effect.gen(function* () {
+          const runner = yield* SessionRunner.Service
+          const prompt = yield* PromptExpansion.resolve(input.prompt, {
+            permissions,
+            filesystem: fs,
+            http,
+            agent: input.agent,
+          }).pipe(Effect.orDie)
+          return yield* SessionFork.run(
+            {
+              parent,
+              prompt,
+              cacheSafeParams: input.cacheSafeParams,
+              querySource: input.querySource,
+              forkLabel: input.forkLabel,
+              agent: input.agent,
+              maxOutputTokensOverride: input.maxOutputTokensOverride,
+              maxTurns: input.maxTurns,
+              fallbackModel: input.fallbackModel,
+              skipCacheWrite: input.skipCacheWrite,
+              skipTranscript: input.skipTranscript,
+              canUseTool: input.canUseTool,
+              onMessage: input.onMessage,
+              useExactTools: input.useExactTools,
+            },
+            runner,
+          ).pipe(
+            Effect.provideService(Database.Service, database),
+            Effect.provideService(EventV2.Service, events),
+            Effect.provideService(SessionStore.Service, store),
+          )
+        }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+      }),
+      sideQuestion: Effect.fn("V2Session.sideQuestion")(function* (input) {
+        const parent = yield* result.get(input.sessionID)
+        return yield* Effect.gen(function* () {
+          const runner = yield* SessionRunner.Service
+          const cacheSafeParams = yield* runner.cacheSafeParams(parent.id)
+          const forked = yield* SessionFork.run(
+            {
+              parent,
+              prompt: Prompt.make({
+                text: `<system-reminder>This is a side question from the user. You must answer this question directly in a single response.
+
+IMPORTANT CONTEXT:
+- You are a separate, lightweight agent spawned to answer this one question
+- The main agent is NOT interrupted - it continues working independently in the background
+- You share the conversation context but are a completely separate instance
+- Do NOT reference being interrupted or what you were "previously doing" - that framing is incorrect
+
+CRITICAL CONSTRAINTS:
+- You have NO tools available - you cannot read files, run commands, search, or take any actions
+- This is a one-off response - there will be no follow-up turns
+- You can ONLY provide information based on what you already know from the conversation context
+- NEVER say things like "Let me try...", "I'll now...", "Let me check...", or promise to take any action
+- If you don't know the answer, say so - do not offer to look it up or investigate
+
+Simply answer the question with the information you have.</system-reminder>
+
+${input.question}`,
+              }),
+              cacheSafeParams,
+              querySource: "side_question",
+              forkLabel: "side_question",
+              maxOutputTokensOverride: input.maxOutputTokens,
+              maxTurns: 1,
+              skipCacheWrite: true,
+              skipTranscript: true,
+              canUseTool: () =>
+                Effect.succeed({ behavior: "deny" as const, message: "Side questions cannot use tools" }),
+            },
+            runner,
+          ).pipe(
+            Effect.provideService(Database.Service, database),
+            Effect.provideService(EventV2.Service, events),
+            Effect.provideService(SessionStore.Service, store),
+          )
+          const content = forked.messages.flatMap((message) => (message.type === "assistant" ? message.content : []))
+          const text = content
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("\n\n")
+            .trim()
+          if (text) return text
+          const tool = content.find((part) => part.type === "tool")
+          if (tool?.type === "tool") {
+            return `(The model tried to call ${tool.name} instead of answering directly. Try rephrasing or ask in the main conversation.)`
+          }
+          return null
+        }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
       }),
       get: Effect.fn("V2Session.get")(function* (sessionID) {
         const session = yield* store.get(sessionID)
@@ -343,6 +508,12 @@ const layer = Layer.effect(
         yield* result.get(sessionID)
         return yield* store.context(sessionID)
       }),
+      contextRequest: Effect.fn("V2Session.contextRequest")(function* (sessionID) {
+        const session = yield* result.get(sessionID)
+        return yield* SessionRunner.Service.use((runner) => runner.contextRequest(sessionID)).pipe(
+          Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
+        )
+      }),
       events: (input) =>
         Stream.unwrap(
           result
@@ -360,10 +531,27 @@ const layer = Layer.effect(
       prompt: Effect.fn("V2Session.prompt")((input) =>
         Effect.uninterruptible(
           Effect.gen(function* () {
-            yield* result.get(input.sessionID)
-            const prompt = resolvePrompt(input.prompt)
+            const session = yield* result.get(input.sessionID)
+            const permissions = yield* store.permissions(input.sessionID)
             const messageID = input.id ?? SessionMessage.ID.create()
             const delivery = input.delivery ?? "steer"
+            const expanded = PromptExpansion.needsNativeExpansion(input.prompt)
+              ? yield* PromptExpansion.resolve(input.prompt, {
+                  permissions,
+                  filesystem: fs,
+                  http,
+                  agent: session.agent,
+                }).pipe(Effect.provide(locations.get(session.location).pipe(Layer.orDie)))
+              : PromptExpansion.resolveExplicit(input.prompt)
+            const transformed = yield* sessionPlugin.at(session.location).runMessage({
+              sessionID: input.sessionID,
+              agent: session.agent,
+              model: session.model,
+              messageID,
+              delivery,
+              prompt: expanded as DeepMutable<typeof expanded>,
+            })
+            const prompt = yield* Schema.decodeUnknownEffect(Prompt)(transformed.prompt).pipe(Effect.orDie)
             const expected = { sessionID: input.sessionID, messageID, prompt, delivery }
             const admitted = yield* SessionInput.admit(db, events, {
               id: messageID,
@@ -384,20 +572,58 @@ const layer = Layer.effect(
           }),
         ),
       ),
-      shell: Effect.fn("V2Session.shell")(function* () {
-        return yield* new OperationUnavailableError({ operation: "shell" })
+      shell: Effect.fn("V2Session.shell")((input) => {
+        const eventID = input.id ?? EventV2.ID.create()
+        const resume = input.resume === true
+        return shellMutex
+          .withLock(eventID)(
+            Effect.gen(function* () {
+              yield* result.get(input.sessionID)
+              const existing = yield* db
+                .select()
+                .from(EventTable)
+                .where(eq(EventTable.id, eventID))
+                .get()
+                .pipe(Effect.orDie)
+              if (existing) {
+                if (
+                  existing.aggregate_id === input.sessionID &&
+                  existing.type === EventV2.versionedType(SessionEvent.Shell.Started.type, 1) &&
+                  existing.data.sessionID === input.sessionID &&
+                  existing.data.callID === eventID &&
+                  existing.data.command === input.command &&
+                  (existing.data.resume ?? false) === resume
+                )
+                  return
+                return yield* new ShellConflictError({ sessionID: input.sessionID, eventID })
+              }
+              yield* execution.shell({
+                id: eventID,
+                sessionID: input.sessionID,
+                messageID: SessionMessage.ID.create(),
+                callID: eventID,
+                command: input.command,
+                resume,
+              })
+            }),
+          )
+          .pipe(Effect.uninterruptible)
       }),
       skill: Effect.fn("V2Session.skill")(function* () {
         return yield* new OperationUnavailableError({ operation: "skill" })
       }),
       switchAgent: Effect.fn("V2Session.switchAgent")(function* (input) {
-        yield* result.get(input.sessionID)
-        yield* events.publish(SessionEvent.AgentSwitched, {
-          sessionID: input.sessionID,
-          messageID: SessionMessage.ID.create(),
-          timestamp: yield* DateTime.now,
-          agent: input.agent,
-        })
+        const session = yield* result.get(input.sessionID)
+        yield* events.publish(
+          SessionEvent.AgentSwitched,
+          {
+            sessionID: input.sessionID,
+            messageID: SessionMessage.ID.create(),
+            timestamp: yield* DateTime.now,
+            agent: input.agent,
+          },
+          { metadata: { previousAgent: session.agent } },
+        )
       }),
       switchModel: Effect.fn("V2Session.switchModel")(function* (input) {
         const session = yield* result.get(input.sessionID)
@@ -416,11 +642,16 @@ const layer = Layer.effect(
       }),
       compact: Effect.fn("V2Session.compact")(function* (input) {
         yield* result.get(input.sessionID)
-        return yield* new OperationUnavailableError({ operation: "compact" })
+        yield* execution.compact({
+          sessionID: input.sessionID,
+          customInstructions: input.prompt?.text,
+          model: input.model,
+          reason: input.reason,
+        })
       }),
       wait: Effect.fn("V2Session.wait")(function* (sessionID) {
         yield* result.get(sessionID)
-        return yield* new OperationUnavailableError({ operation: "wait" })
+        yield* execution.wait(sessionID)
       }),
       active: execution.active,
       resume: Effect.fn("V2Session.resume")(function* (sessionID) {
@@ -428,7 +659,23 @@ const layer = Layer.effect(
         yield* execution.resume(sessionID)
       }),
       interrupt: Effect.fn("V2Session.interrupt")((sessionID) =>
-        Effect.uninterruptible(execution.interrupt(sessionID)),
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* execution.interrupt(sessionID)
+            const jobs = yield* background.list()
+            yield* Effect.forEach(
+              jobs.filter(
+                (job) =>
+                  job.status === "running" &&
+                  (job.id === sessionID ||
+                    job.metadata?.sessionId === sessionID ||
+                    job.metadata?.parentSessionId === sessionID),
+              ),
+              (job) => background.cancel(job.id),
+              { concurrency: "unbounded", discard: true },
+            )
+          }),
+        ),
       ),
       revert: {
         stage: Effect.fn("V2Session.revert.stage")(function* (input) {
@@ -436,14 +683,14 @@ const layer = Layer.effect(
           return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
             Effect.provideService(Database.Service, database),
             Effect.provideService(EventV2.Service, events),
-            Effect.provide(locations.get(session.location)),
+            Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
           )
         }),
         clear: Effect.fn("V2Session.revert.clear")(function* (sessionID) {
           const session = yield* result.get(sessionID)
           yield* SessionRevert.clear(session).pipe(
             Effect.provideService(EventV2.Service, events),
-            Effect.provide(locations.get(session.location)),
+            Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
           )
         }),
         commit: Effect.fn("V2Session.revert.commit")(function* (sessionID) {
@@ -457,20 +704,6 @@ const layer = Layer.effect(
   }),
 )
 
-const resolvePrompt = (input: PromptInput.Prompt) =>
-  Prompt.make({
-    text: input.text,
-    agents: input.agents,
-    files: input.files?.map((file) => {
-      const dataMime = file.uri.match(/^data:([^;,]+)[;,]/i)?.[1]
-      const target = URL.canParse(file.uri) ? new URL(file.uri).pathname : (file.name ?? file.uri)
-      return {
-        ...file,
-        mime: dataMime ?? (target.endsWith("/") ? "application/x-directory" : FSUtil.mimeType(target)),
-      }
-    }),
-  })
-
 export const node = makeGlobalNode({
   service: Service,
   layer: layer.pipe(Layer.orDie),
@@ -479,8 +712,12 @@ export const node = makeGlobalNode({
     EventV2.node,
     ProjectV2.node,
     SessionExecution.node,
+    SessionPlugin.node,
+    BackgroundJob.node,
     SessionStore.node,
     LocationServiceMap.node,
     SessionProjector.node,
+    FSUtil.node,
+    LayerNodePlatform.httpClient,
   ],
 })

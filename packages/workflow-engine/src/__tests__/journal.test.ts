@@ -111,3 +111,18 @@ test('FileJournalStore read for non-existent run → []', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('FileJournalStore rejects run IDs that escape the runs directory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-journal-boundary-'))
+  try {
+    const store = createFileJournalStore(dir)
+    await expect(store.append('../outside', {
+      key: 'unsafe',
+      seq: 0,
+      result: { kind: 'dead' },
+    })).rejects.toThrow('Invalid workflow run ID')
+    await expect(store.truncate('../outside')).rejects.toThrow('Invalid workflow run ID')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

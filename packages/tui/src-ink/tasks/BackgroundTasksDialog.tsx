@@ -3,14 +3,14 @@ import {
   Byline,
   Dialog,
   KeyboardShortcutHint,
-  ScrollBox,
   Text,
-  useInput,
+  type KeyboardEvent,
+  useKeybindings,
   useTerminalSize,
 } from "@anthropic/ink"
 import figures from "figures"
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { Transcript } from "../transcript"
+import { AsyncAgentDetailDialog } from "./AsyncAgentDetailDialog"
 import { BackgroundTaskLine, TaskStatusText } from "./BackgroundTask"
 import { DreamDetailDialog } from "./DreamDetailDialog"
 import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask } from "./types"
@@ -90,61 +90,42 @@ export function BackgroundTasksDialog({
     if (selectedTask?.type === "local_agent") onLoadAgent(selectedTask.id)
   }, [onLoadAgent, selectedTask])
 
-  useInput((input, key, event) => {
-    if (viewState.mode === "detail") {
-      if (key.leftArrow || key.escape) {
-        event.stopImmediatePropagation()
-        goBackToList()
-        return
-      }
-      if (input === "x" && selectedTask && canStop(selectedTask)) {
-        event.stopImmediatePropagation()
-        stopTask(selectedTask, onStopAgent, onStopWorkflow, onStopDream)
-        return
-      }
-      if ((key.return || input === " ") && selectedTask?.type === "local_agent") {
-        event.stopImmediatePropagation()
-        onDone()
-      }
-      return
-    }
-    if (key.upArrow) {
-      event.stopImmediatePropagation()
-      setSelectedIndex((value) => Math.max(0, value - 1))
-      return
-    }
-    if (key.downArrow) {
-      event.stopImmediatePropagation()
-      setSelectedIndex((value) => Math.min(selectableTasks.length - 1, value + 1))
-      return
-    }
-    if (key.return && currentSelection) {
-      event.stopImmediatePropagation()
-      if (currentSelection.type === "local_workflow") {
-        onOpenWorkflow(currentSelection)
-        return
-      }
-      setViewState({ mode: "detail", itemID: currentSelection.id })
-      return
-    }
-    if (input === "x" && currentSelection && canStop(currentSelection)) {
-      event.stopImmediatePropagation()
-      stopTask(currentSelection, onStopAgent, onStopWorkflow, onStopDream)
-      return
-    }
-    if (key.leftArrow || key.escape) {
-      event.stopImmediatePropagation()
+  useKeybindings(
+    {
+      "confirm:previous": () => setSelectedIndex((value) => Math.max(0, value - 1)),
+      "confirm:next": () => setSelectedIndex((value) => Math.min(selectableTasks.length - 1, value + 1)),
+      "confirm:yes": () => {
+        if (!currentSelection) return
+        if (currentSelection.type === "local_workflow") {
+          onOpenWorkflow(currentSelection)
+          return
+        }
+        setViewState({ mode: "detail", itemID: currentSelection.id })
+      },
+    },
+    { context: "Confirmation", isActive: viewState.mode === "list" },
+  )
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (viewState.mode !== "list") return
+    if (event.key === "left") {
+      event.preventDefault()
       onDone()
+      return
     }
-  })
+    if (event.key === "x" && currentSelection && canStop(currentSelection)) {
+      event.preventDefault()
+      stopTask(currentSelection, onStopAgent, onStopWorkflow, onStopDream)
+    }
+  }
 
   if (selectedTask?.type === "local_agent") {
     return (
-      <AgentDetail
-        task={selectedTask}
+      <AsyncAgentDetailDialog
+        agent={selectedTask}
         onDone={onDone}
         onBack={goBackToList}
-        onStop={canStop(selectedTask) ? () => onStopAgent(selectedTask) : undefined}
+        onKillAgent={canStop(selectedTask) ? () => onStopAgent(selectedTask) : undefined}
       />
     )
   }
@@ -173,7 +154,7 @@ export function BackgroundTasksDialog({
   const pausedWorkflows = workflows.filter((task) => task.status === "paused").length
   const waitingWorkflows = workflows.filter((task) => task.status === "permission").length
   return (
-    <Box flexDirection="column" tabIndex={0} autoFocus>
+    <Box flexDirection="column" tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
       <Dialog
         title="Background tasks"
         subtitle={
@@ -206,7 +187,7 @@ export function BackgroundTasksDialog({
             ) : null}
             {workflows.length > 0 ? (
               <Box marginTop={agents.length > 0 ? 1 : 0}>
-                <TaskGroup title="Workflows" tasks={workflows} selectedID={currentSelection?.id} />
+                <WorkflowTaskGroups tasks={workflows} selectedID={currentSelection?.id} />
               </Box>
             ) : null}
             {dreams.length > 0 ? (
@@ -230,6 +211,24 @@ function TaskGroup({ title, tasks, selectedID }: { title: string; tasks: Backgro
   )
 }
 
+function WorkflowTaskGroups({ tasks, selectedID }: { tasks: LocalWorkflowTask[]; selectedID?: string }) {
+  const groups = [
+    { title: "Static · user-defined workflow", tasks: tasks.filter((task) => task.workflowKind === "static") },
+    { title: "Dynamic · model-generated workflow", tasks: tasks.filter((task) => task.workflowKind === "dynamic") },
+  ].filter((group) => group.tasks.length > 0)
+  return (
+    <Box flexDirection="column">
+      <Text dimColor><Text bold>{"  "}Workflows</Text> ({tasks.length})</Text>
+      {groups.map((group) => (
+        <Box key={group.title} flexDirection="column">
+          <Text dimColor>{"  "}{group.title}</Text>
+          {group.tasks.map((task) => <TaskItem key={task.id} task={task} selected={task.id === selectedID} />)}
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
 function TaskItem({ task, selected }: { task: BackgroundTask; selected: boolean }) {
   const { columns } = useTerminalSize()
   return (
@@ -242,52 +241,20 @@ function TaskItem({ task, selected }: { task: BackgroundTask; selected: boolean 
   )
 }
 
-function AgentDetail({
-  task,
-  onDone,
-  onBack,
-  onStop,
-}: {
-  task: LocalAgentTask
-  onDone: () => void
-  onBack: () => void
-  onStop?: () => void
-}) {
-  const { rows } = useTerminalSize()
-  return (
-    <Box flexDirection="column" tabIndex={0} autoFocus>
-      <Dialog
-        title={<Text>{task.name ?? "agent"} › {task.description}</Text>}
-        subtitle={
-          <Text>
-            <TaskStatusText status={task.status} label={task.status === "completed" ? "Completed" : undefined} />
-            <Text dimColor> · {formatDuration((task.endTime ?? Date.now()) - task.startTime)}
-              {task.tokenCount ? ` · ${formatNumber(task.tokenCount)} tokens` : ""}
-            </Text>
-          </Text>
-        }
-        onCancel={onDone}
-        color="background"
-        inputGuide={() => (
-          <Byline>
-            <KeyboardShortcutHint key="back" shortcut="←" action="go back" />
-            <KeyboardShortcutHint key="close" shortcut="Esc/Enter/Space" action="close" />
-            {onStop ? <KeyboardShortcutHint key="stop" shortcut="x" action="stop" /> : null}
-          </Byline>
-        )}
-      >
-        <ScrollBox height={Math.max(8, rows - 10)} flexDirection="column" stickyScroll>
-          <Transcript expanded={false} sessionID={task.id} />
-          {task.error ? <Text color="error">{task.error}</Text> : null}
-        </ScrollBox>
-      </Dialog>
-    </Box>
-  )
-}
-
 function WorkflowDetail({ task, onBack, onStop }: { task: LocalWorkflowTask; onBack: () => void; onStop?: () => void }) {
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "left") {
+      event.preventDefault()
+      onBack()
+      return
+    }
+    if (event.key === "x" && onStop) {
+      event.preventDefault()
+      onStop()
+    }
+  }
   return (
-    <Box flexDirection="column" tabIndex={0} autoFocus>
+    <Box flexDirection="column" tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
       <Dialog
         title={task.workflowName}
         subtitle={<Text dimColor>{task.status}{task.summary ? ` · ${task.summary}` : ""}</Text>}
@@ -328,18 +295,4 @@ function stopTask(
     return
   }
   onStopDream(task)
-}
-
-function formatDuration(ms: number) {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-}
-
-function formatNumber(value: number) {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-  return String(value)
 }

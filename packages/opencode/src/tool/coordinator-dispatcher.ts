@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ToolRegistry } from "./registry"
 import { SessionPrompt } from "@/session/prompt"
@@ -17,6 +17,9 @@ import type { TaskPromptOps } from "./task"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Agent } from "@/agent/agent"
+import { Database } from "@opencode-ai/core/database/database"
+import { SessionMessageTable } from "@opencode-ai/core/session/sql"
+import { and, desc, eq } from "drizzle-orm"
 
 export interface Interface {
   readonly dispatch: (execution: CoordinatorExecution, action: CoordinatorDispatchAction) => Effect.Effect<void>
@@ -31,7 +34,23 @@ export interface Dependencies {
   readonly subagentModel: (
     name: string,
   ) => Effect.Effect<{ providerID: ProviderV2.ID; modelID: ModelV2.ID } | undefined>
+  readonly currentModel?: (sessionID: SessionID) => Effect.Effect<ModelV2.Ref | undefined>
 }
+
+export const currentModel = Effect.fn("CoordinatorSubagentDispatcher.currentModel")(function* (sessionID: SessionID) {
+  const database = yield* Database.Service
+  const row = yield* database.db
+    .select({ data: SessionMessageTable.data })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return
+  const message = yield* Schema.decodeUnknownEffect(Schema.Struct({ model: ModelV2.Ref }))(row.data).pipe(Effect.orDie)
+  return message.model
+})
 
 export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatcher.dispatch")(function* (
   deps: Dependencies,
@@ -46,11 +65,15 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
   if (!parent) throw new Error(`Coordinator execution ${execution.id} has no live control session`)
   const messages = yield* deps.sessions.messages({ sessionID: parent.id }).pipe(Effect.orDie)
   const assistant = messages.findLast((message) => message.info.role === "assistant")
+  const currentModel =
+    !parent.model && !assistant && deps.currentModel ? yield* deps.currentModel(parent.id) : undefined
   const parentModel = parent.model
     ? { modelID: parent.model.id, providerID: parent.model.providerID }
-    : assistant?.info.role === "assistant"
-      ? { modelID: assistant.info.modelID, providerID: assistant.info.providerID }
-      : undefined
+    : currentModel
+      ? { modelID: currentModel.id, providerID: currentModel.providerID }
+      : assistant?.info.role === "assistant"
+        ? { modelID: assistant.info.modelID, providerID: assistant.info.providerID }
+        : undefined
   if (!parentModel) throw new Error(`Coordinator execution ${execution.id} has no parent model for dispatch`)
   const model = (yield* deps.subagentModel(action.subagent_type)) ?? parentModel
   // 槽位预检：没槽就先不动手（标 waiting，等 job 结束的 wake 重试），避免走到 registerCoordinatorJob
@@ -93,7 +116,10 @@ export const dispatchCoordinatorAction = Effect.fn("CoordinatorSubagentDispatche
         bypassAgentCheck: true,
         coordinatorProgrammatic: true,
         coordinatorModel: parentModel,
-        coordinatorVariant: assistant?.info.role === "assistant" ? assistant.info.variant : undefined,
+        coordinatorVariant:
+          parent.model?.variant ??
+          currentModel?.variant ??
+          (assistant?.info.role === "assistant" ? assistant.info.variant : undefined),
         promptOps: {
           cancel: (sessionID) => deps.prompts.cancel(sessionID),
           resolvePromptParts: (template) => deps.prompts.resolvePromptParts(template),
@@ -111,6 +137,7 @@ const layer = Layer.effect(
     const prompts = yield* SessionPrompt.Service
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
+    const database = yield* Database.Service
 
     return Service.of({
       dispatch: (execution, action) =>
@@ -120,6 +147,8 @@ const layer = Layer.effect(
             prompts,
             sessions,
             subagentModel: (name) => agents.get(name).pipe(Effect.map((agent) => agent?.model)),
+            currentModel: (sessionID) =>
+              currentModel(sessionID).pipe(Effect.provideService(Database.Service, database)),
           },
           execution,
           action,
@@ -131,7 +160,7 @@ const layer = Layer.effect(
 export const node = LayerNode.make({
   service: Service,
   layer,
-  deps: [ToolRegistry.node, SessionPrompt.node, Session.node, Agent.node],
+  deps: [ToolRegistry.node, SessionPrompt.node, Session.node, Agent.node, Database.node],
 })
 
 export * as CoordinatorSubagentDispatcher from "./coordinator-dispatcher"

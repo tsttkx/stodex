@@ -39,6 +39,13 @@ test('resumeFromRunId/description/title must be strings', () => {
   expect(workflowInputSchema.safeParse({ title: 1 }).success).toBe(false)
 })
 
+test('resumeFromRunId rejects path traversal and path separators', () => {
+  for (const runId of ['../outside', '..\\outside', '/absolute', 'run/child', '.', '..', '']) {
+    expect(workflowInputSchema.safeParse({ resumeFromRunId: runId }).success).toBe(false)
+  }
+  expect(workflowInputSchema.safeParse({ resumeFromRunId: 'wfr_01abc-DEF' }).success).toBe(true)
+})
+
 test('unknown fields are stripped (zod default non-strict, safeParse succeeds)', () => {
   const r = workflowInputSchema.safeParse({ script: 'x', extra: 1 })
   expect(r.success).toBe(true)

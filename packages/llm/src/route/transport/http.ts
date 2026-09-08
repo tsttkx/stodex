@@ -1,4 +1,4 @@
-import { Effect, Stream } from "effect"
+import { Context, Effect, Stream } from "effect"
 import { Headers, HttpClientRequest } from "effect/unstable/http"
 import { Auth } from "../auth"
 import { render as renderEndpoint } from "../endpoint"
@@ -6,6 +6,8 @@ import { Framing, type Framing as FramingDef } from "../framing"
 import type { Transport, TransportPrepareInput } from "./index"
 import * as ProviderShared from "../../protocols/shared"
 import { mergeJsonRecords, type LLMRequest } from "../../schema"
+import { LLMError, TransportReason } from "../../schema"
+import { makeRetryState, retryStreamFailures } from "../executor"
 
 export type JsonRequestInput<Body> = TransportPrepareInput<Body>
 
@@ -19,6 +21,61 @@ export interface JsonRequestParts<Body = unknown> {
 export interface HttpPrepared<Frame> {
   readonly request: HttpClientRequest.HttpClientRequest
   readonly framing: FramingDef<Frame>
+}
+
+export interface StreamIdleWatchdogOptions {
+  readonly enabled: boolean
+  readonly timeoutMs: number
+}
+
+const isEnvTruthy = (value: string | boolean | undefined) => {
+  if (!value) return false
+  if (typeof value === "boolean") return value
+  return ["1", "true", "yes", "on"].includes(value.toLowerCase().trim())
+}
+
+export const StreamIdleWatchdog = Context.Reference<StreamIdleWatchdogOptions>(
+  "@opencode/LLM/StreamIdleWatchdog",
+  {
+    defaultValue: () => ({
+      enabled: isEnvTruthy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG),
+      timeoutMs: Number.parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || "", 10) || 90_000,
+    }),
+  },
+)
+
+export const withStreamIdleWatchdog = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+  route: string,
+  options: StreamIdleWatchdogOptions,
+  onWarning: Effect.Effect<void> = Effect.logWarning(
+    `Streaming idle warning: no chunks received for ${options.timeoutMs / 2 / 1000}s`,
+  ),
+): Stream.Stream<A, E | LLMError, R> => {
+  if (!options.enabled) return stream
+  return Stream.transformPull(stream, (pull) =>
+    Effect.succeed(
+      Effect.raceFirst(
+        pull,
+        Effect.sleep(options.timeoutMs / 2).pipe(
+          Effect.andThen(onWarning),
+          Effect.andThen(Effect.sleep(options.timeoutMs / 2)),
+          Effect.andThen(
+            Effect.fail(
+              new LLMError({
+                module: "HttpTransport",
+                method: "frames",
+                reason: new TransportReason({
+                  message: `Streaming idle timeout: no chunks received for ${options.timeoutMs / 1000}s while reading ${route}`,
+                  kind: "StreamIdleTimeout",
+                }),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
 }
 
 const applyQuery = (url: string, query: Record<string, string> | undefined) => {
@@ -70,6 +127,18 @@ const PROTOCOL_BODY_OVERLAY_DENYLIST = new Set([
 const forbiddenBodyOverlayKeys = (body: Record<string, unknown>) =>
   Object.keys(body).filter((key) => PROTOCOL_BODY_OVERLAY_DENYLIST.has(key))
 
+const requestHeaders = (route: Record<string, string> | undefined, request: Record<string, string> | undefined) => {
+  const anthropicBeta = [route?.["anthropic-beta"], request?.["anthropic-beta"]]
+    .flatMap((value) => value?.split(",") ?? [])
+    .map((value) => value.trim())
+    .filter(Boolean)
+  return {
+    ...route,
+    ...request,
+    ...(anthropicBeta.length > 0 ? { "anthropic-beta": [...new Set(anthropicBeta)].join(",") } : {}),
+  }
+}
+
 const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (body: Body) => string) =>
   Effect.gen(function* () {
     if (request.http?.body === undefined) return { jsonBody: body, bodyText: encodeBody(body) }
@@ -97,10 +166,9 @@ export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
       method: "POST",
       url,
       body: body.bodyText,
-      headers: Headers.fromInput({
-        ...input.headers?.({ request: input.request }),
-        ...input.request.http?.headers,
-      }),
+      headers: Headers.fromInput(
+        requestHeaders(input.headers?.({ request: input.request }), input.request.http?.headers),
+      ),
     })
     return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
   })
@@ -129,23 +197,37 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
     ),
   frames: (prepared, request, runtime) =>
     Stream.unwrap(
-      runtime.http
-        .execute(prepared.request)
-        .pipe(
-          Effect.map((response) =>
-            prepared.framing.frame(
-              response.stream.pipe(
-                Stream.mapError((error) =>
-                  ProviderShared.eventError(
-                    `${request.model.provider}/${request.model.route.id}`,
-                    `Failed to read ${request.model.provider}/${request.model.route.id} stream`,
-                    ProviderShared.errorText(error),
+      Effect.gen(function* () {
+        const watchdog = yield* StreamIdleWatchdog
+        const route = `${request.model.provider}/${request.model.route.id}`
+        const retryOptions = { onRetry: runtime.onRetry, querySource: request.querySource, state: makeRetryState() }
+        return retryStreamFailures(
+          () =>
+            Stream.unwrap(
+              runtime.http.execute(prepared.request, retryOptions).pipe(
+                Effect.map((response) =>
+                  withStreamIdleWatchdog(
+                    prepared.framing.frame(
+                      response.stream.pipe(
+                        Stream.mapError((error) =>
+                          ProviderShared.eventError(
+                            route,
+                            `Failed to read ${route} stream`,
+                            ProviderShared.errorText(error),
+                          ),
+                        ),
+                      ),
+                    ),
+                    route,
+                    watchdog,
                   ),
                 ),
               ),
             ),
-          ),
-        ),
+          (error) => error.reason._tag === "Transport" && error.reason.kind === "StreamIdleTimeout",
+          retryOptions,
+        )
+      }),
     ),
 })
 

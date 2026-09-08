@@ -4,11 +4,16 @@ import { parsePatch, structuredPatch } from "diff"
 import { homedir } from "node:os"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import React, { useMemo } from "react"
-import { ColorFile } from "../src-ccb/_packages/color-diff-napi/src/index"
-import { renderTruncatedContent } from "./ccb/terminal"
+import { ColorFile } from "./claude/color-diff"
+import { ToolUseLoader } from "./claude/ToolUseLoader"
+import { renderTruncatedContent } from "./claude/terminal"
 import { Markdown } from "./markdown"
 import { MessageResponse } from "./message-response"
-import type { MessageBundle } from "./state"
+import { useSelectedMessageBg } from "./message-actions"
+import { ShellProgressMessage } from "./shell/ShellProgressMessage"
+import { HookProgressMessage } from "./messages/HookProgressMessage"
+import { InterruptedByUser, isInterruptedMessage } from "./messages/InterruptedByUser"
+import type { MessageBundle, SessionHookActivity } from "./state"
 import { StructuredDiff } from "./structured-diff"
 
 type ToolPart = Extract<MessageBundle["parts"][number], { type: "tool" }>
@@ -35,12 +40,17 @@ const mcpUnwrapMinStringLength = 200
 export function ToolMessage({
   part,
   contentExpanded,
+  hookActivities = [],
+  isTranscriptMode = false,
   suppressExpandHint,
 }: {
   part: ToolPart
   contentExpanded: boolean
+  hookActivities?: SessionHookActivity[]
+  isTranscriptMode?: boolean
   suppressExpandHint: boolean
 }) {
+  const selectedBackground = useSelectedMessageBg()
   const state = part.state
   const tool = normalizeTool(part.tool)
   if (tool === "todowrite") return null
@@ -48,22 +58,27 @@ export function ToolMessage({
     return state.status === "completed" ? <QuestionResult state={state} /> : null
   }
   if (tool === "question" && questionRejected(state)) return <QuestionRejected />
-  if (tool === "planexit" && state.status !== "error") {
+  if ((tool === "planexit" || tool === "exitplanmode") && state.status !== "error") {
     return state.status === "completed" ? <PlanExitResult state={state} /> : null
   }
-  if (tool === "planexit" && questionRejected(state)) return <PlanExitRejected />
+  if ((tool === "planexit" || tool === "exitplanmode") && questionRejected(state)) return <PlanExitRejected />
   const presentation = toolPresentation(part, contentExpanded)
   const permissionDecision = state.status === "error" ? permissionFailure(state) : undefined
   return (
-    <Box flexDirection="column" marginTop={1} width="100%">
+    <Box flexDirection="column" marginTop={1} width="100%" backgroundColor={selectedBackground}>
+      <HookProgressMessage
+        hookEvent="PreToolUse"
+        activities={hookActivities}
+        toolUseID={part.callID}
+        isTranscriptMode={isTranscriptMode}
+      />
       <Box flexDirection="row" flexWrap="nowrap" minWidth={stringWidth(presentation.name) + 2}>
-        <NoSelect fromLeftEdge minWidth={2}>
-          <Text
-            color={state.status === "error" ? "error" : state.status === "completed" ? "success" : undefined}
-            dimColor={state.status === "pending" || state.status === "running"}
-          >
-            ●
-          </Text>
+        <NoSelect fromLeftEdge>
+          <ToolUseLoader
+            shouldAnimate={state.status === "pending" || state.status === "running"}
+            isUnresolved={state.status === "pending" || state.status === "running"}
+            isError={state.status === "error"}
+          />
         </NoSelect>
         <Box flexShrink={0}>
           <Text bold wrap="truncate-end">
@@ -81,24 +96,36 @@ export function ToolMessage({
           <Text dimColor>Waiting…</Text>
         </MessageResponse>
       ) : null}
-      {state.status === "running" ? <ToolProgress part={part} /> : null}
+      {state.status === "running" ? <ToolProgress part={part} verbose={contentExpanded} /> : null}
       {state.status === "error" && permissionDecision ? (
         <MessageResponse height={1}>
           <Text dimColor>{permissionDecision === "rejected" ? "Tool use rejected" : "Tool use denied"}</Text>
         </MessageResponse>
       ) : state.status === "error" ? (
-        <OutputLine
-          content={state.error}
-          contentExpanded={contentExpanded}
-          suppressExpandHint={suppressExpandHint}
-          error
-        />
+        isInterruptedMessage(state.error) ? (
+          <MessageResponse height={1}><InterruptedByUser /></MessageResponse>
+        ) : (
+          <OutputLine
+            content={state.error}
+            contentExpanded={contentExpanded}
+            suppressExpandHint={suppressExpandHint}
+            error
+          />
+        )
       ) : null}
       {state.status === "completed" ? (
         <ToolResult
           part={part}
           contentExpanded={contentExpanded}
           suppressExpandHint={suppressExpandHint}
+        />
+      ) : null}
+      {state.status === "completed" ? (
+        <HookProgressMessage
+          hookEvent="PostToolUse"
+          activities={hookActivities}
+          toolUseID={part.callID}
+          isTranscriptMode={isTranscriptMode}
         />
       ) : null}
     </Box>
@@ -156,6 +183,7 @@ export function toolPresentation(part: ToolPart, verbose = false) {
       summary: stringValue(input.description),
     }
   }
+  if (tool === "taskoutput") return { name: "Task Output", summary: stringValue(input.task_id) }
   if (tool === "skill") return { name: "Skill", summary: stringValue(input.name) }
   if (tool === "question") return { name: "AskUserQuestion", summary: undefined }
   if (tool === "lsp") return { name: "LSP", summary: lspSummary(input, verbose) }
@@ -186,13 +214,21 @@ export function toolPresentation(part: ToolPart, verbose = false) {
   return { name: title, summary: mcpInputSummary(input, verbose) }
 }
 
-function ToolProgress({ part }: { part: ToolPart }) {
+function ToolProgress({ part, verbose }: { part: ToolPart; verbose: boolean }) {
   const tool = normalizeTool(part.tool)
   if (isBash(tool)) {
+    const progress = "metadata" in part.state ? part.state.metadata : undefined
+    if (progress?.type !== "bash_progress") return <ProgressLine>Running…</ProgressLine>
     return (
-      <MessageResponse height={1}>
-        <Text dimColor>Running…</Text>
-      </MessageResponse>
+      <ShellProgressMessage
+        output={stringValue(progress.output) ?? ""}
+        fullOutput={stringValue(progress.fullOutput) ?? ""}
+        elapsedTimeSeconds={finiteNumber(progress.elapsedTimeSeconds)}
+        totalLines={finiteNumber(progress.totalLines)}
+        totalBytes={finiteNumber(progress.totalBytes)}
+        timeoutMs={finiteNumber(progress.timeoutMs)}
+        verbose={verbose}
+      />
     )
   }
   if (tool === "webfetch") {
@@ -203,6 +239,16 @@ function ToolProgress({ part }: { part: ToolPart }) {
     )
   }
   if (tool === "websearch") return <ProgressLine>Searching…</ProgressLine>
+  if (tool === "taskoutput") {
+    const progress = "metadata" in part.state ? part.state.metadata : undefined
+    if (progress?.type !== "waiting_for_task") return <ProgressLine>Waiting for task</ProgressLine>
+    return (
+      <Box flexDirection="column">
+        {stringValue(progress.taskDescription) ? <Text>  {stringValue(progress.taskDescription)}</Text> : null}
+        <Text>     Waiting for task <Text dimColor>(esc to give additional instructions)</Text></Text>
+      </Box>
+    )
+  }
   if (tool === "task" || tool === "skill") return <ProgressLine>Initializing…</ProgressLine>
   if (tool === "workflow") return <ProgressLine>Launching…</ProgressLine>
   if (tool === "execute") {
@@ -303,6 +349,7 @@ function ToolResult({
       />
     )
   }
+  if (tool === "taskoutput") return <TaskOutputResult state={part.state} contentExpanded={contentExpanded} />
   if (tool === "workflow") {
     return (
       <BackgroundWorkflowResult
@@ -619,6 +666,37 @@ function TaskResult({
       ) : null}
       <MessageResponse height={1}><Text>Done ({formatDuration(duration)})</Text></MessageResponse>
       {!contentExpanded && !suppressExpandHint ? <Text dimColor>  (ctrl+o to expand)</Text> : null}
+    </Box>
+  )
+}
+
+function TaskOutputResult({
+  state,
+  contentExpanded,
+}: {
+  state: Extract<ToolState, { status: "completed" }>
+  contentExpanded: boolean
+}) {
+  const task = isRecord(state.metadata.task) ? state.metadata.task : undefined
+  const retrieval = stringValue(state.metadata.retrieval_status)
+  if (!task) {
+    return <MessageResponse height={1}><Text dimColor>No task output available</Text></MessageResponse>
+  }
+  if (retrieval === "timeout" || retrieval === "not_ready" || task.status === "running") {
+    return <MessageResponse height={1}><Text dimColor>Task is still running…</Text></MessageResponse>
+  }
+  if (!contentExpanded) {
+    return <MessageResponse height={1}><Text dimColor>Read output (ctrl+o to expand)</Text></MessageResponse>
+  }
+  const prompt = stringValue(task.prompt)
+  const result = stringValue(task.result) ?? stringValue(task.output)
+  const error = stringValue(task.error)
+  return (
+    <Box flexDirection="column">
+      <Text>{stringValue(task.description) ?? "Task output"}</Text>
+      {prompt ? <MessageResponse><Markdown>{prompt}</Markdown></MessageResponse> : null}
+      {result ? <MessageResponse><Markdown>{result}</Markdown></MessageResponse> : null}
+      {error ? <MessageResponse><Text color="error">{error}</Text></MessageResponse> : null}
     </Box>
   )
 }
@@ -1124,6 +1202,7 @@ function formatFileSize(bytes: number) {
 }
 
 function formatDuration(milliseconds: number) {
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return "0ms"
   if (milliseconds < 1_000) return `${Math.max(0, Math.round(milliseconds))}ms`
   if (milliseconds < 60_000) return `${Math.round(milliseconds / 1_000)}s`
   const minutes = Math.floor(milliseconds / 60_000)
@@ -1193,6 +1272,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function stringValue(value: unknown) {
   return typeof value === "string" ? value : undefined
+}
+
+function finiteNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
 function numberValue(value: unknown) {

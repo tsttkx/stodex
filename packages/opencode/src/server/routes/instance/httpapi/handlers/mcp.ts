@@ -3,7 +3,17 @@ import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import { McpServerNotFoundError } from "../errors"
-import { AddPayload, AuthCallbackPayload, StatusMap, UnsupportedOAuthError } from "../groups/mcp"
+import {
+  AddPayload,
+  AuthCallbackPayload,
+  McpToolCallError,
+  McpToolNotFoundError,
+  SessionPayload,
+  StatusMap,
+  ToolCallPayload,
+  UnsupportedOAuthError,
+} from "../groups/mcp"
+import type { SessionID } from "@/session/schema"
 
 export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handlers) =>
   Effect.gen(function* () {
@@ -18,6 +28,33 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
       return yield* Schema.decodeUnknownEffect(StatusMap)(
         "status" in result ? { [ctx.payload.name]: result } : result,
       ).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+    })
+
+    const sessionConfigure = Effect.fn("McpHttpApi.sessionConfigure")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: typeof SessionPayload.Type
+    }) {
+      return yield* mcp.configureSession(ctx.params.sessionID, ctx.payload.servers, ctx.payload.strict)
+    })
+
+    const sessionRelease = Effect.fn("McpHttpApi.sessionRelease")(function* (ctx: {
+      params: { sessionID: SessionID }
+    }) {
+      yield* mcp.releaseSession(ctx.params.sessionID)
+      return true
+    })
+
+    const sessionToolCall = Effect.fn("McpHttpApi.sessionToolCall")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: typeof ToolCallPayload.Type
+    }) {
+      return yield* mcp.callTool(ctx.params.sessionID, ctx.payload.name, ctx.payload.input).pipe(
+        Effect.mapError((error) =>
+          error instanceof MCP.ToolNotFoundError
+            ? new McpToolNotFoundError({ name: error.name, available: [...error.available] })
+            : new McpToolCallError({ error: error.message }),
+        ),
+      )
     })
 
     const authStart = Effect.fn("McpHttpApi.authStart")(function* (ctx: { params: { name: string } }) {
@@ -101,6 +138,9 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
     return handlers
       .handle("status", status)
       .handle("add", add)
+      .handle("sessionConfigure", sessionConfigure)
+      .handle("sessionRelease", sessionRelease)
+      .handle("sessionToolCall", sessionToolCall)
       .handle("authStart", authStart)
       .handle("authCallback", authCallback)
       .handle("authAuthenticate", authAuthenticate)

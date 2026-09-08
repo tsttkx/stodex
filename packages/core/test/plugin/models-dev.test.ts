@@ -87,7 +87,8 @@ describe("ModelsDevPlugin", () => {
               },
             },
           } satisfies Record<string, ModelsDev.Provider>),
-        refresh: () => Effect.void,
+        refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
+        status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
       })
 
       yield* ModelsDevPlugin.effect(
@@ -178,7 +179,8 @@ describe("ModelsDevPlugin", () => {
               },
             },
           } satisfies Record<string, ModelsDev.Provider>),
-        refresh: () => Effect.void,
+        refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
+        status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
       })
       const config = Config.Service.of({
         entries: () =>
@@ -259,7 +261,8 @@ describe("ModelsDevPlugin", () => {
               },
             },
           } satisfies Record<string, ModelsDev.Provider>),
-        refresh: () => Effect.void,
+        refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
+        status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
       })
       const config = Config.Service.of({
         entries: () =>
@@ -317,13 +320,34 @@ describe("ModelsDevPlugin", () => {
       })
       expect(codemao?.request.body.apiKey).toBe("codemao-key")
       expect(rightcode?.request.body.apiKey).toBe("rightcode-key")
+      expect(rightcode?.request.body).toMatchObject({
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        reasoning: { summary: "auto" },
+      })
       expect(codemao?.variants).toEqual([
         { id: ModelV2.VariantID.make("max"), headers: {}, body: { reasoning_effort: "max" } },
         { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
       ])
       expect(rightcode?.variants).toEqual([
-        { id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning: { effort: "high" } } },
-        { id: ModelV2.VariantID.make("xhigh"), headers: {}, body: { reasoning: { effort: "xhigh" } } },
+        {
+          id: ModelV2.VariantID.make("high"),
+          headers: {},
+          body: {
+            store: false,
+            include: ["reasoning.encrypted_content"],
+            reasoning: { effort: "high", summary: "auto" },
+          },
+        },
+        {
+          id: ModelV2.VariantID.make("xhigh"),
+          headers: {},
+          body: {
+            store: false,
+            include: ["reasoning.encrypted_content"],
+            reasoning: { effort: "xhigh", summary: "auto" },
+          },
+        },
       ])
       expect(yield* catalog.provider.get(ProviderV2.ID.openai)).toBeUndefined()
     }),

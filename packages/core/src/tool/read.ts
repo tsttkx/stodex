@@ -1,14 +1,16 @@
 export * as ReadTool from "./read"
 
 import { ToolFailure } from "@opencode-ai/llm"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
+import { FSUtil } from "../fs-util"
 import { FileSystem } from "../filesystem"
 import { Image } from "../image"
 import { LocationMutation } from "../location-mutation"
 import { PermissionV2 } from "../permission"
 import { AbsolutePath } from "../schema"
 import { ReadToolFileSystem } from "./read-filesystem"
+import { ReadState } from "./read-state"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -31,6 +33,8 @@ const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
     const reader = yield* ReadToolFileSystem.Service
+    const fs = yield* FSUtil.Service
+    const readState = yield* ReadState.Service
     const mutation = yield* LocationMutation.Service
     const image = yield* Image.Service
     const permission = yield* PermissionV2.Service
@@ -83,6 +87,35 @@ const layer = Layer.effectDiscard(
                 offset: input.offset,
                 limit: input.limit,
               })
+              if ("encoding" in content && content.encoding === "utf8") {
+                const info = yield* fs.stat(target.canonical).pipe(Effect.catch(() => Effect.succeed(undefined)))
+                const timestamp = info ? Option.getOrElse(info.mtime, () => new Date(0)).getTime() : Date.now()
+                const page =
+                  "type" in content && content.type === "text-page"
+                    ? (content as unknown as ReadToolFileSystem.TextPage)
+                    : undefined
+                if (page) {
+                  yield* readState.set({
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    path: target.canonical,
+                    content: page.content,
+                    timestamp,
+                    offset: page.offset,
+                    limit: input.limit,
+                    isPartialView: true,
+                  })
+                } else {
+                  yield* readState.set({
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    path: target.canonical,
+                    content: content.content,
+                    timestamp,
+                    isPartialView: false,
+                  })
+                }
+              }
               if ("encoding" in content && content.encoding === "base64" && SUPPORTED_IMAGE_MIMES.has(content.mime)) {
                 return yield* image
                   .normalize(resource, { ...content, encoding: "base64" })
@@ -113,5 +146,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/read",
   layer,
-  deps: [ToolRegistry.node, ReadToolFileSystem.node, LocationMutation.node, Image.node, PermissionV2.node],
+  deps: [ToolRegistry.node, ReadToolFileSystem.node, FSUtil.node, ReadState.node, LocationMutation.node, Image.node, PermissionV2.node],
 })

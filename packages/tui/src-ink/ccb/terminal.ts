@@ -1,6 +1,6 @@
 import { stringWidth } from "@anthropic/ink"
 import chalk from "chalk"
-import sliceAnsi from "../../src-ccb/utils/sliceAnsi"
+import sliceAnsi from "../claude/sliceAnsi"
 
 // Copied from CCB src/utils/terminal.ts. Stodex does not load CCB's global
 // keybinding/services graph, so the default shortcut label stays at this UI boundary.

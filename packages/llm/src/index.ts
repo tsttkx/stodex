@@ -8,6 +8,7 @@ export type {
   Interface as LLMClientShape,
   Service as LLMClientService,
 } from "./route/client"
+export type { RetryNotice, RetryObserver } from "./route/executor"
 export * from "./schema"
 export { Tool, ToolFailure, toDefinitions } from "./tool"
 export { ToolRuntime } from "./tool-runtime"

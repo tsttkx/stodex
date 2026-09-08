@@ -118,11 +118,11 @@ test("script syntax error → returns validation error (does not enter backgroun
   }
 })
 
-test("name resolves to .claude/workflows/<name>.ts", async () => {
+test("name resolves to .stodex/workflows/<name>.ts", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wf-tool-"))
   try {
-    await mkdir(join(dir, ".claude", "workflows"), { recursive: true })
-    await writeFile(join(dir, ".claude", "workflows", "release.ts"), `return agent('compute')`)
+    await mkdir(join(dir, ".stodex", "workflows"), { recursive: true })
+    await writeFile(join(dir, ".stodex", "workflows", "release.ts"), `return agent('compute')`)
     const { ports, runStatus, finished } = mockPorts(
       dir,
       new Map([["compute", { kind: "ok", output: "done", usage: { outputTokens: 1 } }]]),
@@ -135,6 +135,21 @@ test("name resolves to .claude/workflows/<name>.ts", async () => {
       status: "completed",
     })
     expect(runStatus.get("run-x")).toBe("completed")
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("name ignores the legacy .claude/workflows directory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wf-tool-"))
+  try {
+    await mkdir(join(dir, ".claude", "workflows"), { recursive: true })
+    await writeFile(join(dir, ".claude", "workflows", "release.ts"), `return agent('compute')`)
+    const { ports, runStatus } = mockPorts(dir, new Map())
+    const tool = createWorkflowTool(ports)
+    const res = await tool.call({ name: "release" }, undefined, undefined, undefined)
+    expect(res.data.output).toMatch(/^Error:/)
+    expect(runStatus.size).toBe(0)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -213,7 +228,7 @@ test("prompt includes default concurrency 3 + AskUserQuestion guidance", async (
 test("name does not exist → returns error (does not enter background)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wf-tool-"))
   try {
-    await mkdir(join(dir, ".claude", "workflows"), { recursive: true })
+    await mkdir(join(dir, ".stodex", "workflows"), { recursive: true })
     const { ports, runStatus } = mockPorts(dir, new Map())
     const tool = createWorkflowTool(ports)
     const res = await tool.call({ name: "nope" }, undefined, undefined, undefined)
@@ -414,9 +429,9 @@ test("scriptPath out of bounds (resolved outside cwd) → rejected with error (p
 test('name contains ".." path segment → rejected (prevents path traversal escaping workflowDir)', async () => {
   const outer = await mkdtemp(join(tmpdir(), "wf-outer-"))
   try {
-    // place evil.ts at outer root (outside .claude/workflows)
+    // place evil.ts at outer root (outside .stodex/workflows)
     await writeFile(join(outer, "evil.ts"), `return agent('x')`)
-    await mkdir(join(outer, ".claude", "workflows"), { recursive: true })
+    await mkdir(join(outer, ".stodex", "workflows"), { recursive: true })
     const { ports, runStatus } = mockPorts(outer, new Map())
     const tool = createWorkflowTool(ports)
     // name = '../../evil' → after join escapes the workflows directory to outer/evil.ts
@@ -431,7 +446,7 @@ test('name contains ".." path segment → rejected (prevents path traversal esca
 test("name contains path separators or is absolute → rejected", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wf-tool-"))
   try {
-    await mkdir(join(dir, ".claude", "workflows"), { recursive: true })
+    await mkdir(join(dir, ".stodex", "workflows"), { recursive: true })
     const { ports } = mockPorts(dir, new Map())
     const tool = createWorkflowTool(ports)
     for (const badName of ["foo/bar", "/etc/passwd", "..", "."]) {

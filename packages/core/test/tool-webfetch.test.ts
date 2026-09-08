@@ -118,6 +118,7 @@ describe("WebFetchTool registration", () => {
     Effect.acquireUseRelease(
       Effect.sync(() =>
         Bun.serve({
+          hostname: "127.0.0.1",
           port: 0,
           fetch: (request) =>
             new URL(request.url).pathname === "/redirect"
@@ -154,6 +155,22 @@ describe("WebFetchTool registration", () => {
       })
       expect(assertions).toEqual([])
       expect(requests).toEqual([])
+    }),
+  )
+
+  it.effect("rejects redirects to non-HTTP schemes without widening the permission request", () =>
+    Effect.gen(function* () {
+      reset()
+      respond = () => Effect.succeed(new Response("", { status: 302, headers: { location: "file:///etc/passwd" } }))
+      const registry = yield* ToolRegistry.Service
+      const url = "https://example.com/redirect"
+
+      expect(yield* executeTool(registry, call({ url, format: "text" }))).toEqual({
+        type: "error",
+        value: `Unable to fetch ${url}`,
+      })
+      expect(assertions).toMatchObject([{ action: "webfetch", resources: [url] }])
+      expect(requests.map((request) => request.url)).toEqual([url])
     }),
   )
 

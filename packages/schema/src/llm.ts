@@ -22,7 +22,13 @@ export const ToolFileContent = Schema.Struct({
   name: optional(Schema.String),
 }).annotate({ identifier: "Tool.FileContent" })
 
-export const ToolContent = Schema.Union([ToolTextContent, ToolFileContent])
+export interface ToolReferenceContent extends Schema.Schema.Type<typeof ToolReferenceContent> {}
+export const ToolReferenceContent = Schema.Struct({
+  type: Schema.Literal("tool-reference"),
+  name: Schema.String,
+}).annotate({ identifier: "Tool.ReferenceContent" })
+
+export const ToolContent = Schema.Union([ToolTextContent, ToolFileContent, ToolReferenceContent])
   .pipe(Schema.toTaggedUnion("type"))
   .annotate({ identifier: "LLM.ToolContent" })
 export type ToolContent = Schema.Schema.Type<typeof ToolContent>

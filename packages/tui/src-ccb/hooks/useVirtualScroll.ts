@@ -216,14 +216,11 @@ export function useVirtualScroll(
   const listOriginRef = useRef(0)
   const spacerRef = useRef<DOMElement | null>(null)
 
-  // useSyncExternalStore ties re-renders to imperative scroll. Snapshot is
-  // scrollTop QUANTIZED to SCROLL_QUANTUM bins — Object.is sees no change
-  // for small scrolls (most wheel ticks), so React skips the commit + Yoga
-  // + Ink cycle entirely until the accumulated delta crosses a bin.
-  // Sticky is folded into the snapshot (sign bit) so sticky→broken also
-  // triggers: scrollToBottom sets sticky=true without moving scrollTop
-  // (Ink moves it later), and the first scrollBy after may land in the
-  // same bin. NaN sentinel = ref not attached.
+  // useSyncExternalStore ties re-renders to imperative scroll. Both the
+  // committed position and pending target are quantized so input mounts the
+  // destination range and renderer drain notifications advance that range.
+  // Small moves within one bin still skip the React + Yoga + Ink cycle.
+  // Sticky is included so sticky-to-broken changes always trigger.
   const subscribe = useCallback(
     (listener: () => void) =>
       scrollRef.current?.subscribe(listener) ?? NOOP_UNSUB,
@@ -231,15 +228,12 @@ export function useVirtualScroll(
   )
   useSyncExternalStore(subscribe, () => {
     const s = scrollRef.current
-    if (!s) return NaN
-    // Snapshot uses the TARGET (scrollTop + pendingDelta), not committed
-    // scrollTop. scrollBy only mutates pendingDelta (renderer drains it
-    // across frames); committed scrollTop lags. Using target means
-    // notify() on scrollBy actually changes the snapshot → React remounts
-    // children for the destination before Ink's drain frames need them.
-    const target = s.getScrollTop() + s.getPendingDelta()
-    const bin = Math.floor(target / SCROLL_QUANTUM)
-    return s.isSticky() ? ~bin : bin
+    if (!s) return 'detached'
+    const committed = Math.floor(s.getScrollTop() / SCROLL_QUANTUM)
+    const target = Math.floor(
+      (s.getScrollTop() + s.getPendingDelta()) / SCROLL_QUANTUM,
+    )
+    return `${s.isSticky() ? 1 : 0}:${committed}:${target}`
   })
   // Read the REAL committed scrollTop (not quantized) for range math —
   // quantization is only the re-render gate, not the position.

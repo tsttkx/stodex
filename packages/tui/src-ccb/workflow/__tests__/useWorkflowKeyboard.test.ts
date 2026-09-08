@@ -39,6 +39,10 @@ test('←/→ switch focus column; ↑/↓ move within column', () => {
   expect(routeWorkflowKey('', { downArrow: true })).toBe('moveDown')
 })
 
+test('Enter → openAgent', () => {
+  expect(routeWorkflowKey('', { return: true })).toBe('openAgent')
+})
+
 test('unrelated input → null', () => {
   expect(routeWorkflowKey('z', {})).toBeNull()
   expect(routeWorkflowKey('', {})).toBeNull()

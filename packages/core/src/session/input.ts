@@ -1,6 +1,6 @@
 export * as SessionInput from "./input"
 
-import { and, asc, eq, isNull, lte } from "drizzle-orm"
+import { and, asc, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { Admitted, Delivery } from "@opencode-ai/schema/session-input"
 import type { Database } from "../database/database"
@@ -46,19 +46,24 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     readonly sessionID: SessionSchema.ID
     readonly prompt: Prompt
     readonly delivery: Delivery
+    readonly metadata?: Record<string, unknown>
   },
 ) {
   const existing = yield* find(db, input.id)
   if (existing !== undefined) return existing
   const timestamp = yield* DateTime.now
   return yield* events
-    .publish(SessionEvent.PromptAdmitted, {
-      messageID: input.id,
-      sessionID: input.sessionID,
-      timestamp,
-      prompt: input.prompt,
-      delivery: input.delivery,
-    })
+    .publish(
+      SessionEvent.PromptAdmitted,
+      {
+        messageID: input.id,
+        sessionID: input.sessionID,
+        timestamp,
+        prompt: input.prompt,
+        delivery: input.delivery,
+      },
+      { metadata: input.metadata },
+    )
     .pipe(
       Effect.flatMap((event) =>
         event.durable === undefined
@@ -188,6 +193,28 @@ export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
   return row !== undefined
 })
 
+export const nextPending = Effect.fn("SessionInput.nextPending")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  delivery: Delivery,
+) {
+  const row = yield* db
+    .select()
+    .from(SessionInputTable)
+    .where(
+      and(
+        eq(SessionInputTable.session_id, sessionID),
+        isNull(SessionInputTable.promoted_seq),
+        eq(SessionInputTable.delivery, delivery),
+      ),
+    )
+    .orderBy(asc(SessionInputTable.admitted_seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row === undefined ? undefined : fromRow(row)
+})
+
 export const equivalent = (
   input: Admitted,
   expected: {
@@ -212,6 +239,32 @@ const matchesProjection = (
 ) =>
   equivalent(input, expected) &&
   DateTime.toEpochMillis(input.timeCreated) === DateTime.toEpochMillis(expected.timeCreated)
+
+export const latestAdditionalDirectoryContext = Effect.fn("SessionInput.latestAdditionalDirectoryContext")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ prompt: SessionInputTable.prompt })
+    .from(SessionInputTable)
+    .where(
+      and(
+        eq(SessionInputTable.session_id, sessionID),
+        isNotNull(SessionInputTable.promoted_seq),
+        sql`json_type(${SessionInputTable.prompt}, '$.additionalDirectories') = 'array'`,
+      ),
+    )
+    .orderBy(desc(SessionInputTable.promoted_seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return
+  const prompt = decodePrompt(row.prompt)
+  return {
+    additionalDirectories: prompt.additionalDirectories ?? [],
+    additionalDirectoryInstructions: prompt.additionalDirectoryInstructions === true,
+  }
+})
 
 const publish = Effect.fn("SessionInput.publish")(function* (
   db: DatabaseService,
@@ -242,7 +295,7 @@ const publish = Effect.fn("SessionInput.publish")(function* (
   return rows.length
 })
 
-export const promoteSteers = Effect.fn("SessionInput.promoteSteers")(function* (
+export const promoteSteerInputs = Effect.fn("SessionInput.promoteSteerInputs")(function* (
   db: DatabaseService,
   events: EventV2.Interface,
   sessionID: SessionSchema.ID,
@@ -262,10 +315,20 @@ export const promoteSteers = Effect.fn("SessionInput.promoteSteers")(function* (
     .orderBy(asc(SessionInputTable.admitted_seq))
     .all()
     .pipe(Effect.orDie)
-  return yield* publish(db, events, sessionID, rows)
+  yield* publish(db, events, sessionID, rows)
+  return rows.map(fromRow)
 })
 
-export const promoteNextQueued = Effect.fn("SessionInput.promoteNextQueued")(function* (
+export const promoteSteers = Effect.fn("SessionInput.promoteSteers")(function* (
+  db: DatabaseService,
+  events: EventV2.Interface,
+  sessionID: SessionSchema.ID,
+  cutoff: number,
+) {
+  return (yield* promoteSteerInputs(db, events, sessionID, cutoff)).length
+})
+
+export const promoteNextQueuedInput = Effect.fn("SessionInput.promoteNextQueuedInput")(function* (
   db: DatabaseService,
   events: EventV2.Interface,
   sessionID: SessionSchema.ID,
@@ -284,5 +347,15 @@ export const promoteNextQueued = Effect.fn("SessionInput.promoteNextQueued")(fun
     .limit(1)
     .get()
     .pipe(Effect.orDie)
-  return row === undefined ? false : yield* publish(db, events, sessionID, [row]).pipe(Effect.as(true))
+  if (row === undefined) return
+  yield* publish(db, events, sessionID, [row])
+  return fromRow(row)
+})
+
+export const promoteNextQueued = Effect.fn("SessionInput.promoteNextQueued")(function* (
+  db: DatabaseService,
+  events: EventV2.Interface,
+  sessionID: SessionSchema.ID,
+) {
+  return (yield* promoteNextQueuedInput(db, events, sessionID)) !== undefined
 })

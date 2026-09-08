@@ -7,7 +7,12 @@ export function useElapsedTime(
   pausedMs = 0,
   endTime?: number,
 ) {
-  const get = () => formatDuration(Math.max(0, (endTime ?? Date.now()) - startTime - pausedMs))
+  const get = () => {
+    const start = Number.isFinite(startTime) ? startTime : Date.now()
+    const end = endTime !== undefined && Number.isFinite(endTime) ? endTime : Date.now()
+    const paused = Number.isFinite(pausedMs) && pausedMs >= 0 ? pausedMs : 0
+    return formatDuration(Math.max(0, end - start - paused))
+  }
   const subscribe = useCallback(
     (notify: () => void) => {
       if (!isRunning) return () => {}
@@ -20,6 +25,7 @@ export function useElapsedTime(
 }
 
 function formatDuration(milliseconds: number) {
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return "0s"
   const seconds = Math.max(0, Math.floor(milliseconds / 1000))
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)

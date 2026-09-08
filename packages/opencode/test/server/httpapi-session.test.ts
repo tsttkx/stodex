@@ -228,6 +228,45 @@ function requestJson<T>(path: string, init?: RequestInit) {
   return request(path, init).pipe(Effect.flatMap(json<T>))
 }
 
+function waitForCompletedAssistant(sessionID: SessionIDType, headers: Record<string, string>) {
+  return pollWithTimeout(
+    requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${sessionID}/message`, { headers }).pipe(
+      Effect.map(({ data }) =>
+        data.find((message) => message.type === "assistant" && message.time.completed !== undefined),
+      ),
+    ),
+    "V2 assistant response did not complete",
+    "10 seconds",
+  )
+}
+
+function writeV2TestProviderConfig(directory: string, url: string) {
+  return Effect.promise(() =>
+    Bun.write(
+      path.join(directory, "stodex.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        formatter: false,
+        lsp: false,
+        providers: {
+          test: {
+            name: "Test",
+            api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url, settings: {} },
+            request: { body: { apiKey: "test-key" } },
+            models: {
+              "test-model": {
+                api: { id: "test-model" },
+                capabilities: { tools: true, input: ["text"], output: ["text"] },
+                limit: { context: 100_000, output: 10_000 },
+              },
+            },
+          },
+        },
+      }),
+    ),
+  ).pipe(Effect.asVoid)
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_WORKSPACES = originalWorkspaces
   await disposeAllInstances()
@@ -427,6 +466,54 @@ describe("session HttpApi", () => {
     }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
   )
 
+  it.live(
+    "answers side questions through an isolated one-turn fork without changing the transcript",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* llm.textMatch((hit) => JSON.stringify(hit.body).includes("main question"), "main answer", {
+          usage: { input: 1, output: 1 },
+        })
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("This is a side question from the user"),
+          "side answer",
+          { usage: { input: 1, output: 1 } },
+        )
+
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const session = yield* createSession({
+          title: "side question",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+        const headers = { "content-type": "application/json", "x-opencode-directory": directory }
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "main question" } }),
+        })
+        expect(prompt.status).toBe(200)
+        yield* responseJson(prompt)
+        yield* waitForCompletedAssistant(session.id, headers)
+
+        const before = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+          headers,
+        })
+        const side = yield* requestJson<string>(pathFor(SessionPaths.sideQuestion, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ question: "quick question", maxOutputTokens: 8192 }),
+        })
+        expect(side).toBe("side answer")
+        const after = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+          headers,
+        })
+        expect(after).toEqual(before)
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    30_000,
+  )
+
   it.instance(
     "returns v2 public request errors for cursor and workspace query failures",
     () =>
@@ -542,9 +629,17 @@ describe("session HttpApi", () => {
         expect(context.status).toBe(404)
         expect(yield* responseJson(context)).toEqual(expected)
 
+        const contextRequest = yield* request(`/api/session/${missing}/context/request`, { headers })
+        expect(contextRequest.status).toBe(404)
+        expect(yield* responseJson(contextRequest)).toEqual(expected)
+
         const compact = yield* request(`/api/session/${missing}/compact`, { method: "POST", headers })
         expect(compact.status).toBe(404)
         expect(yield* responseJson(compact)).toEqual(expected)
+
+        const resume = yield* request(`/api/session/${missing}/resume`, { method: "POST", headers })
+        expect(resume.status).toBe(404)
+        expect(yield* responseJson(resume)).toEqual(expected)
 
         const wait = yield* request(`/api/session/${missing}/wait`, { method: "POST", headers })
         expect(wait.status).toBe(404)
@@ -561,6 +656,207 @@ describe("session HttpApi", () => {
     { git: true, config: { formatter: false, lsp: false } },
   )
 
+  it.live(
+    "admits a v2 prompt without execution and runs it only through resume",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* llm.text("resumed assistant response")
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "explicit v2 resume",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            id: "msg_resume_admitted",
+            prompt: { text: "run after explicit resume" },
+            resume: false,
+          }),
+        })
+        expect(prompt.status).toBe(200)
+        expect(yield* llm.calls).toBe(0)
+        expect(
+          yield* requestJson<{ data: null }>(`/api/session/${session.id}/context/request`, { headers }),
+        ).toEqual({ data: null })
+        expect(
+          (yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+            headers,
+          })).data,
+        ).toHaveLength(0)
+
+        const resume = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers })
+        expect(resume.status).toBe(204)
+        expect(yield* llm.calls).toBe(1)
+        const contextRequest = yield* requestJson<{
+          data: {
+            model: { providerID: string; modelID: string; context: number; output: number }
+            system: string[]
+            messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }>
+          }
+        }>(`/api/session/${session.id}/context/request`, { headers })
+        expect(contextRequest.data.model).toEqual({
+          providerID: "test",
+          modelID: "test-model",
+          context: 100_000,
+          output: 10_000,
+        })
+        expect(contextRequest.data.messages).toEqual(
+          expect.arrayContaining([
+            {
+              role: "user",
+              content: [{ type: "text", text: "run after explicit resume" }],
+            },
+          ]),
+        )
+        expect(yield* waitForCompletedAssistant(session.id, headers)).toMatchObject({
+          type: "assistant",
+          content: [{ type: "text", text: "resumed assistant response" }],
+        })
+        expect(
+          (yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+            headers,
+          })).data,
+        ).toMatchObject([
+          { type: "assistant", content: [{ type: "text", text: "resumed assistant response" }] },
+          { id: "msg_resume_admitted", type: "user", text: "run after explicit resume" },
+        ])
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 20_000 },
+  )
+
+  it.live(
+    "propagates v2 resume model failures through the public HttpApi",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "failing v2 resume",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("missing-model") },
+        }).pipe(provideInstanceEffect(directory))
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "fail model resolution" }, resume: false }),
+        })
+        expect(prompt.status).toBe(200)
+
+        const resume = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers })
+        expect(resume.status).toBe(503)
+        expect(yield* responseJson(resume)).toMatchObject({
+          _tag: "ServiceUnavailableError",
+          service: "session.resume",
+        })
+        expect(yield* llm.calls).toBe(0)
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 20_000 },
+  )
+
+  it.live(
+    "advertises and executes Static Coordinator tools through the v2 registry",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* llm.tool("coordinator_execution", { mode: "list" })
+        yield* llm.text("static coordinator list completed")
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "v2 coordinator tools",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "show static workflow executions" } }),
+        })
+        expect(prompt.status).toBe(200)
+        yield* pollWithTimeout(
+          requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers }).pipe(
+            Effect.map(({ data }) =>
+              JSON.stringify(data).includes("static coordinator list completed") ? true : undefined,
+            ),
+          ),
+          "V2 Static Coordinator list did not complete",
+          "10 seconds",
+        )
+
+        const advertised = JSON.stringify((yield* llm.inputs)[0]?.tools)
+        for (const name of [
+          "coordinator_execution",
+          "coordinator_graph",
+          "coordinator_status",
+          "coordinator_control",
+        ]) {
+          expect(advertised).toContain(name)
+        }
+        expect(JSON.stringify((yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers })).data)).toContain(
+          "当前会话没有执行历史。",
+        )
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 30_000 },
+  )
+
+  it.live(
+    "executes the Static Coordinator graph, status, and control tools through v2",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const match = (hit: { body: Record<string, unknown> }) =>
+          JSON.stringify(hit.body).includes("exercise every static coordinator control")
+        yield* llm.toolMatch(match, "coordinator_execution", { mode: "new", label: "v2 coordinator surface" })
+        yield* llm.toolMatch(match, "coordinator_graph", {})
+        yield* llm.toolMatch(match, "coordinator_status", {})
+        yield* llm.toolMatch(match, "coordinator_control", { action: "cancel_execution", reason: "v2 test" })
+
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "v2 coordinator control surface",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "exercise every static coordinator control" } }),
+        })
+        expect(prompt.status).toBe(200)
+        yield* pollWithTimeout(
+          requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers }).pipe(
+            Effect.map(({ data }) => (JSON.stringify(data).includes("执行已取消") ? true : undefined)),
+          ),
+          "V2 Static Coordinator control surface did not complete",
+          "10 seconds",
+        )
+
+        const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(
+          `/api/session/${session.id}/message`,
+          { headers },
+        )
+        const transcript = JSON.stringify(messages.data)
+        expect(transcript).toContain("coordinator_graph")
+        expect(transcript).toContain("执行状态：paused")
+        expect(transcript).toContain("执行已取消")
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 30_000 },
+  )
+
   it.instance(
     "durably records one v2 prompt for exact message-ID retries",
     () =>
@@ -569,22 +865,43 @@ describe("session HttpApi", () => {
         const headers = { "x-opencode-directory": test.directory }
         const session = yield* createSession({ title: "v2 prompt recording" })
 
+        const format = {
+          type: "json_schema" as const,
+          schema: { type: "object", properties: { result: { type: "string" } }, required: ["result"] },
+          retryCount: 2,
+        }
+        const system = "Apply this request-specific instruction."
+        const tools = { echo: false, defect: true }
         const recordPrompt = () =>
           request(`/api/session/${session.id}/prompt`, {
             method: "POST",
             headers: { ...headers, "content-type": "application/json" },
-            body: JSON.stringify({ id: "msg_http_prompt", prompt: { text: "hello" }, resume: false }),
+            body: JSON.stringify({
+              id: "msg_http_prompt",
+              prompt: { text: "hello", format, system, tools },
+              resume: false,
+            }),
           })
         const first = yield* recordPrompt()
         const retried = yield* recordPrompt()
-        type PromptBody = { id: string; prompt: { text: string }; delivery: string; promotedSeq?: number }
+        type PromptBody = {
+          id: string
+          prompt: {
+            text: string
+            format?: typeof format | { type: "text" }
+            system?: string
+            tools?: Record<string, boolean>
+          }
+          delivery: string
+          promotedSeq?: number
+        }
         const firstBody = yield* json<{ data: PromptBody }>(first)
         const retriedBody = yield* json<{ data: PromptBody }>(retried)
         expect(first.status).toBe(200)
         expect(retried.status).toBe(200)
         expect(retriedBody).toEqual(firstBody)
         expect(firstBody).toMatchObject({
-          data: { id: "msg_http_prompt", prompt: { text: "hello" }, delivery: "steer" },
+          data: { id: "msg_http_prompt", prompt: { text: "hello", format, system, tools }, delivery: "steer" },
         })
 
         const messages = yield* requestJson<{ data: PromptBody[] }>(`/api/session/${session.id}/message`, {
@@ -608,7 +925,7 @@ describe("session HttpApi", () => {
         const conflict = yield* request(`/api/session/${session.id}/prompt`, {
           method: "POST",
           headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ id: "msg_http_prompt", prompt: { text: "goodbye" } }),
+          body: JSON.stringify({ id: "msg_http_prompt", prompt: { text: "hello", format: { type: "text" } } }),
         })
         expect(conflict.status).toBe(409)
         expect(yield* responseJson(conflict)).toEqual({
@@ -636,31 +953,94 @@ describe("session HttpApi", () => {
     { git: true, config: { formatter: false, lsp: false } },
   )
 
-  it.instance(
-    "returns v2 public unavailable errors for unfinished session mutations",
+  it.live(
+    "compacts a v2 session through the public HttpApi",
     () =>
       Effect.gen(function* () {
-        const test = yield* TestInstance
-        const headers = { "x-opencode-directory": test.directory }
-        const session = yield* createSession({ title: "v2 unavailable" })
+        const llm = yield* TestLLMServer
+        yield* llm.text("assistant response", { usage: { input: 2, output: 2 } })
+        yield* llm.text("durable compact summary", { usage: { input: 4, output: 3 } })
+
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "v2 compact",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "preserve this context" } }),
+        })
+        expect(prompt.status).toBe(200)
+        yield* responseJson(prompt)
+        yield* waitForCompletedAssistant(session.id, headers)
 
         const compact = yield* request(`/api/session/${session.id}/compact`, { method: "POST", headers })
-        expect(compact.status).toBe(503)
-        expect(yield* responseJson(compact)).toEqual({
-          _tag: "ServiceUnavailableError",
-          message: "Session compact is not available yet",
-          service: "session.compact",
-        })
+        expect(compact.status).toBe(204)
 
-        const wait = yield* request(`/api/session/${session.id}/wait`, { method: "POST", headers })
-        expect(wait.status).toBe(503)
-        expect(yield* responseJson(wait)).toEqual({
-          _tag: "ServiceUnavailableError",
-          message: "Session wait is not available yet",
-          service: "session.wait",
+        const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+          headers,
         })
-      }),
-    { git: true, config: { formatter: false, lsp: false } },
+        expect(messages.data.find((message) => message.type === "compaction")).toMatchObject({
+          type: "compaction",
+          reason: "manual",
+          summary: "durable compact summary",
+        })
+        expect(yield* llm.calls).toBe(2)
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 20_000 },
+  )
+
+  it.live(
+    "routes legacy summarize through v2 compaction without starting the legacy loop",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* llm.text("assistant response", { usage: { input: 2, output: 2 } })
+        yield* llm.text("legacy route compact summary", { usage: { input: 4, output: 3 } })
+
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url)
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({
+          title: "legacy summarize",
+          agent: "build",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        }).pipe(provideInstanceEffect(directory))
+
+        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: { text: "summarize this context" } }),
+        })
+        expect(prompt.status).toBe(200)
+        yield* responseJson(prompt)
+        yield* waitForCompletedAssistant(session.id, headers)
+
+        const summarize = yield* request(pathFor(SessionPaths.summarize, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ providerID: "test", modelID: "test-model", auto: false }),
+        })
+        expect(summarize.status).toBe(200)
+        expect(yield* responseJson(summarize)).toBe(true)
+
+        const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+          headers,
+        })
+        expect(messages.data.find((message) => message.type === "compaction")).toMatchObject({
+          type: "compaction",
+          reason: "manual",
+          summary: "legacy route compact summary",
+        })
+        expect(yield* llm.calls).toBe(2)
+        expect(yield* llm.pending).toBe(0)
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 20_000 },
   )
 
   it.instance(

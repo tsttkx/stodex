@@ -203,7 +203,7 @@ Choose the execution path by both task shape and explicit user authority:
 - Use Static Workflow only when the user explicitly asks for Static Workflow. It is the existing fixed Stodex coordinator state machine for intake, architecture, isolated worker delivery, evidence gates, and reviewer isolation. It is not JavaScript and is not a higher automatic difficulty tier.
 - If a task appears suitable for either Workflow but the user has not opted in, follow the CCB rule: use ordinary `task` agents, or briefly explain the applicable Workflow and ask before launching it.
 - A generic request to "use a workflow" selects CCB-style Dynamic Workflow. Static Workflow requires the user to identify it as Static Workflow.
-- Named files under `.stodex/workflows` (and compatible `.claude/workflows`) are Dynamic Workflows, not Static Workflow definitions.
+- Named files under `.stodex/workflows` are Dynamic Workflows, not Static Workflow definitions.
 
 To start one Static Workflow, call `coordinator_execution` exactly once, then make one visible `task` call with `subagent_type: "coordinator"` and the exact returned `execution_id`. The coordinator owns intake and architect planning and resumes the approved state machine through `coordinator_control`; the host must not call intake or architect directly. Each separately requested Static Workflow gets its own execution and coordinator task. After launch, yield control and use `/workflow` for progress instead of polling.
 

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { afterEach, describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/unstable/http"
 import { CacheHint, LLM, LLMError, Message, ToolCallPart, Usage } from "../../src"
@@ -16,6 +16,21 @@ const model = AnthropicMessages.route
 const opus48 = AnthropicMessages.route
   .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
   .model({ id: "claude-opus-4-8" })
+
+const sonnet46 = AnthropicMessages.route
+  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
+  .model({ id: "claude-sonnet-4-6" })
+
+const opus46 = AnthropicMessages.route
+  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
+  .model({ id: "claude-opus-4-6" })
+
+const originalUserType = process.env.USER_TYPE
+
+afterEach(() => {
+  if (originalUserType === undefined) delete process.env.USER_TYPE
+  else process.env.USER_TYPE = originalUserType
+})
 
 const request = LLM.request({
   id: "req_1",
@@ -55,6 +70,171 @@ describe("Anthropic Messages route", () => {
         temperature: 0,
       })
     }),
+  )
+
+  it.effect("lowers PDF media into Anthropic document blocks", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          model,
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "text", text: "Inspect the PDF." },
+              { type: "media", mediaType: "application/pdf", data: "JVBERg==", filename: "report.pdf" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Inspect the PDF." },
+            {
+              type: "document",
+              source: { type: "base64", media_type: "application/pdf", data: "JVBERg==" },
+            },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("lowers adaptive and budgeted thinking from the unified request", () =>
+    Effect.gen(function* () {
+      const adaptive = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          model,
+          prompt: "Think before answering.",
+          thinking: { type: "adaptive" },
+        }),
+      )
+      const budgeted = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          model,
+          prompt: "Think before answering.",
+          thinking: { type: "enabled", budgetTokens: 12_000 },
+          generation: { maxTokens: 100 },
+        }),
+      )
+
+      expect(adaptive.body.thinking).toEqual({ type: "adaptive" })
+      expect(budgeted.body.thinking).toEqual({ type: "enabled", budget_tokens: 99 })
+    }),
+  )
+
+  it.effect("lowers Claude effort and clamps max to the source-supported model set", () =>
+    Effect.gen(function* () {
+      const sonnet = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: sonnet46, prompt: "Think.", effort: "max" }),
+      )
+      const opus = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: opus46, prompt: "Think.", effort: "max" }),
+      )
+      const low = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: sonnet46, prompt: "Think.", effort: "low" }),
+      )
+
+      expect(sonnet.body.output_config).toEqual({ effort: "high" })
+      expect(opus.body.output_config).toEqual({ effort: "max" })
+      expect(low.body.output_config).toEqual({ effort: "low" })
+      expect(AnthropicMessages.effortBetaHeader(sonnet46, undefined)).toBe(AnthropicMessages.EFFORT_BETA_HEADER)
+    }),
+  )
+
+  it.effect("lowers Claude task budgets into output_config and exposes the beta header", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          model: sonnet46,
+          prompt: "Work within the budget.",
+          providerOptions: { anthropic: { taskBudget: { total: 12_000, remaining: 4_000 } } },
+        }),
+      )
+
+      expect(prepared.body.output_config).toEqual({
+        task_budget: { type: "tokens", total: 12_000, remaining: 4_000 },
+      })
+      expect(AnthropicMessages.taskBudgetBetaHeader(sonnet46, { total: 12_000 })).toBe(
+        AnthropicMessages.TASK_BUDGETS_BETA_HEADER,
+      )
+    }),
+  )
+
+  it.effect("sends numeric effort only through the ant internal override", () =>
+    Effect.gen(function* () {
+      process.env.USER_TYPE = "ant"
+      const ant = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: sonnet46, prompt: "Think.", effort: 87 }),
+      )
+      delete process.env.USER_TYPE
+      const external = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: sonnet46, prompt: "Think.", effort: 87 }),
+      )
+
+      expect(ant.body.anthropic_internal).toEqual({ effort_override: 87 })
+      expect(external.body.anthropic_internal).toBeUndefined()
+    }),
+  )
+
+  it.effect("merges the effort beta with an existing Anthropic beta header", () =>
+    LLMClient.generate(
+      LLM.request({
+        model: sonnet46,
+        prompt: "Think.",
+        effort: "high",
+        http: { headers: { "anthropic-beta": "advanced-tool-use-2025-11-20" } },
+      }),
+    ).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            expect(web.headers.get("anthropic-beta")?.split(",").toSorted()).toEqual(
+              ["advanced-tool-use-2025-11-20", AnthropicMessages.EFFORT_BETA_HEADER].toSorted(),
+            )
+            return input.respond(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 1 } } },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("preserves an explicit output_config effort body over the resolved request effort", () =>
+    LLMClient.generate(
+      LLM.request({
+        model: sonnet46,
+        prompt: "Think.",
+        effort: "high",
+        http: { body: { output_config: { effort: "low", custom: true } } },
+      }),
+    ).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            expect((yield* Effect.promise(() => web.json())).output_config).toEqual({ effort: "low", custom: true })
+            return input.respond(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 1 } } },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }),
+        ),
+      ),
+    ),
   )
 
   it.effect("lowers chronological system updates natively for Claude Opus 4.8 with cache hints", () =>
@@ -218,6 +398,64 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("lowers deferred tools and tool references with the cache marker on the last inline tool", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          id: "req_deferred_tools",
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [{ type: "tool-reference", name: "DeferredRead" }],
+            }),
+          ],
+          tools: [
+            { name: "Read", description: "Read a file", inputSchema: { type: "object" } },
+            {
+              name: "DeferredRead",
+              description: "Read a remote source",
+              inputSchema: { type: "object" },
+              deferLoading: true,
+            },
+            {
+              name: "DeferredWrite",
+              description: "Write a remote source",
+              inputSchema: { type: "object" },
+              deferLoading: true,
+            },
+          ],
+          cache: { tools: true },
+        }),
+      )
+
+      expect(prepared.body.tools).toEqual([
+        {
+          name: "Read",
+          description: "Read a file",
+          input_schema: { type: "object" },
+          cache_control: { type: "ephemeral" },
+        },
+        {
+          name: "DeferredRead",
+          description: "Read a remote source",
+          input_schema: { type: "object" },
+          defer_loading: true,
+        },
+        {
+          name: "DeferredWrite",
+          description: "Write a remote source",
+          input_schema: { type: "object" },
+          defer_loading: true,
+        },
+      ])
+      expect(expectToolResult(prepared.body).content).toEqual([{ type: "tool_reference", tool_name: "DeferredRead" }])
+    }),
+  )
+
   // Regression: screenshot/read tool results must stay structured so base64
   // image data is not JSON-stringified into `tool_result.content`.
   it.effect("lowers image tool-result content as structured image blocks", () =>
@@ -272,6 +510,120 @@ describe("Anthropic Messages route", () => {
       expect(expectToolResult(prepared.body).content).toEqual([
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/AA==" } },
       ])
+    }),
+  )
+
+  it.effect("accepts an image exactly at Claude's base64 API limit", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.user({
+              type: "media",
+              mediaType: "image/png",
+              data: "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE),
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages[0]?.content[0]).toMatchObject({
+        type: "image",
+        source: { data: expect.any(String) },
+      })
+    }),
+  )
+
+  it.effect("rejects an image over Claude's base64 API limit before HTTP", () =>
+    Effect.gen(function* () {
+      let requests = 0
+      const error = yield* LLMClient.generate(
+        LLM.request({
+          model,
+          messages: [
+            Message.user({
+              type: "media",
+              mediaType: "image/png",
+              data: "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 1024 * 1024),
+            }),
+          ],
+        }),
+      ).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.sync(() => {
+              requests += 1
+              return input.respond(sseEvents(), { headers: { "content-type": "text/event-stream" } })
+            }),
+          ),
+        ),
+        Effect.flip,
+      )
+
+      expect(error.reason).toMatchObject({ _tag: "InvalidRequest" })
+      expect(error.message).toContain(
+        "Image base64 size (6MB) exceeds API limit (5MB). Please resize the image before sending.",
+      )
+      expect(requests).toBe(0)
+    }),
+  )
+
+  it.effect("reports every oversized image with its global image index", () =>
+    Effect.gen(function* () {
+      const error = yield* LLMClient.prepare(
+        LLM.request({
+          model,
+          messages: [
+            Message.user([
+              { type: "media", mediaType: "image/png", data: "AAAA" },
+              {
+                type: "media",
+                mediaType: "image/jpeg",
+                data: "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 1024 * 1024),
+              },
+              {
+                type: "media",
+                mediaType: "image/webp",
+                data: "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 2 * 1024 * 1024),
+              },
+            ]),
+          ],
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain(
+        "2 images exceed the API limit (5MB): Image 2: 6MB, Image 3: 7MB. Please resize these images before sending.",
+      )
+    }),
+  )
+
+  it.effect("applies Claude's base64 API limit to tool-result images", () =>
+    Effect.gen(function* () {
+      const error = yield* LLMClient.prepare(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_oversized", name: "screenshot", input: {} })]),
+            Message.tool({
+              id: "call_oversized",
+              name: "screenshot",
+              resultType: "content",
+              result: [
+                {
+                  type: "file",
+                  uri:
+                    "data:image/png;base64," +
+                    "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 1024 * 1024),
+                  mime: "image/png",
+                },
+              ],
+            }),
+          ],
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain("Image base64 size (6MB) exceeds API limit (5MB)")
     }),
   )
 
@@ -477,7 +829,9 @@ describe("Anthropic Messages route", () => {
 
       // Prefix the error type so consumers can distinguish overloads, rate
       // limits, and quota errors without parsing the message string.
-      expect(response.events).toEqual([{ type: "provider-error", message: "overloaded_error: Overloaded" }])
+      expect(response.events).toEqual([
+        { type: "provider-error", message: "overloaded_error: Overloaded", classification: "capacity" },
+      ])
     }),
   )
 
@@ -510,7 +864,9 @@ describe("Anthropic Messages route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "error", error: { type: "overloaded_error", message: "" } }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "overloaded_error" }])
+      expect(response.events).toEqual([
+        { type: "provider-error", message: "overloaded_error", classification: "capacity" },
+      ])
     }),
   )
 

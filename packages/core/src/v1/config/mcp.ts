@@ -38,17 +38,29 @@ export const OAuth = Schema.Struct({
   redirectUri: Schema.optional(Schema.String).annotate({
     description: "OAuth redirect URI (default: http://127.0.0.1:19876/mcp/oauth/callback).",
   }),
+  authServerMetadataUrl: Schema.optional(
+    Schema.String.check(
+      Schema.isStartsWith("https://"),
+      Schema.makeFilter((value) => (URL.canParse(value) ? undefined : "authServerMetadataUrl must be a valid URL")),
+    ),
+  ).annotate({ description: "HTTPS URL for OAuth authorization server metadata discovery." }),
 }).annotate({ identifier: "McpOAuthConfig" })
 export type OAuth = Schema.Schema.Type<typeof OAuth>
 
 export const Remote = Schema.Struct({
   type: Schema.Literal("remote").annotate({ description: "Type of MCP server connection" }),
+  transport: Schema.optional(Schema.Literals(["http", "sse"])).annotate({
+    description: "Explicit remote MCP transport. Omit to try Streamable HTTP and then SSE.",
+  }),
   url: Schema.String.annotate({ description: "URL of the remote MCP server" }),
   enabled: Schema.optional(Schema.Boolean).annotate({
     description: "Enable or disable the MCP server on startup",
   }),
   headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
     description: "Headers to send with the request",
+  }),
+  headersHelper: Schema.optional(Schema.String).annotate({
+    description: "Shell command that prints a JSON object of dynamic request headers.",
   }),
   oauth: Schema.optional(Schema.Union([OAuth, Schema.Literal(false)])).annotate({
     description: "OAuth authentication configuration for the MCP server. Set to false to disable OAuth auto-detection.",
@@ -59,5 +71,19 @@ export const Remote = Schema.Struct({
 }).annotate({ identifier: "McpRemoteConfig" })
 export type Remote = Schema.Schema.Type<typeof Remote>
 
-export const Info = Schema.Union([Local, Remote]).annotate({ discriminator: "type" })
+export const WebSocket = Schema.Struct({
+  type: Schema.Literal("websocket").annotate({ description: "Type of MCP server connection" }),
+  url: Schema.String.annotate({ description: "WebSocket URL of the MCP server" }),
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
+    description: "Headers to send when opening the WebSocket connection",
+  }),
+  headersHelper: Schema.optional(Schema.String).annotate({
+    description: "Shell command that prints a JSON object of dynamic request headers.",
+  }),
+  enabled: Schema.optional(Schema.Boolean),
+  timeout: Schema.optional(PositiveInt),
+}).annotate({ identifier: "McpWebSocketConfig" })
+export type WebSocket = Schema.Schema.Type<typeof WebSocket>
+
+export const Info = Schema.Union([Local, Remote, WebSocket]).annotate({ discriminator: "type" })
 export type Info = Schema.Schema.Type<typeof Info>

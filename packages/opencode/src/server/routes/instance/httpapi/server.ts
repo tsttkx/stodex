@@ -18,6 +18,7 @@ import { Git } from "@/git"
 import { Installation } from "@/installation"
 import { LSP } from "@/lsp/lsp"
 import { MCP } from "@/mcp"
+import { MCPInstructionsAdapter } from "@/mcp/instructions-adapter"
 import { McpAuth } from "@/mcp/auth"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
@@ -57,9 +58,11 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Npm } from "@opencode-ai/core/npm"
+import { AppProcess } from "@opencode-ai/core/process"
 import { PermissionSaved } from "@opencode-ai/core/permission/saved"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { ProjectCopy } from "@opencode-ai/core/project/copy"
+import { TeamStore } from "@opencode-ai/core/team-store"
 import { PtyTicket } from "@opencode-ai/core/pty/ticket"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
@@ -101,8 +104,9 @@ import { questionHandlers } from "./handlers/question"
 import { sessionHandlers } from "./handlers/session"
 import { syncHandlers } from "./handlers/sync"
 import { tuiHandlers } from "./handlers/tui"
+import { teamHandlers } from "./handlers/team"
 import { handlers } from "@opencode-ai/server/handlers"
-import { buildLocationServiceMap, LocationServiceMap } from "@opencode-ai/core/location-services"
+import { LocationServiceMap } from "@opencode-ai/core/location-services"
 import { layer as locationLayer } from "@opencode-ai/server/location"
 import { sessionLocationLayer } from "@opencode-ai/server/middleware/session-location"
 import { PtyEnvironment } from "@opencode-ai/server/pty-environment"
@@ -171,6 +175,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     sessionHandlers,
     syncHandlers,
     tuiHandlers,
+    teamHandlers,
     workspaceHandlers,
   ]),
 )
@@ -215,6 +220,7 @@ type RouteRequirements =
 
 const app = LayerNode.group([
   Npm.node,
+  AppProcess.node,
   FSUtil.node,
   Database.node,
   Auth.node,
@@ -269,44 +275,63 @@ const app = LayerNode.group([
   EventV2.node,
   ProjectV2.node,
   ProjectCopy.node,
+  TeamStore.node,
   PtyTicket.node,
 ])
 
 export function createRoutes(
   corsOptions?: CorsOptions,
 ): Layer.Layer<never, EffectConfig.ConfigError, RouteRequirements> {
-  const locationServiceMapV2 = buildLocationServiceMap()
-
-  return Layer.mergeAll(
-    rootApiRoutes,
-    eventApiRoutes,
-    ptyConnectApiRoutes,
-    instanceRoutes,
-    serverRoutes,
-    docRoute,
-    uiRoute,
+  return Layer.unwrap(
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      const project = yield* Project.Service
+      const worktree = yield* Worktree.Service
+      const background = yield* BackgroundJob.Service
+      const registry = yield* ToolRegistry.Service
+      const prompts = yield* SessionPrompt.Service
+      const locationServiceMapV2 = MCPInstructionsAdapter.build({
+        mcp,
+        project,
+        worktree,
+        background,
+        staticWorkflow: {
+          task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
+          prompts,
+        },
+      })
+      return Layer.mergeAll(
+        rootApiRoutes,
+        eventApiRoutes,
+        ptyConnectApiRoutes,
+        instanceRoutes,
+        serverRoutes,
+        docRoute,
+        uiRoute,
+      ).pipe(
+        Layer.provide([
+          errorLayer,
+          compressionLayer,
+          corsVaryFix,
+          fenceLayer,
+          cors(corsOptions),
+          AppNodeBuilderV1.build(MoveSession.node, [[LocationServiceMap.node, locationServiceMapV2]]),
+          HttpServer.layerServices,
+        ]),
+        Layer.provide(Layer.succeed(CorsConfig)(corsOptions)),
+        Layer.provide(sessionLocationLayer),
+        Layer.provide(locationLayer),
+        Layer.provide(PtyEnvironment.layer),
+        Layer.provide(
+          AppNodeBuilderV1.build(SessionV2.node, [
+            [LocationServiceMap.node, locationServiceMapV2],
+            [SessionExecution.node, SessionExecutionLocal.node],
+          ]),
+        ),
+        Layer.provide(locationServiceMapV2),
+      )
+    }),
   ).pipe(
-    Layer.provide([
-      errorLayer,
-      compressionLayer,
-      corsVaryFix,
-      fenceLayer,
-      cors(corsOptions),
-      AppNodeBuilderV1.build(MoveSession.node, [[LocationServiceMap.node, locationServiceMapV2]]),
-      HttpServer.layerServices,
-    ]),
-    Layer.provide(Layer.succeed(CorsConfig)(corsOptions)),
-    Layer.provide(sessionLocationLayer),
-    Layer.provide(locationLayer),
-    Layer.provide(PtyEnvironment.layer),
-    Layer.provide(
-      AppNodeBuilderV1.build(SessionV2.node, [
-        [LocationServiceMap.node, locationServiceMapV2],
-        [SessionExecution.node, SessionExecutionLocal.node],
-      ]),
-    ),
-    Layer.provide(locationServiceMapV2),
-
     Layer.provide(AppNodeBuilderV1.build(app)),
     // Must stay last: layers provided later in this pipe build beneath earlier ones,
     // so Observability must come after every service graph. Otherwise eagerly forked

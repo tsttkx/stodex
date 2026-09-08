@@ -1,17 +1,78 @@
 export * as Tool from "./tool"
 
 import { ToolDefinition, ToolFailure, ToolOutput, type ToolCall } from "@opencode-ai/llm"
-import { Effect, JsonSchema, Schema } from "effect"
+import { Effect, JsonSchema, Option, Schema } from "effect"
 import type { AgentV2 } from "../agent"
+import type { SkillV2 } from "../skill"
 import type { SessionMessage } from "../session/message"
 import type { SessionSchema } from "../session/schema"
+import { PermissionV2 } from "../permission"
 
 export interface Context {
   readonly sessionID: SessionSchema.ID
   readonly agent: AgentV2.ID
   readonly assistantMessageID: SessionMessage.ID
   readonly toolCallID: string
+  readonly tools?: ReadonlyArray<ToolDefinition>
+  readonly skills?: ReadonlyArray<SkillV2.Info>
+  /** Durable/live Claude tool progress supplied by the active Session runner. */
+  readonly onProgress?: (progress: Progress) => Effect.Effect<void>
+  /** Process-local Claude teammate shutdown boundary supplied by the runner. */
+  readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Claude Agent/Task boundary. The runner owns fork construction and permissions. */
+  readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
 }
+
+export type Progress = {
+  readonly structured: Record<string, unknown>
+  readonly content: ToolOutput["content"]
+}
+
+export type SpawnInput = {
+  readonly prompt: string
+  readonly description: string
+  readonly toolCallID?: string
+  /** Optional Claude-style teammate name used to form a deterministic team agent ID. */
+  readonly name?: string
+  readonly agent?: AgentV2.ID
+  readonly runInBackground?: boolean
+  readonly maxTurns?: number
+}
+
+export type SpawnResult =
+  | {
+      readonly status: "completed"
+      readonly taskID: string
+      readonly agentId: string
+      readonly prompt: string
+      readonly output: string
+      readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>
+      readonly totalToolUseCount: number
+      readonly totalDurationMs: number
+      readonly totalTokens: number
+      readonly usage: {
+        readonly input_tokens: number
+        readonly output_tokens: number
+        readonly cache_creation_input_tokens: number | null
+        readonly cache_read_input_tokens: number | null
+        readonly server_tool_use: { readonly web_search_requests: number; readonly web_fetch_requests: number } | null
+        readonly service_tier: "standard" | "priority" | "batch" | null
+        readonly cache_creation: {
+          readonly ephemeral_1h_input_tokens: number
+          readonly ephemeral_5m_input_tokens: number
+        } | null
+      }
+    }
+  | {
+      readonly status: "async_launched"
+      readonly taskID: string
+      readonly agentId: string
+      readonly description: string
+      readonly prompt: string
+      /** Stodex uses TaskOutput rather than Claude's disk output file. */
+      readonly outputFile: string
+      readonly canReadOutputFile?: boolean
+    }
 
 export type SchemaType<A> = Schema.Codec<A, any, never, never>
 
@@ -36,6 +97,7 @@ export class RegistrationError extends Schema.TaggedErrorClass<RegistrationError
 export type Content =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "file"; readonly data: string; readonly mime: string; readonly name?: string }
+  | { readonly type: "tool-reference"; readonly name: string }
 
 type Config<
   Input extends SchemaType<any>,
@@ -43,6 +105,11 @@ type Config<
   Structured extends SchemaType<any> = Output,
 > = {
   readonly description: string
+  readonly inputJsonSchema?: JsonSchema.JsonSchema
+  readonly searchHint?: string
+  readonly isMcp?: boolean
+  readonly shouldDefer?: boolean
+  readonly alwaysLoad?: boolean
   readonly input: Input
   readonly output: Output
   readonly structured?: Structured
@@ -53,7 +120,7 @@ type Config<
   readonly execute: (
     input: Schema.Schema.Type<Input>,
     context: Context,
-  ) => Effect.Effect<Schema.Schema.Type<Output>, ToolFailure>
+  ) => Effect.Effect<Schema.Schema.Type<Output>, ToolFailure | PermissionV2.Error>
   readonly toModelOutput?: (input: {
     readonly input: Schema.Schema.Type<Input>
     readonly output: Output["Encoded"]
@@ -82,17 +149,44 @@ export function make<
       const definition = new ToolDefinition({
         name,
         description: config.description,
-        inputSchema: toJsonSchema(config.input),
+        inputSchema: config.inputJsonSchema ?? toJsonSchema(config.input),
         outputSchema: toJsonSchema(config.structured ?? config.output),
+        deferLoading:
+          config.alwaysLoad === true || name === "ToolSearch"
+            ? undefined
+            : config.isMcp === true || config.shouldDefer === true
+              ? true
+              : undefined,
+        isMcp: config.isMcp,
+        searchHint: config.searchHint,
       })
       definitions.set(name, definition)
       return definition
     },
     settle: (call, context) =>
-      Schema.decodeUnknownEffect(config.input)(call.input).pipe(
-        Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
-        Effect.flatMap((input) =>
+      Effect.gen(function* () {
+        const permission = Option.getOrUndefined(yield* Effect.serviceOption(PermissionV2.Service))
+        const original = yield* Schema.decodeUnknownEffect(config.input)(call.input).pipe(
+          Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
+        )
+        const register = (input: Schema.Schema.Type<Input>) =>
+          permission?.registerToolCall?.({
+            sessionID: context.sessionID,
+            callID: context.toolCallID,
+            name: call.name,
+            input:
+              typeof input === "object" && input !== null && !Array.isArray(input)
+                ? (input as Record<string, unknown>)
+                : {},
+          }) ?? Effect.void
+        const execute: (input: Schema.Schema.Type<Input>) => Effect.Effect<ToolOutput, ToolFailure> = (input) =>
           config.execute(input, context).pipe(
+            Effect.mapError((error) => {
+              if (error instanceof PermissionV2.CorrectedError) return new ToolFailure({ message: error.feedback })
+              if (error instanceof PermissionV2.BlockedError || error instanceof PermissionV2.DeclinedError)
+                return new ToolFailure({ message: `Permission to use ${call.name} has been denied.` })
+              return error
+            }),
             Effect.flatMap((output) =>
               Schema.encodeEffect(config.output)(output).pipe(
                 Effect.flatMap((output) => {
@@ -116,17 +210,32 @@ export function make<
                 config.toModelOutput?.({ input, output }).map((part) =>
                   part.type === "text"
                     ? { type: "text" as const, text: part.text }
-                    : {
-                        type: "file" as const,
-                        uri: `data:${part.mime};base64,${part.data}`,
-                        mime: part.mime,
-                        name: part.name,
-                      },
+                    : part.type === "tool-reference"
+                      ? { type: "tool-reference" as const, name: part.name }
+                      : {
+                          type: "file" as const,
+                          uri: `data:${part.mime};base64,${part.data}`,
+                          mime: part.mime,
+                          name: part.name,
+                        },
                 ) ?? (typeof output === "string" ? [{ type: "text" as const, text: output }] : []),
             })),
-          ),
-        ),
-      ),
+            Effect.catchDefect((defect) => {
+              if (!(defect instanceof PermissionV2.UpdatedInputError)) return Effect.die(defect)
+              return Schema.decodeUnknownEffect(config.input)(defect.input).pipe(
+                Effect.mapError(
+                  (cause) => new ToolFailure({ message: `Invalid updated tool input: ${cause.message}` }),
+                ),
+                Effect.tap(register),
+                Effect.flatMap(execute),
+              )
+            }),
+          )
+        yield* register(original)
+        return yield* execute(original).pipe(
+          Effect.ensuring(permission?.clearToolCall?.(context.sessionID, context.toolCallID) ?? Effect.void),
+        )
+      }),
   })
   return tool
 }

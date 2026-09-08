@@ -16,7 +16,11 @@ export const load = (dir: string) =>
         npmPath,
         cwd: dir,
         env: { ...process.env },
-        argv: [process.execPath, process.execPath],
+        // npm walks upward from cwd and can accidentally select a user's
+        // unrelated node_modules as the local prefix (common on Windows).
+        // Pin the prefix to the requested project so its .npmrc is the one
+        // that gets loaded.
+        argv: [process.execPath, process.execPath, "--prefix", dir],
         execPath: process.execPath,
         platform: process.platform,
         definitions,

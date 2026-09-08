@@ -6,6 +6,8 @@ import { GlobalBus } from "@/bus/global"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Location } from "@opencode-ai/core/location"
 import { Project } from "@opencode-ai/core/project"
+import { SessionStore } from "@opencode-ai/core/session/store"
+import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { Context, Effect, Layer } from "effect"
 
@@ -15,6 +17,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const events = yield* EventV2.Service
+    const sessions = yield* SessionStore.Service
 
     const publish: EventV2.Interface["publish"] = (definition, data, options) =>
       Effect.gen(function* () {
@@ -36,17 +39,30 @@ const layer = Layer.effect(
       Effect.gen(function* () {
         const ctx = yield* InstanceRef
         const workspaceID = (yield* WorkspaceRef) ?? event.location?.workspaceID
+        // SessionRunner is Location-scoped, but a few maintenance/replay paths
+        // publish through a process-global EventV2 service. In those paths the
+        // event can legitimately have no Location metadata. Recover the
+        // session's durable placement before crossing into GlobalBus so the
+        // TUI's directory isolation does not discard the event.
+        const data = typeof event.data === "object" && event.data !== null ? (event.data as Record<string, unknown>) : undefined
+        const sessionID =
+          typeof data?.sessionID === "string"
+            ? data.sessionID
+            : undefined
+        const session =
+          typeof sessionID === "string" ? yield* sessions.get(SessionSchema.ID.make(sessionID)) : undefined
+        const location = event.location ?? session?.location
         GlobalBus.emit("event", {
-          directory: event.location?.directory ?? ctx?.directory,
+          directory: location?.directory ?? ctx?.directory,
           project: ctx?.project.id,
-          workspace: workspaceID,
+          workspace: workspaceID ?? location?.workspaceID,
           payload: { id: event.id, type: event.type, properties: event.data },
         })
         if (event.durable === undefined) return
         GlobalBus.emit("event", {
-          directory: event.location?.directory ?? ctx?.directory,
+          directory: location?.directory ?? ctx?.directory,
           project: ctx?.project.id,
-          workspace: workspaceID,
+          workspace: workspaceID ?? location?.workspaceID,
           payload: {
             type: "sync",
             syncEvent: {
@@ -66,6 +82,6 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2.node] })
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2.node, SessionStore.node] })
 
 export * as EventV2Bridge from "./event-v2-bridge"

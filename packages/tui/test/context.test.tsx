@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
 import { renderSync, ThemeProvider } from "@anthropic/ink"
-import type { Model } from "@opencode-ai/sdk/v2"
+import type { Model, SessionContextRequest } from "@opencode-ai/sdk/v2"
 import React from "react"
 import stripAnsi from "strip-ansi"
 import { ContextVisualization } from "../src-ink/context/ContextVisualization"
@@ -231,6 +231,91 @@ test("context analysis excludes messages before the completed compaction boundar
 
   expect(data.totalTokens).toBeLessThan(100)
   expect(data.messageBreakdown?.userMessageTokens).toBeLessThan(100)
+})
+
+test("context analysis uses the final provider request after compaction, replacement, repair, and deferred loading", async () => {
+  const request: SessionContextRequest = {
+    model: { providerID: "anthropic", modelID: "claude-sonnet", context: 200_000, output: 8_192 },
+    system: ["Claude system prompt", "Session Memory preserves the current implementation state."],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Compacted summary and preserved recent message" }] },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", id: "call-read", name: "Read", input: { file_path: "src/main.ts" } }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: "call-read",
+            name: "Read",
+            resultType: "text",
+            result: "[Old tool result content cleared]",
+          },
+        ],
+      },
+    ],
+    tools: [
+      { name: "Read", description: "Read a file", inputSchema: { type: "object" } },
+      {
+        name: "mcp__search__query",
+        description: "Search MCP",
+        inputSchema: { type: "object" },
+        deferLoading: true,
+        isMcp: true,
+      },
+    ],
+    availableTools: [
+      { name: "Read", description: "Read a file", inputSchema: { type: "object" } },
+      { name: "Grep", description: "Search files", inputSchema: { type: "object" }, deferLoading: true },
+      {
+        name: "mcp__search__query",
+        description: "Search MCP",
+        inputSchema: { type: "object" },
+        deferLoading: true,
+        isMcp: true,
+      },
+      {
+        name: "mcp__fetch__page",
+        description: "Fetch MCP",
+        inputSchema: { type: "object" },
+        deferLoading: true,
+        isMcp: true,
+      },
+    ],
+  }
+  const data = await analyzeContext({
+    messages: [userMessage("session", "stale local history".repeat(10_000), "stale")],
+    request,
+    model: model(128_000),
+    modelName: "Claude Sonnet",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+    compaction: { auto: true },
+  })
+
+  expect(data.rawMaxTokens).toBe(200_000)
+  expect(data.messageBreakdown?.userMessageTokens).toBeLessThan(100)
+  expect(data.messageBreakdown?.toolCallsByType).toMatchObject([
+    { name: "Read", callTokens: expect.any(Number), resultTokens: expect.any(Number) },
+  ])
+  expect(data.categories.map((category) => [category.name, category.isDeferred])).toEqual(
+    expect.arrayContaining([
+      ["System prompt", undefined],
+      ["System tools", undefined],
+      ["MCP tools", undefined],
+      ["MCP tools (deferred)", true],
+      ["System tools (deferred)", true],
+      ["Messages", undefined],
+    ]),
+  )
+  expect(data.mcpTools.map((tool) => [tool.name, tool.serverName, tool.isLoaded])).toEqual([
+    ["mcp__search__query", "search", true],
+    ["mcp__fetch__page", "fetch", false],
+  ])
 })
 
 function render(node: React.ReactNode, columns: number) {

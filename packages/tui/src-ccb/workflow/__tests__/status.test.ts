@@ -31,6 +31,12 @@ test('STATUS_DOT / RUN_STATUS_COLOR / RUN_STATUS_TEXT cover four run states', ()
   expect(RUN_STATUS_TEXT.running).toBe('running')
 })
 
+test('Static Workflow paused and permission states remain visible in CCB status maps', () => {
+  expect(STATUS_DOT.paused).toBe('Ⅱ')
+  expect(RUN_STATUS_TEXT.permission).toBe('permission')
+  expect(RUN_STATUS_COLOR.paused).toBe('warning')
+})
+
 test('PHASE_MARK / PHASE_COLOR cover running/done/pending', () => {
   expect(PHASE_MARK.running).toBe('●')
   expect(PHASE_MARK.done).toBe('✓')

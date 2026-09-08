@@ -4,6 +4,7 @@ import { AgentV2 } from "@opencode-ai/core/agent"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ApplicationTools } from "@opencode-ai/core/tool/application-tools"
+import { MCPTools } from "@opencode-ai/core/mcp-tools"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
@@ -34,6 +35,16 @@ const it = testEffect(registryLayer)
 const integrated = testEffect(
   AppNodeBuilder.build(LayerNode.group([ApplicationTools.node, ToolRegistry.node]), [
     [ToolOutputStore.node, outputStore],
+  ]),
+)
+const mcpState = new Map<string, Tool.AnyTool>()
+const withMcp = testEffect(
+  AppNodeBuilder.build(ToolRegistry.node, [
+    [ToolOutputStore.node, outputStore],
+    [
+      MCPTools.node,
+      Layer.succeed(MCPTools.Service, MCPTools.Service.of({ list: () => Effect.succeed(new Map(mcpState)) })),
+    ],
   ]),
 )
 const identity = {
@@ -73,10 +84,10 @@ describe("ToolRegistry", () => {
         toolDefinitions(service, rules).pipe(Effect.map((definitions) => definitions.map((tool) => tool.name)))
 
       expect(yield* names([{ action: "question", resource: "*", effect: "deny" }])).toEqual([
+        "apply_patch",
         "bash",
         "edit",
         "write",
-        "apply_patch",
       ])
       expect(
         yield* names([
@@ -90,7 +101,7 @@ describe("ToolRegistry", () => {
           { action: "*", resource: "*", effect: "deny" },
         ]),
       ).toEqual([])
-      expect(yield* names([{ action: "edit", resource: "*", effect: "deny" }])).toEqual(["question", "bash"])
+      expect(yield* names([{ action: "edit", resource: "*", effect: "deny" }])).toEqual(["bash", "question"])
     }),
   )
 
@@ -118,6 +129,55 @@ describe("ToolRegistry", () => {
       const second = yield* toolDefinitions(service)
 
       expect(second[0]).toBe(first[0])
+    }),
+  )
+
+  withMcp.effect("keeps the sorted regular prefix before filtered MCP tools and rejects disconnected calls", () =>
+    Effect.gen(function* () {
+      mcpState.clear()
+      const service = yield* ToolRegistry.Service
+      const regularShared = make()
+      const mcpShared = make()
+      const mcpAlpha = Tool.make({
+        description: "MCP alpha",
+        isMcp: true,
+        input: Schema.Unknown,
+        inputJsonSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+        },
+        output: Schema.Struct({ text: Schema.String }),
+        execute: () => Effect.succeed({ text: "mcp-alpha" }),
+        toModelOutput: ({ output }) => [{ type: "text", text: output.text }],
+      })
+      yield* service.register({ zeta: make(), shared: regularShared })
+      mcpState.set("shared", mcpShared)
+      mcpState.set("mcp_denied", make())
+      mcpState.set("alpha", mcpAlpha)
+
+      const materialized = yield* service.materialize([
+        { action: "mcp_denied", resource: "*", effect: "deny" },
+      ])
+      expect(materialized.definitions.map((tool) => tool.name)).toEqual(["shared", "zeta", "alpha"])
+      expect(materialized.definitions[0]).toBe(Tool.definition("shared", regularShared))
+      expect(materialized.definitions[2]).toMatchObject({
+        name: "alpha",
+        deferLoading: true,
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+        },
+      })
+      expect((yield* materialized.settle(call("alpha"))).result).toEqual({ type: "text", value: "mcp-alpha" })
+
+      mcpState.delete("alpha")
+      expect((yield* materialized.settle(call("alpha"))).result).toEqual({
+        type: "error",
+        value: "Stale tool call: alpha",
+      })
+      mcpState.clear()
     }),
   )
 
@@ -238,12 +298,48 @@ describe("ToolRegistry", () => {
           execute: (_, context) => Effect.sync(() => contexts.push(context)).pipe(Effect.as({ ok: true })),
         }),
       })
-      yield* executeTool(service, {
+      const materialized = yield* service.materialize()
+      yield* materialized.settle({
         sessionID,
         ...identity,
         call: { type: "tool-call", id: "call-context", name: "context", input: {} },
       })
-      expect(contexts).toEqual([{ sessionID, ...identity, toolCallID: "call-context" }])
+      expect(contexts).toEqual([
+        { sessionID, ...identity, toolCallID: "call-context", tools: materialized.definitions },
+      ])
+    }),
+  )
+
+  it.effect("passes canonical progress through the captured materialization", () =>
+    Effect.gen(function* () {
+      const service = yield* ToolRegistry.Service
+      const progress: Tool.Progress[] = []
+      yield* service.register({
+        progress: Tool.make({
+          description: "Report progress",
+          input: Schema.Struct({}),
+          output: Schema.Struct({ ok: Schema.Boolean }),
+          execute: (_, context) =>
+            (context.onProgress?.({
+              structured: { type: "checkpoint", count: 1 },
+              content: [{ type: "text", text: "working" }],
+            }) ?? Effect.void).pipe(Effect.as({ ok: true })),
+        }),
+      })
+      const materialized = yield* service.materialize()
+      yield* materialized.settle({
+        sessionID,
+        ...identity,
+        call: { type: "tool-call", id: "call-progress", name: "progress", input: {} },
+        onProgress: (event) => Effect.sync(() => progress.push(event)),
+      })
+
+      expect(progress).toEqual([
+        {
+          structured: { type: "checkpoint", count: 1 },
+          content: [{ type: "text", text: "working" }],
+        },
+      ])
     }),
   )
 

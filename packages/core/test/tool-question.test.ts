@@ -4,6 +4,8 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { QuestionV2 } from "@opencode-ai/core/question"
+import { Location } from "@opencode-ai/core/location"
+import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { QuestionTool } from "@opencode-ai/core/tool/question"
@@ -38,6 +40,16 @@ const question = Layer.succeed(
       Effect.sync(() => {
         captured = input
       }).pipe(Effect.andThen(reject ? Effect.fail(new QuestionV2.RejectedError()) : Effect.succeed([["Build"], []]))),
+    askDetailed: (input: QuestionV2.AskInput) =>
+      Effect.sync(() => {
+        captured = input
+      }).pipe(
+        Effect.andThen(
+          reject
+            ? Effect.fail(new QuestionV2.RejectedError())
+            : Effect.succeed({ answers: [["Build"], []] }),
+        ),
+      ),
     reply: () => Effect.die("unused"),
     reject: () => Effect.die("unused"),
     list: () => Effect.die("unused"),
@@ -48,6 +60,7 @@ const it = testEffect(
     [PermissionV2.node, permission],
     [QuestionV2.node, question],
     [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    [Location.node, Location.boundNode({ directory: AbsolutePath.make(process.cwd()) })],
   ]),
 )
 
@@ -91,7 +104,9 @@ describe("QuestionTool", () => {
         },
       ]
 
-      expect((yield* toolDefinitions(registry)).map((definition) => definition.name)).toEqual(["question"])
+      const definitions = yield* toolDefinitions(registry)
+      expect(definitions.map((definition) => definition.name)).toEqual(["AskUserQuestion", "question"])
+      expect(definitions.every((definition) => definition.deferLoading === undefined)).toBe(true)
       expect(
         yield* settleTool(registry, {
           sessionID,
@@ -120,6 +135,23 @@ describe("QuestionTool", () => {
         questions,
         tool: { messageID: toolIdentity.assistantMessageID, callID: "call-question" },
       })
+    }),
+  )
+
+  it.effect("accepts the Claude AskUserQuestion name through the same question implementation", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const registry = yield* ToolRegistry.Service
+      expect(
+        yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-ask-user-question", name: "AskUserQuestion", input: { questions: [] } },
+        }),
+      ).toMatchObject({ result: { type: "text" } })
+      expect(capturedInput()).toMatchObject({ sessionID, questions: [], tool: { callID: "call-ask-user-question" } })
     }),
   )
 

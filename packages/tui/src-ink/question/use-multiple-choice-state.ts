@@ -1,5 +1,6 @@
-import type { QuestionAnswer } from "@opencode-ai/sdk/v2"
 import { useCallback, useReducer } from "react"
+
+export type AnswerValue = string
 
 export type QuestionState = {
   selectedValue?: string | string[]
@@ -8,7 +9,7 @@ export type QuestionState = {
 
 type State = {
   currentQuestionIndex: number
-  answers: Record<string, QuestionAnswer>
+  answers: Record<string, AnswerValue>
   questionStates: Record<string, QuestionState>
   isInTextInput: boolean
 }
@@ -25,7 +26,7 @@ type Action =
   | {
       type: "set-answer"
       questionText: string
-      answer: QuestionAnswer
+      answer: string
       shouldAdvance: boolean
     }
   | { type: "set-text-input-mode"; isInInput: boolean }
@@ -100,7 +101,7 @@ export function useMultipleChoiceState() {
     [],
   )
   const setAnswer = useCallback(
-    (questionText: string, answer: QuestionAnswer, shouldAdvance = true) =>
+    (questionText: string, answer: string, shouldAdvance = true) =>
       dispatch({ type: "set-answer", questionText, answer, shouldAdvance }),
     [],
   )

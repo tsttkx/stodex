@@ -14,6 +14,10 @@
     "./v2/effect": "./src/v2/effect/index.ts",
     "./v2/effect/integration": "./src/v2/effect/integration.ts",
     "./v2/effect/plugin": "./src/v2/effect/plugin.ts",
+    "./v2/effect/session": "./src/v2/effect/session.ts",
+    "./v2/effect/tool": "./src/v2/effect/tool.ts",
+    "./v2/promise/session": "./src/v2/promise/session.ts",
+    "./v2/promise/tool": "./src/v2/promise/tool.ts",
     "./v2/promise": "./src/v2/promise/index.ts"
   },
   "files": [

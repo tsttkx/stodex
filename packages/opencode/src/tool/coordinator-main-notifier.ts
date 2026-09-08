@@ -3,6 +3,9 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Session } from "@/session/session"
 import { SessionPrompt } from "@/session/prompt"
 import { MessageID, SessionID } from "@/session/schema"
+import { Hook } from "@opencode-ai/core/hook"
+import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
+import { AbsolutePath } from "@opencode-ai/core/schema"
 
 export interface Notification {
   readonly notification_id: string
@@ -23,6 +26,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const prompts = yield* SessionPrompt.Service
+    const locations = yield* LocationServiceMap.Service.pipe(Effect.provide(locationServiceMapLayer))
 
     // 通知只做**持久投递**：把合成消息写进 Main 会话就结束，绝不触发 Main 的 LLM 回合。
     // 曾经在这里同步 prompt（阻塞 Reactor 的 dispatch 循环 103 秒，实盘：worker 凭据签发后无人领取），
@@ -33,8 +37,30 @@ export const layer = Layer.effect(
       const sessionID = SessionID.make(notification.session_id)
       const session = yield* sessions.get(sessionID)
       const messages = yield* sessions.messages({ sessionID })
-      // 幂等：同一 message_id 已投递过就不重复落库（outbox 重试、claim 过期重领都会走到这里）
+      // 幂等：同一 message_id 已投递过就不重复执行通知 Hook 或落库。
       if (messages.some((message) => message.info.id === notification.message_id)) return
+      const location = locations.get({
+        directory: AbsolutePath.make(session.directory),
+        workspaceID: session.workspaceID,
+      })
+      const hook = yield* Hook.Service.pipe(
+        Effect.flatMap((hooks) =>
+          hooks.notification?.({
+            sessionID,
+            message: notification.text,
+            title: "Workflow",
+            notificationType: notification.status,
+          }) ?? Effect.succeed({ executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [] }),
+        ),
+        Effect.provide(location),
+      )
+      for (const context of hook.additionalContexts)
+        yield* prompts.prompt({
+          sessionID,
+          agent: session.agent ?? "general",
+          noReply: true,
+          parts: [{ type: "text", synthetic: true, text: `<system-reminder>\n${context}\n</system-reminder>` }],
+        })
       yield* prompts.prompt({
         sessionID,
         messageID: MessageID.make(notification.message_id),
@@ -53,6 +79,10 @@ export const layer = Layer.effect(
   }),
 )
 
-export const node = LayerNode.make({ service: Service, layer, deps: [Session.node, SessionPrompt.node] })
+export const node = LayerNode.make({
+  service: Service,
+  layer,
+  deps: [Session.node, SessionPrompt.node, LocationServiceMap.node],
+})
 
 export * as CoordinatorMainNotifier from "./coordinator-main-notifier"

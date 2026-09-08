@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { Permission } from "@opencode-ai/schema/permission"
 import { ConfigProvider } from "./provider"
 import { PositiveInt } from "../schema"
+import { ConfigHook } from "./hook"
 
 export const Color = Schema.Union([
   Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/)),
@@ -23,4 +24,5 @@ export class Info extends Schema.Class<Info>("ConfigV2.Agent")({
   memory: Schema.Literals(["user", "project", "local"]).pipe(Schema.optional),
   disabled: Schema.Boolean.pipe(Schema.optional),
   permissions: Permission.Ruleset.pipe(Schema.optional),
+  hooks: ConfigHook.Info.pipe(Schema.optional),
 }) {}

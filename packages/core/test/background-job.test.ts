@@ -103,4 +103,20 @@ describe("BackgroundJob", () => {
       expect((yield* jobs.get(job.id))?.status).toBe("running")
     }),
   )
+
+  it.live("waits for cancellation cleanup after interrupting live work", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const order: string[] = []
+      const job = yield* jobs.start({
+        type: "test",
+        run: Effect.never.pipe(Effect.ensuring(Effect.sync(() => order.push("interrupted")))),
+        onCancel: Effect.sync(() => order.push("cleanup")),
+      })
+
+      yield* jobs.cancel(job.id)
+
+      expect(order).toEqual(["interrupted", "cleanup"])
+    }).pipe(Effect.provide(jobsLayer)),
+  )
 })

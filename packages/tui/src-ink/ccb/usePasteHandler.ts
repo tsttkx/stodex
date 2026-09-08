@@ -37,6 +37,7 @@ export function usePasteHandler({
     chunks: string[]
     timeoutId: ReturnType<typeof setTimeout> | null
   }
+  isPastePending: () => boolean
   isPasting: boolean
 } {
   const [pasteState, setPasteState] = React.useState<{
@@ -255,15 +256,7 @@ export function usePasteHandler({
       (input.length > PASTE_THRESHOLD ||
         pastePendingRef.current ||
         hasImageFilePath ||
-        isFromPaste ||
-        (input.length >= 3 &&
-          !key.return &&
-          !key.tab &&
-          !key.escape &&
-          !key.upArrow &&
-          !key.downArrow &&
-          !key.leftArrow &&
-          !key.rightArrow))
+        isFromPaste)
 
     if (shouldHandleAsPaste) {
       pastePendingRef.current = true
@@ -288,6 +281,7 @@ export function usePasteHandler({
   return {
     wrappedOnInput,
     pasteState,
+    isPastePending: () => pastePendingRef.current,
     isPasting,
   }
 }

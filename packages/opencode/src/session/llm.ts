@@ -49,6 +49,7 @@ export type StreamInput = {
   small?: boolean
   tools: Record<string, Tool>
   retries?: number
+  maxOutputTokens?: number
   toolChoice?: "auto" | "required" | "none"
   abort?: AbortSignal
 }

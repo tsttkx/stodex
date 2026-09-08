@@ -3,6 +3,7 @@ import type { UUID } from 'crypto'
 import { findToolByName, type Tools } from '../Tool.js'
 import { extractBashCommentLabel } from '@claude-code-best/builtin-tools/tools/BashTool/commentLabel.js'
 import { BASH_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/BashTool/toolName.js'
+import { POWERSHELL_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/PowerShellTool/toolName.js'
 import { FILE_EDIT_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/FileWriteTool/prompt.js'
 import { REPL_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/REPLTool/constants.js'
@@ -140,7 +141,7 @@ function isMemoryWriteOrEdit(toolName: string, toolInput: unknown): boolean {
 const MAX_HINT_CHARS = 300
 
 /**
- * Format a bash command for the ⎿ hint. Drops blank lines, collapses runs of
+ * Format a shell command for the ⎿ hint. Drops blank lines, collapses runs of
  * inline whitespace, then caps total length. Newlines are preserved so the
  * renderer can indent continuation lines under ⎿.
  */
@@ -240,12 +241,13 @@ export function getSearchExtraToolsOrReadInfo(
   )
   const isList = result.isList ?? false
   const isCollapsible = result.isSearch || result.isRead || isList
-  // Under fullscreen mode, non-search/read Bash commands are also collapsible
-  // as their own category — "Ran N bash commands" instead of breaking the group.
+  // Under fullscreen mode, non-search/read Bash/PowerShell commands are also collapsible
+  // as their own category — "Ran N shell commands" instead of breaking the group.
+  const isShellTool = toolName === BASH_TOOL_NAME || toolName === POWERSHELL_TOOL_NAME
   return {
     isCollapsible:
       isCollapsible ||
-      (isFullscreenEnvEnabled() ? toolName === BASH_TOOL_NAME : false),
+      (isFullscreenEnvEnabled() ? isShellTool : false),
     isSearch: result.isSearch,
     isRead: result.isRead,
     isList,
@@ -254,7 +256,7 @@ export function getSearchExtraToolsOrReadInfo(
     isAbsorbedSilently: false,
     ...(tool.isMcp && { mcpServerName: tool.mcpInfo?.serverName }),
     isBash: isFullscreenEnvEnabled()
-      ? !isCollapsible && toolName === BASH_TOOL_NAME
+      ? !isCollapsible && isShellTool
       : undefined,
   }
 }
@@ -674,9 +676,9 @@ type GroupAccumulator = {
   // MCP tool calls (tracked separately so display says "Queried slack" not "Read N files")
   mcpCallCount?: number
   mcpServerNames?: Set<string>
-  // Bash commands that aren't search/read (tracked separately for "Ran N bash commands")
+  // Shell commands (Bash/PowerShell) that aren't search/read (tracked separately for "Ran N shell commands")
   bashCount?: number
-  // Bash tool_use_id → command string, so tool results can be scanned for
+  // Shell tool_use_id → command string, so tool results can be scanned for
   // commit SHAs / PR URLs (surfaced as "committed abc123, created PR #42")
   bashCommands?: Map<string, string>
   commits?: { sha: string; kind: CommitKind }[]
@@ -883,8 +885,8 @@ export function collapseReadSearchGroups(
           currentGroup.latestDisplayHint = `"${input.query}"`
         }
       } else if (isFullscreenEnvEnabled() && toolInfo.isBash) {
-        // Non-search/read Bash command — counted separately so the summary
-        // says "Ran N bash commands" instead of breaking the group.
+        // Non-search/read shell command (Bash/PowerShell) — counted separately so the summary
+        // says "Ran N shell commands" instead of breaking the group.
         const count = countToolUses(msg)
         currentGroup.bashCount = (currentGroup.bashCount ?? 0) + count
         const input = toolInfo.input as { command?: string } | undefined
@@ -901,7 +903,7 @@ export function collapseReadSearchGroups(
           }
         }
       } else if (toolInfo.isList) {
-        // Directory-listing bash commands (ls, tree, du) — counted separately
+        // Directory-listing shell commands (ls, tree, du) — counted separately
         // so the summary says "Listed N directories" instead of "Read N files".
         currentGroup.listCount += countToolUses(msg)
         const input = toolInfo.input as { command?: string } | undefined
@@ -979,9 +981,9 @@ export function collapseReadSearchGroups(
       msg.attachment.type === 'relevant_memories'
     ) {
       // Absorb auto-injected memory attachments so "recalled N memories"
-      // renders inline with "ran N bash commands" instead of as a separate
+      // renders inline with "ran N shell commands" instead of as a separate
       // ⏺ block. Do NOT add paths to readFilePaths/memoryReadFilePaths —
-      // that would poison the readOperationCount fallback (bash-only reads
+      // that would poison the readOperationCount fallback (shell-only reads
       // have no paths; adding memory paths makes readFilePaths.size > 0 and
       // suppresses the fallback). createCollapsedGroup adds .length to
       // memoryReadCount after the readCount subtraction instead.

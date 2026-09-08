@@ -1,32 +1,11 @@
 import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
-import { RunCommand } from "./cli/cmd/run"
-import { GenerateCommand } from "./cli/cmd/generate"
-import { ConsoleCommand } from "./cli/cmd/account"
-import { AgentCommand } from "./cli/cmd/agent"
-import { UpgradeCommand } from "./cli/cmd/upgrade"
-import { UninstallCommand } from "./cli/cmd/uninstall"
-import { ModelsCommand } from "./cli/cmd/models"
 import { UI } from "./cli/ui"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { FormatError } from "./cli/error"
-import { ServeCommand } from "./cli/cmd/serve"
-import { DebugCommand } from "./cli/cmd/debug"
-import { StatsCommand } from "./cli/cmd/stats"
-import { McpCommand } from "./cli/cmd/mcp"
-import { GithubCommand } from "./cli/cmd/github"
-import { ExportCommand } from "./cli/cmd/export"
-import { ImportCommand } from "./cli/cmd/import"
-import { AttachCommand } from "./cli/cmd/attach"
 import { TuiThreadCommand } from "./cli/cmd/tui"
-import { AcpCommand } from "./cli/cmd/acp"
 import { EOL } from "os"
-import { WebCommand } from "./cli/cmd/web"
-import { PrCommand } from "./cli/cmd/pr"
-import { SessionCommand } from "./cli/cmd/session"
-import { DbCommand } from "./cli/cmd/db"
 import { errorMessage } from "./util/error"
-import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
 
 const args = hideBin(process.argv)
@@ -77,28 +56,6 @@ const cli = yargs(args)
   })
   .usage("")
   .completion("completion", "generate shell completion script")
-  .command(AcpCommand)
-  .command(McpCommand)
-  .command(TuiThreadCommand)
-  .command(AttachCommand)
-  .command(RunCommand)
-  .command(GenerateCommand)
-  .command(DebugCommand)
-  .command(ConsoleCommand)
-  .command(AgentCommand)
-  .command(UpgradeCommand)
-  .command(UninstallCommand)
-  .command(ServeCommand)
-  .command(WebCommand)
-  .command(ModelsCommand)
-  .command(StatsCommand)
-  .command(ExportCommand)
-  .command(ImportCommand)
-  .command(GithubCommand)
-  .command(PrCommand)
-  .command(SessionCommand)
-  .command(PluginCommand)
-  .command(DbCommand)
   .fail((msg, err) => {
     if (
       msg?.startsWith("Unknown argument") ||
@@ -112,6 +69,55 @@ const cli = yargs(args)
     process.exit(1)
   })
   .strict()
+
+const full = args.length > 0 && !(args.length === 1 && ["--version", "-v"].includes(args[0]!))
+if (!full) cli.command(TuiThreadCommand)
+if (full) {
+  const { RunCommand } = await import("./cli/cmd/run")
+  const { GenerateCommand } = await import("./cli/cmd/generate")
+  const { ConsoleCommand } = await import("./cli/cmd/account")
+  const { AgentCommand } = await import("./cli/cmd/agent")
+  const { UpgradeCommand } = await import("./cli/cmd/upgrade")
+  const { UninstallCommand } = await import("./cli/cmd/uninstall")
+  const { ModelsCommand } = await import("./cli/cmd/models")
+  const { ServeCommand } = await import("./cli/cmd/serve")
+  const { DebugCommand } = await import("./cli/cmd/debug")
+  const { StatsCommand } = await import("./cli/cmd/stats")
+  const { McpCommand } = await import("./cli/cmd/mcp")
+  const { GithubCommand } = await import("./cli/cmd/github")
+  const { ExportCommand } = await import("./cli/cmd/export")
+  const { ImportCommand } = await import("./cli/cmd/import")
+  const { AttachCommand } = await import("./cli/cmd/attach")
+  const { AcpCommand } = await import("./cli/cmd/acp")
+  const { WebCommand } = await import("./cli/cmd/web")
+  const { PrCommand } = await import("./cli/cmd/pr")
+  const { SessionCommand } = await import("./cli/cmd/session")
+  const { DbCommand } = await import("./cli/cmd/db")
+  const { PluginCommand } = await import("./cli/cmd/plug")
+  cli
+    .command(AcpCommand)
+    .command(McpCommand)
+    .command(TuiThreadCommand)
+    .command(AttachCommand)
+    .command(RunCommand)
+    .command(GenerateCommand)
+    .command(DebugCommand)
+    .command(ConsoleCommand)
+    .command(AgentCommand)
+    .command(UpgradeCommand)
+    .command(UninstallCommand)
+    .command(ServeCommand)
+    .command(WebCommand)
+    .command(ModelsCommand)
+    .command(StatsCommand)
+    .command(ExportCommand)
+    .command(ImportCommand)
+    .command(GithubCommand)
+    .command(PrCommand)
+    .command(SessionCommand)
+    .command(PluginCommand)
+    .command(DbCommand)
+}
 
 try {
   if (args.includes("-h") || args.includes("--help")) {

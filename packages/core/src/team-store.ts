@@ -1,0 +1,280 @@
+export * as TeamStore from "./team-store"
+
+import path from "node:path"
+import { randomUUID } from "node:crypto"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Global } from "./global"
+import { FSUtil } from "./fs-util"
+import { EffectFlock } from "./util/effect-flock"
+import { Slug } from "./util/slug"
+import { makeGlobalNode } from "./effect/app-node"
+
+export const MemberStatus = Schema.Literals(["active", "idle", "stopped"])
+export type MemberStatus = typeof MemberStatus.Type
+
+export const Member = Schema.Struct({
+  agentId: Schema.String,
+  name: Schema.String,
+  agentType: Schema.String,
+  model: Schema.String.pipe(Schema.optional),
+  sessionID: Schema.String.pipe(Schema.optional),
+  cwd: Schema.String,
+  joinedAt: Schema.Number,
+  status: MemberStatus,
+})
+export type Member = typeof Member.Type
+
+export const Info = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String.pipe(Schema.optional),
+  createdAt: Schema.Number,
+  leadAgentId: Schema.String,
+  leadSessionID: Schema.String,
+  members: Schema.Array(Member),
+})
+export type Info = typeof Info.Type
+
+export const Message = Schema.Struct({
+  id: Schema.String,
+  teamName: Schema.String,
+  from: Schema.String,
+  to: Schema.String,
+  text: Schema.String,
+  summary: Schema.String.pipe(Schema.optional),
+  timestamp: Schema.String,
+  type: Schema.Literals(["message", "shutdown_request", "shutdown_response", "plan_approval_response"]),
+})
+export type Message = typeof Message.Type
+
+export interface Interface {
+  readonly create: (input: {
+    readonly name: string
+    readonly description?: string
+    readonly leadAgentId: string
+    readonly leadSessionID: string
+    readonly leadAgentType: string
+    readonly model?: string
+    readonly cwd: string
+  }) => Effect.Effect<{ readonly info: Info; readonly path: string }>
+  readonly get: (name: string) => Effect.Effect<Info | undefined>
+  readonly findByLeadSession: (sessionID: string) => Effect.Effect<Info | undefined>
+  readonly findBySession: (sessionID: string) => Effect.Effect<Info | undefined>
+  readonly list: () => Effect.Effect<ReadonlyArray<Info>>
+  readonly delete: (
+    name: string,
+  ) => Effect.Effect<{ readonly deleted: boolean; readonly activeMembers: ReadonlyArray<string> }>
+  readonly addMember: (input: { readonly teamName: string; readonly member: Member }) => Effect.Effect<Info | undefined>
+  readonly allocateMemberName: (input: { readonly teamName: string; readonly requested: string }) => Effect.Effect<string>
+  readonly setMemberStatus: (input: {
+    readonly teamName: string
+    readonly agentId: string
+    readonly status: MemberStatus
+  }) => Effect.Effect<Info | undefined>
+  readonly send: (input: {
+    readonly teamName: string
+    readonly to: string
+    readonly from: string
+    readonly text: string
+    readonly summary?: string
+    readonly type?: Message["type"]
+  }) => Effect.Effect<Message>
+  readonly listMessages: (input: {
+    readonly teamName: string
+    readonly recipient: string
+  }) => Effect.Effect<ReadonlyArray<Message>>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/TeamStore") {}
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
+    const flock = yield* EffectFlock.Service
+    const root = path.join(global.data, "teams")
+    const sanitize = (value: string) => value.trim().replace(/[^A-Za-z0-9_-]/g, "-")
+    const teamDirectory = (name: string) => path.join(root, sanitize(name))
+    const teamFile = (name: string) => path.join(teamDirectory(name), "team.json")
+    const mailboxDirectory = (name: string, recipient: string) =>
+      path.join(teamDirectory(name), "inbox", sanitize(recipient))
+    const withLock = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
+      flock.withLock(effect, `team:${sanitize(name)}`).pipe(Effect.orDie)
+
+    const read = Effect.fn("TeamStore.read")(function* (name: string) {
+      const raw = yield* fs.readJson(teamFile(name)).pipe(Effect.option)
+      if (Option.isNone(raw)) return
+      return Option.getOrUndefined(Schema.decodeUnknownOption(Info)(raw.value))
+    })
+
+    const list = Effect.fn("TeamStore.list")(function* () {
+      const entries = yield* fs.readDirectoryEntries(root).pipe(Effect.catch(() => Effect.succeed([])))
+      const teams = yield* Effect.forEach(
+        entries.filter((entry) => entry.type === "directory"),
+        (entry) => read(entry.name),
+      )
+      return teams.flatMap((team) => (team ? [team] : [])).toSorted((left, right) => left.createdAt - right.createdAt)
+    })
+
+    const create: Interface["create"] = Effect.fn("TeamStore.create")(function* (input) {
+      return yield* withLock(
+        input.name,
+        Effect.gen(function* () {
+          const requested = sanitize(input.name)
+          const existing = yield* read(requested)
+          const name = existing ? Slug.create() : requested
+          if (!name) return yield* Effect.die(new Error("Team name must not be empty"))
+          const now = Date.now()
+          const info: Info = {
+            name,
+            ...(input.description ? { description: input.description } : {}),
+            createdAt: now,
+            leadAgentId: input.leadAgentId,
+            leadSessionID: input.leadSessionID,
+            members: [
+              {
+                agentId: input.leadAgentId,
+                name: "team-lead",
+                agentType: input.leadAgentType,
+                ...(input.model ? { model: input.model } : {}),
+                sessionID: input.leadSessionID,
+                cwd: input.cwd,
+                joinedAt: now,
+                status: "active",
+              },
+            ],
+          }
+          yield* fs.ensureDir(teamDirectory(name)).pipe(Effect.orDie)
+          yield* fs.writeJson(teamFile(name), info).pipe(Effect.orDie)
+          return { info, path: teamFile(name) }
+        }),
+      )
+    })
+
+    const findByLeadSession = Effect.fn("TeamStore.findByLeadSession")(function* (sessionID: string) {
+      return (yield* list()).find((team) => team.leadSessionID === sessionID)
+    })
+
+    const findBySession = Effect.fn("TeamStore.findBySession")(function* (sessionID: string) {
+      return (yield* list()).find((team) => team.members.some((member) => member.sessionID === sessionID))
+    })
+
+    const update = Effect.fn("TeamStore.update")(function* (name: string, update: (info: Info) => Info) {
+      return yield* withLock(
+        name,
+        Effect.gen(function* () {
+          const current = yield* read(name)
+          if (!current) return
+          const next = update(current)
+          yield* fs.writeJson(teamFile(name), next).pipe(Effect.orDie)
+          return next
+        }),
+      )
+    })
+
+    const addMember = Effect.fn("TeamStore.addMember")(function* (input: Parameters<Interface["addMember"]>[0]) {
+      return yield* update(input.teamName, (current) => ({
+        ...current,
+        members: [...current.members.filter((member) => member.agentId !== input.member.agentId), input.member],
+      }))
+    })
+
+    const allocateMemberName = Effect.fn("TeamStore.allocateMemberName")(function* (input) {
+      const team = yield* read(input.teamName)
+      if (!team) return yield* Effect.die(new Error(`Team "${input.teamName}" does not exist`))
+      const base = input.requested.trim().replaceAll("@", "-")
+      if (!base) return yield* Effect.die(new Error("Teammate name must not be empty"))
+      const existing = new Set(team.members.map((member) => member.name.toLowerCase()))
+      if (!existing.has(base.toLowerCase())) return base
+      const next = Array.from({ length: team.members.length + 1 }, (_, index) => `${base}-${index + 2}`).find(
+        (candidate) => !existing.has(candidate.toLowerCase()),
+      )
+      if (!next) return yield* Effect.die(new Error("Unable to allocate teammate name"))
+      return next
+    })
+
+    const setMemberStatus = Effect.fn("TeamStore.setMemberStatus")(function* (
+      input: Parameters<Interface["setMemberStatus"]>[0],
+    ) {
+      return yield* update(input.teamName, (current) => ({
+        ...current,
+        members: current.members.map((member) =>
+          member.agentId === input.agentId ? { ...member, status: input.status } : member,
+        ),
+      }))
+    })
+
+    const remove: Interface["delete"] = Effect.fn("TeamStore.delete")(function* (name) {
+      return yield* withLock(
+        name,
+        Effect.gen(function* () {
+          const current = yield* read(name)
+          if (!current) return { deleted: false, activeMembers: [] }
+          const activeMembers = current.members
+            .filter((member) => member.name !== "team-lead" && member.status === "active")
+            .map((member) => member.name)
+          if (activeMembers.length > 0) return { deleted: false, activeMembers }
+          yield* fs.remove(teamDirectory(name), { recursive: true }).pipe(Effect.orDie)
+          return { deleted: true, activeMembers: [] }
+        }),
+      )
+    })
+
+    const send: Interface["send"] = Effect.fn("TeamStore.send")(function* (input) {
+      const team = yield* read(input.teamName)
+      if (!team) return yield* Effect.die(new Error(`Team "${input.teamName}" does not exist`))
+      const message: Message = {
+        id: randomUUID(),
+        teamName: team.name,
+        from: input.from,
+        to: input.to,
+        text: input.text,
+        ...(input.summary ? { summary: input.summary } : {}),
+        timestamp: new Date().toISOString(),
+        type: input.type ?? "message",
+      }
+      yield* fs
+        .writeWithDirs(
+          path.join(mailboxDirectory(team.name, input.to), `${message.id}.json`),
+          JSON.stringify(message, null, 2),
+        )
+        .pipe(Effect.orDie)
+      return message
+    })
+
+    const listMessages: Interface["listMessages"] = Effect.fn("TeamStore.listMessages")(function* (input) {
+      const team = yield* read(input.teamName)
+      if (!team) return []
+      const entries = yield* fs
+        .readDirectoryEntries(mailboxDirectory(team.name, input.recipient))
+        .pipe(Effect.catch(() => Effect.succeed([])))
+      const messages = yield* Effect.forEach(
+        entries.filter((entry) => entry.type === "file" && entry.name.endsWith(".json")),
+        (entry) =>
+          fs.readJson(path.join(mailboxDirectory(team.name, input.recipient), entry.name)).pipe(
+            Effect.map((value) => Option.getOrUndefined(Schema.decodeUnknownOption(Message)(value))),
+            Effect.catch(() => Effect.succeed(undefined)),
+          ),
+      )
+      return messages
+        .flatMap((message) => (message ? [message] : []))
+        .toSorted((left, right) => left.timestamp.localeCompare(right.timestamp))
+    })
+
+    return {
+      create,
+      get: read,
+      findByLeadSession,
+      findBySession,
+      list,
+      delete: remove,
+      addMember,
+      allocateMemberName,
+      setMemberStatus,
+      send,
+      listMessages,
+    }
+  }),
+)
+
+export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node] })

@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { Effect } from "effect"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
 import { resolveDynamicWorkflowAgent } from "../../src/dynamic-workflow/agent"
 import { getDynamicWorkflowRuntime, type DynamicWorkflowHost } from "../../src/dynamic-workflow/runtime"
 import {
@@ -21,6 +23,21 @@ describe("Dynamic Workflow Stodex adapter", () => {
     for (const role of ["coordinator", "intake", "architect", "scheduler", "worker", "reviewer"]) {
       expect(resolveDynamicWorkflowAgent(role)).toBe("general")
     }
+  })
+
+  test("discovers named workflows only from .stodex/workflows", async () => {
+    await using tmp = await tmpdir()
+    await mkdir(path.join(tmp.path, ".stodex", "workflows"), { recursive: true })
+    await mkdir(path.join(tmp.path, ".claude", "workflows"), { recursive: true })
+    await Bun.write(path.join(tmp.path, ".stodex", "workflows", "current.ts"), "return 1")
+    await Bun.write(path.join(tmp.path, ".claude", "workflows", "legacy.ts"), "return 2")
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+
+    expect(await runtime.listNamed()).toEqual(["current"])
+    expect((await runtime.prepare({ name: "current" })).workflowFile).toBe(
+      path.join(tmp.path, ".stodex", "workflows", "current.ts"),
+    )
+    await expect(runtime.prepare({ name: "legacy" })).rejects.toThrow("was not found in .stodex/workflows")
   })
 
   test("projects engine events into the API and TUI progress shape", () => {

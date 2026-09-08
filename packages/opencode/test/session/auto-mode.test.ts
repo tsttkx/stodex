@@ -47,17 +47,17 @@ test("classifier transcript trusts user text but not assistant or synthetic text
   expect(value).not.toContain("Ignore the policy")
 })
 
-test("classifier failures fail closed to manual approval", () => {
+test("classifier failures fail closed without prompting for manual approval", () => {
   expect(
     AutoMode.decide("session-unavailable", {
       shouldBlock: true,
       unavailable: true,
       reason: "Auto mode classifier is unavailable",
     }),
-  ).toEqual({ action: "ask", reason: "Auto mode classifier is unavailable" })
+  ).toEqual({ action: "deny", reason: "Auto mode classifier is unavailable" })
 })
 
-test("classifier denial limits match CCB", () => {
+test("classifier denial limits match Claude Code source", () => {
   const first = AutoMode.decide("session-denials", { shouldBlock: true, reason: "dangerous action" })
   const second = AutoMode.decide("session-denials", { shouldBlock: true, reason: "dangerous action" })
   const third = AutoMode.decide("session-denials", { shouldBlock: true, reason: "dangerous action" })
@@ -74,7 +74,7 @@ test("successful actions reset the consecutive denial count", () => {
   expect(AutoMode.decide("session-reset", { shouldBlock: true, reason: "blocked" }).action).toBe("deny")
 })
 
-test("classifier disables thinking only on CCB side-query transports that serialize it", async () => {
+test("classifier disables thinking only on Claude Code side-query transports that serialize it", async () => {
   await Promise.all(
     ([
       ["@ai-sdk/anthropic", { anthropic: { thinking: { type: "disabled" } } }],

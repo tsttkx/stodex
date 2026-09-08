@@ -4,13 +4,17 @@ import fs from "fs/promises"
 import path from "path"
 import yargs from "yargs"
 import { tmpdir } from "../../fixture/fixture"
-import { TuiThreadCommand, resolveThreadDirectory, resolveTuiRequestTimeout } from "../../../src/cli/cmd/tui"
+import { createWorkerClient, TuiThreadCommand, resolveThreadDirectory, resolveTuiRequestTimeout } from "../../../src/cli/cmd/tui"
 import { cliIt } from "../../lib/cli-process"
 
 describe("tui thread", () => {
   test("does not time out long-running session execution requests", () => {
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/message", { method: "POST" }))).toBeUndefined()
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/command", { method: "POST" }))).toBeUndefined()
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/session/ses_123/message"))).toBe(60_000)
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/v2/session/ses_123/message"))).toBe(60_000)
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/message"))).toBe(60_000)
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/v2/session/ses_123/command", { method: "POST" }))).toBeUndefined()
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/abort", { method: "POST" }))).toBe(60_000)
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session", { method: "GET" }))).toBe(60_000)
   })
@@ -22,6 +26,48 @@ describe("tui thread", () => {
     expect(source).toMatch(/await import\(["']@\/plugin\/tui\/runtime["']\)/)
     expect(source).not.toContain('import("./app")')
   })
+
+  test("keeps event subscriptions across a local worker restart", async () => {
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        const worker = path.join(dir, "restart-worker.ts")
+        await Bun.write(worker, `
+          setTimeout(() => {
+            postMessage(JSON.stringify({ type: "rpc.event", event: "global.event", data: "ready" }))
+            setTimeout(() => { throw new Error("fixture worker stopped") }, 25)
+          }, 25)
+        `)
+        return worker
+      },
+    })
+    const client = createWorkerClient(tmp.extra)
+    let ready = 0
+    let reconnected = 0
+    let resolve: (() => void) | undefined
+    const complete = new Promise<void>((done) => {
+      resolve = done
+    })
+    client.on<string>("global.event", (event) => {
+      if (event !== "ready") return
+      ready++
+      if (ready >= 2 && reconnected >= 1) resolve?.()
+    })
+    client.onReconnect(() => {
+      reconnected++
+      if (ready >= 2) resolve?.()
+    })
+
+    try {
+      await Promise.race([
+        complete,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("worker did not reconnect")), 5_000)),
+      ])
+      expect(ready).toBeGreaterThanOrEqual(2)
+      expect(reconnected).toBeGreaterThanOrEqual(1)
+    } finally {
+      client.stop()
+    }
+  }, 10_000)
 
   async function check(project?: string) {
     await using tmp = await tmpdir({ git: true })

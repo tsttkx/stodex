@@ -8,6 +8,8 @@ export interface Coordinator<Key, E> {
   readonly active: Effect.Effect<ReadonlySet<Key>>
   /** Starts execution while idle or joins the active execution. */
   readonly run: (key: Key) => Effect.Effect<void, E>
+  /** Joins execution while active and returns immediately while idle. */
+  readonly wait: (key: Key) => Effect.Effect<void>
   /** Registers one coalesced follow-up after newly recorded work. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /** Stops active execution and waits for its cleanup. */
@@ -91,6 +93,12 @@ export const make = <Key, E>(options: {
         start(key, next, false)
       })
 
+    const wait = (key: Key): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const entry = active.get(key)
+        return entry === undefined ? Effect.void : Deferred.await(entry.done).pipe(Effect.ignore, Effect.andThen(wait(key)))
+      })
+
     const interrupt = (key: Key): Effect.Effect<void> =>
       Effect.suspend(() => {
         const entry = active.get(key)
@@ -100,5 +108,5 @@ export const make = <Key, E>(options: {
         return Fiber.interrupt(entry.owner)
       })
 
-    return { active: Effect.sync(() => new Set(active.keys())), run, wake, interrupt }
+    return { active: Effect.sync(() => new Set(active.keys())), run, wait, wake, interrupt }
   })

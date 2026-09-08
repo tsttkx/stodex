@@ -6,6 +6,7 @@ import { Effect, Option, Schema } from "effect"
 import { AgentV2 } from "../../agent"
 import { Config } from "../../config"
 import { ConfigAgent } from "../agent"
+import { ConfigHook } from "../hook"
 import { ConfigMarkdown } from "../markdown"
 import { FSUtil } from "../../fs-util"
 import { ModelV2 } from "../../model"
@@ -41,6 +42,7 @@ const agentKeys = new Set([
   "steps",
   "disabled",
   "permissions",
+  "hooks",
 ])
 
 export const Plugin = define({
@@ -108,6 +110,13 @@ export const Plugin = define({
               if (item.permissions !== undefined) {
                 agent.permissions.push(...expandPermissions(item.permissions, global.home))
               }
+              if (item.hooks !== undefined)
+                agent.hooks = {
+                  Stop: copyHookMatchers(item.hooks.Stop),
+                  PreCompact: copyHookMatchers(item.hooks.PreCompact),
+                  PostCompact: copyHookMatchers(item.hooks.PostCompact),
+                  SessionStart: copyHookMatchers(item.hooks.SessionStart),
+                }
             })
           }
         }
@@ -115,6 +124,21 @@ export const Plugin = define({
     )
   }),
 })
+
+function copyHookMatchers(matchers: ReadonlyArray<ConfigHook.Matcher> | undefined) {
+  return matchers?.map((matcher) => ({
+    ...matcher,
+    hooks: matcher.hooks.map((hook) =>
+      hook.type === "http"
+        ? {
+            ...hook,
+            headers: hook.headers && { ...hook.headers },
+            allowedEnvVars: hook.allowedEnvVars && [...hook.allowedEnvVars],
+          }
+        : { ...hook },
+    ),
+  }))
+}
 
 function expandPermissions(rules: PermissionV2.Ruleset, home: string): PermissionV2.Ruleset {
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:

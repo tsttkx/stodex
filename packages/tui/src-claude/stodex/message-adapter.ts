@@ -1,0 +1,701 @@
+import { createHash, type UUID } from 'node:crypto'
+import type {
+  ContentBlockParam,
+  RedactedThinkingBlockParam,
+  ThinkingBlockParam,
+  ToolResultBlockParam,
+  ToolUseBlockParam,
+} from '@anthropic-ai/sdk/resources/index.mjs'
+import type { Part } from '@opencode-ai/sdk/v2'
+import { parsePatch } from 'diff'
+import type { MessageBundle, SessionHookActivity } from '../../src-ink/state.js'
+import type {
+  AssistantMessage,
+  Message,
+  UserMessage,
+} from '../types/message.js'
+import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
+import { presentationToolName } from './presentation-tools.js'
+
+export type ClaudeMessageAdapterResult = {
+  messages: Message[]
+  /** Tool names present in the durable projection, including custom/MCP tools. */
+  toolNames: string[]
+  inProgressToolUseIDs: Set<string>
+  streamingToolUses: []
+  streamingThinking: null
+  messageIDByUUIDPrefix: Map<string, string>
+  primaryUUIDByMessageID: Map<string, UUID>
+}
+
+type PartTool = Extract<Part, { type: 'tool' }>
+type AdaptedBundle = {
+  messages: Message[]
+  primary?: Message
+  toolNames: string[]
+  inProgressToolUseIDs: string[]
+}
+
+const adaptedBundleCache = new WeakMap<MessageBundle, AdaptedBundle>()
+const emptyHookActivities: SessionHookActivity[] = []
+/** Stable identity so a cache miss does not hand `Messages` a fresh array. */
+const emptyStreamingToolUses: [] = []
+const adaptedMessageCache = new WeakMap<
+  MessageBundle[],
+  WeakMap<SessionHookActivity[], ClaudeMessageAdapterResult>
+>()
+
+/**
+ * Converts Stodex's durable MessageBundle projection into Claude Code's
+ * render-only message protocol. Provider, account, network, and execution
+ * objects never cross this boundary.
+ */
+export function adaptMessageBundles(
+  messages: MessageBundle[],
+  hookActivities: SessionHookActivity[] = emptyHookActivities,
+): ClaudeMessageAdapterResult {
+  const cached = adaptedMessageCache.get(messages)?.get(hookActivities)
+  if (cached) return cached
+  const output: Message[] = []
+  const inProgressToolUseIDs = new Set<string>()
+  const messageIDByUUIDPrefix = new Map<string, string>()
+  const primaryUUIDByMessageID = new Map<string, UUID>()
+  const toolNames = new Set<string>()
+
+  for (const bundle of messages) {
+    if (!isFinalizedClaudeMessage(bundle)) continue
+    const adapted = adaptedBundleCache.get(bundle) ?? adaptBundle(bundle)
+    adaptedBundleCache.set(bundle, adapted)
+    adapted.toolNames.forEach(name => toolNames.add(name))
+    adapted.inProgressToolUseIDs.forEach(id => inProgressToolUseIDs.add(id))
+    for (const message of adapted.messages) {
+      output.push(message)
+      registerMessage(message, bundle.info.id, messageIDByUUIDPrefix)
+    }
+    if (adapted.primary) primaryUUIDByMessageID.set(bundle.info.id, adapted.primary.uuid)
+  }
+
+  for (const activity of hookActivities) {
+    if (!activity.toolUseID) continue
+    output.push({
+      type: 'progress',
+      uuid: stableUUID(`hook-progress:${activity.hookID}`),
+      timestamp: new Date(0).toISOString(),
+      toolUseID: activity.toolUseID,
+      parentToolUseID: activity.toolUseID,
+      data: {
+        type: 'hook_progress',
+        hookEvent: activity.hookEvent,
+        hookName: activity.hookName,
+      },
+    })
+    if (!activity.resolved) continue
+    output.push({
+      type: 'attachment',
+      uuid: stableUUID(`hook-success:${activity.hookID}`),
+      timestamp: new Date(0).toISOString(),
+      attachment: {
+        type: 'hook_success',
+        hookEvent: activity.hookEvent,
+        hookName: activity.hookName,
+        toolUseID: activity.toolUseID,
+        addedNames: [],
+        addedLines: [],
+        removedNames: [],
+      },
+    })
+  }
+
+  const result = {
+    messages: output,
+    toolNames: [...toolNames],
+    inProgressToolUseIDs,
+    streamingToolUses: emptyStreamingToolUses,
+    streamingThinking: null,
+    messageIDByUUIDPrefix,
+    primaryUUIDByMessageID,
+  } satisfies ClaudeMessageAdapterResult
+  const cache = adaptedMessageCache.get(messages) ?? new WeakMap<SessionHookActivity[], ClaudeMessageAdapterResult>()
+  adaptedMessageCache.set(messages, cache)
+  cache.set(hookActivities, result)
+  return result
+}
+
+function isFinalizedClaudeMessage(bundle: MessageBundle): boolean {
+  if (bundle.info.role !== 'assistant') return true
+  if (bundle.info.time.completed !== undefined || bundle.info.error !== undefined) return true
+  return bundle.parts.every(part => {
+    if (part.type === 'compaction' || part.type === 'retry') return true
+    if (part.type !== 'text') return false
+    return Boolean(part.synthetic || part.metadata?.claudeType === 'synthetic' || part.metadata?.claudeType === 'system')
+  })
+}
+
+function adaptBundle(bundle: MessageBundle): AdaptedBundle {
+  if (bundle.info.role === 'user') {
+    const message = adaptUserBundle(bundle)
+    return { messages: [message], primary: message, toolNames: [], inProgressToolUseIDs: [] }
+  }
+  if (bundle.info.role !== 'assistant') {
+    return { messages: [], toolNames: [], inProgressToolUseIDs: [] }
+  }
+  const inProgressToolUseIDs = new Set<string>()
+  const toolNames = new Set<string>()
+  const assistant = adaptAssistantBundle(bundle, inProgressToolUseIDs, toolNames)
+  const messages = splitAssistantMessage(assistant.message)
+  const primary = messages[0]
+  return {
+    messages: [...messages, ...assistant.results, ...assistant.progress],
+    primary,
+    toolNames: [...toolNames],
+    inProgressToolUseIDs: [...inProgressToolUseIDs],
+  }
+}
+
+/**
+ * CCB's grouping and read/search collapse operate on one tool_use per
+ * assistant message. V2 bundles can contain explanatory text and several
+ * tool parts in one assistant message, so split only the render projection at
+ * this boundary while keeping the durable bundle unchanged.
+ */
+function splitAssistantMessage(message: AssistantMessage): AssistantMessage[] {
+  if (!message.message.content.some((content) => content.type === 'tool_use')) {
+    return [message]
+  }
+  return message.message.content.map((content, index) => ({
+    ...message,
+    uuid: stableUUID(`${message.uuid}:content:${index}`),
+    message: {
+      ...message.message,
+      id: stableUUID(`${message.message.id}:content:${index}`),
+      content: [content],
+    },
+  }))
+}
+
+function adaptUserBundle(bundle: MessageBundle): UserMessage {
+  const content: ContentBlockParam[] = bundle.parts.flatMap(part => {
+    if (part.type === 'text') return [{ type: 'text' as const, text: part.text }]
+    if (part.type === 'file') return fileContent(part)
+    if (part.type === 'subtask') {
+      return [{ type: 'text' as const, text: part.prompt || `${part.agent} · ${part.description}` }]
+    }
+    if (part.type === 'agent') {
+      return part.source?.value
+        ? [{ type: 'text' as const, text: part.source.value }]
+        : []
+    }
+    return []
+  })
+  return {
+    type: 'user',
+    uuid: stableUUID(`user:${bundle.info.id}`),
+    timestamp: new Date(bundle.info.time.created).toISOString(),
+    isMeta: bundle.parts.length > 0 && bundle.parts.every(part => part.type === 'text' && Boolean(part.synthetic)),
+    message: {
+      role: 'user',
+      content: content.length > 0 ? content : [{ type: 'text', text: '' }],
+    },
+  }
+}
+
+function adaptAssistantBundle(
+  bundle: MessageBundle,
+  inProgressToolUseIDs: Set<string>,
+  toolNames: Set<string>,
+): {
+  message: AssistantMessage
+  results: Message[]
+  progress: Message[]
+} {
+  const content: ContentBlockParam[] = []
+  const results: Message[] = []
+  const progress: Message[] = []
+  const toolParts: PartTool[] = []
+
+  for (const part of bundle.parts) {
+    if (part.type === 'text') {
+      const task = parseTaskEnvelope(part.text)
+      if (task) {
+        const toolID = stableToolID(`task:${bundle.info.id}:${part.id}`)
+        const output = task.error
+          ? { stdout: '', stderr: task.body, interrupted: false }
+          : { stdout: task.summary ? `${task.summary}\n${task.body}` : task.body, stderr: '', interrupted: false }
+        toolNames.add('Bash')
+        content.push({
+          type: 'tool_use',
+          id: toolID,
+          name: 'Bash',
+          input: { command: 'task' },
+        } as ToolUseBlockParam)
+        results.push({
+          type: 'user',
+          uuid: stableUUID(`task-result:${bundle.info.id}:${part.id}`),
+          timestamp: new Date(bundle.info.time.created).toISOString(),
+          toolUseResult: output,
+          message: {
+            role: 'user',
+            content: [{
+              type: 'tool_result',
+              tool_use_id: toolID,
+              content: task.error ? task.body : output.stdout,
+              ...(task.error ? { is_error: true } : {}),
+            }],
+          },
+        } satisfies UserMessage)
+        continue
+      }
+      // Stodex records background memory writes as metadata on the synthetic
+      // assistant notification. Claude's renderer intentionally keeps those
+      // lifecycle updates out of both the prompt transcript and Ctrl+O view;
+      // memory state remains durable in the backend, so only the UI projection
+      // is suppressed at this boundary.
+      if (
+        part.text &&
+        part.text.trim() !== '<internal-placeholder>' &&
+        !part.ignored &&
+        !isBackgroundMemoryNotification(part.metadata)
+      ) {
+        content.push({ type: 'text', text: part.text })
+      }
+      continue
+    }
+    if (part.type === 'reasoning') {
+      if (part.metadata?.redacted === true) {
+        content.push({ type: 'redacted_thinking', data: '' } as RedactedThinkingBlockParam)
+      } else if (part.text) {
+        const durationMs = part.time.end !== undefined
+          ? Math.max(0, part.time.end - part.time.start)
+          : undefined
+        content.push({
+          type: 'thinking',
+          thinking: part.text,
+          ...(durationMs !== undefined ? { thinkingDurationMs: durationMs } : {}),
+        } as ThinkingBlockParam)
+      }
+      continue
+    }
+    if (part.type === 'tool') {
+      toolParts.push(part)
+      const toolID = stableToolID(part.callID || part.id)
+      const toolName = presentationToolNameForPart(part)
+      toolNames.add(toolName)
+      content.push({
+        type: 'tool_use',
+        id: toolID,
+        name: toolName,
+        input: adaptToolInput(
+          toolName,
+          part.state.status === 'pending' && part.state.raw ? parseInput(part.state.raw) : part.state.input,
+          toolMetadata(part),
+        ),
+      } as ToolUseBlockParam)
+      if (part.state.status === 'pending' || part.state.status === 'running') {
+        inProgressToolUseIDs.add(toolID)
+        progress.push(adaptProgressMessage(bundle, part, toolID))
+      }
+      continue
+    }
+    if (part.type === 'compaction') {
+      progress.push(systemMessage(bundle, part.id, 'compact_boundary', 'Context compacted'))
+      continue
+    }
+    if (part.type === 'retry') {
+      progress.push(systemMessage(bundle, part.id, 'informational', `Retrying request (attempt ${part.attempt})…`, 'warning'))
+    }
+  }
+
+  const error = assistantError(bundle)
+  if (error) content.push({ type: 'text', text: error })
+
+  const message: AssistantMessage = {
+    type: 'assistant',
+    uuid: stableUUID(`assistant:${bundle.info.id}`),
+    timestamp: new Date(bundle.info.time.created).toISOString(),
+    isApiErrorMessage: Boolean(error),
+    message: {
+      role: 'assistant',
+      id: stableUUID(`api:${bundle.info.id}`),
+      model: bundle.info.role === 'assistant' ? bundle.info.modelID : 'stodex',
+      content,
+    },
+  }
+
+  for (const part of toolParts) {
+    if (part.state.status !== 'completed' && part.state.status !== 'error') continue
+    const toolID = stableToolID(part.callID || part.id)
+    const failed = part.state.status === 'error'
+    const resultOutput = part.state.status === 'error'
+      ? part.state.metadata?.permissionDecision === 'rejected'
+        ? REJECT_MESSAGE_WITH_REASON_PREFIX
+        : part.state.error
+      : part.state.output
+    const resultText = failed && part.state.metadata?.permissionDecision !== 'rejected' &&
+        presentationToolNameForPart(part) === 'Edit'
+      ? `<tool_use_error>${resultOutput}</tool_use_error>`
+      : resultOutput
+    const block: ToolResultBlockParam = {
+      type: 'tool_result',
+      tool_use_id: toolID,
+      content: resultText || (failed ? 'Tool failed' : '(No output)'),
+      ...(failed ? { is_error: true } : {}),
+    }
+    results.push({
+      type: 'user',
+      uuid: stableUUID(`result:${bundle.info.id}:${part.id}`),
+      timestamp: new Date(part.state.time.end).toISOString(),
+      toolUseResult: normalizeToolResult(part, resultOutput),
+      message: { role: 'user', content: [block] },
+    } satisfies UserMessage)
+  }
+
+  return { message, results, progress }
+}
+
+/** Translate Stodex's model-facing tool arguments to Claude Code's UI schema. */
+function adaptToolInput(
+  toolName: string,
+  value: Record<string, unknown>,
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (toolName === 'Read') {
+    const filePath = value.file_path ?? value.filePath ?? value.path
+    return {
+      ...value,
+      ...(filePath !== undefined ? { file_path: filePath } : {}),
+    }
+  }
+  if (toolName === 'Edit' || toolName === 'Write') {
+    const firstFile = metadata && Array.isArray(metadata.files) && isRecord(metadata.files[0])
+      ? metadata.files[0]
+      : undefined
+    const filePath = value.file_path ?? value.filePath ?? value.path ?? metadata?.filePath ??
+      firstFile?.filePath ?? firstFile?.file
+    return {
+      ...value,
+      ...(filePath !== undefined ? { file_path: filePath } : {}),
+      ...(value.oldString !== undefined && value.old_string === undefined ? { old_string: value.oldString } : {}),
+      ...(value.newString !== undefined && value.new_string === undefined ? { new_string: value.newString } : {}),
+      ...(value.replaceAll !== undefined && value.replace_all === undefined ? { replace_all: value.replaceAll } : {}),
+    }
+  }
+  if (toolName === 'AskUserQuestion' && Array.isArray(value.questions)) {
+    return {
+      ...value,
+      questions: value.questions.map(question => {
+        if (!isRecord(question)) return question
+        return {
+          ...question,
+          multiSelect: question.multiSelect ?? question.multiple ?? false,
+        }
+      }),
+    }
+  }
+  return value
+}
+
+function isBackgroundMemoryNotification(metadata: Record<string, unknown> | undefined): boolean {
+  if (!metadata) return false
+  return Array.isArray(metadata.memorySavedPaths) || typeof metadata.memorySavedVerb === 'string'
+}
+
+function adaptProgressMessage(bundle: MessageBundle, part: PartTool, toolID: string): Message {
+  const metadata = part.state.status === 'running' ? part.state.metadata : undefined
+  return {
+    type: 'progress',
+    uuid: stableUUID(`progress:${bundle.info.id}:${part.id}`),
+    timestamp: new Date(bundle.info.time.created).toISOString(),
+    toolUseID: toolID,
+    data: metadata?.type ? metadata : { type: 'tool_progress', ...metadata },
+  }
+}
+
+function systemMessage(
+  bundle: MessageBundle,
+  partID: string,
+  subtype: string,
+  content: string,
+  level: 'info' | 'warning' | 'error' = 'info',
+): Message {
+  return {
+    type: 'system',
+    uuid: stableUUID(`system:${bundle.info.id}:${partID}:${subtype}`),
+    timestamp: new Date(bundle.info.time.created).toISOString(),
+    subtype,
+    content,
+    level,
+  }
+}
+
+function fileContent(part: Extract<Part, { type: 'file' }>): ContentBlockParam[] {
+  const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/s.exec(part.url)
+  if (match) {
+    return [{
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: match[1] as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp',
+        data: match[2] ?? '',
+      },
+    }]
+  }
+  return [{ type: 'text', text: `[attached file: ${part.filename ?? part.url}]` }]
+}
+
+function assistantError(bundle: MessageBundle): string | undefined {
+  if (bundle.info.role !== 'assistant' || !bundle.info.error) return undefined
+  return 'message' in bundle.info.error.data
+    ? String(bundle.info.error.data.message)
+    : bundle.info.error.name
+}
+
+function parseInput(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function parseTaskEnvelope(value: string): {
+  id: string
+  state: string
+  summary?: string
+  body: string
+  error: boolean
+} | undefined {
+  const text = value.trim()
+  const task = text.match(/^<task id="([^"]+)" state="([^"]+)">\r?\n([\s\S]*)\r?\n<\/task>$/)
+  if (!task) return undefined
+  const summary = task[3]?.match(/^<summary>([\s\S]*?)<\/summary>\r?\n/)
+  const content = summary ? task[3]!.slice(summary[0].length) : task[3]!
+  const result = content.match(/^<(task_result|task_error)>\r?\n?([\s\S]*?)\r?\n?<\/\1>$/)
+  if (!result) return undefined
+  return {
+    id: task[1]!,
+    state: task[2]!,
+    summary: summary?.[1],
+    body: result[2]!.trim(),
+    error: result[1] === 'task_error',
+  }
+}
+
+function normalizeToolResult(part: PartTool, output: string): unknown {
+  const name = presentationToolNameForPart(part).toLowerCase()
+  const metadata = toolMetadata(part)
+  if (name === 'grep' || name === 'glob') {
+    return {
+      mode: 'content',
+      numFiles: 0,
+      filenames: [],
+      content: output,
+      numLines: output ? output.split('\n').length : 0,
+    }
+  }
+  if (name === 'bash' || name === 'powershell') {
+    const backgroundTaskId = stringValue(metadata?.backgroundTaskId ?? metadata?.task_id)
+    return {
+      stdout: stringValue(metadata?.stdout ?? metadata?.output) ?? (output === '(no output)' ? '' : output),
+      stderr: stringValue(metadata?.stderr) ?? '',
+      interrupted: metadata?.interrupted === true,
+      ...(backgroundTaskId ? { backgroundTaskId } : {}),
+      ...(typeof metadata?.isImage === 'boolean' ? { isImage: metadata.isImage } : {}),
+      ...(stringValue(metadata?.persistedOutputPath)
+        ? { persistedOutputPath: stringValue(metadata?.persistedOutputPath) }
+        : {}),
+      ...(typeof metadata?.persistedOutputSize === 'number'
+        ? { persistedOutputSize: metadata.persistedOutputSize }
+        : {}),
+    }
+  }
+  if (name === 'read') return normalizeReadResult(part, metadata ?? {}, output)
+  if (name === 'edit' && part.state.status === 'completed') return normalizeEditResult(part, metadata)
+  if (name === 'write' && part.state.status === 'completed') return normalizeWriteResult(part, metadata, output)
+  if (name === 'askuserquestion' && part.state.status === 'completed') return normalizeQuestionResult(part, metadata)
+  if (metadata && Object.keys(metadata).length > 0) return metadata
+  const parsed = parseJson(output)
+  if (parsed !== output) return parsed
+  return output
+}
+
+function presentationToolNameForPart(part: PartTool) {
+  const name = presentationToolName(part.tool)
+  if (name !== 'Bash') return name
+  const metadata = toolMetadata(part)
+  return metadata?.powershell === true || metadata?.type === 'powershell_progress' ? 'PowerShell' : name
+}
+
+function normalizeReadResult(part: PartTool, metadata: Record<string, unknown>, output: string) {
+  if (isClaudeReadResult(metadata)) return metadata
+  if (metadata.encoding === 'base64') {
+    const base64 = stringValue(metadata.content)
+    const mime = stringValue(metadata.mime)
+    if (base64 && (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/gif' || mime === 'image/webp')) {
+      return {
+        type: 'image',
+        file: { base64, type: mime, originalSize: Buffer.byteLength(base64, 'base64') },
+      }
+    }
+  }
+  const entries = Array.isArray(metadata.entries)
+    ? metadata.entries.flatMap(entry => isRecord(entry) && typeof entry.path === 'string' ? [entry.path] : [])
+    : undefined
+  const content = entries?.join('\n') ?? stringValue(metadata.content) ?? output
+  const numLines = content.length === 0 ? 0 : content.split(/\r\n|\r|\n/).length
+  const startLine = typeof metadata.offset === 'number'
+    ? metadata.offset
+    : typeof part.state.input.offset === 'number'
+      ? part.state.input.offset
+      : 1
+  const filePath = stringValue(
+    part.state.input.file_path ?? part.state.input.filePath ?? part.state.input.path ?? metadata.name ?? metadata.uri,
+  ) ?? ''
+  return {
+    type: 'text',
+    file: {
+      filePath,
+      content,
+      numLines,
+      startLine,
+      totalLines: typeof metadata.next === 'number' ? metadata.next : Math.max(0, startLine + numLines - 1),
+    },
+  }
+}
+
+function normalizeEditResult(part: PartTool, metadata: Record<string, unknown> | undefined) {
+  if (
+    metadata &&
+    typeof metadata.filePath === 'string' &&
+    typeof metadata.oldString === 'string' &&
+    typeof metadata.newString === 'string' &&
+    typeof metadata.originalFile === 'string' &&
+    Array.isArray(metadata.structuredPatch) &&
+    typeof metadata.userModified === 'boolean' &&
+    typeof metadata.replaceAll === 'boolean'
+  ) return metadata
+  const firstFile = metadata && Array.isArray(metadata.files) && isRecord(metadata.files[0])
+    ? metadata.files[0]
+    : undefined
+  const patch = stringValue(firstFile?.patch)
+  const hunks = patch
+    ? parsePatch(patch).flatMap(file => file.hunks.map(hunk => ({
+        oldStart: hunk.oldStart,
+        oldLines: hunk.oldLines,
+        newStart: hunk.newStart,
+        newLines: hunk.newLines,
+        lines: hunk.lines,
+      })))
+    : []
+  return {
+    filePath: stringValue(
+      firstFile?.filePath ?? firstFile?.file ??
+        part.state.input.file_path ?? part.state.input.filePath ?? part.state.input.path,
+    ) ?? '',
+    oldString: stringValue(part.state.input.old_string ?? part.state.input.oldString) ?? '',
+    newString: stringValue(part.state.input.new_string ?? part.state.input.newString) ?? '',
+    originalFile: hunks.flatMap(hunk => hunk.lines
+      .filter(line => line.startsWith(' ') || line.startsWith('-'))
+      .map(line => line.slice(1))).join('\n'),
+    structuredPatch: hunks,
+    userModified: false,
+    replaceAll: part.state.input.replace_all === true || part.state.input.replaceAll === true,
+  }
+}
+
+function normalizeWriteResult(
+  part: PartTool,
+  metadata: Record<string, unknown> | undefined,
+  output: string,
+) {
+  if (
+    metadata &&
+    (metadata.type === 'create' || metadata.type === 'update') &&
+    typeof metadata.filePath === 'string' &&
+    typeof metadata.content === 'string' &&
+    Array.isArray(metadata.structuredPatch) &&
+    (typeof metadata.originalFile === 'string' || metadata.originalFile === null)
+  ) return metadata
+  const filePath = stringValue(
+    metadata?.resource ?? metadata?.target ?? part.state.input.file_path ?? part.state.input.filePath ?? part.state.input.path,
+  ) ?? ''
+  const content = stringValue(part.state.input.content) ?? ''
+  const update = metadata?.existed === true || output.toLowerCase().includes('updated')
+  return {
+    type: update ? 'update' : 'create',
+    filePath,
+    content,
+    structuredPatch: [],
+    originalFile: null,
+  }
+}
+
+function normalizeQuestionResult(part: PartTool, metadata: Record<string, unknown> | undefined) {
+  if (metadata && Array.isArray(metadata.questions) && isRecord(metadata.answers)) return metadata
+  const questions = Array.isArray(part.state.input.questions)
+    ? part.state.input.questions.flatMap(question => {
+        if (!isRecord(question)) return []
+        return [{ ...question, multiSelect: question.multiSelect ?? question.multiple ?? false }]
+      })
+    : []
+  const answerRows = metadata && Array.isArray(metadata.answers) ? metadata.answers : []
+  return {
+    questions,
+    answers: Object.fromEntries(questions.map((question, index) => [
+      stringValue(question.question) ?? '',
+      Array.isArray(answerRows[index])
+        ? answerRows[index].filter((answer): answer is string => typeof answer === 'string').join(', ')
+        : '',
+    ])),
+    ...(metadata && isRecord(metadata.annotations) ? { annotations: metadata.annotations } : {}),
+  }
+}
+
+function isClaudeReadResult(value: Record<string, unknown>) {
+  return (
+    (value.type === 'text' || value.type === 'image' || value.type === 'notebook' || value.type === 'pdf' ||
+      value.type === 'parts' || value.type === 'file_unchanged') &&
+    isRecord(value.file)
+  )
+}
+
+function toolMetadata(part: PartTool): Record<string, unknown> | undefined {
+  if (!('metadata' in part.state)) return undefined
+  return part.state.metadata
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
+function parseJson(value: string): unknown {
+  if (!value.trim()) return value
+  try {
+    return JSON.parse(value) as unknown
+  } catch {
+    return value
+  }
+}
+
+function registerMessage(message: Message, messageID: string, map: Map<string, string>): void {
+  map.set(stablePrefix(message.uuid), messageID)
+}
+
+function stableToolID(value: string): string {
+  return value || stableUUID('tool:missing')
+}
+
+export function stablePrefix(value: string): string {
+  return value.slice(0, 24)
+}
+
+export function stableUUID(value: string): UUID {
+  const hex = createHash('sha1').update(value).digest('hex').slice(0, 32)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}

@@ -58,6 +58,68 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("replaces pure deferred-tool reference output with the source placeholder", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [{ type: "tool-reference", name: "DeferredRead" }],
+            }),
+          ],
+        }),
+      )
+
+      expect(expectToolOutput(prepared.body).output).toEqual([
+        { type: "input_text", text: "[Tool references removed - tool search not enabled]" },
+      ])
+    }),
+  )
+
+  it.effect("lowers first-class effort and preserves Claude query identity", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(
+        LLM.updateRequest(request, { querySource: "repl_main_thread", effort: "high" }),
+      )
+
+      expect(prepared.body.reasoning).toEqual({ effort: "high", summary: undefined })
+      expect(prepared.metadata).toMatchObject({ querySource: "repl_main_thread", effort: "high" })
+    }),
+  )
+
+  it.effect("preserves proxy-supported max effort in the raw HTTP body", () =>
+    LLMClient.generate(
+      LLM.request({
+        model: OpenAIResponses.route
+          .with({ endpoint: { baseURL: "https://proxy.openai.test/v1/" }, auth: Auth.bearer("test") })
+          .model({
+            id: "gpt-5.6-sol",
+            defaults: { http: { body: { reasoning: { effort: "max", summary: "auto" } } } },
+          }),
+        prompt: "Use maximum effort.",
+        effort: "max",
+      }),
+    ).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            const body = yield* Effect.promise(() => web.json())
+            expect(body.reasoning).toEqual({ effort: "max", summary: "auto" })
+            return input.respond(sseEvents({ type: "response.completed", response: {} }), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }),
+        ),
+      ),
+    ),
+  )
+
   it.effect("lowers semantic service tier options", () =>
     Effect.gen(function* () {
       const input = LLM.updateRequest(request, { providerOptions: { openai: { serviceTier: "priority" } } })

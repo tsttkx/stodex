@@ -12,6 +12,7 @@ import { Plugin } from "../plugin"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { type LanguageModelV3 } from "@ai-sdk/provider"
 import { ModelsDev } from "@opencode-ai/core/models-dev"
+import { EventV2 } from "@opencode-ai/core/event"
 import type { Auth } from "../auth"
 import { Env } from "../env"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -19,7 +20,7 @@ import { iife } from "@/util/iife"
 import { Global } from "@opencode-ai/core/global"
 import path from "path"
 import { pathToFileURL } from "url"
-import { Effect, Layer, Context, Schema, Types } from "effect"
+import { Effect, Layer, Context, Schema, Stream, Types } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { EffectPromise } from "@/effect/promise"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -35,8 +36,6 @@ import { ProviderError } from "./error"
 // Stodex: 上游默认 10s。中转站按 key 限并发时会把超额请求挂在队列里，10s 一到客户端就掐线重试、
 // 重新排到队尾，越挤越慢。放宽到 1 小时=安心排队；可用 provider options 里的 headerTimeout 覆盖。
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 3_600_000
-
-export const SIDE_QUERY_THINKING_HEADER = "x-opencode-side-query-thinking"
 
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
@@ -1328,6 +1327,7 @@ const layer = Layer.effect(
     const env = yield* Env.Service
     const plugin = yield* Plugin.Service
     const modelsDevSvc = yield* ModelsDev.Service
+    const events = yield* EventV2.Service
     const runtimeFlags = yield* RuntimeFlags.Service
 
     const state = yield* InstanceState.make<State>(() =>
@@ -1625,6 +1625,11 @@ const layer = Layer.effect(
       }),
     )
 
+    yield* events.subscribe(ModelsDev.Event.Refreshed).pipe(
+      Stream.runForEach(() => InstanceState.invalidateAll(state)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     const list = Effect.fn("Provider.list")(() => InstanceState.use(state, (s) => s.providers))
 
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>) {
@@ -1701,21 +1706,6 @@ const layer = Layer.effect(
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
-          const headers = new Headers(opts.headers)
-          const sideQueryThinking = headers.get(SIDE_QUERY_THINKING_HEADER)
-          if (sideQueryThinking) {
-            headers.delete(SIDE_QUERY_THINKING_HEADER)
-            opts.headers = headers
-          }
-          if (
-            sideQueryThinking === "disabled" &&
-            model.api.npm === "@ai-sdk/openai" &&
-            model.api.id.toLowerCase().includes("deepseek-v4") &&
-            typeof opts.body === "string"
-          ) {
-            const body = JSON.parse(opts.body)
-            if (isRecord(body)) opts.body = JSON.stringify({ ...body, thinking: { type: "disabled" } })
-          }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
           const headerTimeoutMs = headerTimeout === false ? undefined : headerTimeout
           const headerTimeoutCtl = typeof headerTimeoutMs === "number" ? timeoutController(headerTimeoutMs) : undefined
@@ -1978,7 +1968,7 @@ export function parseModel(model: string) {
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [FSUtil.node, Config.node, Env.node, Plugin.node, ModelsDev.node, RuntimeFlags.node],
+  deps: [FSUtil.node, Config.node, Env.node, Plugin.node, ModelsDev.node, EventV2.node, RuntimeFlags.node],
 })
 
 export * as Provider from "./provider"

@@ -1,10 +1,14 @@
 export * as FileMutation from "./file-mutation"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { dirname } from "path"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { FSUtil } from "./fs-util"
+import { EventV2 } from "./event"
+import { FileSystem } from "@opencode-ai/schema/filesystem"
+import { FileSystemWatcher } from "@opencode-ai/schema/filesystem-watcher"
+import { FileMutationHooks } from "./file-mutation-hooks"
 
 export interface Target {
   readonly canonical: string
@@ -19,6 +23,10 @@ export interface WriteInput {
 export interface TextWriteInput {
   readonly target: Target
   readonly content: string
+}
+
+export interface ConditionalTextWriteInput extends TextWriteInput {
+  readonly expected: Uint8Array
 }
 
 export interface ConditionalWriteInput extends WriteInput {
@@ -42,6 +50,7 @@ export interface WriteResult {
   readonly target: string
   readonly resource: string
   readonly existed: boolean
+  readonly diagnostics?: ReadonlyArray<FileMutationHooks.Diagnostic>
 }
 
 export interface RemoveResult {
@@ -57,6 +66,10 @@ export interface Interface {
   readonly write: (input: WriteInput) => Effect.Effect<WriteResult, FSUtil.Error>
   /** Write text while retaining an existing UTF-8 BOM and emitting at most one BOM. */
   readonly writeTextPreservingBom: (input: TextWriteInput) => Effect.Effect<WriteResult, FSUtil.Error>
+  /** Commit text only if the existing bytes are unchanged, preserving one UTF-8 BOM. */
+  readonly writeTextIfUnchanged: (
+    input: ConditionalTextWriteInput,
+  ) => Effect.Effect<WriteResult, StaleContentError | FSUtil.Error>
   /** Commit only if an existing target still has the expected bytes. */
   readonly writeIfUnchanged: (
     input: ConditionalWriteInput,
@@ -75,18 +88,32 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
+    const events = Option.getOrUndefined(yield* Effect.serviceOption(EventV2.Service))
+    const hooks = yield* FileMutationHooks.Service
     const locks = KeyedMutex.makeUnsafe<string>()
     const withTargetLock =
       (target: Target) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         locks.withLock(target.canonical)(Effect.uninterruptible(effect))
 
-    const writeResult = (target: Target, existed: boolean): WriteResult => ({
+    const writeResult = (
+      target: Target,
+      existed: boolean,
+      diagnostics?: ReadonlyArray<FileMutationHooks.Diagnostic>,
+    ): WriteResult => ({
       operation: "write",
       target: target.canonical,
       resource: target.resource,
       existed,
+      ...(diagnostics && diagnostics.length > 0 ? { diagnostics } : {}),
     })
+
+    const notifyTextWrite = (input: {
+      readonly target: Target
+      readonly content: string
+      readonly operation: "add" | "change"
+    }) =>
+      hooks.afterWrite(input).pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<FileMutationHooks.Diagnostic>>([])))
 
     const removeResult = (target: Target, existed: boolean): RemoveResult => ({
       operation: "remove",
@@ -95,12 +122,24 @@ const layer = Layer.effect(
       existed,
     })
 
+    const publishUpdated = (target: Target, event: "add" | "change") => {
+      if (!events) return Effect.void
+      return events.publish(FileSystem.Event.Edited, { file: target.canonical }).pipe(
+        Effect.andThen(events.publish(FileSystemWatcher.Event.Updated, { file: target.canonical, event })),
+        Effect.asVoid,
+      )
+    }
+
     const write = Effect.fn("FileMutation.write")((input: WriteInput) =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
           const existed = yield* fs.exists(input.target.canonical)
           yield* fs.writeWithDirs(input.target.canonical, input.content)
-          return writeResult(input.target, existed)
+          yield* publishUpdated(input.target, existed ? "change" : "add")
+          const diagnostics = typeof input.content === "string"
+            ? yield* notifyTextWrite({ target: input.target, content: input.content, operation: existed ? "change" : "add" })
+            : []
+          return writeResult(input.target, existed, diagnostics)
         }),
       ),
     )
@@ -116,7 +155,32 @@ const layer = Layer.effect(
             input.target.canonical,
             joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom),
           )
-          return writeResult(input.target, current !== undefined)
+          yield* publishUpdated(input.target, current !== undefined ? "change" : "add")
+          const content = joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom)
+          const diagnostics = yield* notifyTextWrite({
+            target: input.target,
+            content,
+            operation: current !== undefined ? "change" : "add",
+          })
+          return writeResult(input.target, current !== undefined, diagnostics)
+        }),
+      ),
+    )
+
+    const writeTextIfUnchanged = Effect.fn("FileMutation.writeTextIfUnchanged")((input: ConditionalTextWriteInput) =>
+      withTargetLock(input.target)(
+        Effect.gen(function* () {
+          const current = yield* fs.readFile(input.target.canonical)
+          if (!sameBytes(current, input.expected)) {
+            return yield* new StaleContentError({ path: input.target.canonical })
+          }
+          const next = splitBom(input.content)
+          const bom = Boolean(current && hasUtf8Bom(current)) || next.bom
+          yield* fs.writeWithDirs(input.target.canonical, joinBom(next.text, bom))
+          yield* publishUpdated(input.target, "change")
+          const content = joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom)
+          const diagnostics = yield* notifyTextWrite({ target: input.target, content, operation: "change" })
+          return writeResult(input.target, true, diagnostics)
         }),
       ),
     )
@@ -136,7 +200,11 @@ const layer = Layer.effect(
               Effect.fail(new TargetExistsError({ path: input.target.canonical })),
             ),
           )
-          return writeResult(input.target, false)
+          yield* publishUpdated(input.target, "add")
+          const diagnostics = typeof input.content === "string"
+            ? yield* notifyTextWrite({ target: input.target, content: input.content, operation: "add" })
+            : []
+          return writeResult(input.target, false, diagnostics)
         }),
       ),
     )
@@ -151,7 +219,11 @@ const layer = Layer.effect(
           yield* typeof input.content === "string"
             ? fs.writeFileString(input.target.canonical, input.content)
             : fs.writeFile(input.target.canonical, input.content)
-          return writeResult(input.target, true)
+          yield* publishUpdated(input.target, "change")
+          const diagnostics = typeof input.content === "string"
+            ? yield* notifyTextWrite({ target: input.target, content: input.content, operation: "change" })
+            : []
+          return writeResult(input.target, true, diagnostics)
         }),
       ),
     )
@@ -168,7 +240,7 @@ const layer = Layer.effect(
       ),
     )
 
-    return Service.of({ create, write, writeTextPreservingBom, writeIfUnchanged, remove })
+    return Service.of({ create, write, writeTextPreservingBom, writeTextIfUnchanged, writeIfUnchanged, remove })
   }),
 )
 
@@ -193,15 +265,14 @@ function sameBytes(left: Uint8Array, right: Uint8Array) {
 
 export const locationLayer = layer
 
-export const node = makeLocationNode({ service: Service, layer, deps: [FSUtil.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [FSUtil.node, FileMutationHooks.node] })
 
 /**
  * Deferred until the corresponding V2 integrations exist.
  */
 // TODO: Add formatter integration after V2 formatter runtime exists.
-// TODO: Publish watcher/file-edit events after V2 watcher integration exists.
 // TODO: Add snapshots / undo after V2 snapshot design exists.
-// TODO: Notify LSP and collect diagnostics after V2 LSP runtime exists.
+// LSP notifications and diagnostics are supplied by the optional Location host adapter.
 // TODO: Design multi-file transactions / rollback if apply_patch needs atomic edits.
 // Until then, edits are sequential and report partial application.
 // TODO: Define crash recovery and idempotency for side effects between Tool.Called and durable settlement.

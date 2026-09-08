@@ -39,3 +39,12 @@ test('different runId do not interfere (independent subdirectories)', async () =
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('rejects a runId that would persist outside workflow-runs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-pi-boundary-'))
+  try {
+    await expect(persistInlineScript('return 1', '../outside', dir)).rejects.toThrow('Invalid workflow run ID')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

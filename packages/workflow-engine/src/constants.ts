@@ -9,9 +9,6 @@ export const WORKFLOW_TOOL_NAME = 'workflow'
 /** Directory for user-named workflow files (relative to project root). */
 export const WORKFLOW_DIR_NAME = '.stodex/workflows'
 
-/** CCB-compatible fallback so existing named workflows run without relocation. */
-export const WORKFLOW_COMPAT_DIR_NAME = '.claude/workflows'
-
 /** Persistence directory for workflow runs (journal + run records). */
 export const WORKFLOW_RUNS_DIR = '.stodex/workflow-runs'
 

@@ -1,5 +1,12 @@
 export type TaskStatus = "running" | "completed" | "failed" | "killed" | "paused" | "permission"
 
+export type AgentToolActivity = {
+  label: string
+  status: Extract<TaskStatus, "running" | "completed" | "failed">
+  startedAt?: number
+  finishedAt?: number
+}
+
 export type LocalAgentTask = {
   type: "local_agent"
   id: string
@@ -10,6 +17,12 @@ export type LocalAgentTask = {
   startTime: number
   endTime?: number
   tokenCount?: number
+  toolUseCount: number
+  lastActivity?: boolean
+  recentActivities?: AgentToolActivity[]
+  prompt?: string
+  result?: string
+  files?: string[]
   queuedCount: number
   error?: string
 }

@@ -210,6 +210,10 @@ export const TaskTool = Tool.define(
         )
       }
 
+      const next = yield* agent.get(params.subagent_type)
+      if (!next) {
+        return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
+      }
       if (!ctx.extra?.bypassAgentCheck) {
         yield* ctx.ask({
           permission: id,
@@ -220,12 +224,6 @@ export const TaskTool = Tool.define(
             subagent_type: params.subagent_type,
           },
         })
-      }
-
-      const requestedAgent = yield* agent.get(params.subagent_type)
-      const next = requestedAgent ?? (ctx.extra?.dynamicWorkflow === true ? yield* agent.get("general") : undefined)
-      if (!next) {
-        return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
       }
       if (dispatchKey && !dispatchRole) {
         return yield* Effect.fail(
@@ -359,6 +357,12 @@ export const TaskTool = Tool.define(
       const dynamicWorkflowAllowedTools = Array.isArray(ctx.extra?.dynamicWorkflowAllowedTools)
         ? ctx.extra.dynamicWorkflowAllowedTools.filter((tool): tool is string => typeof tool === "string")
         : undefined
+      const dynamicWorkflowMaxTokens =
+        typeof ctx.extra?.dynamicWorkflowMaxTokens === "number" &&
+        Number.isFinite(ctx.extra.dynamicWorkflowMaxTokens) &&
+        ctx.extra.dynamicWorkflowMaxTokens > 0
+          ? Math.floor(ctx.extra.dynamicWorkflowMaxTokens)
+          : undefined
       const nextSession =
         session ??
         (yield* sessions.create({
@@ -375,6 +379,7 @@ export const TaskTool = Tool.define(
                       ? ctx.extra.dynamicWorkflowHostSessionID
                       : ctx.sessionID,
                   interactive: ctx.extra?.dynamicWorkflowInteractive === true,
+                  ...(dynamicWorkflowMaxTokens ? { outputTokenBudget: dynamicWorkflowMaxTokens } : {}),
                   ...(dynamicWorkflowAllowedTools ? { allowedTools: dynamicWorkflowAllowedTools } : {}),
                 },
               }

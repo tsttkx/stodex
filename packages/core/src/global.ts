@@ -7,10 +7,11 @@ import { Flock } from "./util/flock"
 import { Flag } from "./flag/flag"
 import { makeGlobalNode } from "./effect/app-node"
 
-const app = "opencode"
+const app = "stodex"
 const data = path.join(xdgData!, app)
 const cache = path.join(xdgCache!, app)
-const config = path.join(xdgConfig!, "stodex")
+const config = path.join(xdgConfig!, app)
+const plans = path.join(config, "plans")
 const state = path.join(xdgState!, app)
 const tmp = path.join(os.tmpdir(), app)
 
@@ -24,6 +25,7 @@ const paths = {
   repos: path.join(data, "repos"),
   cache,
   config,
+  plans,
   state,
   tmp,
 }
@@ -56,6 +58,7 @@ export interface Interface {
   readonly data: string
   readonly cache: string
   readonly config: string
+  readonly plans: string
   readonly state: string
   readonly tmp: string
   readonly bin: string
@@ -64,17 +67,19 @@ export interface Interface {
 }
 
 export function make(input: Partial<Interface> = {}): Interface {
+  const config = input.config ?? Flag.STODEX_CONFIG_DIR ?? Flag.OPENCODE_CONFIG_DIR ?? Path.config
   return {
     home: Path.home,
     data: Path.data,
     cache: Path.cache,
-    config: Flag.OPENCODE_CONFIG_DIR ?? Path.config,
     state: Path.state,
     tmp: Path.tmp,
     bin: Path.bin,
     log: Path.log,
     repos: Path.repos,
     ...input,
+    config,
+    plans: input.plans ?? path.join(config, "plans"),
   }
 }
 

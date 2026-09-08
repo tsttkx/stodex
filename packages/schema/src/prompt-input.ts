@@ -1,7 +1,7 @@
 export * as PromptInput from "./prompt-input"
 
 import { Schema } from "effect"
-import { AgentAttachment, Source } from "./prompt"
+import { AgentAttachment, Execution, OutputFormat, Source } from "./prompt"
 import { optional, statics } from "./schema"
 
 export interface FileAttachment extends Schema.Schema.Type<typeof FileAttachment> {}
@@ -23,4 +23,10 @@ export const Prompt = Schema.Struct({
   text: Schema.String,
   files: Schema.Array(FileAttachment).pipe(optional),
   agents: Schema.Array(AgentAttachment).pipe(optional),
+  additionalDirectories: Schema.Array(Schema.String).pipe(optional),
+  additionalDirectoryInstructions: Schema.Boolean.pipe(optional),
+  format: OutputFormat.pipe(optional),
+  system: Schema.String.pipe(optional),
+  tools: Schema.Record(Schema.String, Schema.Boolean).pipe(optional),
+  execution: Execution.pipe(optional),
 }).annotate({ identifier: "PromptInput" })

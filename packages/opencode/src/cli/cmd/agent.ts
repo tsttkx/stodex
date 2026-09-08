@@ -102,7 +102,7 @@ const AgentCreateCommand = effectCmd({
               {
                 label: "Global",
                 value: "global" as const,
-                hint: Global.Path.config,
+                hint: Global.make().config,
               },
             ],
           })
@@ -110,7 +110,7 @@ const AgentCreateCommand = effectCmd({
           scope = scopeResult
         }
         targetPath = path.join(
-          scope === "global" ? Global.Path.config : path.join(ctx.worktree, ConfigDirectory.primary),
+          scope === "global" ? Global.make().config : path.join(ctx.worktree, ConfigDirectory.primary),
           "agents",
         )
       }

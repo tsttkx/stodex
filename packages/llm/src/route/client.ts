@@ -11,6 +11,7 @@ import type { Protocol } from "./protocol"
 import { applyCachePolicy } from "../cache-policy"
 import * as ProviderShared from "../protocols/shared"
 import type { LLMError, LLMEvent, PreparedRequestOf, ProtocolID, ProviderOptions } from "../schema"
+import type { RetryObserver } from "./executor"
 import {
   GenerationOptions,
   HttpOptions,
@@ -155,7 +156,8 @@ export interface Interface {
 }
 
 export interface StreamMethod {
-  (request: LLMRequest): Stream.Stream<LLMEvent, LLMError>
+  /** Receives bounded transport retry notices before each retry delay. */
+  (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }): Stream.Stream<LLMEvent, LLMError>
 }
 
 export interface GenerateMethod {
@@ -367,17 +369,26 @@ const prepareWith = Effect.fn("LLMClient.prepare")(function* (request: LLMReques
     protocol: compiled.route.protocol,
     model: compiled.request.model,
     body: compiled.body,
-    metadata: { transport: compiled.route.transport.id },
+    metadata: {
+      transport: compiled.route.transport.id,
+      querySource: compiled.request.querySource,
+      thinking: compiled.request.thinking,
+      effort: compiled.request.effort,
+    },
   })
 })
 
-const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest) =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const compiled = yield* compile(request)
-      return compiled.route.streamPrepared(compiled.prepared, compiled.request, runtime)
-    }),
-  )
+const streamRequestWith = (runtime: TransportRuntime) =>
+  (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const compiled = yield* compile(request)
+        return compiled.route.streamPrepared(compiled.prepared, compiled.request, {
+          ...runtime,
+          onRetry: options?.onRetry,
+        })
+      }),
+    )
 
 const generateWith = (stream: Interface["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest) {
@@ -393,10 +404,13 @@ const generateWith = (stream: Interface["stream"]) =>
 export const prepare = <Body = unknown>(request: LLMRequest) =>
   prepareWith(request) as Effect.Effect<PreparedRequestOf<Body>, LLMError>
 
-export function stream(request: LLMRequest): Stream.Stream<LLMEvent, LLMError> {
+export function stream(
+  request: LLMRequest,
+  options?: { readonly onRetry?: RetryObserver },
+): Stream.Stream<LLMEvent, LLMError> {
   return Stream.unwrap(
     Effect.gen(function* () {
-      return (yield* Service).stream(request)
+      return (yield* Service).stream(request, options)
     }),
   ) as Stream.Stream<LLMEvent, LLMError>
 }
@@ -407,10 +421,10 @@ export function generate(request: LLMRequest): Effect.Effect<LLMResponse, LLMErr
   }) as Effect.Effect<LLMResponse, LLMError>
 }
 
-export const streamRequest = (request: LLMRequest) =>
+export const streamRequest = (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      return (yield* Service).stream(request)
+      return (yield* Service).stream(request, options)
     }),
   )
 

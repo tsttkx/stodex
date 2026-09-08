@@ -20,6 +20,9 @@ const testMcpHandlers = HttpApiBuilder.group(TestHttpApi, "mcp", (handlers) =>
     handlers
       .handle("status", () => Effect.die("unexpected MCP status"))
       .handle("add", () => Effect.die("unexpected MCP add"))
+      .handle("sessionConfigure", () => Effect.die("unexpected MCP session configure"))
+      .handle("sessionRelease", () => Effect.die("unexpected MCP session release"))
+      .handle("sessionToolCall", () => Effect.die("unexpected MCP session tool call"))
       .handle("authStart", () =>
         Effect.succeed({ authorizationUrl: "https://auth.example/start", oauthState: "state-123" }),
       )

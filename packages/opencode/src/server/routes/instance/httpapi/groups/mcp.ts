@@ -1,5 +1,6 @@
 import { MCP } from "@/mcp"
 import { ConfigMCPV1 } from "@opencode-ai/core/v1/config/mcp"
+import { SessionID } from "@/session/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { McpServerNotFoundError } from "../errors"
@@ -11,6 +12,14 @@ import { described } from "./metadata"
 export const AddPayload = Schema.Struct({
   name: Schema.String,
   config: ConfigMCPV1.Info,
+})
+export const SessionPayload = Schema.Struct({
+  servers: Schema.Record(Schema.String, ConfigMCPV1.Info),
+  strict: Schema.Boolean,
+})
+export const ToolCallPayload = Schema.Struct({
+  name: Schema.String,
+  input: Schema.Record(Schema.String, Schema.Unknown),
 })
 
 export const StatusMap = Schema.Record(Schema.String, MCP.Status)
@@ -28,6 +37,14 @@ export class UnsupportedOAuthError extends Schema.ErrorClass<UnsupportedOAuthErr
   { error: Schema.String },
   { httpApiStatus: 400 },
 ) {}
+export class McpToolNotFoundError extends Schema.ErrorClass<McpToolNotFoundError>("McpToolNotFoundError")(
+  { name: Schema.String, available: Schema.Array(Schema.String) },
+  { httpApiStatus: 404 },
+) {}
+export class McpToolCallError extends Schema.ErrorClass<McpToolCallError>("McpToolCallError")(
+  { error: Schema.String },
+  { httpApiStatus: 400 },
+) {}
 
 export const McpPaths = {
   status: "/mcp",
@@ -36,6 +53,8 @@ export const McpPaths = {
   authAuthenticate: "/mcp/:name/auth/authenticate",
   connect: "/mcp/:name/connect",
   disconnect: "/mcp/:name/disconnect",
+  session: "/mcp/session/:sessionID",
+  sessionTool: "/mcp/session/:sessionID/tool",
 } as const
 
 export const McpApi = HttpApi.make("mcp")
@@ -62,6 +81,43 @@ export const McpApi = HttpApi.make("mcp")
             identifier: "mcp.add",
             summary: "Add MCP server",
             description: "Dynamically add a new Model Context Protocol (MCP) server to the system.",
+          }),
+        ),
+        HttpApiEndpoint.post("sessionConfigure", McpPaths.session, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: SessionPayload,
+          success: described(StatusMap, "Session MCP servers configured successfully"),
+          error: HttpApiError.BadRequest,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "mcp.session.configure",
+            summary: "Configure MCP servers for one session",
+            description: "Apply process-local MCP configuration to a single active session.",
+          }),
+        ),
+        HttpApiEndpoint.delete("sessionRelease", McpPaths.session, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Boolean, "Session MCP servers released successfully"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "mcp.session.release",
+            summary: "Release MCP servers for one session",
+            description: "Close process-local MCP connections owned by a single session.",
+          }),
+        ),
+        HttpApiEndpoint.post("sessionToolCall", McpPaths.sessionTool, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: ToolCallPayload,
+          success: described(Schema.Unknown, "MCP tool result"),
+          error: [McpToolNotFoundError, McpToolCallError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "mcp.session.tool.call",
+            summary: "Call an MCP tool for one session",
+            description: "Call a connected session-scoped MCP tool without routing through the model tool registry.",
           }),
         ),
         HttpApiEndpoint.post("authStart", McpPaths.auth, {

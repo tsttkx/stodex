@@ -12,6 +12,7 @@ import {
   type JsonSchema,
   type LLMRequest,
   type MediaPart,
+  type Model,
   type ProviderMetadata,
   type ToolCallPart,
   type ToolDefinition,
@@ -28,6 +29,11 @@ import { ToolStream } from "./utils/tool-stream"
 const ADAPTER = "anthropic-messages"
 export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
+export const EFFORT_BETA_HEADER = "effort-2025-11-24"
+export const TASK_BUDGETS_BETA_HEADER = "task-budgets-2026-03-13"
+export const API_IMAGE_MAX_BASE64_SIZE = 5 * 1024 * 1024
+const ANTHROPIC_IMAGE_MIMES = new Set<string>(ProviderShared.IMAGE_MIMES)
+const ANTHROPIC_USER_MEDIA_MIMES = new Set<string>([...ProviderShared.IMAGE_MIMES, "application/pdf"])
 
 // =============================================================================
 // Request Body Schema
@@ -54,6 +60,23 @@ const AnthropicImageBlock = Schema.Struct({
   cache_control: Schema.optional(AnthropicCacheControl),
 })
 type AnthropicImageBlock = Schema.Schema.Type<typeof AnthropicImageBlock>
+
+const AnthropicDocumentBlock = Schema.Struct({
+  type: Schema.tag("document"),
+  source: Schema.Struct({
+    type: Schema.tag("base64"),
+    media_type: Schema.Literal("application/pdf"),
+    data: Schema.String,
+  }),
+  cache_control: Schema.optional(AnthropicCacheControl),
+})
+type AnthropicDocumentBlock = Schema.Schema.Type<typeof AnthropicDocumentBlock>
+
+const AnthropicToolReferenceBlock = Schema.Struct({
+  type: Schema.tag("tool_reference"),
+  tool_name: Schema.String,
+})
+type AnthropicToolReferenceBlock = Schema.Schema.Type<typeof AnthropicToolReferenceBlock>
 
 const AnthropicThinkingBlock = Schema.Struct({
   type: Schema.tag("thinking"),
@@ -106,7 +129,7 @@ type AnthropicServerToolResultBlock = Schema.Schema.Type<typeof AnthropicServerT
 // to the model as proper image inputs instead of being JSON-stringified into
 // the prompt — which silently inflates context by megabytes and can push the
 // conversation over the model's token limit.
-const AnthropicToolResultContent = Schema.Union([AnthropicTextBlock, AnthropicImageBlock])
+const AnthropicToolResultContent = Schema.Union([AnthropicTextBlock, AnthropicImageBlock, AnthropicToolReferenceBlock])
 
 const AnthropicToolResultBlock = Schema.Struct({
   type: Schema.tag("tool_result"),
@@ -116,7 +139,12 @@ const AnthropicToolResultBlock = Schema.Struct({
   cache_control: Schema.optional(AnthropicCacheControl),
 })
 
-const AnthropicUserBlock = Schema.Union([AnthropicTextBlock, AnthropicImageBlock, AnthropicToolResultBlock])
+const AnthropicUserBlock = Schema.Union([
+  AnthropicTextBlock,
+  AnthropicImageBlock,
+  AnthropicDocumentBlock,
+  AnthropicToolResultBlock,
+])
 type AnthropicUserBlock = Schema.Schema.Type<typeof AnthropicUserBlock>
 const AnthropicAssistantBlock = Schema.Union([
   AnthropicTextBlock,
@@ -139,6 +167,7 @@ const AnthropicTool = Schema.Struct({
   name: Schema.String,
   description: Schema.String,
   input_schema: JsonObject,
+  defer_loading: Schema.optional(Schema.Boolean),
   cache_control: Schema.optional(AnthropicCacheControl),
 })
 type AnthropicTool = Schema.Schema.Type<typeof AnthropicTool>
@@ -148,9 +177,29 @@ const AnthropicToolChoice = Schema.Union([
   Schema.Struct({ type: Schema.tag("tool"), name: Schema.String }),
 ])
 
-const AnthropicThinking = Schema.Struct({
-  type: Schema.tag("enabled"),
-  budget_tokens: Schema.Number,
+const AnthropicThinking = Schema.Union([
+  Schema.Struct({
+    type: Schema.tag("adaptive"),
+  }),
+  Schema.Struct({
+    type: Schema.tag("enabled"),
+    budget_tokens: Schema.Number,
+  }),
+]).pipe(Schema.toTaggedUnion("type"))
+
+const AnthropicOutputConfig = Schema.Struct({
+  effort: Schema.optional(Schema.Literals(["low", "medium", "high", "max"])),
+  task_budget: Schema.optional(
+    Schema.Struct({
+      type: Schema.Literal("tokens"),
+      total: Schema.Number,
+      remaining: Schema.optional(Schema.Number),
+    }),
+  ),
+})
+
+const AnthropicInternal = Schema.Struct({
+  effort_override: Schema.optional(Schema.Number),
 })
 
 const AnthropicBodyFields = {
@@ -166,6 +215,8 @@ const AnthropicBodyFields = {
   top_k: Schema.optional(Schema.Number),
   stop_sequences: optionalArray(Schema.String),
   thinking: Schema.optional(AnthropicThinking),
+  output_config: Schema.optional(AnthropicOutputConfig),
+  anthropic_internal: Schema.optional(AnthropicInternal),
 }
 const AnthropicMessagesBody = Schema.Struct(AnthropicBodyFields)
 export type AnthropicMessagesBody = Schema.Schema.Type<typeof AnthropicMessagesBody>
@@ -262,6 +313,7 @@ const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition, inputSc
   name: tool.name,
   description: tool.description,
   input_schema: inputSchema,
+  defer_loading: tool.deferLoading === true ? true : undefined,
   cache_control: cacheControl(breakpoints, tool.cache),
 })
 
@@ -305,11 +357,7 @@ const lowerServerToolResult = Effect.fn("AnthropicMessages.lowerServerToolResult
 })
 
 const lowerImage = Effect.fn("AnthropicMessages.lowerImage")(function* (part: MediaPart) {
-  const media = yield* ProviderShared.validateMedia(
-    "Anthropic Messages",
-    part,
-    new Set<string>(ProviderShared.IMAGE_MIMES),
-  )
+  const media = yield* ProviderShared.validateMedia("Anthropic Messages", part, ANTHROPIC_IMAGE_MIMES)
   return {
     type: "image" as const,
     source: {
@@ -320,16 +368,31 @@ const lowerImage = Effect.fn("AnthropicMessages.lowerImage")(function* (part: Me
   } satisfies AnthropicImageBlock
 })
 
+const lowerUserMedia = Effect.fn("AnthropicMessages.lowerUserMedia")(function* (part: MediaPart) {
+  const media = yield* ProviderShared.validateMedia("Anthropic Messages", part, ANTHROPIC_USER_MEDIA_MIMES)
+  if (media.mime !== "application/pdf") return yield* lowerImage(part)
+  return {
+    type: "document" as const,
+    source: {
+      type: "base64" as const,
+      media_type: "application/pdf" as const,
+      data: media.base64,
+    },
+  } satisfies AnthropicDocumentBlock
+})
+
 // Tool results may carry structured text/images. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
 const lowerToolResultContentItem = Effect.fn("AnthropicMessages.lowerToolResultContentItem")(function* (
   item: ToolContent,
 ) {
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
+  if (item.type === "tool-reference")
+    return { type: "tool_reference" as const, tool_name: item.name } satisfies AnthropicToolReferenceBlock
   const media = yield* ProviderShared.validateToolFile(
     "Anthropic Messages",
     item,
-    new Set<string>(ProviderShared.IMAGE_MIMES),
+    ANTHROPIC_IMAGE_MIMES,
   )
   return {
     type: "image" as const,
@@ -430,7 +493,7 @@ const lowerMessages = Effect.fn("AnthropicMessages.lowerMessages")(function* (
           continue
         }
         if (part.type === "media") {
-          content.push(yield* lowerImage(part))
+          content.push(yield* lowerUserMedia(part))
           continue
         }
         return yield* ProviderShared.unsupportedContent("Anthropic Messages", "user", ["text", "media"])
@@ -488,11 +551,145 @@ const lowerMessages = Effect.fn("AnthropicMessages.lowerMessages")(function* (
   return messages
 })
 
+const formatFileSize = (sizeInBytes: number) => {
+  const kb = sizeInBytes / 1024
+  if (kb < 1) return `${sizeInBytes} bytes`
+  if (kb < 1024) return `${kb.toFixed(1).replace(/\.0$/, "")}KB`
+  const mb = kb / 1024
+  if (mb < 1024) return `${mb.toFixed(1).replace(/\.0$/, "")}MB`
+  const gb = mb / 1024
+  return `${gb.toFixed(1).replace(/\.0$/, "")}GB`
+}
+
+const validateImagesForAPI = Effect.fn("AnthropicMessages.validateImagesForAPI")(function* (
+  request: LLMRequest,
+) {
+  const oversizedImages: Array<{ readonly index: number; readonly size: number }> = []
+  let imageIndex = 0
+  const validate = (data: string | Uint8Array) => {
+    imageIndex += 1
+    const marker = ";base64,"
+    const markerIndex = typeof data === "string" && data.startsWith("data:") ? data.indexOf(marker) : -1
+    const size =
+      typeof data !== "string"
+        ? Math.ceil(data.byteLength / 3) * 4
+        : markerIndex >= 0
+          ? data.length - markerIndex - marker.length
+          : data.length
+    if (size <= API_IMAGE_MAX_BASE64_SIZE) return
+    oversizedImages.push({ index: imageIndex, size })
+  }
+
+  for (const message of request.messages) {
+    if (message.role === "user") {
+      for (const part of message.content) {
+        if (part.type !== "media" || !ANTHROPIC_IMAGE_MIMES.has(part.mediaType.toLowerCase())) continue
+        validate(part.data)
+      }
+      continue
+    }
+    if (message.role !== "tool") continue
+    for (const part of message.content) {
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      for (const item of part.result.value) {
+        if (item.type !== "file" || !ANTHROPIC_IMAGE_MIMES.has(item.mime.toLowerCase())) continue
+        validate(item.uri)
+      }
+    }
+  }
+
+  const firstImage = oversizedImages[0]
+  if (!firstImage) return
+  if (oversizedImages.length === 1)
+    return yield* invalid(
+      `Image base64 size (${formatFileSize(firstImage.size)}) exceeds API limit (${formatFileSize(API_IMAGE_MAX_BASE64_SIZE)}). ` +
+        `Please resize the image before sending.`,
+    )
+  return yield* invalid(
+    `${oversizedImages.length} images exceed the API limit (${formatFileSize(API_IMAGE_MAX_BASE64_SIZE)}): ` +
+      oversizedImages.map((image) => `Image ${image.index}: ${formatFileSize(image.size)}`).join(", ") +
+      `. Please resize these images before sending.`,
+  )
+})
+
 const anthropicOptions = (request: LLMRequest) => request.providerOptions?.anthropic
 
-const lowerThinking = Effect.fn("AnthropicMessages.lowerThinking")(function* (request: LLMRequest) {
-  const thinking = anthropicOptions(request)?.thinking
-  if (!ProviderShared.isRecord(thinking) || thinking.type !== "enabled") return undefined
+const taskBudget = (request: LLMRequest) => {
+  const value = anthropicOptions(request)?.taskBudget
+  if (!ProviderShared.isRecord(value) || typeof value.total !== "number") return undefined
+  return {
+    type: "tokens" as const,
+    total: value.total,
+    ...(typeof value.remaining === "number" ? { remaining: value.remaining } : {}),
+  }
+}
+
+const truthy = (value: string | undefined) =>
+  value !== undefined && ["1", "true", "yes", "on"].includes(value.toLowerCase())
+
+type CapabilityModel =
+  | Model
+  | {
+      readonly id: string
+      readonly provider: string
+      readonly baseURL?: string
+    }
+
+const capabilityModel = (model: CapabilityModel) => ({
+  id: String(model.id).toLowerCase(),
+  provider: String(model.provider).toLowerCase(),
+  baseURL: "route" in model ? model.route.endpoint.baseURL : model.baseURL,
+})
+
+const firstParty = (model: CapabilityModel) => {
+  const input = capabilityModel(model)
+  if (input.provider.includes("foundry")) return true
+  if (!input.baseURL) return true
+  try {
+    const host = new URL(input.baseURL).hostname
+    return host === "api.anthropic.com" || (process.env.USER_TYPE === "ant" && host === "api-staging.anthropic.com")
+  } catch {
+    return false
+  }
+}
+
+export const modelSupportsThinking = (model: CapabilityModel) => {
+  const input = capabilityModel(model)
+  if ("route" in model && model.route.protocol !== ADAPTER) return false
+  if (firstParty(model)) return !input.id.includes("claude-3-")
+  return input.id.includes("sonnet-4") || input.id.includes("opus-4")
+}
+
+export const modelSupportsAdaptiveThinking = (model: CapabilityModel) => {
+  const input = capabilityModel(model)
+  if ("route" in model && model.route.protocol !== ADAPTER) return false
+  if (input.id.includes("opus-4-6") || input.id.includes("sonnet-4-6")) return true
+  if (input.id.includes("opus") || input.id.includes("sonnet") || input.id.includes("haiku")) return false
+  return firstParty(model)
+}
+
+export const modelSupportsEffort = (model: CapabilityModel) => {
+  if ("route" in model && model.route.protocol !== ADAPTER) return false
+  if (truthy(process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT)) return true
+  const input = capabilityModel(model)
+  if (input.id.includes("opus-4-6") || input.id.includes("sonnet-4-6")) return true
+  if (input.id.includes("haiku") || input.id.includes("sonnet") || input.id.includes("opus")) return false
+  return firstParty(model)
+}
+
+export const modelSupportsMaxEffort = (model: Model) => String(model.id).toLowerCase().includes("opus-4-6")
+
+export const effortBetaHeader = (model: Model, effort: LLMRequest["effort"]) =>
+  modelSupportsEffort(model) && (effort === undefined || typeof effort === "string") ? EFFORT_BETA_HEADER : undefined
+
+export const taskBudgetBetaHeader = (model: Model, budget: { readonly total: number } | undefined) =>
+  budget !== undefined && model.route.protocol === ADAPTER ? TASK_BUDGETS_BETA_HEADER : undefined
+
+const lowerThinking = Effect.fn("AnthropicMessages.lowerThinking")(function* (request: LLMRequest, maxTokens: number) {
+  const thinking = request.thinking ?? anthropicOptions(request)?.thinking
+  if (!ProviderShared.isRecord(thinking)) return undefined
+  if (thinking.type === "adaptive") return { type: "adaptive" as const }
+  if (thinking.type !== "enabled") return undefined
   const budget =
     typeof thinking.budgetTokens === "number"
       ? thinking.budgetTokens
@@ -500,14 +697,29 @@ const lowerThinking = Effect.fn("AnthropicMessages.lowerThinking")(function* (re
         ? thinking.budget_tokens
         : undefined
   if (budget === undefined) return yield* invalid("Anthropic thinking provider option requires budgetTokens")
-  return { type: "enabled" as const, budget_tokens: budget }
+  return { type: "enabled" as const, budget_tokens: Math.min(maxTokens - 1, budget) }
+})
+
+const lowerEffort = Effect.fn("AnthropicMessages.lowerEffort")(function* (request: LLMRequest) {
+  if (!modelSupportsEffort(request.model) || request.effort === undefined) return {}
+  if (typeof request.effort === "number")
+    return process.env.USER_TYPE === "ant" ? { anthropic_internal: { effort_override: request.effort } } : {}
+  if (request.effort !== "low" && request.effort !== "medium" && request.effort !== "high" && request.effort !== "max")
+    return yield* invalid(`Anthropic Messages does not support effort ${request.effort}`)
+  return {
+    output_config: {
+      effort: request.effort === "max" && !modelSupportsMaxEffort(request.model) ? ("high" as const) : request.effort,
+    },
+  }
 })
 
 const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (request: LLMRequest) {
+  yield* validateImagesForAPI(request)
   const toolChoice = request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined
   const generation = request.generation
   const toolSchemaCompatibility = request.model.compatibility?.toolSchema
   const outputLimit = request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output ?? 4096
+  const maxTokens = generation?.maxTokens ?? outputLimit
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
@@ -531,6 +743,12 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
           cache_control: cacheControl(breakpoints, part.cache),
         }))
   const messages = yield* lowerMessages(request, breakpoints)
+  const effort = yield* lowerEffort(request)
+  const budget = taskBudget(request)
+  const outputConfig =
+    budget === undefined
+      ? effort.output_config
+      : { ...(effort.output_config ?? {}), task_budget: budget }
   if (breakpoints.dropped > 0) {
     yield* Effect.logWarning(
       `Anthropic Messages: dropped ${breakpoints.dropped} cache breakpoint(s); the API allows at most ${ANTHROPIC_BREAKPOINT_CAP} per request.`,
@@ -548,7 +766,9 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
     top_p: generation?.topP,
     top_k: generation?.topK,
     stop_sequences: generation?.stop,
-    thinking: yield* lowerThinking(request),
+    thinking: yield* lowerThinking(request, maxTokens),
+    ...(effort.anthropic_internal === undefined ? {} : { anthropic_internal: effort.anthropic_internal }),
+    ...(outputConfig === undefined ? {} : { output_config: outputConfig }),
   }
 })
 
@@ -806,7 +1026,12 @@ const onError = (state: ParserState, event: AnthropicEvent): StepResult => [
   [
     LLMEvent.providerError({
       message: providerErrorMessage(event),
-      classification: isContextOverflow(event.error?.message ?? "") ? "context-overflow" : undefined,
+      classification:
+        event.error?.type === "overloaded_error"
+          ? "capacity"
+          : isContextOverflow(event.error?.message ?? "")
+            ? "context-overflow"
+            : undefined,
     }),
   ],
 ]
@@ -849,7 +1074,10 @@ export const route = Route.make({
   endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
   framing: Framing.sse,
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
+  headers: ({ request }) => ({
+    "anthropic-version": "2023-06-01",
+    ...(effortBetaHeader(request.model, request.effort) ? { "anthropic-beta": EFFORT_BETA_HEADER } : {}),
+  }),
 })
 
 export * as AnthropicMessages from "./anthropic-messages"

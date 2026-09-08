@@ -1,8 +1,29 @@
 import { Config } from "@/config/config"
+import { Agent } from "@/agent/agent"
+import { Installation } from "@/installation"
+import { Plugin } from "@/plugin"
+import { ConfigOutputStyle } from "@opencode-ai/core/config/output-style"
+import { Hook } from "@opencode-ai/core/hook"
+import { AgentV2 } from "@opencode-ai/core/agent"
+import { Catalog } from "@opencode-ai/core/catalog"
+import { CommandV2 } from "@opencode-ai/core/command"
+import { Integration } from "@opencode-ai/core/integration"
+import { StatusLine } from "@opencode-ai/core/status-line"
+import { Global } from "@opencode-ai/core/global"
+import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { Location } from "@opencode-ai/core/location"
+import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
+import { Reference } from "@opencode-ai/core/reference"
+import { SkillV2 } from "@opencode-ai/core/skill"
+import { AbsolutePath } from "@opencode-ai/core/schema"
+import { WorkspaceV2 } from "@opencode-ai/core/workspace"
+import { SessionV2 } from "@opencode-ai/core/session"
+import { which } from "@opencode-ai/core/util/which"
 import { Provider } from "@/provider/provider"
 import * as InstanceState from "@/effect/instance-state"
 import { Effect } from "effect"
-import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
+import path from "path"
 import { InstanceHttpApi } from "../api"
 import { markInstanceForDisposal } from "../lifecycle"
 
@@ -10,15 +31,64 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
   Effect.gen(function* () {
     const providerSvc = yield* Provider.Service
     const configSvc = yield* Config.Service
+    const pluginSvc = yield* Plugin.Service
+    const agentSvc = yield* Agent.Service
+    const installation = yield* Installation.Service
+    const locations = yield* LocationServiceMap.Service
+
+    const runConfigChangeHook = Effect.fn("ConfigHttpApi.runConfigChangeHook")(function* (filePath: string) {
+      const instance = yield* InstanceState.context
+      const workspaceID = yield* InstanceState.workspaceID
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(instance.directory),
+        ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
+      })
+      const result = yield* Hook.Service.pipe(
+        Effect.flatMap((hooks) =>
+          hooks.configChange?.({
+            // Config updates are outside a transcript; keep configured/registered hooks addressable without
+            // attaching the change to an arbitrary user session.
+            sessionID: SessionV2.ID.make("stodex-config-change"),
+            source: "local_settings",
+            filePath,
+          }) ?? Effect.succeed({ executions: [], blockingErrors: [] }),
+        ),
+        Effect.provide(locations.get(location)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("ConfigChange hook unavailable during config update", { cause }).pipe(
+            Effect.as({ executions: [], blockingErrors: [] }),
+          ),
+        ),
+        Effect.orDie,
+      )
+      if (result.blockingErrors.length > 0)
+        return yield* Effect.die(new Error(`ConfigChange hook blocked ${filePath}: ${result.blockingErrors.join("; ")}`))
+    })
 
     const get = Effect.fn("ConfigHttpApi.get")(function* () {
       return yield* configSvc.get()
     })
 
     const update = Effect.fn("ConfigHttpApi.update")(function* (ctx) {
+      const instance = yield* InstanceState.context
+      yield* runConfigChangeHook(path.join(instance.directory, ".stodex", "stodex.json"))
       yield* configSvc.update(ctx.payload)
       yield* markInstanceForDisposal(yield* InstanceState.context)
       return ctx.payload
+    })
+
+    const permissionSourceGet = Effect.fn("ConfigHttpApi.permissionSourceGet")(function* (ctx) {
+      return yield* configSvc.getPermissionSource(ctx.params.source)
+    })
+
+    const permissionSourceUpdate = Effect.fn("ConfigHttpApi.permissionSourceUpdate")(function* (ctx) {
+      const permission = yield* configSvc.updatePermissionSource({
+        source: ctx.params.source,
+        permission: ctx.payload.permission,
+        permissionMode: ctx.payload.permissionMode,
+      })
+      yield* agentSvc.reload()
+      return permission
     })
 
     const providers = Effect.fn("ConfigHttpApi.providers")(function* () {
@@ -29,6 +99,107 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
       }
     })
 
-    return handlers.handle("get", get).handle("update", update).handle("providers", providers)
+    const outputStyles = Effect.fn("ConfigHttpApi.outputStyles")(function* () {
+      const directory = yield* InstanceState.directory
+      return yield* ConfigOutputStyle.loadAll({ directory }).pipe(Effect.catch(() => Effect.succeed([])))
+    })
+
+    const statusLine = Effect.fn("ConfigHttpApi.statusLine")(function* (ctx) {
+      const instance = yield* InstanceState.context
+      const workspaceID = yield* InstanceState.workspaceID
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(instance.directory),
+        ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
+      })
+      const text = yield* StatusLine.execute(ctx.payload.input).pipe(
+        Effect.provide(locations.get(location)),
+        Effect.orDie,
+      )
+      const configured = (yield* configSvc.get()).statusLine
+      return {
+        configured: configured !== undefined,
+        ...(text === undefined ? {} : { text }),
+        ...(configured?.padding === undefined ? {} : { padding: configured.padding }),
+      }
+    })
+
+    const doctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
+      const method = yield* installation.method()
+      const invokedBinary = process.argv[1] || process.execPath || process.argv[0] || "unknown"
+      const installationPath = Installation.isLocal() ? process.cwd() : invokedBinary
+      const searchPath = which(process.platform === "win32" ? "rg.exe" : "rg")
+      const searchRelative = searchPath ? path.relative(Global.Path.bin, searchPath) : undefined
+      const searchIsBuiltin =
+        searchRelative !== undefined && searchRelative !== "" && !searchRelative.startsWith("..") && !path.isAbsolute(searchRelative)
+      const commands = ["stodex", "opencode"]
+        .flatMap((name) => {
+          const found = which(process.platform === "win32" ? `${name}.exe` : name) ?? which(name)
+          return found ? [{ type: name, path: found }] : []
+        })
+        .filter((item, index, all) => all.findIndex((candidate) => path.resolve(candidate.path) === path.resolve(item.path)) === index)
+      const current = commands.some((item) => path.resolve(item.path) === path.resolve(invokedBinary))
+        ? commands
+        : [{ type: Installation.isLocal() ? "development" : method, path: invokedBinary }, ...commands]
+      const environmentVariables = [
+        "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
+        "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
+      ].flatMap((name) => {
+        const value = process.env[name]
+        if (value === undefined) return []
+        const parsed = Number(value)
+        if (Number.isInteger(parsed) && parsed > 0) return []
+        return [{ name, status: "error" as const, message: `must be a positive integer; received ${JSON.stringify(value)}` }]
+      })
+
+      return {
+        installationType: Installation.isLocal() ? "development" : method,
+        version: InstallationVersion,
+        installationPath,
+        invokedBinary,
+        configInstallMethod: method,
+        ...(method === "brew" || method === "scoop" || method === "choco" ? { packageManager: method } : {}),
+        ripgrepStatus: {
+          working: searchPath !== null,
+          mode: searchIsBuiltin ? ("builtin" as const) : ("system" as const),
+          systemPath: searchIsBuiltin ? null : searchPath,
+        },
+        multipleInstallations: current,
+        warnings: [],
+        environmentVariables,
+        pluginErrors: yield* pluginSvc.errors(),
+        agentParseErrors: (yield* configSvc.diagnostics()).agentParseErrors,
+      }
+    })
+
+    const reloadPlugins = Effect.fn("ConfigHttpApi.reloadPlugins")(function* () {
+      yield* configSvc.invalidate()
+      yield* pluginSvc.reload()
+      const instance = yield* InstanceState.context
+      const workspaceID = yield* InstanceState.workspaceID
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(instance.directory),
+        ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
+      })
+      yield* Effect.gen(function* () {
+        yield* (yield* AgentV2.Service).reload()
+        yield* (yield* Catalog.Service).reload()
+        yield* (yield* CommandV2.Service).reload()
+        yield* (yield* Integration.Service).reload()
+        yield* (yield* Reference.Service).reload()
+        yield* (yield* SkillV2.Service).reload()
+      }).pipe(Effect.provide(LocationServiceMap.Service.get(location)), Effect.orDie)
+      return HttpApiSchema.NoContent.make()
+    })
+
+    return handlers
+      .handle("get", get)
+      .handle("update", update)
+      .handle("permissionSourceGet", permissionSourceGet)
+      .handle("permissionSourceUpdate", permissionSourceUpdate)
+      .handle("providers", providers)
+      .handle("outputStyles", outputStyles)
+      .handle("statusLine", statusLine)
+      .handle("doctor", doctor)
+      .handle("reloadPlugins", reloadPlugins)
   }),
 )

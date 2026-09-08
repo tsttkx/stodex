@@ -1,14 +1,19 @@
 export * as ConfigAgent from "./agent"
 
 import path from "path"
-import { Exit, Schema } from "effect"
 import { Glob } from "@opencode-ai/core/util/glob"
 import { ConfigAgentV1 } from "@opencode-ai/core/v1/config/agent"
 import { configEntryNameFromPath } from "./entry-name"
 import * as ConfigMarkdown from "./markdown"
 import { ConfigParse } from "./parse"
+import { errorMessage } from "@/util/error"
 
-export async function load(dir: string) {
+export type FailedFile = {
+  path: string
+  error: string
+}
+
+export async function load(dir: string, report?: (failure: FailedFile) => void) {
   const result: Record<string, ConfigAgentV1.Info> = {}
   for (const item of await Glob.scan("{agent,agents}/**/*.md", {
     cwd: dir,
@@ -16,7 +21,10 @@ export async function load(dir: string) {
     dot: true,
     symlink: true,
   })) {
-    const md = await ConfigMarkdown.parse(item).catch(() => undefined)
+    const md = await ConfigMarkdown.parse(item).catch((error) => {
+      report?.({ path: item, error: errorMessage(error) })
+      return undefined
+    })
     if (!md) continue
 
     const name = configEntryNameFromPath(path.relative(dir, item), ["agent/", "agents/"])
@@ -26,12 +34,18 @@ export async function load(dir: string) {
       ...md.data,
       prompt: md.content.trim(),
     }
-    result[config.name] = ConfigParse.schema(ConfigAgentV1.Info, config, item)
+    const parsed = await Promise.resolve(config)
+      .then((value) => ConfigParse.schema(ConfigAgentV1.Info, value, item))
+      .catch((error) => {
+        report?.({ path: item, error: errorMessage(error) })
+        return undefined
+      })
+    if (parsed) result[config.name] = parsed
   }
   return result
 }
 
-export async function loadMode(dir: string) {
+export async function loadMode(dir: string, report?: (failure: FailedFile) => void) {
   const result: Record<string, ConfigAgentV1.Info> = {}
   for (const item of await Glob.scan("{mode,modes}/*.md", {
     cwd: dir,
@@ -39,7 +53,10 @@ export async function loadMode(dir: string) {
     dot: true,
     symlink: true,
   })) {
-    const md = await ConfigMarkdown.parse(item).catch(() => undefined)
+    const md = await ConfigMarkdown.parse(item).catch((error) => {
+      report?.({ path: item, error: errorMessage(error) })
+      return undefined
+    })
     if (!md) continue
 
     const config = {
@@ -47,12 +64,16 @@ export async function loadMode(dir: string) {
       ...md.data,
       prompt: md.content.trim(),
     }
-    const parsed = Schema.decodeUnknownExit(ConfigAgentV1.Info)(config, { errors: "all", propertyOrder: "original" })
-    if (Exit.isSuccess(parsed)) {
-      result[config.name] = {
-        ...parsed.value,
-        mode: "primary" as const,
-      }
+    const parsed = await Promise.resolve(config)
+      .then((value) => ConfigParse.schema(ConfigAgentV1.Info, value, item))
+      .catch((error) => {
+        report?.({ path: item, error: errorMessage(error) })
+        return undefined
+      })
+    if (!parsed) continue
+    result[config.name] = {
+      ...parsed,
+      mode: "primary" as const,
     }
   }
   return result

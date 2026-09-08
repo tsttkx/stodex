@@ -1,0 +1,992 @@
+import { expect, test } from "bun:test"
+import type { BetaContentBlock } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs"
+import { AlternateScreen, Box, instances, RawAnsi, renderSync, ScrollBox, Text, ThemeProvider } from "@anthropic/ink"
+import type { ScrollBoxHandle } from "@anthropic/ink"
+import type { SessionMessage } from "@opencode-ai/sdk/v2"
+import chalk from "chalk"
+import { Buffer } from "node:buffer"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import React from "react"
+import stripAnsi from "strip-ansi"
+import type { Frame, FrameEvent } from "../../ink/src/core/frame.js"
+import { cellAt } from "../../ink/src/core/screen.js"
+import { ClaudeAppStateProvider, Messages, presentationTools } from "../src-claude/stodex/runtime"
+import { computeWheelStep, initWheelAccel, scrollUp } from "../src-claude/components/ScrollKeybindingHandler"
+import { adaptMessageBundles } from "../src-claude/stodex/message-adapter"
+import { createAssistantMessage, createUserMessage } from "../src-claude/utils/messages"
+import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
+import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
+import { adaptSessionMessages } from "../src-ink/state"
+
+test("Claude teammate messages render the CCB handle and summary", async () => {
+  const output = await renderText(
+    <UserTeammateMessage text={'<teammate-message teammate_id="explore" color="cyan" summary="ready">\nFiles inspected\n</teammate-message>'} isTranscriptMode />,
+  )
+  expect(output).toContain("@explore")
+  expect(output).toContain("ready")
+  expect(output).toContain("Filesinspected")
+})
+
+async function renderText(node: React.ReactNode) {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const chunks: string[] = []
+  stdout.on("data", (chunk) => chunks.push(chunk.toString()))
+  const instance = renderSync(<ThemeProvider initialState="dark">{node}</ThemeProvider>, {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  try {
+    await Bun.sleep(30)
+    return stripAnsi(chunks.join("")).replace(/\s/g, "")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+}
+
+test("Claude channel messages render the source and user", async () => {
+  const output = await renderText(
+    <UserChannelMessage text={'<channel source="plugin:slack:engineering" user="alice">Build is ready</channel>'} />,
+  )
+  expect(output).toContain("engineering")
+  expect(output).toContain("alice")
+  expect(output).toContain("Buildisready")
+})
+
+test("adapted Stodex Edit renders CCB Update UI and structured diff", async () => {
+  const adapted = adaptMessageBundles([{
+    info: {
+      id: "edit-ui-message",
+      role: "assistant",
+      time: { created: 1, completed: 2 },
+      finish: "tool-calls",
+    } as never,
+    parts: [{
+      id: "edit-ui-part",
+      type: "tool",
+      tool: "edit",
+      callID: "edit-ui-call",
+      state: {
+        status: "completed",
+        input: { path: "src/demo.ts", oldString: "const value = 1", newString: "const value = 2" },
+        output: "Edited file successfully",
+        metadata: {
+          filePath: "src/demo.ts",
+          oldString: "const value = 1",
+          newString: "const value = 2",
+          originalFile: "const value = 1\n",
+          structuredPatch: [{
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: ["-const value = 1", "+const value = 2"],
+          }],
+          userModified: false,
+          replaceAll: false,
+        },
+        time: { start: 1, end: 2 },
+      },
+    }] as never,
+  }])
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages
+        messages={adapted.messages}
+        tools={presentationTools}
+        commands={[]}
+        verbose={false}
+        toolJSX={null}
+        toolUseConfirmQueue={[]}
+        inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false}
+        conversationId="edit-ui"
+        screen="prompt"
+        streamingToolUses={[]}
+        isLoading={false}
+        hideLogo
+      />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain(`Update(${join("src", "demo.ts")})`)
+  expect(output).toContain("Added1line,removed1line")
+  expect(output).toContain("constvalue=2")
+})
+
+test("adapted apply_patch renders Claude Update UI from filePath metadata", async () => {
+  const adapted = adaptMessageBundles([{
+    info: {
+      id: "apply-patch-ui-message",
+      role: "assistant",
+      time: { created: 1, completed: 2 },
+      finish: "tool-calls",
+    } as never,
+    parts: [{
+      id: "apply-patch-ui-part",
+      type: "tool",
+      tool: "apply_patch",
+      callID: "apply-patch-ui-call",
+      state: {
+        status: "completed",
+        input: { patchText: "*** Begin Patch\n*** Update File: src/patch-demo.ts\n*** End Patch" },
+        output: "Applied patch sequentially",
+        metadata: {
+          files: [{
+            filePath: "src/patch-demo.ts",
+            patch: [
+              "--- src/patch-demo.ts",
+              "+++ src/patch-demo.ts",
+              "@@ -1,1 +1,1 @@",
+              "-const value = 1",
+              "+const value = 2",
+            ].join("\n"),
+          }],
+        },
+        time: { start: 1, end: 2 },
+      },
+    }] as never,
+  }])
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages
+        messages={adapted.messages}
+        tools={presentationTools}
+        commands={[]}
+        verbose={false}
+        toolJSX={null}
+        toolUseConfirmQueue={[]}
+        inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false}
+        conversationId="apply-patch-ui"
+        screen="prompt"
+        streamingToolUses={[]}
+        isLoading={false}
+        hideLogo
+      />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain(`Update(${join("src", "patch-demo.ts")})`)
+  expect(output).toContain("Added1line,removed1line")
+})
+
+test("adapted apply_patch failure renders Claude's concise Edit error", async () => {
+  const rawError = "Failed to find expected lines in src/patch-demo.ts"
+  const adapted = adaptMessageBundles([{
+    info: {
+      id: "apply-patch-error-message",
+      role: "assistant",
+      time: { created: 1, completed: 2 },
+      finish: "tool-calls",
+    } as never,
+    parts: [{
+      id: "apply-patch-error-part",
+      type: "tool",
+      tool: "apply_patch",
+      callID: "apply-patch-error-call",
+      state: {
+        status: "error",
+        input: { patchText: "*** Begin Patch\n*** Update File: src/patch-demo.ts\n*** End Patch" },
+        error: rawError,
+        time: { start: 1, end: 2 },
+      },
+    }] as never,
+  }])
+  const result = adapted.messages.find((message) => message.type === "user")
+  const block = result?.message.content[0]
+  expect(block?.type === "tool_result" ? block.content : undefined).toBe(
+    `<tool_use_error>${rawError}</tool_use_error>`,
+  )
+
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages
+        messages={adapted.messages}
+        tools={presentationTools}
+        commands={[]}
+        verbose={false}
+        toolJSX={null}
+        toolUseConfirmQueue={[]}
+        inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false}
+        conversationId="apply-patch-error"
+        screen="prompt"
+        streamingToolUses={[]}
+        isLoading={false}
+        hideLogo
+      />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain("Erroreditingfile")
+  expect(output).not.toContain("Failedtofindexpectedlines")
+})
+
+test("CCB teammate structured messages render plan, shutdown, and task assignment surfaces", async () => {
+  const output = await renderText(
+    <UserTeammateMessage
+      text={[
+        '<teammate-message teammate_id="architect">{"type":"plan_approval_request","from":"architect","timestamp":"2026-01-01T00:00:00.000Z","planFilePath":"PLAN.md","planContent":"Implement the migration","requestId":"req-1"}</teammate-message>',
+        '<teammate-message teammate_id="lead">{"type":"shutdown_request","requestId":"req-2","from":"lead","reason":"finished","timestamp":"2026-01-01T00:00:00.000Z"}</teammate-message>',
+        '<teammate-message teammate_id="lead">{"type":"task_assignment","taskId":"7","subject":"Review UI","description":"Check all interaction surfaces","assignedBy":"lead","timestamp":"2026-01-01T00:00:00.000Z"}</teammate-message>',
+      ].join("\n")}
+      isTranscriptMode
+    />,
+  )
+  expect(output).toContain("PlanApprovalRequestfromarchitect")
+  expect(output).toContain("Implementthemigration")
+  expect(output).toContain("Shutdownrequestfromlead")
+  expect(output).toContain("Task#7assignedbylead")
+})
+
+test("Claude combined thinking and tool summary highlights on hover and toggles on click", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  const previousChalkLevel = chalk.level
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  chalk.level = 3
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const messages = [
+    createAssistantMessage({ content: [{ type: "thinking", thinking: "FIRST_THINKING_BODY", thinkingDurationMs: 32000 } as BetaContentBlock] }),
+    ...Array.from({ length: 5 }, (_, index) => {
+      const assistant = createAssistantMessage({ content: [{
+        type: "tool_use",
+        id: `summary-tool-${index}`,
+        name: index < 3 ? "Grep" : "Read",
+        input: index < 3 ? { pattern: `pattern-${index}`, path: "src" } : { file_path: `src/file-${index}.ts`, offset: 1, limit: 40 },
+      }] as BetaContentBlock[] })
+      return [assistant, createUserMessage({
+        content: [{ type: "tool_result", tool_use_id: `summary-tool-${index}`, content: "RAW_FILE_CONTENT" }],
+        toolUseResult: index < 3
+          ? { mode: "files_with_matches", numFiles: 1, filenames: [`src/match-${index}.ts`] }
+          : { type: "text", file: { filePath: `src/file-${index}.ts`, content: "RAW_FILE_CONTENT", numLines: 40, startLine: 1, totalLines: 100 } },
+        sourceToolAssistantUUID: assistant.uuid,
+      })]
+    }).flat(),
+    createAssistantMessage({ content: [{ type: "thinking", thinking: "LAST_THINKING_BODY", thinkingDurationMs: 31000 } as BetaContentBlock] }),
+  ]
+  const label = "Thought for 1m 3s, searched for 3 patterns, read 2 files"
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column">
+            <Messages
+              messages={messages}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId="click-expand"
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    ink?.setAltScreenActive(true)
+    scrollRef.current?.scrollTo(0)
+    const collapsed = await waitForScreen(stdout, screen => screen.includes(label))
+    expect(collapsed.match(/Thought for/g)).toHaveLength(1)
+    expect(collapsed).not.toContain("THINKING_BODY")
+    expect(collapsed).not.toContain("src/match-")
+    expect(collapsed).not.toContain("ctrl+o to expand")
+    const lines = collapsed.split("\n")
+    const row = lines.findIndex(line => line.includes(label))
+    const column = lines[row]!.indexOf(label)
+    const display = ink as unknown as { frontFrame: Frame }
+    const normalStyle = cellAt(display.frontFrame.screen, column, row)?.styleId
+    ink?.dispatchHover(column, row)
+    await waitForScreen(stdout, () => cellAt(display.frontFrame.screen, column, row)?.styleId !== normalStyle)
+    ink?.dispatchHover(99, 29)
+    await waitForScreen(stdout, () => cellAt(display.frontFrame.screen, column, row)?.styleId === normalStyle)
+    ink?.dispatchClick(99, row)
+    expect(await waitForScreen(stdout, screen => screen.includes(label))).not.toContain("THINKING_BODY")
+    expect(ink?.dispatchClick(column, row)).toBe(true)
+    const expanded = await waitForScreen(stdout, screen => screen.includes("FIRST_THINKING_BODY") && screen.includes("LAST_THINKING_BODY"))
+    expect(expanded).toContain("src/match-0.ts")
+    expect(expanded).toContain("Read 40 lines")
+    expect(expanded).not.toContain("RAW_FILE_CONTENT")
+    expect(expanded.indexOf("Read 40 lines")).toBeLessThan(expanded.indexOf("FIRST_THINKING_BODY"))
+    expect(expanded.indexOf("FIRST_THINKING_BODY")).toBeLessThan(expanded.indexOf("LAST_THINKING_BODY"))
+    const expandedLines = expanded.split("\n")
+    const expandedRow = expandedLines.findIndex(line => line.includes("Grep("))
+    expect(expandedRow).toBeGreaterThanOrEqual(0)
+    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf("Grep("), expandedRow)).toBe(true)
+    const recollapsed = await waitForScreen(stdout, screen => screen.includes(label))
+    expect(recollapsed).not.toContain("THINKING_BODY")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    chalk.level = previousChalkLevel
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+})
+
+test("Claude thinking rows show Thought for xxs and expand on click", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const assistant = createAssistantMessage({
+    content: [{
+      type: "thinking",
+      thinking: "THINKING_BODY_SHOULD_STAY_HIDDEN",
+      thinkingDurationMs: 3200,
+    } as BetaContentBlock],
+  })
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column">
+            <Messages
+              messages={[assistant]}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId="thinking-expand"
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    ink?.setAltScreenActive(true)
+    scrollRef.current?.scrollTo(0)
+    const collapsed = await waitForScreen(stdout, (screen) => screen.includes("Thought for 3s"))
+    expect(collapsed).not.toContain("THINKING_BODY_SHOULD_STAY_HIDDEN")
+    const lines = collapsed.split("\n")
+    const row = lines.findIndex((line) => line.includes("Thought for 3s"))
+    expect(ink?.dispatchClick(lines[row]!.indexOf("Thought for 3s"), row)).toBe(true)
+    const expanded = await waitForScreen(stdout, (screen) => screen.includes("THINKING_BODY_SHOULD_STAY_HIDDEN"))
+    expect(expanded).toContain("Thinking")
+    const expandedLines = expanded.split("\n")
+    const expandedRow = expandedLines.findIndex((line) => line.includes("Thinking"))
+    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf("Thinking"), expandedRow)).toBe(true)
+    const recollapsed = await waitForScreen(stdout, (screen) => screen.includes("Thought for 3s") && !screen.includes("THINKING_BODY_SHOULD_STAY_HIDDEN"))
+    expect(recollapsed).toContain("Thought for 3s")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+})
+
+test("a collapsed Bash activity row expands long stdout and stderr without blanking an 80x24 transcript", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const frameEvents: FrameEvent[] = []
+  const toolUseID = "tool-use-long-click-expand"
+  const assistant = createAssistantMessage({
+    content: [
+      {
+        type: "tool_use",
+        id: toolUseID,
+        name: "Bash",
+        input: { command: "printf long-output" },
+      },
+    ] as BetaContentBlock[],
+  })
+  const result = createUserMessage({
+    content: [{ type: "tool_result", tool_use_id: toolUseID, content: "long output" }],
+    toolUseResult: {
+      stdout: Array.from({ length: 120 }, (_, index) => `LONG_STDOUT_${index}`).join("\n"),
+      stderr: Array.from({ length: 80 }, (_, index) => `LONG_STDERR_${index}`).join("\n"),
+      interrupted: false,
+    },
+    sourceToolAssistantUUID: assistant.uuid,
+  })
+  const anchor = createAssistantMessage({
+    content: [{ type: "text", text: "TRANSCRIPT_ANCHOR" }],
+  })
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column">
+            <Messages
+              messages={[anchor, assistant, result]}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId="long-click-expand"
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      onFrame: (event) => frameEvents.push(event),
+    },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    ink?.setAltScreenActive(true)
+    scrollRef.current?.scrollTo(0)
+    const collapsed = await waitForScreen(stdout, (screen) => screen.includes("Ran 1 shell command"))
+    expect(collapsed).toContain("TRANSCRIPT_ANCHOR")
+    expect(collapsed).not.toContain("LONG_STDOUT_0")
+    const lines = collapsed.split("\n")
+    const row = lines.findIndex((line) => line.includes("Ran 1 shell command"))
+    expect(ink?.dispatchClick(lines[row]!.indexOf("Ran 1 shell command"), row)).toBe(true)
+    await waitForScreen(stdout, screen => screen.includes("LONG_STDOUT_") || screen.includes("LONG_STDERR_"))
+    scrollRef.current?.scrollTo(0)
+    const expanded = await waitForScreen(stdout, screen => screen.includes("LONG_STDOUT_0"))
+    expect(expanded).toContain("TRANSCRIPT_ANCHOR")
+    scrollRef.current?.scrollToBottom()
+    await waitForScreen(stdout, screen => screen.includes("LONG_STDERR_79"))
+    scrollRef.current?.scrollTo(0)
+    const top = await waitForScreen(stdout, screen => screen.includes("Bash("))
+    const expandedLines = top.split("\n")
+    const expandedRow = expandedLines.findIndex(line => line.includes("Bash("))
+    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf("Bash("), expandedRow)).toBe(true)
+    const recollapsed = await waitForScreen(stdout, screen => screen.includes("Ran 1 shell command"))
+    expect(recollapsed).toContain("TRANSCRIPT_ANCHOR")
+    expect(recollapsed).not.toContain("LONG_STDOUT_0")
+    expect(frameEvents.flatMap(event => event.flickers).filter(flicker => flicker.reason === "clear")).toEqual([])
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+}, 15_000)
+
+test.each(["Bash", "Grep"])("Claude %s activity expands and scrolls long output in the prompt timeline", async (name) => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const content = Array.from({ length: 500 }, (_, index) => name === "Bash"
+    ? `\u001b[31mRESULT_${index}\u001b[0m \u001b]8;;https://example.com/${index}\u0007link_${index}\u001b]8;;\u0007`
+    : `RESULT_${index} src/file-${index}.ts: matching content`,
+  ).join("\n")
+  const assistant = createAssistantMessage({
+    content: [{
+      type: "tool_use",
+      id: "long-result",
+      name,
+      input: name === "Bash" ? { command: "printf colored-output" } : { pattern: "RESULT", output_mode: "content" },
+    }] as BetaContentBlock[],
+  })
+  const result = createUserMessage({
+    content: [{ type: "tool_result", tool_use_id: "long-result", content }],
+    toolUseResult: name === "Bash"
+      ? { stdout: content, stderr: "", interrupted: false }
+      : { mode: "content", numFiles: 0, filenames: [], content, numLines: 500 },
+    sourceToolAssistantUUID: assistant.uuid,
+  })
+  const collapsedLabel = name === "Bash" ? "Ran 1 shell command" : "Searched for 1 pattern"
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column">
+            <Messages
+              messages={[assistant, result]}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId={`long-${name}`}
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    ink?.setAltScreenActive(true)
+    scrollRef.current?.scrollTo(0)
+    const collapsed = await waitForScreen(stdout, screen => screen.includes(collapsedLabel))
+    expect(collapsed).not.toContain("RESULT_0")
+    const row = collapsed.split("\n").findIndex(line => line.includes(collapsedLabel))
+    expect(ink?.dispatchClick(collapsed.split("\n")[row]!.indexOf(collapsedLabel), row)).toBe(true)
+    await waitForScreen(stdout, screen => screen.includes("RESULT_"))
+    scrollRef.current?.scrollTo(0)
+    await waitForScreen(stdout, screen => screen.includes("RESULT_0"))
+    scrollRef.current?.scrollToBottom()
+    await waitForScreen(stdout, screen => screen.includes("RESULT_499"))
+    scrollRef.current?.scrollTo(0)
+    const top = await waitForScreen(stdout, screen => screen.includes(`${name}(`))
+    const expandedLines = top.split("\n")
+    const expandedRow = expandedLines.findIndex(line => line.includes(`${name}(`))
+    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf(`${name}(`), expandedRow)).toBe(true)
+    expect(await waitForScreen(stdout, screen => screen.includes(collapsedLabel))).not.toContain("RESULT_")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+}, 15_000)
+
+test("Claude RawAnsi reuses the joined long output and invalidates it when lines change", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  // Observe work on the real array input without replacing the renderer or runtime.
+  class Lines extends Array<string> {
+    joins = 0
+    override join(separator?: string) {
+      this.joins++
+      return super.join(separator)
+    }
+  }
+  const lines = new Lines(...Array.from({ length: 1000 }, (_, index) => `\u001b[32mRAW_${index}\u001b[0m`))
+  const replacement = new Lines("CHANGED_RESULT")
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const view = (tick: number, content = lines) => (
+    <ThemeProvider initialState="dark">
+      <AlternateScreen>
+        <Box flexDirection="column" height={24}>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column">
+            <RawAnsi lines={content} width={tick % 2 === 0 ? 80 : 79} />
+          </ScrollBox>
+          <Box flexShrink={0} height={1}>
+            <Text>{`COMMIT_${tick}`}</Text>
+          </Box>
+        </Box>
+      </AlternateScreen>
+    </ThemeProvider>
+  )
+  const instance = renderSync(view(0), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  try {
+    instances.get(stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    scrollRef.current?.scrollTo(0)
+    await waitForScreen(stdout, screen => screen.includes("COMMIT_0"))
+    for (let tick = 1; tick <= 8; tick++) {
+      instance.rerender(view(tick))
+      await waitForScreen(stdout, screen => screen.includes(`COMMIT_${tick}`))
+    }
+    expect(lines.joins).toBe(1)
+    scrollRef.current?.scrollTo(0)
+    await waitForScreen(stdout, screen => screen.includes("RAW_0"))
+    scrollRef.current?.scrollToBottom()
+    await waitForScreen(stdout, screen => screen.includes("RAW_999"))
+    instance.rerender(view(9, replacement))
+    const changed = await waitForScreen(stdout, screen => screen.includes("CHANGED_RESULT"))
+    expect(changed).not.toContain("RAW_")
+    expect(replacement.joins).toBe(1)
+    instance.rerender(view(10, new Lines()))
+    const empty = await waitForScreen(stdout, screen => screen.includes("COMMIT_10"))
+    expect(empty).not.toContain("CHANGED_RESULT")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+})
+
+test("an AP-sized projected image Read group stays nonblank through expansion, scrolling, focus, and resize", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const images = [312_228, 377_850, 368_193].map((size, index) => ({
+    base64: Buffer.alloc(size, index + 1).toString("base64"),
+    path: `AP/images/img${index + 11}.png`,
+    size,
+  }))
+  const projected = {
+    type: "assistant",
+    id: "msg_ap_image_regression",
+    time: { created: 1, completed: 2 },
+    agent: "general",
+    model: { providerID: "test", id: "model" },
+    content: images.map((image, index) => ({
+      type: "tool",
+      id: `call_ap_image_${index}`,
+      name: "read",
+      state: {
+        status: "completed",
+        input: { path: image.path, offset: 1, limit: 20 },
+        content: [
+          { type: "text", text: "Image read successfully" },
+          {
+            type: "file",
+            uri: `data:image/png;base64,${image.base64}`,
+            mime: "image/png",
+            name: image.path,
+          },
+        ],
+        structured: {
+          uri: `file:///D:/project/${image.path}`,
+          name: `img${index + 11}.png`,
+          content: image.base64,
+          encoding: "base64",
+          mime: "image/png",
+        },
+      },
+      time: { created: 1, completed: 2 },
+    })),
+  } as SessionMessage
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected))
+  expect(projectedBytes).toBeGreaterThan(2_800_000)
+
+  const bundles = adaptSessionMessages([projected], undefined)
+  expect(Buffer.byteLength(JSON.stringify(bundles))).toBeLessThan(projectedBytes * 0.6)
+  const toolParts = bundles[0]?.parts.filter((part) => part.type === "tool") ?? []
+  expect(toolParts).toHaveLength(images.length)
+  toolParts.forEach((part, index) => {
+    if (part.type !== "tool" || part.state.status !== "completed") throw new Error("expected completed Read")
+    expect(part.state.output).toBe("Image read successfully")
+    expect(part.state.output).not.toContain(images[index]!.base64.slice(0, 80))
+    expect(part.state.metadata.type).toBe("image")
+    const file = part.state.metadata.file
+    if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error("expected FileRead image")
+    expect(file.type).toBe("image/png")
+    expect(file.originalSize).toBe(images[index]!.size)
+    expect(typeof file.base64 === "string" ? file.base64.length : 0).toBe(images[index]!.base64.length)
+  })
+
+  const adapted = adaptMessageBundles(bundles)
+  const results = adapted.messages.filter((message) => message.type === "user" && message.toolUseResult !== undefined)
+  expect(results).toHaveLength(images.length)
+  results.forEach((message, index) => {
+    if (message.type !== "user") throw new Error("expected FileRead result message")
+    const result = message.toolUseResult
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("expected FileRead result")
+    expect(result.type).toBe("image")
+    const file = result.file
+    if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error("expected FileRead result file")
+    expect(file.originalSize).toBe(images[index]!.size)
+    const block = Array.isArray(message.message.content) ? message.message.content[0] : undefined
+    expect(block?.type).toBe("tool_result")
+    expect(block?.type === "tool_result" ? block.content : undefined).toBe("Image read successfully")
+  })
+
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const frameEvents: FrameEvent[] = []
+  const messages = [
+    ...Array.from({ length: 320 }, (_, index) =>
+      createUserMessage({ content: `AP_IMAGE_SCROLL_ROW_${index.toString().padStart(3, "0")}` }),
+    ),
+    ...adapted.messages,
+  ]
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column" stickyScroll>
+            <Messages
+              messages={messages}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId="ap-image-regression"
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      onFrame: (event) => frameEvents.push(event),
+    },
+  )
+  const currentScreen = () => {
+    const frame = (instances.get(stdout as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
+    return Array.from({ length: frame.height }, (_, row) =>
+      Array.from({ length: frame.width }, (_, column) => cellAt(frame, column, row)?.char ?? "").join(""),
+    ).join("\n")
+  }
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    const deferredInk = ink as unknown as {
+      rootNode: { onImmediateRender?: () => void }
+      onRender: () => void
+    }
+    deferredInk.rootNode.onImmediateRender = () => queueMicrotask(() => deferredInk.onRender())
+    ink?.setAltScreenActive(true)
+    scrollRef.current?.scrollToBottom()
+    const collapsed = await waitForScreen(stdout, (screen) => screen.includes("Read 3 files"))
+    expect(collapsed.trim()).not.toBe("")
+    const lines = collapsed.split("\n")
+    const row = lines.findIndex((line) => line.includes("Read 3 files"))
+    expect(ink?.dispatchClick(lines[row]!.indexOf("Read 3 files"), row)).toBe(true)
+    const afterClick = await waitForScreen(stdout, screen => images.every(image => screen.includes(`Read(${image.path}`)))
+    expect(afterClick).not.toContain("Read 3 files")
+
+    frameEvents.length = 0
+    const wheel = initWheelAccel(false, 1)
+    for (let index = 0; index < 180; index++) {
+      if (scrollRef.current) scrollUp(scrollRef.current, computeWheelStep(wheel, -1, index * 10))
+    }
+    const blankSamples: number[] = []
+    for (let waited = 0; waited < 2_000; waited += 20) {
+      if (currentScreen().trim() === "") blankSamples.push(waited)
+      await Bun.sleep(20)
+    }
+    expect(blankSamples).toEqual([])
+
+    stdin.write("\u001b[O")
+    stdout.rows = 22
+    expect(stdout.emit("resize")).toBe(true)
+    await waitForScreen(stdout, (screen) => screen.trim() !== "")
+    for (let waited = 0; waited < 500; waited += 20) {
+      if (currentScreen().trim() === "") {
+        throw new Error(JSON.stringify({
+          scrollTop: scrollRef.current?.getScrollTop(),
+          scrollHeight: scrollRef.current?.getScrollHeight(),
+          pendingDelta: scrollRef.current?.getPendingDelta(),
+          viewportHeight: scrollRef.current?.getViewportHeight(),
+          frame: frameEvents.at(-1),
+        }))
+      }
+      await Bun.sleep(20)
+    }
+    stdin.write("\u001b[I")
+    stdout.rows = 25
+    expect(stdout.emit("resize")).toBe(true)
+    await waitForScreen(stdout, (screen) => screen.trim() !== "")
+    for (let waited = 0; waited < 500; waited += 20) {
+      if (currentScreen().trim() === "") {
+        throw new Error(JSON.stringify({
+          scrollTop: scrollRef.current?.getScrollTop(),
+          scrollHeight: scrollRef.current?.getScrollHeight(),
+          pendingDelta: scrollRef.current?.getPendingDelta(),
+          viewportHeight: scrollRef.current?.getViewportHeight(),
+          frame: frameEvents.at(-1),
+        }))
+      }
+      await Bun.sleep(20)
+    }
+
+    scrollRef.current?.scrollToBottom()
+    await Bun.sleep(1_000)
+    const restored = await waitForScreen(stdout, screen => images.every(image => screen.includes(`Read(${image.path}`)))
+    expect(restored.trim()).not.toBe("")
+    const restoredLines = restored.split("\n")
+    const restoredRow = restoredLines.findIndex(line => line.includes("Read("))
+    expect(ink?.dispatchClick(restoredLines[restoredRow]!.indexOf("Read("), restoredRow)).toBe(true)
+    await waitForScreen(stdout, screen => screen.includes("Read 3 files"))
+    expect(frameEvents.length).toBeGreaterThan(0)
+    expect(frameEvents.flatMap((event) => event.flickers).filter((flicker) => flicker.reason !== "resize")).toEqual([])
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+}, 15_000)
+
+test("a 600-message CCB transcript stays nonblank during burst scrolling", async () => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const scrollRef = React.createRef<ScrollBoxHandle>()
+  const messages = Array.from({ length: 600 }, (_, index) =>
+    createUserMessage({ content: `VIRTUAL_SCROLL_ROW_${index.toString().padStart(3, "0")}` }),
+  )
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AlternateScreen>
+          <ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column" stickyScroll>
+            <Messages
+              messages={messages}
+              tools={presentationTools}
+              commands={[]}
+              verbose={false}
+              toolJSX={null}
+              toolUseConfirmQueue={[]}
+              inProgressToolUseIDs={new Set()}
+              isMessageSelectorVisible={false}
+              conversationId="virtual-scroll-burst"
+              screen="prompt"
+              streamingToolUses={[]}
+              isLoading={false}
+              hideLogo
+              scrollRef={scrollRef}
+            />
+          </ScrollBox>
+        </AlternateScreen>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    const deferredInk = ink as unknown as {
+      rootNode: { onImmediateRender?: () => void }
+      onRender: () => void
+    }
+    deferredInk.rootNode.onImmediateRender = () => queueMicrotask(() => deferredInk.onRender())
+    ink?.setAltScreenActive(true)
+    const bottom = await waitForScreen(stdout, (screen) => screen.includes("VIRTUAL_SCROLL_ROW_599"))
+    expect(bottom.trim()).not.toBe("")
+
+    const wheel = initWheelAccel(false, 1)
+    for (let index = 0; index < 300; index++) {
+      if (scrollRef.current) scrollUp(scrollRef.current, computeWheelStep(wheel, -1, index * 10))
+    }
+    let earliestVisible = 599
+    const blankSamples: number[] = []
+    for (let waited = 0; waited < 4000; waited += 20) {
+      const frame = (instances.get(stdout as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
+      const screen = Array.from({ length: frame.height }, (_, row) =>
+        Array.from({ length: frame.width }, (_, column) => cellAt(frame, column, row)?.char ?? "").join(""),
+      ).join("\n")
+      if (screen.trim() === "") blankSamples.push(waited)
+      earliestVisible = Math.min(
+        earliestVisible,
+        ...Array.from(screen.matchAll(/VIRTUAL_SCROLL_ROW_(\d{3})/g), (match) => Number(match[1])),
+      )
+      await Bun.sleep(20)
+    }
+    expect(blankSamples).toEqual([])
+    expect(earliestVisible).toBeLessThan(599)
+
+    scrollRef.current?.scrollToBottom()
+    await Bun.sleep(500)
+    const restoredBottom = await waitForScreen(
+      stdout,
+      (screen) => screen.includes("VIRTUAL_SCROLL_ROW_599"),
+      4000,
+    )
+    expect(restoredBottom.trim()).not.toBe("")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+}, 15_000)
+
+async function waitForScreen(
+  stdout: NodeJS.WritableStream,
+  predicate: (screen: string) => boolean,
+  timeoutMs = 4000,
+) {
+  let screen = ""
+  for (let waited = 0; waited < timeoutMs; waited += 20) {
+    const frame = (instances.get(stdout as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
+    screen = Array.from({ length: frame.height }, (_, row) =>
+      Array.from({ length: frame.width }, (_, column) => cellAt(frame, column, row)?.char ?? "").join(""),
+    ).join("\n")
+    if (predicate(screen)) return screen
+    await Bun.sleep(20)
+  }
+  throw new Error(`Timed out waiting for screen:\n${screen}`)
+}

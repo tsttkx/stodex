@@ -27,6 +27,7 @@ export type ContextMemoryFile = {
   path: string
   type: string
   tokens: number
+  characters: number
 }
 
 export type ContextMcpTool = {

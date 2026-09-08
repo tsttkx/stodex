@@ -166,7 +166,11 @@ export const Plugin = define({
             }
             model.request = {
               headers: { ...item.model.request.headers },
-              body: { ...item.model.request.body, apiKey: item.config.apiKey },
+              body: {
+                ...item.model.request.body,
+                ...ConfigModelAPI.requestBody(item.config.apiFormat),
+                apiKey: item.config.apiKey,
+              },
               variant: item.model.request.variant,
             }
             const variants = new Map(item.model.variants.map((variant) => [variant.id, variant]))

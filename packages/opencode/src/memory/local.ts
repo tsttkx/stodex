@@ -32,7 +32,7 @@ import { validateKey } from '@/memory/validate'
 // changes STODEX_REMOTE_MEMORY_DIR mid-process still picks up the new dir.
 let _baseDirCache: { configDir: string; baseDir: string } | undefined
 function getBaseDir(): string {
-  const configDir = process.env.STODEX_REMOTE_MEMORY_DIR ?? Global.Path.config
+  const configDir = process.env.STODEX_REMOTE_MEMORY_DIR ?? Global.make().config
   if (_baseDirCache && _baseDirCache.configDir === configDir) {
     return _baseDirCache.baseDir
   }

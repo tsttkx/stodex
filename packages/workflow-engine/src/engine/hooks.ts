@@ -7,6 +7,7 @@ import type {
   ProgressEvent,
 } from '../types.js'
 import type { EngineContext } from './context.js'
+import type { BudgetReservation } from './budget.js'
 import { WorkflowAbortedError, WorkflowError } from './errors.js'
 import { agentCallKey } from './journal.js'
 import type { WorkflowHooks } from './script.js'
@@ -17,7 +18,7 @@ export type SubWorkflowRunner = (opts: {
   scriptPath?: string
   script?: string
   args?: unknown
-}) => Promise<unknown>
+}, depth: number) => Promise<unknown>
 
 type HookProgressInit =
   | { type: 'phase_started'; phase: string }
@@ -45,6 +46,7 @@ type HookProgressInit =
 export function makeHooks(
   ctx: EngineContext,
   runSubWorkflow: SubWorkflowRunner,
+  depth = ctx.resources.depth,
 ): WorkflowHooks {
   // All progress events auto-inject runId so the adapter can route them to the corresponding task (multiple concurrent workflows)
   const emit = (init: HookProgressInit): void => {
@@ -77,6 +79,7 @@ export function makeHooks(
       const entry = ctx.journal[ctx.journalIndex]!
       if (entry.key === key) {
         ctx.journalIndex++
+        ctx.resources.budget.addOutputTokens(resultOutputTokens(entry.result))
         emit({
           type: 'agent_done',
           agentId,
@@ -94,6 +97,7 @@ export function makeHooks(
     }
 
     let release: () => void
+    let reservation: BudgetReservation | undefined
     try {
       release = await ctx.resources.semaphore.acquire(ctx.signal)
     } catch {
@@ -102,11 +106,6 @@ export function makeHooks(
     }
     try {
       if (ctx.signal.aborted) throw new WorkflowAbortedError()
-      // Budget check inside the semaphore critical section: a queued waiter sees the latest spent when woken,
-      // otherwise N waiters enqueued while spent=0 all pass the check and overspend on wake-up without re-check.
-      // Journal-hit path does not charge budget and needs no check.
-      r.budget.assertCanSpend()
-
       const pending = ctx.ports.taskRegistrar.pendingAction(ctx.runId)
       if (pending?.kind === 'skip') {
         const result: AgentRunResult = { kind: 'skipped' }
@@ -114,6 +113,7 @@ export function makeHooks(
         return null
       }
 
+      reservation = r.budget.reserve(params.maxTokens)
       ctx.resources.agentCountBox.value++
       emit({ type: 'agent_started', agentId, label, phase, agentType })
       const registry = ctx.ports.agentAdapterRegistry
@@ -161,16 +161,24 @@ export function makeHooks(
       // resolve is outside the try: configuration errors (e.g. AdapterNotFoundError) propagate directly without retry —
       // this is a workflow configuration problem, not a transient backend failure; retrying is meaningless and would mask the bug.
       const adapter = registry ? registry.resolve(params) : null
-      const invokeBackend = (): Promise<AgentRunResult> =>
-        adapter
-          ? adapter.run(params, adapterCtx!)
-          : ctx.ports.agentRunner.runAgentToResult(params, ctx.host)
+      let consumedOutputTokens = 0
+      const invokeBackend = async (): Promise<AgentRunResult> => {
+        const maxTokens = reservation!.maxTokens === undefined
+          ? params.maxTokens
+          : Math.max(1, reservation!.maxTokens - consumedOutputTokens)
+        const backendParams = maxTokens === undefined ? params : { ...params, maxTokens }
+        const result = adapter
+          ? await adapter.run(backendParams, adapterCtx!)
+          : await ctx.ports.agentRunner.runAgentToResult(backendParams, ctx.host)
+        consumedOutputTokens += resultOutputTokens(result)
+        return result
+      }
 
       // Auto-retry once on failure: dead (terminal API error after retries) or a non-abort throw
       // both get one retry chance; WorkflowAbortedError (kill) is not retried — it is the user's intent.
       // If retry still fails: dead stays dead; a throw degrades to dead. Direct agent() calls propagate the terminal
       // failure, while parallel/pipeline preserve their per-item null-on-error contract.
-      // budget is not double-charged: dead does not call addOutputTokens; retry-ok charges once (at the final ok).
+      // Retries receive only the unconsumed reservation, and known output from every attempt is charged once.
       // dead.reason is passed through to the log: no-structured-output (the agent's final text block did not produce plain-object JSON)
       // is a high-frequency cause of death; logging detail lets you immediately see what the agent last said.
       // detail is wrapped with String() defensively: old journals or third-party adapters may write non-strings (corrupted data),
@@ -178,7 +186,10 @@ export function makeHooks(
       let result: AgentRunResult
       try {
         result = await invokeBackend()
-        if (result.kind === 'dead') {
+        if (
+          result.kind === 'dead' &&
+          (reservation.maxTokens === undefined || consumedOutputTokens < reservation.maxTokens)
+        ) {
           const detailStr =
             typeof result.detail === 'string' ? result.detail : ''
           ctx.ports.logger.warn?.(
@@ -207,9 +218,8 @@ export function makeHooks(
           }
         }
       }
-      if (result.kind === 'ok') {
-        ctx.resources.budget.addOutputTokens(result.usage.outputTokens)
-      }
+      result = withCumulativeUsage(result, consumedOutputTokens)
+      if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
       emit({ type: 'agent_done', agentId, label, phase, agentType, result })
 
       const entry: JournalEntry = { key, seq: agentId, result }
@@ -220,6 +230,7 @@ export function makeHooks(
       await ctx.ports.journalStore.append(ctx.runId, entry)
       return resultToOutput(result, label ?? `#${agentId}`)
     } finally {
+      reservation?.release()
       release()
     }
   }
@@ -287,14 +298,14 @@ export function makeHooks(
   }
 
   const workflow: WorkflowHooks['workflow'] = async (nameOrRef, args) => {
-    if (ctx.resources.depth >= 1) {
+    if (depth >= 1) {
       throw new WorkflowError('workflow() nesting allows only one level')
     }
     const sub: Parameters<SubWorkflowRunner>[0] =
       typeof nameOrRef === 'string'
         ? { name: nameOrRef }
         : { scriptPath: nameOrRef.scriptPath }
-    return runSubWorkflow({ ...sub, args })
+    return runSubWorkflow({ ...sub, args }, depth + 1)
   }
 
   return { agent, parallel, pipeline, phase, log, workflow }
@@ -309,4 +320,16 @@ function resultToOutput(result: AgentRunResult, label: string): unknown {
       ? `: ${result.detail.slice(0, 200)}`
       : ''
   throw new WorkflowError(`agent "${label}" failed (${reason})${detail}`)
+}
+
+function resultOutputTokens(result: AgentRunResult) {
+  if (result.kind === 'ok') return Math.max(0, result.usage.outputTokens)
+  if (result.kind === 'dead') return Math.max(0, result.usage?.outputTokens ?? 0)
+  return 0
+}
+
+function withCumulativeUsage(result: AgentRunResult, outputTokens: number): AgentRunResult {
+  if (result.kind === 'ok') return { ...result, usage: { outputTokens } }
+  if (result.kind === 'dead' && outputTokens > 0) return { ...result, usage: { outputTokens } }
+  return result
 }

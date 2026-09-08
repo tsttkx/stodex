@@ -4,10 +4,9 @@ import { makeLocationNode } from "./effect/app-node"
 import path from "path"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Skill } from "@opencode-ai/schema/skill"
-import { AgentV2 } from "./agent"
 import { ConfigMarkdown } from "./config/markdown"
+import { ConfigHook } from "./config/hook"
 import { FSUtil } from "./fs-util"
-import { PermissionV2 } from "./permission"
 import { AbsolutePath } from "./schema"
 import { SkillDiscovery } from "./skill/discovery"
 import { State } from "./state"
@@ -25,15 +24,13 @@ export const Source = Skill.Source
 export type Source = typeof Source.Type
 
 export const Info = Skill.Info
-export type Info = Skill.Info
-
-export const available = (skills: ReadonlyArray<Info>, agent: AgentV2.Info) =>
-  skills.filter((skill) => PermissionV2.evaluate("skill", skill.name, agent.permissions).effect !== "deny")
+export type Info = typeof Info.Type
 
 const Frontmatter = Schema.Struct({
   name: Schema.String.pipe(Schema.optional),
   description: Schema.String.pipe(Schema.optional),
   slash: Schema.Boolean.pipe(Schema.optional),
+  hooks: ConfigHook.Info.pipe(Schema.optional),
 })
 const decodeFrontmatter = Schema.decodeUnknownOption(Frontmatter)
 
@@ -49,6 +46,7 @@ export type Draft = {
 export interface Interface extends State.Transformable<Draft> {
   readonly sources: () => Effect.Effect<Source[]>
   readonly list: () => Effect.Effect<Info[]>
+  readonly listAdditional: (directories: ReadonlyArray<string>) => Effect.Effect<Info[]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Skill") {}
@@ -96,6 +94,7 @@ const layer = Layer.effect(
             name,
             description: frontmatter.description,
             slash: frontmatter.slash,
+            hooks: frontmatter.hooks,
             location: AbsolutePath.make(filepath),
             content: markdown.content,
           })
@@ -107,15 +106,18 @@ const layer = Layer.effect(
     // QUESTION(Dax): Should local skill sources invalidate on filesystem watch
     // events, following the reload policy chosen for other context sources?
     const cache = new Map<string, Info[]>()
-    const list = Effect.fn("SkillV2.list")(function* () {
+    const listSources = Effect.fn("SkillV2.listSources")(function* (sources: ReadonlyArray<Source>) {
       const skills = new Map<string, Info>()
-      for (const source of state.get().sources) {
+      for (const source of sources) {
         const key = Source.key(source)
         const loaded = cache.get(key) ?? (yield* load(source))
         cache.set(key, loaded)
         for (const skill of loaded) skills.set(skill.name, skill)
       }
       return Array.from(skills.values())
+    })
+    const list = Effect.fn("SkillV2.list")(function* () {
+      return yield* listSources(state.get().sources)
     })
 
     return Service.of({
@@ -125,6 +127,16 @@ const layer = Layer.effect(
         return state.get().sources
       }),
       list,
+      listAdditional: Effect.fn("SkillV2.listAdditional")(function* (directories) {
+        return yield* listSources(
+          directories.map((directory) =>
+            DirectorySource.make({
+              type: "directory",
+              path: AbsolutePath.make(path.join(directory, ".stodex", "skills")),
+            }),
+          ),
+        )
+      }),
     })
   }),
 )

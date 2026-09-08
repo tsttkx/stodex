@@ -3,25 +3,36 @@ export * as ToolRegistry from "./registry"
 import { ToolOutput, type ToolCall, type ToolDefinition, type ToolResultValue } from "@opencode-ai/llm"
 import { Context, Effect, Layer, Scope } from "effect"
 import { AgentV2 } from "../agent"
+import { MCPTools } from "../mcp-tools"
 import { PermissionV2 } from "../permission"
 import { SessionMessage } from "../session/message"
 import { SessionSchema } from "../session/schema"
 import { ToolOutputStore } from "../tool-output-store"
 import { Wildcard } from "../util/wildcard"
 import { ApplicationTools } from "./application-tools"
-import { definition, permission, settle, validateName, type AnyTool, type RegistrationError } from "./tool"
+import { definition, permission, settle, validateName, type AnyTool, type Progress, type RegistrationError, type SpawnInput, type SpawnResult } from "./tool"
 import { Tools } from "./tools"
 import { makeLocationNode } from "../effect/app-node"
+import type { SkillV2 } from "../skill"
 
 export type ExecuteInput = {
   readonly sessionID: SessionSchema.ID
   readonly agent: AgentV2.ID
   readonly assistantMessageID: SessionMessage.ID
   readonly call: ToolCall
+  readonly definitions?: ReadonlyArray<ToolDefinition>
+  readonly skills?: ReadonlyArray<SkillV2.Info>
+  readonly onProgress?: (progress: Progress) => Effect.Effect<void>
+  readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
+  readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }
 
 export interface Interface {
   readonly materialize: (permissions?: PermissionV2.Ruleset) => Effect.Effect<Materialization>
+  readonly materializeForSession: (
+    sessionID: SessionSchema.ID,
+    permissions?: PermissionV2.Ruleset,
+  ) => Effect.Effect<Materialization>
   /** Internal registration capability exposed publicly only through Tools.Service. */
   readonly register: (tools: Readonly<Record<string, AnyTool>>) => Effect.Effect<void, RegistrationError, Scope.Scope>
 }
@@ -29,6 +40,17 @@ export interface Interface {
 export interface Materialization {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly settle: (input: ExecuteInput) => Effect.Effect<Settlement, ToolOutputStore.Error>
+}
+
+/** Claude AgentTool removes recursive/control tools from child-agent adverts. */
+export function without(materialization: Materialization, names: ReadonlySet<string>): Materialization {
+  return {
+    definitions: materialization.definitions.filter((definition) => !names.has(definition.name)),
+    settle: (input) =>
+      names.has(input.call.name)
+        ? Effect.succeed({ result: { type: "error" as const, value: `Tool unavailable in subagent: ${input.call.name}` } })
+        : materialization.settle(input),
+  }
 }
 
 export interface Settlement {
@@ -43,13 +65,19 @@ const registryLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const applications = yield* ApplicationTools.Service
+    const mcp = yield* MCPTools.Service
     const resources = yield* ToolOutputStore.Service
     type Registration = { readonly identity: object; readonly tool: AnyTool }
     const local = new Map<string, Array<{ readonly token: object; readonly registration: Registration }>>()
 
-    const settleWith = Effect.fn("ToolRegistry.settle")(function* (input: ExecuteInput, advertised?: object) {
-      const registration =
-        local.get(input.call.name)?.at(-1)?.registration ?? applications.entries().get(input.call.name)
+    const settleWith = Effect.fn("ToolRegistry.settle")(function* (
+      input: ExecuteInput,
+      advertised: object | undefined,
+      definitions: ReadonlyArray<ToolDefinition>,
+    ) {
+      const registered = local.get(input.call.name)?.at(-1)?.registration ?? applications.entries().get(input.call.name)
+      const mcpTool = registered ? undefined : (yield* mcp.list(input.sessionID)).get(input.call.name)
+      const registration = registered ?? (mcpTool ? { identity: mcpTool, tool: mcpTool } : undefined)
       if (!registration)
         return {
           result: {
@@ -64,6 +92,11 @@ const registryLayer = Layer.effect(
         agent: input.agent,
         assistantMessageID: input.assistantMessageID,
         toolCallID: input.call.id,
+        tools: input.definitions ?? definitions,
+        skills: input.skills,
+        ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+        spawnAgent: input.spawnAgent,
+        interruptSession: input.interruptSession,
       }).pipe(
         Effect.map((output) => ({ output })),
         Effect.catchTag("LLM.ToolFailure", (failure) =>
@@ -72,13 +105,44 @@ const registryLayer = Layer.effect(
       )
       if ("result" in pending) return pending
       const output = pending.output
-      const bounded = yield* resources.bound({ sessionID: input.sessionID, toolCallID: input.call.id, output })
+      const bounded = yield* resources.bound({
+        sessionID: input.sessionID,
+        toolCallID: input.call.id,
+        toolName: input.call.name,
+        output,
+      })
       const result = ToolOutput.toResultValue(bounded.output)
       if (result.type === "error")
         return bounded.outputPaths.length > 0 ? { result, outputPaths: bounded.outputPaths } : { result }
       return bounded.outputPaths.length > 0
         ? { result, output: bounded.output, outputPaths: bounded.outputPaths }
         : { result, output: bounded.output }
+    })
+
+    const materialize = Effect.fn("ToolRegistry.materialize")(function* (
+      sessionID: SessionSchema.ID | undefined,
+      permissions: PermissionV2.Ruleset,
+    ) {
+      const registrations = new Map(applications.entries())
+      for (const [name, entries] of local) {
+        const registration = entries.at(-1)?.registration
+        if (registration) registrations.set(name, registration)
+      }
+      const sorted = new Map([...registrations].toSorted(([left], [right]) => left.localeCompare(right)))
+      for (const [name, tool] of [...(yield* mcp.list(sessionID))].toSorted(([left], [right]) => left.localeCompare(right))) {
+        if (!sorted.has(name)) sorted.set(name, { identity: tool, tool })
+      }
+      for (const [name, registration] of sorted)
+        if (!isVisible(permission(registration.tool, name), permissions)) sorted.delete(name)
+      const definitions = Array.from(sorted, ([name, registration]) => definition(name, registration.tool))
+      return {
+        definitions,
+        settle: (input: ExecuteInput) => {
+          const registration = sorted.get(input.call.name)
+          if (registration) return settleWith(input, registration.identity, definitions)
+          return Effect.succeed({ result: { type: "error" as const, value: `Unknown tool: ${input.call.name}` } })
+        },
+      }
     })
 
     return Service.of({
@@ -103,23 +167,8 @@ const registryLayer = Layer.effect(
           }),
         )
       }),
-      materialize: Effect.fn("ToolRegistry.materialize")(function* (permissions = []) {
-        const registrations = new Map(applications.entries())
-        for (const [name, entries] of local) {
-          const registration = entries.at(-1)?.registration
-          if (registration) registrations.set(name, registration)
-        }
-        for (const [name, registration] of registrations)
-          if (whollyDisabled(permission(registration.tool, name), permissions)) registrations.delete(name)
-        return {
-          definitions: Array.from(registrations, ([name, registration]) => definition(name, registration.tool)),
-          settle: (input) => {
-            const registration = registrations.get(input.call.name)
-            if (registration) return settleWith(input, registration.identity)
-            return Effect.succeed({ result: { type: "error", value: `Unknown tool: ${input.call.name}` } })
-          },
-        }
-      }),
+      materialize: (permissions = []) => materialize(undefined, permissions),
+      materializeForSession: (sessionID, permissions = []) => materialize(sessionID, permissions),
     })
   }),
 )
@@ -129,19 +178,19 @@ const layer = Layer.effect(
   Service.use((registry) => Effect.succeed(Tools.Service.of({ register: registry.register }))),
 ).pipe(Layer.provideMerge(registryLayer))
 
-function whollyDisabled(action: string, rules: PermissionV2.Ruleset) {
+export function isVisible(action: string, rules: PermissionV2.Ruleset) {
   const rule = rules.findLast((rule) => Wildcard.match(action, rule.action))
-  return rule?.resource === "*" && rule.effect === "deny"
+  return rule?.resource !== "*" || rule.effect !== "deny"
 }
 
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ApplicationTools.node, ToolOutputStore.node],
+  deps: [ApplicationTools.node, MCPTools.node, ToolOutputStore.node],
 })
 
 export const toolsNode = makeLocationNode({
   service: Tools.Service,
   layer,
-  deps: [ApplicationTools.node, ToolOutputStore.node],
+  deps: [ApplicationTools.node, MCPTools.node, ToolOutputStore.node],
 })

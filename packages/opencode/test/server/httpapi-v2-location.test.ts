@@ -123,4 +123,29 @@ describe("v2 location HttpApi", () => {
     })
     await reader.return(undefined)
   })
+
+  test(
+    "keeps more than 256 queued EventV2 payloads without closing the stream",
+    async () => {
+      await using subscriber = await tmpdir({ git: true })
+      await using publisher = await tmpdir({ git: true })
+      const response = await request("/api/event", subscriber.path)
+      const reader = eventStream(response.body!)
+      expect((await readEvent(reader)).type).toBe("server.connected")
+
+      const responses = await Promise.all(
+        Array.from({ length: 300 }, () => request("/session", publisher.path, { method: "POST" })),
+      )
+      expect(responses.every((result) => result.status === 200)).toBeTrue()
+
+      const created = []
+      while (created.length < responses.length) {
+        const event = await readEvent(reader)
+        if (event.type === "session.created" && event.location?.directory === publisher.path) created.push(event)
+      }
+      expect(created).toHaveLength(300)
+      await reader.return(undefined)
+    },
+    30_000,
+  )
 })

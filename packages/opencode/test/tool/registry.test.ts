@@ -21,6 +21,7 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { MCP } from "@/mcp"
 import type { Tool as MCPToolDef } from "@modelcontextprotocol/sdk/types.js"
+import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
 
 const configLayer = TestConfig.layer({
   directories: () => InstanceState.directory.pipe(Effect.map((dir) => [path.join(dir, ".stodex")])),
@@ -33,8 +34,10 @@ const brokenPluginLayer = Layer.succeed(
   Plugin.Service,
   Plugin.Service.of({
     init: () => Effect.void,
+    reload: () => Effect.void,
     trigger: ((_name: unknown, _input: unknown, output: unknown) =>
       Effect.succeed(output)) as Plugin.Interface["trigger"],
+    errors: () => Effect.succeed([]),
     list: () =>
       Effect.succeed([
         {
@@ -54,13 +57,22 @@ const root = LayerNode.group([ToolRegistry.node, Agent.node])
 const replacements = [
   [Config.node, configLayer],
   [RuntimeFlags.node, RuntimeFlags.layer({ experimentalBackgroundSubagents: false })],
+  [LocationServiceMap.node, locationServiceMapLayer],
 ] as const
 
 const it = testEffect(LayerNode.compile(root, replacements))
+const withTui = testEffect(
+  LayerNode.compile(root, [
+    [Config.node, configLayer],
+    [RuntimeFlags.node, RuntimeFlags.layer({ client: "tui", experimentalBackgroundSubagents: false })],
+    [LocationServiceMap.node, locationServiceMapLayer],
+  ]),
+)
 const withCodeMode = testEffect(
   LayerNode.compile(root, [
     [Config.node, configLayer],
     [RuntimeFlags.node, RuntimeFlags.layer({ experimentalCodeMode: true })],
+    [LocationServiceMap.node, locationServiceMapLayer],
     [
       MCP.node,
       Layer.mock(MCP.Service, {
@@ -84,6 +96,7 @@ const withEmptyCodeMode = testEffect(
   LayerNode.compile(root, [
     [Config.node, configLayer],
     [RuntimeFlags.node, RuntimeFlags.layer({ experimentalCodeMode: true })],
+    [LocationServiceMap.node, locationServiceMapLayer],
     [
       MCP.node,
       Layer.mock(MCP.Service, {
@@ -100,6 +113,24 @@ afterEach(async () => {
 })
 
 describe("tool.registry", () => {
+  withTui.instance("exposes question to the interactive TUI", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const agents = yield* Agent.Service
+      const ids = yield* registry.ids()
+      const tools = yield* registry.tools({
+        providerID: ProviderV2.ID.opencode,
+        modelID: ModelV2.ID.make("test"),
+        agent: yield* agents.defaultInfo(),
+      })
+
+      expect(ids).toContain("AskUserQuestion")
+      expect(ids).toContain("question")
+      expect(tools.map((tool) => tool.id)).toContain("AskUserQuestion")
+      expect(tools.map((tool) => tool.id)).toContain("question")
+    }),
+  )
+
   it.instance("does not expose task_status", () =>
     Effect.gen(function* () {
       const registry = yield* ToolRegistry.Service

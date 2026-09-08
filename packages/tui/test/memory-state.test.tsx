@@ -50,6 +50,7 @@ test("memory panel cache follows CCB refresh, settings, and compaction invalidat
         return Response.json([])
       }
       if (url.pathname === "/question" || url.pathname === "/command") return Response.json([])
+      if (url.pathname === "/skill") return Response.json([])
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
       if (url.pathname === "/path") {
@@ -113,6 +114,13 @@ test("memory panel cache follows CCB refresh, settings, and compaction invalidat
       },
     })
     expect(memoryContent(await current.getMemoryPanelData())).toBe("fourth")
+
+    const userMemory = path.join(config, "STODEX.md")
+    await writeFile(userMemory, "")
+    expect((await current.getMemoryPanelData()).files.find((file) => file.path === userMemory)?.exists).toBe(false)
+    const context = await current.getContextData({})
+    expect(context.memoryFiles.find((file) => file.path === userMemory)?.tokens).toBe(0)
+    expect((await current.getMemoryPanelData()).files.find((file) => file.path === userMemory)?.exists).toBe(true)
   } finally {
     instance.unmount()
     instance.cleanup()

@@ -35,9 +35,10 @@ export function createSharedResources(
   budgetTotal: number | null,
   maxConcurrency?: number,
 ): SharedResources {
+  const concurrency = clampMaxConcurrency(maxConcurrency)
   return {
-    semaphore: new Semaphore(clampMaxConcurrency(maxConcurrency)),
-    budget: new Budget(budgetTotal),
+    semaphore: new Semaphore(concurrency),
+    budget: new Budget(budgetTotal, concurrency),
     agentCountBox: { value: 0 },
     agentIdSeq: { value: 0 },
     depth: 0,

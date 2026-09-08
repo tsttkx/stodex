@@ -1,5 +1,4 @@
 export {
-  WORKFLOW_COMPAT_DIR_NAME,
   WORKFLOW_DIR_NAME,
   WORKFLOW_SCRIPT_EXTENSIONS,
 } from "./constants.js"

@@ -193,6 +193,39 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("replaces pure deferred-tool references with the source placeholder", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<BedrockConverse.BedrockConverseBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [{ type: "tool-reference", name: "DeferredRead" }],
+            }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(prepared.body.messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          {
+            toolResult: {
+              toolUseId: "call_search",
+              content: [{ text: "[Tool references removed - tool search not enabled]" }],
+              status: "success",
+            },
+          },
+        ],
+      })
+    }),
+  )
+
   it.effect("lowers image content in tool-result messages", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(

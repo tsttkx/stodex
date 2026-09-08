@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
-import { renderSync, Text, ThemeProvider } from "@anthropic/ink"
+import { KeybindingSetup, parseBindings, renderSync, Text, ThemeProvider } from "@anthropic/ink"
 import React from "react"
 import stripAnsi from "strip-ansi"
 import { CoordinatorTaskPanel } from "../src-ink/CoordinatorAgentStatus"
 import { TuiConfig } from "../src-ink/config"
-import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
+import { AppStateProvider, AppStoreContext, settleProjectedAssistantMessage, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState, MessageBundle } from "../src-ink/state"
+import { TeammateViewHeader } from "../src-ink/TeammateViewHeader"
+import { createStore } from "../src-ink/store"
+import { AsyncAgentDetailDialog } from "../src-ink/tasks/AsyncAgentDetailDialog"
+import { BackgroundTasksDialog } from "../src-ink/tasks/BackgroundTasksDialog"
 import { BackgroundTaskStatus } from "../src-ink/tasks/BackgroundTaskStatus"
 import { BackgroundTaskLine } from "../src-ink/tasks/BackgroundTask"
 import { buildTaskViewModel, PANEL_GRACE_MS } from "../src-ink/tasks/model"
 import type { LocalAgentTask } from "../src-ink/tasks/types"
+import { ToolMessage } from "../src-ink/tool-message"
 import type { TuiInput } from "../src-ink/types"
 
 test("task model admits running foreground and background Agents while excluding workflow sessions", () => {
@@ -50,6 +55,354 @@ test("completed foreground Agents leave the CCB coordinator panel immediately", 
   expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
 })
 
+test("running child session remains visible across transient idle until explicit completion", () => {
+  const now = Date.now()
+  const child = session("agent-starting", "Inspect startup lifecycle", "root", now, {
+    forkTranscript: { querySource: "agent:builtin:explore" },
+  })
+  const state = taskState(now, [], [child])
+  state.status[child.id] = { type: "busy" }
+
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{
+    id: child.id,
+    name: "explore",
+    description: "Inspect startup lifecycle",
+    status: "running",
+  }])
+
+  state.status[child.id] = { type: "idle" }
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{
+    id: child.id,
+    status: "running",
+  }])
+
+  state.messages[child.id] = [
+    {
+      info: {
+        id: "agent-starting-result",
+        sessionID: child.id,
+        role: "assistant",
+        finish: "tool-calls",
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now, completed: now + 1_000 },
+      },
+      parts: [
+        {
+          id: "agent-starting-text",
+          sessionID: child.id,
+          messageID: "agent-starting-result",
+          type: "text",
+          text: "Still inspecting",
+        },
+      ],
+    } as MessageBundle,
+  ]
+  expect(buildTaskViewModel(state, now + 1_000).agents[0]).toMatchObject({
+    id: child.id,
+    status: "running",
+  })
+
+  state.messages[child.id] = [
+    {
+      info: {
+        id: "agent-starting-result",
+        sessionID: child.id,
+        role: "assistant",
+        finish: "stop",
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now, completed: now + 1_000 },
+      },
+      parts: [
+        {
+          id: "agent-starting-text",
+          sessionID: child.id,
+          messageID: "agent-starting-result",
+          type: "text",
+          text: "Done",
+        },
+      ],
+    } as MessageBundle,
+  ]
+  expect(buildTaskViewModel(state, now + 1_000).agents[0]).toMatchObject({
+    id: child.id,
+    status: "completed",
+    result: "Done",
+  })
+  expect(buildTaskViewModel(state, now + 1_000 + PANEL_GRACE_MS + 1).agents).toHaveLength(0)
+})
+
+test("pending parent Task projection does not hide the registered child row", () => {
+  const now = Date.now()
+  const child = session("agent-pending", "Inspect projection handoff", "root", now, {
+    forkTranscript: { querySource: "agent:builtin:explore" },
+  })
+  const state = taskState(now, [], [child])
+  state.status[child.id] = { type: "busy" }
+  state.messages.root = [
+    {
+      info: { id: "parent-pending", sessionID: "root", role: "assistant" },
+      parts: [
+        {
+          id: "parent-pending-task",
+          sessionID: "root",
+          messageID: "parent-pending",
+          type: "tool",
+          callID: "pending-call",
+          tool: "Task",
+          state: {
+            status: "pending",
+            input: { description: "Inspect projection handoff" },
+            raw: "",
+          },
+        },
+      ],
+    } as MessageBundle,
+  ]
+
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{
+    id: child.id,
+    status: "running",
+  }])
+})
+
+test("Agent elapsed time anchors to child session creation instead of the parent Task completion", () => {
+  const now = Date.now()
+  const state = taskState(
+    now,
+    [taskCall("long child", true, "agent-long", now)],
+    [session("agent-long", "Long child", "root", now - 5_000)],
+  )
+
+  expect(buildTaskViewModel(state, now).agents[0]?.startTime).toBe(now - 5_000)
+})
+
+test("task model projects V2 async Task structured output into the CCB Main and Agent tree", () => {
+  const now = Date.now()
+  const state = taskState(now, [], [session("agent-v2", "V2 worker", "root", now)])
+  state.status["agent-v2"] = { type: "busy" }
+  state.messages.root = [
+    {
+      info: { id: "message-v2", sessionID: "root", role: "assistant" },
+      parts: [
+        {
+          id: "part-v2",
+          sessionID: "root",
+          messageID: "message-v2",
+          type: "tool",
+          callID: "call-v2",
+          tool: "Task",
+          state: {
+            status: "completed",
+            input: {
+              prompt: "Inspect the V2 runner",
+              description: "Inspect V2 runner",
+              subagent_type: "explore",
+              run_in_background: true,
+            },
+            output: "[]",
+            title: "Task",
+            metadata: {
+              status: "async_launched",
+              taskID: "agent-v2",
+              agentId: "agent-v2",
+              description: "Inspect V2 runner",
+              prompt: "Inspect the V2 runner",
+              outputFile: "task:agent-v2",
+            },
+            time: { start: now - 1_000, end: now },
+          },
+        },
+      ],
+    } as MessageBundle,
+  ]
+
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([
+    {
+      id: "agent-v2",
+      isBackgrounded: true,
+      name: "explore",
+      description: "Inspect V2 runner",
+      prompt: "Inspect the V2 runner",
+      status: "running",
+    },
+  ])
+})
+
+test("V2 async Agent stays visible before the child status event and completes when the child result arrives", () => {
+  const now = Date.now()
+  const state = taskState(now, [], [session("agent-v2", "V2 worker", "root", now)])
+  state.messages.root = [
+    {
+      info: { id: "message-v2", sessionID: "root", role: "assistant" },
+      parts: [
+        {
+          id: "part-v2",
+          sessionID: "root",
+          messageID: "message-v2",
+          type: "tool",
+          callID: "call-v2",
+          tool: "Task",
+          state: {
+            status: "completed",
+            input: {
+              prompt: "Inspect the V2 runner",
+              description: "Inspect V2 runner",
+              subagent_type: "explore",
+              run_in_background: true,
+            },
+            output: "[]",
+            title: "Task",
+            metadata: {
+              status: "async_launched",
+              taskID: "agent-v2",
+              agentId: "agent-v2",
+            },
+            time: { start: now - 1_000, end: now },
+          },
+        },
+      ],
+    } as MessageBundle,
+  ]
+
+  expect(buildTaskViewModel(state, now).agents[0]?.status).toBe("running")
+
+  state.messages["agent-v2"] = [
+    {
+      info: {
+        id: "agent-v2-result",
+        sessionID: "agent-v2",
+        role: "assistant",
+        finish: "stop",
+        tokens: { input: 10, output: 4, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now, completed: now + 1_000 },
+      },
+      parts: [
+        { id: "agent-v2-text", sessionID: "agent-v2", messageID: "agent-v2-result", type: "text", text: "Done" },
+      ],
+    } as MessageBundle,
+  ]
+
+  expect(buildTaskViewModel(state, now + 1_000).agents[0]).toMatchObject({
+    status: "completed",
+    result: "Done",
+  })
+})
+
+test("real V2 TaskOutput timeout and not_ready states keep all Agents running with their Task descriptions", async () => {
+  const now = Date.now()
+  const agents = [
+    ["ses_fc927e3b2ffee8d9XZsJiU6r7E", "explore", "审查项目结构与文件组织", "timeout"],
+    ["ses_fc927e27fffe6cqClxJgwYEN1E", "general", "审查出题规范与题目内容", "not_ready"],
+    ["ses_fc927e0e2ffe3tbvl0ceeCNvxW", "general", "审查代码与配置", "timeout"],
+    ["ses_fc927df17ffe0h96cNIfCAw6gw", "general", "审查样例与参考程序", "not_ready"],
+    ["ses_fc927ddabffeO7mGcdvU3vmXRJ", "explore", "审查任务状态与交付风险", "timeout"],
+  ] as const
+  const state = taskState(
+    now,
+    [],
+    agents.map(([id, role, description]) => session(id, description, "root", now, { role })),
+  )
+  state.messages.root = [
+    {
+      info: { id: "real-launches", sessionID: "root", role: "assistant" },
+      parts: agents.map(([id, role, description], index) => ({
+        id: `launch-${id}`,
+        sessionID: "root",
+        messageID: "real-launches",
+        type: "tool" as const,
+        callID: `launch-call-${index}`,
+        tool: "task",
+        state: {
+          status: "completed" as const,
+          input: {
+            description,
+            prompt: `只读执行：${description}`,
+            subagent_type: role,
+            run_in_background: true,
+          },
+          output: "[]",
+          title: "Task",
+          metadata: {
+            status: "async_launched",
+            taskID: id,
+            agentId: id,
+            description,
+            prompt: `只读执行：${description}`,
+          },
+          time: { start: now - 12_000 + index * 1_000, end: now - 11_900 + index * 1_000 },
+        },
+      })),
+    } as MessageBundle,
+    {
+      info: { id: "real-task-outputs", sessionID: "root", role: "assistant" },
+      parts: agents.map(([id, , description, retrieval], index) => ({
+        id: `output-${id}`,
+        sessionID: "root",
+        messageID: "real-task-outputs",
+        type: "tool" as const,
+        callID: `output-call-${index}`,
+        tool: "TaskOutput",
+        state: {
+          status: "completed" as const,
+          input: { task_id: id, block: retrieval === "timeout", timeout: 30_000 },
+          output: "[]",
+          title: "TaskOutput",
+          metadata: {
+            retrieval_status: retrieval,
+            task: {
+              task_id: id,
+              task_type: "local_agent",
+              status: "running",
+              description,
+              output: "",
+              prompt: `只读执行：${description}`,
+              result: "",
+            },
+          },
+          time: { start: now - 2_000, end: now - 1_000 },
+        },
+      })),
+    } as MessageBundle,
+  ]
+  agents.forEach(([id, , description]) => {
+    state.status[id] = { type: "idle" }
+    state.messages[id] = [
+      {
+        info: {
+          id: `partial-${id}`,
+          sessionID: id,
+          role: "assistant",
+          tokens: { input: 1_000, output: 200, reasoning: 50, cache: { read: 0, write: 0 } },
+          time: { created: now - 5_000, completed: now - 4_000 },
+        },
+        parts: [
+          {
+            id: `partial-text-${id}`,
+            sessionID: id,
+            messageID: `partial-${id}`,
+            type: "text",
+            text: `${description}仍在执行`,
+          },
+        ],
+      } as MessageBundle,
+    ]
+  })
+
+  const tasks = buildTaskViewModel(state, now).agents
+  expect(tasks).toHaveLength(5)
+  expect(tasks.map((task) => [task.description, task.status, task.result])).toEqual(
+    agents.map(([, , description]) => [description, "running", undefined]),
+  )
+  expect(buildTaskViewModel(state, now + PANEL_GRACE_MS + 1).agents).toHaveLength(5)
+
+  const output = await renderText(
+    <CoordinatorTaskPanel tasks={tasks} onViewMain={() => {}} onViewAgent={() => {}} />,
+  )
+  expect(output).toContain("审查项目结构与文件组织")
+  expect(output).toContain("▶")
+  expect(output).not.toContain("⏸0s")
+})
+
 test("task model uses the CCB latest-input plus cumulative-output token count", () => {
   const now = Date.now()
   const state = taskState(
@@ -63,6 +416,229 @@ test("task model uses the CCB latest-input plus cumulative-output token count", 
   ]
 
   expect(buildTaskViewModel(state, now).agents[0]?.tokenCount).toBe(2_230)
+})
+
+test("unsettled V2 placeholder does not reset CCB Agent token progress", () => {
+  const now = Date.now()
+  const state = taskState(
+    now,
+    [taskCall("streaming usage", true, "agent-streaming", now)],
+    [session("agent-streaming", "Streaming usage", "root", now)],
+  )
+  state.messages["agent-streaming"] = [
+    assistantUsage("agent-streaming", "settled-one", 100, 40, 10, 900, 0, 1_050),
+    assistantUsage("agent-streaming", "projected-two", 0, 0, 0, 0, 0, 0),
+  ]
+
+  expect(buildTaskViewModel(state, now).agents[0]?.tokenCount).toBe(1_050)
+
+  state.messages = settleProjectedAssistantMessage(
+    state.messages,
+    "agent-streaming",
+    "usage-projected-two",
+    now + 1_000,
+    "tool-calls",
+    0.01,
+    { input: 200, output: 60, reasoning: 20, cache: { read: 1_800, write: 100 } },
+  )
+
+  expect(buildTaskViewModel(state, now + 1_000).agents[0]?.tokenCount).toBe(2_230)
+})
+
+test("step settlement replaces the partial output-only Agent token count with complete usage", () => {
+  const now = Date.now()
+  const state = taskState(
+    now,
+    [taskCall("settled usage", true, "agent-settled", now)],
+    [session("agent-settled", "Settled usage", "root", now)],
+  )
+  state.messages["agent-settled"] = [
+    assistantUsage("agent-settled", "live", 0, 158, 23, 0, 0, now),
+  ]
+
+  expect(buildTaskViewModel(state, now).agents[0]?.tokenCount).toBe(181)
+
+  state.messages = settleProjectedAssistantMessage(
+    state.messages,
+    "agent-settled",
+    "usage-live",
+    now + 1_000,
+    "stop",
+    0.01,
+    { input: 2_600, output: 158, reasoning: 23, cache: { read: 400, write: 0 } },
+  )
+
+  expect(buildTaskViewModel(state, now + 1_000).agents[0]?.tokenCount).toBe(3_181)
+  expect(state.messages["agent-settled"]?.[0]?.info).toMatchObject({
+    finish: "stop",
+    cost: 0.01,
+    tokens: { input: 2_600, output: 158, reasoning: 23, cache: { read: 400, write: 0 } },
+    time: { completed: now + 1_000 },
+  })
+})
+
+test("task model derives Claude Agent detail data and real queued input count from the child session", async () => {
+  const now = Date.now()
+  const state = taskState(
+    now,
+    [taskCall("inspect detail", true, "agent-detail", now - 5_000)],
+    [session("agent-detail", "Inspect detail", "root", now)],
+  )
+  state.pendingInputs = {
+    "agent-detail": [
+      { id: "queued-one", delivery: "steer" },
+      { id: "queued-two", delivery: "queue" },
+    ],
+  }
+  state.messages["agent-detail"] = [
+    {
+      info: { id: "detail-user", sessionID: "agent-detail", role: "user" },
+      parts: [{ id: "detail-prompt", sessionID: "agent-detail", messageID: "detail-user", type: "text", text: "Inspect the real child session" }],
+    } as MessageBundle,
+    {
+      info: {
+        id: "detail-assistant",
+        sessionID: "agent-detail",
+        role: "assistant",
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now - 4_000, completed: now - 1_000 },
+      },
+      parts: [
+        {
+          id: "detail-tool",
+          sessionID: "agent-detail",
+          messageID: "detail-assistant",
+          type: "tool",
+          callID: "detail-call",
+          tool: "write",
+          state: {
+            status: "completed",
+            input: { filePath: "src/report.md", content: "report" },
+            output: "Wrote src/report.md",
+            title: "Write report",
+            metadata: { outputPaths: ["src/report.md"] },
+            time: { start: now - 3_000, end: now - 2_000 },
+          },
+        },
+        { id: "detail-result", sessionID: "agent-detail", messageID: "detail-assistant", type: "text", text: "Agent result summary" },
+      ],
+    } as MessageBundle,
+  ]
+
+  const task = buildTaskViewModel(state, now).agents[0]!
+  expect(task).toMatchObject({
+    prompt: "Inspect the real child session",
+    result: "Agent result summary",
+    queuedCount: 2,
+    toolUseCount: 1,
+    files: ["src/report.md"],
+  })
+  expect(task.recentActivities?.[0]?.label).toContain("Write")
+
+  const detail = await renderText(
+    <AsyncAgentDetailDialog agent={task} onDone={() => {}} onBack={() => {}} />,
+  )
+  expect(detail).toContain("Prompt")
+  expect(detail).toContain("Inspecttherealchildsession")
+  expect(detail).toContain("Result")
+  expect(detail).toContain("Agentresultsummary")
+  expect(detail).toContain("Files")
+  expect(detail).toContain("src/report.md")
+
+  const store = createStore(state)
+  const header = await renderText(
+    <AppStoreContext.Provider value={store}>
+      <TeammateViewHeader task={task} />
+    </AppStoreContext.Provider>,
+  )
+  expect(header).toContain("Viewing@explore")
+  expect(header).toContain("esctoreturn")
+  expect(header).toContain("Inspecttherealchildsession")
+})
+
+test("CCB async Agent detail shortcuts close, go back, and stop from the focused detail", async () => {
+  const task: LocalAgentTask = {
+    type: "local_agent",
+    id: "detail-shortcuts",
+    isBackgrounded: true,
+    name: "explore",
+    description: "Inspect detail shortcuts",
+    status: "running",
+    startTime: Date.now() - 5_000,
+    tokenCount: 120,
+    toolUseCount: 1,
+    prompt: "Inspect detail shortcuts",
+    queuedCount: 0,
+  }
+  const cases = [
+    { key: "\r", expected: "done" },
+    { key: " ", expected: "done" },
+    { key: "\u001b[D", expected: "back" },
+    { key: "x", expected: "stop" },
+    { key: "\u001b", expected: "done" },
+  ] as const
+
+  for (const item of cases) {
+    const calls: string[] = []
+    const harness = renderInteractive(
+      <AsyncAgentDetailDialog
+        agent={task}
+        onDone={() => calls.push("done")}
+        onBack={() => calls.push("back")}
+        onKillAgent={() => calls.push("stop")}
+      />,
+    )
+    try {
+      await Bun.sleep(30)
+      harness.stdin.write(item.key)
+      await waitFor(() => calls.length > 0)
+      expect(calls).toEqual([item.expected])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }
+})
+
+test("CCB background task list navigation opens the selected Agent and left returns to the list", async () => {
+  const tasks = ["first", "second"].map((id): LocalAgentTask => ({
+    type: "local_agent",
+    id,
+    isBackgrounded: true,
+    name: "general",
+    description: `${id} task`,
+    status: "running",
+    startTime: Date.now() - (id === "first" ? 1_000 : 2_000),
+    toolUseCount: 0,
+    queuedCount: 0,
+  }))
+  const calls: string[] = []
+  const harness = renderInteractive(
+    <BackgroundTasksDialog
+      tasks={tasks}
+      onDone={() => calls.push("done")}
+      onLoadAgent={(id) => calls.push(`load:${id}`)}
+      onStopAgent={(task) => calls.push(`stop:${task.id}`)}
+      onStopWorkflow={() => {}}
+      onStopDream={() => {}}
+      onOpenWorkflow={() => {}}
+    />,
+  )
+  try {
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    await waitFor(() => calls.some((call) => call.startsWith("load:")))
+    harness.stdin.write("\u001b[D")
+    await Bun.sleep(30)
+    harness.stdin.write("x")
+    await waitFor(() => calls.some((call) => call.startsWith("stop:")))
+    expect(calls).toEqual(["load:second", "stop:second"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 })
 
 test("Static Workflow task counts real Agents instead of planned tasks and marks paused state", async () => {
@@ -121,6 +697,8 @@ test("CCB coordinator rows and background pill preserve labels and selection hin
     status: "running",
     startTime: Date.now() - 5_000,
     tokenCount: 1_250,
+    toolUseCount: 1,
+    lastActivity: true,
     queuedCount: 2,
   }
   const output = await renderText(
@@ -135,6 +713,86 @@ test("CCB coordinator rows and background pill preserve labels and selection hin
   expect(output).toContain("explore:Inspectthetaskboundary")
   expect(output).toContain("2queued")
   expect(output).toContain("xtostop")
+})
+
+test("completed CCB coordinator rows use Claude's terminal pause separator", async () => {
+  const output = await renderText(
+    <CoordinatorTaskPanel
+      tasks={[
+        {
+          type: "local_agent",
+          id: "agent-done",
+          isBackgrounded: true,
+          name: "general",
+          description: "Task",
+          status: "completed",
+          startTime: Date.now() - 2_000,
+          endTime: Date.now(),
+          tokenCount: 11_800,
+          toolUseCount: 0,
+          lastActivity: false,
+          queuedCount: 0,
+        },
+      ]}
+      onViewMain={() => {}}
+      onViewAgent={() => {}}
+    />,
+  )
+
+  expect(output).toContain("general:Task⏸")
+})
+
+test("TaskOutput renders Claude waiting and expanded result states instead of empty arrays", async () => {
+  const now = Date.now()
+  const running = {
+    id: "part-task-output-running",
+    sessionID: "root",
+    messageID: "message-task-output-running",
+    type: "tool",
+    callID: "call-task-output-running",
+    tool: "TaskOutput",
+    state: {
+      status: "running",
+      input: { task_id: "agent-v2", block: true, timeout: 30_000 },
+      title: "TaskOutput",
+      metadata: {
+        type: "waiting_for_task",
+        taskDescription: "Inspect V2 runner",
+        taskType: "local_agent",
+      },
+      time: { start: now },
+    },
+  } as Extract<MessageBundle["parts"][number], { type: "tool" }>
+  const completed = {
+    ...running,
+    id: "part-task-output-completed",
+    state: {
+      status: "completed",
+      input: running.state.input,
+      output: "[]",
+      title: "TaskOutput",
+      metadata: {
+        retrieval_status: "success",
+        task: {
+          task_id: "agent-v2",
+          task_type: "local_agent",
+          status: "completed",
+          description: "Inspect V2 runner",
+          prompt: "Inspect the V2 runner",
+          result: "Found the V2 runner",
+          output: "Found the V2 runner",
+        },
+      },
+      time: { start: now - 1_000, end: now },
+    },
+  } as Extract<MessageBundle["parts"][number], { type: "tool" }>
+
+  expect(await renderText(<ToolMessage part={running} contentExpanded={false} suppressExpandHint={false} />))
+    .toContain("Waitingfortask(esctogiveadditionalinstructions)")
+  expect(await renderText(<ToolMessage part={completed} contentExpanded={false} suppressExpandHint={false} />))
+    .toContain("Readoutput(ctrl+otoexpand)")
+  expect(await renderText(<ToolMessage part={completed} contentExpanded suppressExpandHint={false} />))
+    .toContain("FoundtheV2runner")
 })
 
 test("explicit child steer keeps the host session and does not inject its permission prompt", async () => {
@@ -193,7 +851,12 @@ test("explicit child steer keeps the host session and does not inject its permis
     },
   }
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
   stdout.on("data", () => {})
 
   function Probe() {
@@ -260,6 +923,8 @@ function taskState(now: number, calls: MessageBundle[], children: Array<Record<s
     },
     todos: {},
     status: {},
+    liveActivity: {},
+    pendingInputs: {},
     providers: [],
     models: [],
     agents: [],
@@ -377,7 +1042,12 @@ function fullSession(id: string, title: string, parentID?: string, agent = "gene
 
 async function renderText(node: React.ReactNode) {
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
   const chunks: string[] = []
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
   const instance = renderSync(<ThemeProvider initialState="dark">{node}</ThemeProvider>, {
@@ -393,6 +1063,47 @@ async function renderText(node: React.ReactNode) {
     instance.cleanup()
   }
 }
+
+function renderInteractive(node: React.ReactNode) {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  stdout.on("data", () => {})
+  return {
+    stdin,
+    instance: renderSync(
+      <KeybindingSetup loadBindings={loadTaskBindings} subscribeToChanges={subscribeToTaskBindings}>
+        <ThemeProvider initialState="dark">{node}</ThemeProvider>
+      </KeybindingSetup>,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+      },
+    ),
+  }
+}
+
+const loadTaskBindings = () => ({
+  bindings: parseBindings([
+    {
+      context: "Confirmation",
+      bindings: {
+        up: "confirm:previous",
+        down: "confirm:next",
+        enter: "confirm:yes",
+        escape: "confirm:no",
+      },
+    },
+  ]),
+  warnings: [],
+})
+
+const subscribeToTaskBindings = () => () => {}
 
 async function waitFor(check: () => boolean, timeoutMs = 4_000) {
   for (let waited = 0; waited < timeoutMs; waited += 50) {

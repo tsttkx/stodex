@@ -200,6 +200,8 @@ const layer = Layer.effectDiscard(
       .register({
         [name]: Tool.make({
           description,
+          searchHint: "search the web for current information",
+          shouldDefer: true,
           input: Input,
           output: Output,
           toModelOutput: ({ output }) => [{ type: "text", text: output.text }],

@@ -110,6 +110,37 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("replaces pure deferred-tool references with the source placeholder", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<Gemini.GeminiBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_search", name: "ToolSearch", input: {} })]),
+            Message.tool({
+              id: "call_search",
+              name: "ToolSearch",
+              resultType: "content",
+              result: [{ type: "tool-reference", name: "DeferredRead" }],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.contents.at(-1)).toEqual({
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              name: "ToolSearch",
+              response: { name: "ToolSearch", content: "[Tool references removed - tool search not enabled]" },
+            },
+          },
+        ],
+      })
+    }),
+  )
+
   it.effect("continues image tool results as inline vision input without base64 text", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare<Gemini.GeminiBody>(

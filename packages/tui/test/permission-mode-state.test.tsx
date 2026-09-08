@@ -31,6 +31,7 @@ test("auto mode sends session permissions and the CCB system prompt through the 
           requests.some((item) => item.path === "/session" && item.method === "POST") ? [created] : [],
         )
       if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
       if (url.pathname === "/permission" || url.pathname === "/question" || url.pathname === "/command")
         return Response.json([])
       return Response.json({})
@@ -47,9 +48,11 @@ test("auto mode sends session permissions and the CCB system prompt through the 
   )
 
   try {
-    await waitFor(() => requests.some((item) => item.path === "/session/created/message"))
+    await waitFor(() => requests.some((item) => item.path === "/api/session/created/prompt"))
     const create = requests.find((item) => item.path === "/session" && item.method === "POST")?.body
-    const prompt = requests.find((item) => item.path === "/session/created/message")?.body
+    const prompt = requests.find((item) => item.path === "/api/session/created/prompt")?.body?.prompt as
+      | Record<string, unknown>
+      | undefined
     expect(create?.permission).toContainEqual({ permission: "edit", pattern: "*", action: "allow" })
     expect(create?.permission).toContainEqual({ permission: "bash", pattern: "*", action: "ask" })
     expect(create?.metadata).toEqual({ permissionMode: "auto" })
@@ -95,6 +98,7 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
       if (url.pathname === `/session/${existing.id}/todo`) return Response.json([])
       if (url.pathname === `/session/${existing.id}` && value.method === "PATCH") return Response.json(existing)
       if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
       if (url.pathname === "/permission" || url.pathname === "/question" || url.pathname === "/command")
         return Response.json([])
       return Response.json({})
@@ -135,6 +139,54 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
     )
     expect(acceptEditsPermission).toContainEqual({ permission: "edit", pattern: "*", action: "allow" })
     expect(acceptEditsPermission?.length).toBeLessThan(existing.permission.length)
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test("startup restores the highest-precedence persisted Claude permission mode", async () => {
+  const modes = new Map([
+    ["userSettings", "plan"],
+    ["projectSettings", "acceptEdits"],
+    ["localSettings", "bypassPermissions"],
+  ])
+  const current = session("configured-mode")
+  const input: TuiInput = {
+    url: "http://stodex.test",
+    args: { sessionID: current.id },
+    config: TuiConfig.resolve({}, { terminalSuspend: false }),
+    events: { subscribe: async () => () => {} },
+    fetch: async (request) => {
+      const value = request instanceof Request ? request : new Request(request)
+      const url = new URL(value.url)
+      if (url.pathname === "/config/providers") return Response.json({ providers: [provider()], default: {} })
+      if (url.pathname === "/agent") return Response.json([agent("general"), agent("plan")])
+      if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}/message`) return Response.json([])
+      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
+      const source = [...modes.keys()].find((item) => url.pathname.endsWith(`/permission-source/${item}`))
+      if (source) return Response.json({ permission: [], permissionMode: modes.get(source) })
+      if (url.pathname === "/permission" || url.pathname === "/question" || url.pathname === "/command") return Response.json([])
+      return Response.json({})
+    },
+  }
+  let observed: string | undefined
+  function Observe() {
+    observed = useAppState((state) => state.permissionMode)
+    return null
+  }
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <AppStateProvider input={input}><Observe /></AppStateProvider>
+    </ThemeProvider>,
+    { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false },
+  )
+  try {
+    await waitFor(() => observed === "bypassPermissions")
+    expect(observed).toBe("bypassPermissions")
   } finally {
     instance.unmount()
     instance.cleanup()

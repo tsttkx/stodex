@@ -10,10 +10,15 @@ import { Catalog } from "./catalog"
 import { CommandV2 } from "./command"
 import { EventV2 } from "./event"
 import { Integration } from "./integration"
+import { Hook } from "./hook"
+import { Location } from "./location"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { PluginHost } from "./plugin/host"
 import { Reference } from "./reference"
+import { PermissionV2 } from "./permission"
 import { SkillV2 } from "./skill"
+import { SessionPlugin } from "./plugin/session"
+import { ToolRegistry } from "./tool/registry"
 import { State } from "./state"
 
 export const ID = Plugin.ID
@@ -148,6 +153,7 @@ export const locationLayer = layer.pipe(
   Layer.provideMerge(Catalog.locationLayer),
   Layer.provideMerge(CommandV2.locationLayer),
   Layer.provideMerge(Integration.locationLayer),
+  Layer.provideMerge(Hook.locationLayer),
   Layer.provideMerge(Reference.locationLayer),
 )
 
@@ -161,7 +167,12 @@ export const node = makeLocationNode({
     Catalog.node,
     CommandV2.node,
     Integration.node,
+    Hook.node,
+    Location.node,
+    PermissionV2.node,
     Reference.node,
+    SessionPlugin.node,
     SkillV2.node,
+    ToolRegistry.toolsNode,
   ],
 })

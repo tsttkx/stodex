@@ -15,6 +15,9 @@ export const ID = Schema.String.check(Schema.isStartsWith("que")).pipe(
 export const Option = Schema.Struct({
   label: Schema.String.annotate({ description: "Display text (1-5 words, concise)" }),
   description: Schema.String.annotate({ description: "Explanation of choice" }),
+  preview: Schema.optional(Schema.String).annotate({
+    description: "Optional markdown preview rendered while this option is focused",
+  }),
 }).annotate({ identifier: "QuestionOption" })
 
 const base = {
@@ -39,15 +42,44 @@ export const Request = Schema.Struct({
   tool: Schema.optional(Tool),
 }).annotate({ identifier: "QuestionRequest" })
 export const Answer = Schema.Array(Schema.String).annotate({ identifier: "QuestionAnswer" })
+export const Annotation = Schema.Struct({
+  preview: Schema.optional(Schema.String),
+  notes: Schema.optional(Schema.String),
+}).annotate({ identifier: "QuestionAnnotation" })
+export const ImageDimensions = Schema.Struct({
+  originalWidth: Schema.optional(Schema.Number),
+  originalHeight: Schema.optional(Schema.Number),
+  displayWidth: Schema.optional(Schema.Number),
+  displayHeight: Schema.optional(Schema.Number),
+}).annotate({ identifier: "QuestionImageDimensions" })
+export const Attachment = Schema.Struct({
+  type: Schema.Literal("image"),
+  data: Schema.String,
+  mediaType: Schema.String,
+  filename: Schema.optional(Schema.String),
+  dimensions: Schema.optional(ImageDimensions),
+}).annotate({ identifier: "QuestionAttachment" })
 export const Reply = Schema.Struct({
   answers: Schema.Array(Answer).annotate({
     description: "User answers in order of questions (each answer is an array of selected labels)",
+  }),
+  annotations: Schema.optional(Schema.Record(Schema.String, Annotation)).annotate({
+    description: "Optional per-question selected preview and user notes",
+  }),
+  attachments: Schema.optional(Schema.Array(Attachment)).annotate({
+    description: "Optional images attached while answering",
+  }),
+  feedback: Schema.optional(Schema.String).annotate({
+    description: "Claude-compatible clarification or plan-interview feedback instead of a final answer",
   }),
 }).annotate({ identifier: "QuestionReply" })
 export const Replied = Schema.Struct({
   sessionID: SessionID,
   requestID: ID,
   answers: Schema.Array(Answer),
+  annotations: Schema.optional(Schema.Record(Schema.String, Annotation)),
+  attachments: Schema.optional(Schema.Array(Attachment)),
+  feedback: Schema.optional(Schema.String),
 }).annotate({
   identifier: "QuestionReplied",
 })

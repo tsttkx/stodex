@@ -1,5 +1,6 @@
 import type { ImageDimensions } from "./types"
 export { isFullscreenEnvEnabled } from "../fullscreen"
+export { useNotifications } from "../notifications"
 
 export const env = { terminal: process.env.TERM_PROGRAM }
 export const isInputModeCharacter = (input: string) => input === "!"
@@ -23,9 +24,3 @@ export const normalizeFullWidthSpace = (input: string) => input.replace(/\u3000/
 export const count = <T>(values: readonly T[], predicate: (value: T) => unknown) =>
   values.reduce((total, value) => total + (predicate(value) ? 1 : 0), 0)
 export const useRegisterOverlay = (_name: string, _active?: boolean) => {}
-export function useNotifications() {
-  return {
-    addNotification: (_notification: { key: string; text: string; priority: string; timeoutMs: number }) => {},
-    removeNotification: (_key: string) => {},
-  }
-}

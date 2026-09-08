@@ -8,7 +8,7 @@ import { mergeDeep } from "remeda"
 import { Global } from "@opencode-ai/core/global"
 import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import fsNode from "fs/promises"
-import { Flag } from "@opencode-ai/core/flag/flag"
+import { Flag, truthy } from "@opencode-ai/core/flag/flag"
 import { Auth } from "../auth"
 import { Env } from "../env"
 import { applyEdits, modify } from "jsonc-parser"
@@ -24,6 +24,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
+import { ConfigClaudeSettings } from "@opencode-ai/core/config/claude-settings"
 import { RemoteAuthError } from "@opencode-ai/core/v1/config/error"
 import { ConfigPermissionV1 } from "@opencode-ai/core/v1/config/permission"
 import { ConfigPluginV1 } from "@opencode-ai/core/v1/config/plugin"
@@ -54,12 +55,47 @@ function mergeConfigConcatArrays(target: Info, source: Info): Info {
 function normalizeLoadedConfig(data: unknown) {
   if (!isRecord(data)) return data
   const copy = { ...data }
+  // V2 location config owns the plural `providers` field. The legacy Config
+  // service still reads the same file for compatibility (notably MCP), so it
+  // must not reject V2-only fields while decoding its V1 view.
+  delete copy.providers
+  delete copy.hooks
+  delete copy.allowedHttpHookUrls
+  delete copy.httpHookAllowedEnvVars
   const hadLegacy = "theme" in copy || "keybinds" in copy || "tui" in copy
   if (!hadLegacy) return copy
   delete copy.theme
   delete copy.keybinds
   delete copy.tui
   return copy
+}
+
+type ClaudeSettingSource = "userSettings" | "projectSettings" | "localSettings"
+
+function claudeSettingSources(): ClaudeSettingSource[] | undefined {
+  const value = process.env.STODEX_CLAUDE_SETTING_SOURCES
+  if (value === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is ClaudeSettingSource =>
+        item === "userSettings" || item === "projectSettings" || item === "localSettings",
+    )
+  } catch {
+    return []
+  }
+}
+
+function claudeDirectories(name: string) {
+  const value = process.env[name]
+  if (!value) return []
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []
+  } catch {
+    return []
+  }
 }
 
 async function substituteWellKnownRemoteConfig(input: {
@@ -120,17 +156,36 @@ type State = {
   directories: string[]
   deps: Fiber.Fiber<void>[]
   consoleState: ConsoleState
+  diagnostics: Diagnostics
+}
+
+export type Diagnostics = {
+  agentParseErrors: ConfigAgent.FailedFile[]
 }
 
 export interface Interface {
   readonly get: () => Effect.Effect<Info>
   readonly getGlobal: () => Effect.Effect<Info>
+  readonly getPermissionSource: (source: PermissionSource) => Effect.Effect<PermissionSourceInfo>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
+  readonly diagnostics: () => Effect.Effect<Diagnostics>
   readonly update: (config: Info) => Effect.Effect<void>
   readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
+  readonly updatePermissionSource: (input: {
+    source: PermissionSource
+    permission: ConfigPermissionV1.Info
+    permissionMode?: PermissionMode
+  }) => Effect.Effect<PermissionSourceInfo>
   readonly invalidate: () => Effect.Effect<void>
   readonly directories: () => Effect.Effect<string[]>
   readonly waitForDependencies: () => Effect.Effect<void>
+}
+
+export type PermissionSource = "userSettings" | "projectSettings" | "localSettings"
+export type PermissionMode = "acceptEdits" | "bypassPermissions" | "default" | "dontAsk" | "plan"
+export type PermissionSourceInfo = {
+  permission: ConfigPermissionV1.Info
+  permissionMode?: PermissionMode
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Config") {}
@@ -138,7 +193,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Co
 export const use = serviceUse(Service)
 
 function globalConfigFile() {
-  const candidates = ["stodex.jsonc", "stodex.json"].map((file) => path.join(Global.Path.config, file))
+  const candidates = ["stodex.jsonc", "stodex.json"].map((file) => path.join(Global.make().config, file))
   for (const file of candidates) {
     if (existsSync(file)) return file
   }
@@ -169,6 +224,18 @@ function writableGlobal(info: Info) {
   // When a user changes config from a value back to default in the Desktop app, we don't want to leave a blank `"shell": "",` key
   if ("shell" in next && next.shell === "") return { ...next, shell: undefined }
   return next
+}
+
+function normalizeAgentModelReset(config: Info): Info {
+  if (!config.agent) return config
+  return {
+    ...config,
+    agent: Object.fromEntries(
+      Object.entries(config.agent).map(([name, agent]) =>
+        agent?.model === "inherit" ? [name, { ...agent, model: undefined }] : [name, agent],
+      ),
+    ),
+  }
 }
 
 const layer = Layer.effect(
@@ -242,11 +309,80 @@ const layer = Layer.effect(
       return yield* loadConfig(text, { path: filepath }, env)
     })
 
+    const loadClaudeSettingsFile = Effect.fnUntraced(function* (filepath: string, env?: Record<string, string>) {
+      yield* Effect.logInfo("loading Claude flag settings", { path: filepath })
+      const text = yield* readConfigFile(filepath)
+      if (!text) return {} as Info
+      const parsed = ConfigParse.jsonc(text, filepath)
+      return yield* loadConfig(
+        JSON.stringify(ConfigClaudeSettings.v1(parsed)),
+        {
+          dir: path.dirname(filepath),
+          source: filepath,
+        },
+        env,
+      )
+    })
+
+    const permissionSourceFile = Effect.fnUntraced(function* (source: PermissionSource) {
+      if (source === "userSettings") return globalConfigFile()
+      const ctx = yield* InstanceState.context
+      const dir = source === "localSettings" ? path.join(ctx.directory, ".stodex") : ctx.directory
+      const candidates = ["stodex.jsonc", "stodex.json"].map((name) => path.join(dir, name))
+      return candidates.find((file) => existsSync(file)) ?? candidates[0]
+    })
+
+    const getPermissionSource = Effect.fn("Config.getPermissionSource")(function* (source: PermissionSource) {
+      const info = yield* loadFile(yield* permissionSourceFile(source))
+      return {
+        permission: info.permission ?? {},
+        ...(info.permission_mode ? { permissionMode: info.permission_mode } : {}),
+      }
+    })
+
+    const writePermissionSource = Effect.fnUntraced(function* (input: {
+      source: PermissionSource
+      permission: ConfigPermissionV1.Info
+      permissionMode?: PermissionMode
+    }) {
+      const file = yield* permissionSourceFile(input.source)
+      const before = (yield* readConfigFile(file)) ?? "{}"
+      const withPermission = applyEdits(
+        before,
+        modify(before, ["permission"], input.permission, {
+          formattingOptions: {
+            insertSpaces: true,
+            tabSize: 2,
+          },
+        }),
+      )
+      const updated = applyEdits(
+        withPermission,
+        modify(withPermission, ["permission_mode"], input.permissionMode, {
+          formattingOptions: {
+            insertSpaces: true,
+            tabSize: 2,
+          },
+        }),
+      )
+      if (updated !== before) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
+      if (input.source === "userSettings" && updated !== before) yield* invalidateGlobal
+      return {
+        permission: input.permission,
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      }
+    })
+
     const loadGlobal = Effect.fnUntraced(function* (env?: Record<string, string>) {
       let result: Info = {}
       // Seed the default global config with the schema for editor completion, but avoid writing when the user
       // explicitly routes config through env-provided paths or content.
-      if (!Flag.OPENCODE_CONFIG && !Flag.OPENCODE_CONFIG_DIR && !Flag.OPENCODE_CONFIG_CONTENT) {
+      if (
+        !Flag.OPENCODE_CONFIG &&
+        !Flag.STODEX_CONFIG_DIR &&
+        !Flag.OPENCODE_CONFIG_DIR &&
+        !Flag.OPENCODE_CONFIG_CONTENT
+      ) {
         const file = globalConfigFile()
         if (!existsSync(file)) {
           yield* fs
@@ -254,10 +390,10 @@ const layer = Layer.effect(
             .pipe(Effect.catch(() => Effect.void))
         }
       }
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "stodex.json"), env))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "stodex.jsonc"), env))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.make().config, "stodex.json"), env))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.make().config, "stodex.jsonc"), env))
 
-      const legacy = path.join(Global.Path.config, "config")
+      const legacy = path.join(Global.make().config, "config")
       if (existsSync(legacy)) {
         yield* Effect.promise(() =>
           import(pathToFileURL(legacy).href, { with: { type: "toml" } })
@@ -266,7 +402,7 @@ const layer = Layer.effect(
               if (provider && model) result.model = `${provider}/${model}`
               result["$schema"] = "https://opencode.ai/config.json"
               result = mergeConfig(result, rest)
-              await fsNode.writeFile(path.join(Global.Path.config, "stodex.json"), JSON.stringify(result, null, 2))
+              await fsNode.writeFile(path.join(Global.make().config, "stodex.json"), JSON.stringify(result, null, 2))
               await fsNode.unlink(legacy)
             })
             .catch(() => {}),
@@ -312,10 +448,18 @@ const layer = Layer.effect(
     const loadInstanceState = Effect.fn("Config.loadInstanceState")(
       function* (ctx: InstanceContext) {
         const auth = yield* authSvc.all().pipe(Effect.orDie)
+        const settingSources = claudeSettingSources()
+        const sourceEnabled = (source: ClaudeSettingSource) =>
+          settingSources === undefined || settingSources.includes(source)
 
         let result: Info = {}
         const authEnv: Record<string, string> = {}
         const consoleManagedProviders = new Set<string>()
+        const agentParseErrors: ConfigAgent.FailedFile[] = []
+        const reportAgentParseError = (failure: ConfigAgent.FailedFile) => {
+          if (agentParseErrors.some((candidate) => candidate.path === failure.path && candidate.error === failure.error)) return
+          agentParseErrors.push(failure)
+        }
         let activeOrgName: string | undefined
 
         const pluginScopeForSource = Effect.fnUntraced(function* (source: string) {
@@ -393,15 +537,17 @@ const layer = Layer.effect(
           }
         }
 
-        const global = Object.keys(authEnv).length ? yield* loadGlobal(authEnv) : yield* getGlobal()
-        yield* merge(Global.Path.config, global, "global")
+        if (sourceEnabled("userSettings")) {
+          const global = Object.keys(authEnv).length ? yield* loadGlobal(authEnv) : yield* getGlobal()
+          yield* merge(Global.make().config, global, "global")
+        }
 
         if (Flag.OPENCODE_CONFIG) {
           yield* merge(Flag.OPENCODE_CONFIG, yield* loadFile(Flag.OPENCODE_CONFIG, authEnv))
           yield* Effect.logDebug("loaded custom config", { path: Flag.OPENCODE_CONFIG })
         }
 
-        if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
+        if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG && sourceEnabled("projectSettings")) {
           for (const file of yield* ConfigPaths.files("stodex", ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
             yield* merge(file, yield* loadFile(file, authEnv), "local")
           }
@@ -411,16 +557,23 @@ const layer = Layer.effect(
         result.mode = result.mode || {}
         result.plugin = result.plugin || []
 
-        const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
+        const directories = (yield* ConfigPaths.directories(ctx.directory, ctx.worktree)).filter((dir) => {
+          if (settingSources === undefined) return true
+          if (path.resolve(dir) === path.resolve(Global.make().config)) return sourceEnabled("userSettings")
+          if (path.resolve(dir) === path.resolve(path.join(ctx.directory, ".stodex")))
+            return sourceEnabled("localSettings")
+          return sourceEnabled("projectSettings")
+        })
 
-        if (Flag.OPENCODE_CONFIG_DIR) {
-          yield* Effect.logDebug("loading config from OPENCODE_CONFIG_DIR", { path: Flag.OPENCODE_CONFIG_DIR })
+        const configDirectory = Flag.STODEX_CONFIG_DIR ?? Flag.OPENCODE_CONFIG_DIR
+        if (configDirectory) {
+          yield* Effect.logDebug("loading config from configured directory", { path: configDirectory })
         }
 
         const deps: Fiber.Fiber<void>[] = []
 
         for (const dir of directories) {
-          if (ConfigDirectory.is(dir) || dir === Flag.OPENCODE_CONFIG_DIR) {
+          if (ConfigDirectory.is(dir) || dir === configDirectory) {
             for (const file of ["stodex.json", "stodex.jsonc"]) {
               const source = path.join(dir, file)
               yield* Effect.logDebug(`loading config from ${source}`)
@@ -455,13 +608,63 @@ const layer = Layer.effect(
           deps.push(dep)
 
           result.command = mergeDeep(result.command ?? {}, yield* Effect.promise(() => ConfigCommand.load(dir)))
-          result.agent = mergeDeep(result.agent ?? {}, yield* Effect.promise(() => ConfigAgent.load(dir)))
-          result.agent = mergeDeep(result.agent ?? {}, yield* Effect.promise(() => ConfigAgent.loadMode(dir)))
+          result.agent = mergeDeep(
+            result.agent ?? {},
+            yield* Effect.promise(() => ConfigAgent.load(dir, reportAgentParseError)),
+          )
+          result.agent = mergeDeep(
+            result.agent ?? {},
+            yield* Effect.promise(() => ConfigAgent.loadMode(dir, reportAgentParseError)),
+          )
           // Auto-discovered plugins under project config directories are already local files, so ConfigPlugin.load
           // returns normalized Specs and we only need to attach origin metadata here.
           const list = yield* Effect.promise(() => ConfigPlugin.load(dir))
           yield* mergePluginOrigins(dir, list)
         }
+
+        if (process.env.STODEX_CLAUDE_FLAG_SETTINGS) {
+          yield* merge(
+            process.env.STODEX_CLAUDE_FLAG_SETTINGS,
+            yield* loadClaudeSettingsFile(process.env.STODEX_CLAUDE_FLAG_SETTINGS, authEnv),
+          )
+          yield* Effect.logDebug("loaded Claude flag settings", { path: process.env.STODEX_CLAUDE_FLAG_SETTINGS })
+        }
+
+        const additionalDirectories = claudeDirectories("STODEX_CLAUDE_ADD_DIRS")
+        if (additionalDirectories.length > 0) {
+          result.skills = {
+            ...result.skills,
+            paths: [
+              ...(result.skills?.paths ?? []),
+              ...additionalDirectories.map((dir) => path.join(dir, ".stodex", "skills")),
+            ],
+          }
+          if (truthy("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")) {
+            const instructions = yield* Effect.forEach(
+              additionalDirectories,
+              (dir) =>
+                fs
+                  .glob("**/*.md", {
+                    cwd: path.join(dir, ".stodex", "rules"),
+                    absolute: true,
+                    include: "file",
+                    dot: true,
+                    symlink: true,
+                  })
+                  .pipe(
+                    Effect.catch(() => Effect.succeed([] as string[])),
+                    Effect.map((rules) => [
+                      path.join(dir, "CLAUDE.md"),
+                      path.join(dir, ".stodex", "CLAUDE.md"),
+                      ...rules.toSorted(),
+                    ]),
+                  ),
+              { concurrency: 8 },
+            )
+            result.instructions = [...(result.instructions ?? []), ...instructions.flat()]
+          }
+        }
+
 
         if (process.env.OPENCODE_CONFIG_CONTENT) {
           const source = "OPENCODE_CONFIG_CONTENT"
@@ -590,6 +793,7 @@ const layer = Layer.effect(
             activeOrgName,
             switchableOrgCount: 0,
           },
+          diagnostics: { agentParseErrors },
         }
       },
       Effect.provideService(FSUtil.Service, fs),
@@ -600,6 +804,16 @@ const layer = Layer.effect(
         return yield* loadInstanceState(ctx).pipe(Effect.orDie)
       }),
     )
+
+    const updatePermissionSource = Effect.fn("Config.updatePermissionSource")(function* (input: {
+      source: PermissionSource
+      permission: ConfigPermissionV1.Info
+      permissionMode?: PermissionMode
+    }) {
+      const result = yield* writePermissionSource(input)
+      yield* InstanceState.invalidate(state)
+      return result
+    })
 
     const get = Effect.fn("Config.get")(function* () {
       return yield* InstanceState.use(state, (s) => s.config)
@@ -613,6 +827,12 @@ const layer = Layer.effect(
       return yield* InstanceState.use(state, (s) => s.consoleState)
     })
 
+    const diagnostics = Effect.fn("Config.diagnostics")(function* () {
+      return yield* InstanceState.use(state, (s) => ({
+        agentParseErrors: [...s.diagnostics.agentParseErrors],
+      }))
+    })
+
     const waitForDependencies = Effect.fn("Config.waitForDependencies")(function* () {
       yield* InstanceState.useEffect(state, (s) =>
         Effect.forEach(s.deps, Fiber.join, { concurrency: "unbounded" }).pipe(Effect.asVoid),
@@ -624,7 +844,10 @@ const layer = Layer.effect(
       const file = path.join(dir, ".stodex", "stodex.json")
       const existing = yield* loadFile(file)
       yield* fs
-        .writeWithDirs(file, JSON.stringify(mergeDeep(writable(existing), writable(config)), null, 2))
+        .writeWithDirs(
+          file,
+          JSON.stringify(mergeDeep(writable(existing), writable(normalizeAgentModelReset(config))), null, 2),
+        )
         .pipe(Effect.orDie)
     })
 
@@ -635,7 +858,7 @@ const layer = Layer.effect(
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
       const file = globalConfigFile()
       const before = (yield* readConfigFile(file)) ?? "{}"
-      const patch = writableGlobal(config)
+      const patch = writableGlobal(normalizeAgentModelReset(config))
 
       let next: Info
       let changed: boolean
@@ -660,9 +883,12 @@ const layer = Layer.effect(
     return Service.of({
       get,
       getGlobal,
+      getPermissionSource,
       getConsoleState,
+      diagnostics,
       update,
       updateGlobal,
+      updatePermissionSource,
       invalidate,
       directories,
       waitForDependencies,

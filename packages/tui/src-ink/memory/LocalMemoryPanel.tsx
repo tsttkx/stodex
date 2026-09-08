@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { Box, Dialog, Text, useInput } from "@anthropic/ink"
 import React, { useCallback, useState } from "react"
-import TextInput from "../ccb/TextInput"
+import TextInput from "../claude/TextInput"
 
 type ActionKind = "list" | "create" | "store" | "fetch" | "entries" | "archive" | "about"
 type Step =

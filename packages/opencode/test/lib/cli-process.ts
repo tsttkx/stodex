@@ -187,7 +187,7 @@ export type CliFixture = {
 // the caller doesn't need to wire it up — the fixture's lifetime is tied to
 // the surrounding Scope.
 export function withCliFixture<A, E>(
-  fn: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient>,
+  fn: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient | FSUtil.Service>,
 ): Effect.Effect<A, E | unknown, Scope.Scope> {
   return Effect.gen(function* () {
     const llm = yield* TestLLMServer
@@ -202,6 +202,9 @@ export function withCliFixture<A, E>(
     )
 
     const configJson = JSON.stringify(testProviderConfig(llm.url))
+    // SessionV2 loads location configuration from files so its catalog, model
+    // resolver, and legacy CLI provider view observe the same test model.
+    yield* fs.writeFileString(path.join(home, "stodex.json"), configJson)
     const env = isolatedEnv(home, configJson)
 
     const spawn = Effect.fn("opencode.spawn")(function* (args: string[], opts?: SpawnOpts) {
@@ -274,11 +277,24 @@ export function withCliFixture<A, E>(
       }
     }
 
+    const writeRunConfig = (opts?: RunOpts) =>
+      fs.writeFileString(
+        path.join(home, "stodex.json"),
+        JSON.stringify({
+          ...testProviderConfig(llm.url),
+          ...(opts?.permission ? { permission: opts.permission } : {}),
+        }),
+      ).pipe(Effect.orDie)
+
     const run = (message: string, opts?: RunOpts): Effect.Effect<RunResult> => {
-      return spawn(runArgs(message, opts), runOpts(opts))
+      return Effect.gen(function* () {
+        yield* writeRunConfig(opts)
+        return yield* spawn(runArgs(message, opts), runOpts(opts))
+      })
     }
 
     const startRun = Effect.fn("opencode.startRun")(function* (message: string, opts?: RunOpts) {
+      yield* writeRunConfig(opts)
       const start = Date.now()
       const options = runOpts(opts)
       const proc = yield* Effect.acquireRelease(
@@ -519,12 +535,12 @@ function expectExit(result: RunResult, expected: number, label = "opencode") {
 export const cliIt = {
   live: <A, E>(
     name: string,
-    body: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient>,
+    body: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient | FSUtil.Service>,
     opts?: number | TestOptions,
   ) => it.live(name, () => withCliFixture(body), opts),
   concurrent: <A, E>(
     name: string,
-    body: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient>,
+    body: (input: CliFixture) => Effect.Effect<A, E, Scope.Scope | HttpClient.HttpClient | FSUtil.Service>,
     opts?: number | TestOptions,
   ) =>
     (process.platform === "win32" ? test : test.concurrent)(

@@ -150,6 +150,12 @@ test('filterActiveRuns: empty input -> empty output', () => {
   expect(filterActiveRuns([])).toEqual([])
 })
 
+test('filterActiveRuns: Static paused and permission runs stay active', () => {
+  const paused = run({ runId: 'paused', status: 'paused' })
+  const permission = run({ runId: 'permission', status: 'permission' })
+  expect(filterActiveRuns([paused, permission]).map(r => r.runId)).toEqual(['paused', 'permission'])
+})
+
 test('filterActiveRuns: all terminal -> empty (panel falls back to "(no active runs)")', () => {
   expect(
     filterActiveRuns([run({ status: 'completed' }), run({ status: 'killed' })]),

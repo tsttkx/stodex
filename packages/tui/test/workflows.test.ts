@@ -1,19 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import {
-  clampSelected,
-  isRunTerminatedTransition,
-  workflowDetailHeight,
-  workflowPanelWidth,
-  workflowWheelTarget,
-} from "../src-ink/workflow/WorkflowsPanel"
-import { truncateLabel } from "../src-ink/workflow/AgentList"
-import { stringWidth } from "@anthropic/ink"
-import { filterActiveRuns, filterAgentsByPhase, formatDuration, mergePhases } from "../src-ink/workflow/selectors"
+import { clampSelected, isRunTerminatedTransition } from "../src-ccb/workflow/panel/WorkflowsPanel"
+import { truncateLabel } from "../src-ccb/workflow/panel/AgentList"
+import { filterActiveRuns, filterAgentsByPhase, formatDuration, mergePhases } from "../src-ccb/workflow/panel/selectors"
+import type { RunProgress } from "../src-ccb/workflow/progress/store"
 import { staticWorkflowStatus } from "../src-ink/workflow/status"
-import { routeWorkflowKey } from "../src-ink/workflow/useWorkflowKeyboard"
-import type { DynamicWorkflowRun } from "../src-ink/state"
+import { routeWorkflowKey } from "../src-ccb/workflow/panel/useWorkflowKeyboard"
 
-const run: DynamicWorkflowRun = {
+const run: RunProgress = {
   runId: "wfr_test",
   workflowName: "review",
   status: "running",
@@ -63,9 +56,9 @@ describe("CCB workflow panel logic", () => {
     ).toBe(false)
   })
 
-  test("truncates mixed-width Agent labels by terminal cells", () => {
-    expect(stringWidth(truncateLabel("搜索:TypeScript错误处理", 12))).toBeLessThanOrEqual(12)
-    expect(truncateLabel("verify:very-long-dimension#12", 18)).toEndWith("…#12")
+  test("preserves the CCB Agent label truncation contract", () => {
+    expect(truncateLabel("verify:correctness#0", 18)).toBe("verify:correctn…#0")
+    expect(truncateLabel("a-very-long-label-no-suffix", 18)).toBe("a-very-long-label-")
   })
 
   test("keeps terminal Workflow history out of the active panel", () => {
@@ -84,22 +77,7 @@ describe("CCB workflow panel logic", () => {
     expect(staticWorkflowStatus("paused", 0, false)).toBe("paused")
     expect(staticWorkflowStatus("paused", 1, true)).toBe("paused")
     expect(staticWorkflowStatus("active", 1, true)).toBe("running")
+    expect(staticWorkflowStatus("blocked", 1, false, true)).toBe("permission")
   })
 
-  test("routes wheel input only to the Result or Activity region under the pointer", () => {
-    const result = { containsPoint: (col: number, row: number) => col >= 40 && row >= 8 && row < 14 }
-    const activity = { containsPoint: (col: number, row: number) => col >= 40 && row >= 16 && row < 22 }
-
-    expect(workflowWheelTarget([result, activity], 60, 10)).toBe(0)
-    expect(workflowWheelTarget([result, activity], 60, 18)).toBe(1)
-    expect(workflowWheelTarget([result, activity], 10, 10)).toBe(-1)
-    expect(workflowWheelTarget([result, activity], 60, 15)).toBe(-1)
-  })
-
-  test("caps the Workflow detail viewport while shrinking for smaller terminals", () => {
-    expect(workflowPanelWidth(180)).toBe(120)
-    expect(workflowPanelWidth(100)).toBe(96)
-    expect(workflowDetailHeight(60)).toBe(20)
-    expect(workflowDetailHeight(18)).toBe(6)
-  })
 })

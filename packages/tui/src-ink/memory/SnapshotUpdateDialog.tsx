@@ -1,6 +1,6 @@
 import React from "react"
 import { Dialog, Text } from "@anthropic/ink"
-import { Select } from "../ccb/CustomSelect"
+import { Select } from "../claude/CustomSelect"
 
 export type AgentMemoryScope = "user" | "project" | "local"
 export type SnapshotChoice = "merge" | "keep" | "replace"

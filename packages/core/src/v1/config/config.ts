@@ -36,6 +36,12 @@ export const Info = Schema.Struct({
   }),
   shell: Schema.optional(Schema.String).annotate({ description: "Default shell to use for terminal and bash tool" }),
   logLevel: Schema.optional(LogLevelRef).annotate({ description: "Log level" }),
+  editorMode: Schema.optional(Schema.Literals(["normal", "vim", "emacs"])).annotate({
+    description: "Prompt editor mode; emacs is retained for backward compatibility",
+  }),
+  shiftEnterKeyBindingInstalled: Schema.optional(Schema.Boolean).annotate({
+    description: "Whether /terminal-setup installed the terminal Shift+Enter binding",
+  }),
   server: Schema.optional(ConfigServerV1.Server).annotate({
     description: "Server configuration for opencode serve and web commands",
   }),
@@ -64,6 +70,16 @@ export const Info = Schema.Struct({
   autoDreamEnabled: Schema.optional(Schema.Boolean).annotate({
     description: "Enable CCB-compatible background memory consolidation",
   }),
+  disableAllHooks: Schema.optional(Schema.Boolean).annotate({
+    description: "Disable all hooks and statusLine execution",
+  }),
+  statusLine: Schema.optional(
+    Schema.Struct({
+      type: Schema.Literal("command"),
+      command: Schema.String,
+      padding: Schema.optional(Schema.Number),
+    }),
+  ).annotate({ description: "Custom status line display configuration" }),
   plugin: Schema.optional(Schema.mutable(Schema.Array(ConfigPluginV1.Spec))),
   share: Schema.optional(Schema.Literals(["manual", "auto", "disabled"])).annotate({
     description:
@@ -137,6 +153,9 @@ export const Info = Schema.Struct({
   }),
   layout: Schema.optional(ConfigLayoutV1.Layout).annotate({ description: "@deprecated Always uses stretch layout." }),
   permission: Schema.optional(ConfigPermissionV1.Info),
+  permission_mode: Schema.optional(
+    Schema.Literals(["acceptEdits", "bypassPermissions", "default", "dontAsk", "plan"]),
+  ),
   tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
   attachment: Schema.optional(ConfigAttachmentV1.Info).annotate({
     description: "Attachment processing configuration, including image size limits and resizing behavior",

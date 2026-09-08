@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { WORKFLOW_RUNS_DIR } from '../constants.js'
+import { requireWorkflowRunId } from '../engine/paths.js'
 
 /**
  * Persist an inline workflow script to the run directory so the caller can
@@ -20,7 +21,7 @@ export async function persistInlineScript(
   runId: string,
   cwd: string,
 ): Promise<string> {
-  const dir = join(cwd, WORKFLOW_RUNS_DIR, runId)
+  const dir = join(cwd, WORKFLOW_RUNS_DIR, requireWorkflowRunId(runId))
   await mkdir(dir, { recursive: true })
   const filePath = join(dir, 'script.js')
   await writeFile(filePath, script, 'utf-8')

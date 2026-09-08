@@ -1,12 +1,10 @@
 import { EventV2 } from "@opencode-ai/core/event"
 import { OpenCodeEvent } from "@opencode-ai/protocol/groups/event"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Queue, Schema, Stream } from "effect"
 import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import { Api } from "../api"
-
-const subscriberCapacity = 256
 
 function eventData(data: unknown): Sse.Event {
   return {
@@ -27,13 +25,17 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
           type: "server.connected",
           data: {},
         }
-        const output = Stream.unwrap(
-          Effect.gen(function* () {
-            // Acquiring the bounded stream installs its listener before readiness is observable.
-            const live = yield* EventV2.allBounded(events, subscriberCapacity)
-            return Stream.make(connected).pipe(Stream.concat(live))
-          }),
-        ).pipe(Stream.map(eventData), Stream.pipeThroughChannel(Sse.encode()))
+        const live = Stream.callback<EventV2.Payload>((queue) =>
+          Effect.acquireRelease(
+            events.listen((event) => Effect.sync(() => Queue.offerUnsafe(queue, event))),
+            (unsubscribe) => unsubscribe,
+          ),
+        )
+        const output = Stream.make(connected).pipe(
+          Stream.concat(live),
+          Stream.map(eventData),
+          Stream.pipeThroughChannel(Sse.encode()),
+        )
         const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
         return HttpServerResponse.stream(
           output.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }), Stream.encodeText),

@@ -3,6 +3,7 @@ export * as Skill from "./skill"
 import { Schema } from "effect"
 import { optional } from "./schema"
 import { AbsolutePath } from "./schema"
+import { Hook } from "./hook"
 
 export interface DirectorySource extends Schema.Schema.Type<typeof DirectorySource> {}
 export const DirectorySource = Schema.Struct({
@@ -21,6 +22,7 @@ export const Info = Schema.Struct({
   name: Schema.String,
   description: Schema.String.pipe(optional),
   slash: Schema.Boolean.pipe(optional),
+  hooks: Hook.Info.pipe(optional),
   location: AbsolutePath,
   content: Schema.String,
 }).annotate({ identifier: "SkillV2.Info" })

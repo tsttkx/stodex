@@ -1,5 +1,5 @@
 import path from "node:path"
-import type { Agent, Config, Model, Path, ToolListItem } from "@opencode-ai/sdk/v2"
+import type { Agent, Config, Model, Path, SessionContextRequest, ToolListItem } from "@opencode-ai/sdk/v2"
 import type { MemoryFileInfo } from "../memory/types"
 import type { MessageBundle } from "../state"
 import type {
@@ -17,6 +17,7 @@ const CACHE_THRESHOLD = 70
 
 export async function analyzeContext(input: {
   messages: MessageBundle[]
+  request?: SessionContextRequest
   model?: Model
   modelName: string
   modelID?: string
@@ -29,7 +30,7 @@ export async function analyzeContext(input: {
   terminalWidth?: number
 }): Promise<ContextData> {
   const messages = currentContextMessages(input.messages)
-  const rawBreakdown = analyzeMessages(messages)
+  const rawBreakdown = input.request ? analyzeRequestMessages(input.request.messages) : analyzeMessages(messages)
   const rawAgents = input.agents
     .filter((agent) => agent.native !== true && !agent.hidden && agent.mode !== "primary")
     .map(
@@ -48,28 +49,54 @@ export async function analyzeContext(input: {
           path: file.path,
           type: file.type,
           tokens: estimateTokens(file.content),
+          characters: file.content.length,
         }),
       ),
   )
-  const rawMcpTools = input.tools
-    .filter((tool): tool is ToolListItem & { server: string } => typeof tool.server === "string")
-    .map((tool) => ({
-      name: tool.id,
-      serverName: tool.server,
-      tokens: estimateTokens(
-        JSON.stringify({
-          name: tool.id,
-          description: tool.description,
-          input_schema: tool.parameters,
-        }),
-      ),
-      isLoaded: true,
-    }))
   const rawSkills = input.skills.map((skill) => ({
     name: skill.name,
     source: skillSource(skill.location, input.paths),
     tokens: estimateTokens([skill.name, skill.description].filter(Boolean).join(" ")),
   }))
+  const loadedToolNames = new Set(input.request?.tools.map((tool) => tool.name) ?? [])
+  const rawMcpTools = input.request
+    ? input.request.availableTools.filter((tool) => tool.isMcp === true).map((tool) => ({
+        name: tool.name,
+        serverName: tool.name.startsWith("mcp__") ? (tool.name.split("__")[1] ?? "unknown") : "unknown",
+        tokens: estimateToolTokens(tool),
+        isLoaded: loadedToolNames.has(tool.name),
+      }))
+    : input.tools
+        .filter((tool): tool is ToolListItem & { server: string } => typeof tool.server === "string")
+        .map((tool) => ({
+          name: tool.id,
+          serverName: tool.server,
+          tokens: estimateTokens(
+            JSON.stringify({
+              name: tool.id,
+              description: tool.description,
+              input_schema: tool.parameters,
+            }),
+          ),
+          isLoaded: true,
+        }))
+  const rawSystemPromptTokens = input.request
+    ? input.request.system.reduce((sum, content) => sum + estimateTokens(content), 0)
+    : 0
+  const rawSystemToolsTokens = input.request
+    ? Math.max(
+        0,
+        input.request.tools
+          .filter((tool) => tool.isMcp !== true)
+          .reduce((sum, tool) => sum + estimateToolTokens(tool), 0) -
+          rawSkills.reduce((sum, skill) => sum + skill.tokens, 0),
+      )
+    : 0
+  const rawDeferredBuiltinTools = input.request
+    ? input.request.availableTools
+        .filter((tool) => tool.isMcp !== true && tool.deferLoading === true && !loadedToolNames.has(tool.name))
+        .map((tool) => ({ name: tool.name, tokens: estimateToolTokens(tool), isLoaded: false }))
+    : []
   const lastUsage = input.messages.findLast(
     (message) => message.info.role === "assistant" && message.info.tokens.input + message.info.tokens.cache.read > 0,
   )
@@ -82,20 +109,26 @@ export async function analyzeContext(input: {
           cache_read_input_tokens: lastUsage.info.tokens.cache.read,
         }
       : null
-  const apiTotal = apiUsage ? apiUsage.input_tokens + apiUsage.cache_read_input_tokens : 0
+  const apiTotal = apiUsage
+    ? apiUsage.input_tokens + apiUsage.cache_creation_input_tokens + apiUsage.cache_read_input_tokens
+    : 0
   const estimatedTotal =
     rawBreakdown.toolCallTokens +
     rawBreakdown.toolResultTokens +
     rawBreakdown.attachmentTokens +
     rawBreakdown.assistantMessageTokens +
     rawBreakdown.userMessageTokens +
+    rawSystemPromptTokens +
+    rawSystemToolsTokens +
     rawAgents.reduce((sum, agent) => sum + agent.tokens, 0) +
     rawMemoryFiles.reduce((sum, file) => sum + file.tokens, 0) +
-    rawMcpTools.reduce((sum, tool) => sum + tool.tokens, 0) +
+    rawMcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) +
     rawSkills.reduce((sum, skill) => sum + skill.tokens, 0)
   const totalTokens = apiTotal || estimatedTotal
   const scale = apiTotal > 0 && estimatedTotal > apiTotal ? apiTotal / estimatedTotal : 1
   const initialBreakdown = scaleBreakdown(rawBreakdown, scale)
+  const initialSystemPromptTokens = Math.floor(rawSystemPromptTokens * scale)
+  const initialSystemToolsTokens = Math.floor(rawSystemToolsTokens * scale)
   const initialAgents = rawAgents.map((agent) => ({ ...agent, tokens: Math.floor(agent.tokens * scale) }))
   const initialMemoryFiles = rawMemoryFiles.map((file) => ({ ...file, tokens: Math.floor(file.tokens * scale) }))
   const initialMcpTools = rawMcpTools.map((tool) => ({ ...tool, tokens: Math.floor(tool.tokens * scale) }))
@@ -105,9 +138,11 @@ export async function analyzeContext(input: {
     scale < 1
       ? totalTokens -
         initialMessageTokens -
+        initialSystemPromptTokens -
+        initialSystemToolsTokens -
         initialAgents.reduce((sum, agent) => sum + agent.tokens, 0) -
         initialMemoryFiles.reduce((sum, file) => sum + file.tokens, 0) -
-        initialMcpTools.reduce((sum, tool) => sum + tool.tokens, 0) -
+        initialMcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) -
         initialSkills.reduce((sum, skill) => sum + skill.tokens, 0)
       : 0
   const messageBreakdown =
@@ -147,6 +182,25 @@ export async function analyzeContext(input: {
           tokens: skill.tokens + (index === 0 ? roundingRemainder : 0),
         }))
       : initialSkills
+  const systemPromptTokens =
+    initialMessageTokens === 0 &&
+    initialAgents.length === 0 &&
+    initialMemoryFiles.length === 0 &&
+    initialMcpTools.every((tool) => !tool.isLoaded) &&
+    initialSkills.length === 0 &&
+    initialSystemPromptTokens > 0
+      ? initialSystemPromptTokens + roundingRemainder
+      : initialSystemPromptTokens
+  const systemToolsTokens =
+    initialMessageTokens === 0 &&
+    initialAgents.length === 0 &&
+    initialMemoryFiles.length === 0 &&
+    initialMcpTools.every((tool) => !tool.isLoaded) &&
+    initialSkills.length === 0 &&
+    initialSystemPromptTokens === 0 &&
+    initialSystemToolsTokens > 0
+      ? initialSystemToolsTokens + roundingRemainder
+      : initialSystemToolsTokens
   const messageTokens =
     messageBreakdown.toolCallTokens +
     messageBreakdown.toolResultTokens +
@@ -155,20 +209,48 @@ export async function analyzeContext(input: {
     messageBreakdown.userMessageTokens
   const knownTokens =
     messageTokens +
+    systemPromptTokens +
+    systemToolsTokens +
     agents.reduce((sum, agent) => sum + agent.tokens, 0) +
     memoryFiles.reduce((sum, file) => sum + file.tokens, 0) +
-    mcpTools.reduce((sum, tool) => sum + tool.tokens, 0) +
+    mcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) +
     skillFrontmatter.reduce((sum, skill) => sum + skill.tokens, 0)
   const categories: ContextCategory[] = [
-    ...(totalTokens > knownTokens
+    ...(!input.request && totalTokens > knownTokens
       ? [{ name: "System prompt & tools", tokens: totalTokens - knownTokens, color: "inactive" as const }]
       : []),
-    ...(mcpTools.reduce((sum, tool) => sum + tool.tokens, 0) > 0
+    ...(systemPromptTokens > 0
+      ? [{ name: "System prompt", tokens: systemPromptTokens, color: "promptBorder" as const }]
+      : []),
+    ...(systemToolsTokens > 0
+      ? [{ name: "System tools", tokens: systemToolsTokens, color: "inactive" as const }]
+      : []),
+    ...(mcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) > 0
       ? [
           {
             name: "MCP tools",
-            tokens: mcpTools.reduce((sum, tool) => sum + tool.tokens, 0),
+            tokens: mcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0),
             color: "cyan_FOR_SUBAGENTS_ONLY" as const,
+          },
+        ]
+      : []),
+    ...(mcpTools.filter((tool) => !tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) > 0
+      ? [
+          {
+            name: "MCP tools (deferred)",
+            tokens: mcpTools.filter((tool) => !tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0),
+            color: "inactive" as const,
+            isDeferred: true,
+          },
+        ]
+      : []),
+    ...(rawDeferredBuiltinTools.length > 0
+      ? [
+          {
+            name: "System tools (deferred)",
+            tokens: rawDeferredBuiltinTools.reduce((sum, tool) => sum + tool.tokens, 0),
+            color: "inactive" as const,
+            isDeferred: true,
           },
         ]
       : []),
@@ -203,7 +285,7 @@ export async function analyzeContext(input: {
       ? [{ name: "Messages", tokens: messageTokens, color: "purple_FOR_SUBAGENTS_ONLY" as const }]
       : []),
   ]
-  const contextWindow = input.model?.limit.context ?? 0
+  const contextWindow = input.request?.model.context ?? input.model?.limit.context ?? 0
   const autoCompactEnabled = input.compaction?.auto !== false
   const autoCompactThreshold =
     contextWindow > 0 && autoCompactEnabled
@@ -213,7 +295,7 @@ export async function analyzeContext(input: {
             input.model.limit.input -
               (input.compaction?.reserved ?? Math.min(DEFAULT_COMPACTION_BUFFER, input.model.limit.output)),
           )
-        : Math.max(0, contextWindow - (input.model?.limit.output ?? 0))
+        : Math.max(0, contextWindow - (input.request?.model.output ?? input.model?.limit.output ?? 0))
       : undefined
   const reservedTokens = autoCompactThreshold === undefined ? 0 : Math.max(0, contextWindow - autoCompactThreshold)
   if (reservedTokens > 0) {
@@ -246,6 +328,7 @@ export async function analyzeContext(input: {
     modelID: input.modelID,
     memoryFiles,
     mcpTools,
+    deferredBuiltinTools: rawDeferredBuiltinTools,
     agents,
     skills:
       skillFrontmatter.length > 0
@@ -282,6 +365,60 @@ function currentContextMessages(messages: MessageBundle[]) {
   const tailIndex = part.tail_start_id ? messages.findIndex((message) => message.info.id === part.tail_start_id) : -1
   if (tailIndex < 0 || tailIndex >= compactionIndex) return messages.slice(compactionIndex)
   return [compaction, summary, ...messages.slice(tailIndex, compactionIndex), ...messages.slice(summaryIndex + 1)]
+}
+
+function analyzeRequestMessages(messages: SessionContextRequest["messages"]): ContextMessageBreakdown {
+  const toolCallsByType = new Map<string, number>()
+  const toolResultsByType = new Map<string, number>()
+  const attachmentsByType = new Map<string, number>()
+  const totals = {
+    toolCallTokens: 0,
+    toolResultTokens: 0,
+    attachmentTokens: 0,
+    assistantMessageTokens: 0,
+    userMessageTokens: 0,
+  }
+  messages.forEach((message) => {
+    message.content.forEach((part) => {
+      if (part.type === "text" || part.type === "reasoning") {
+        const tokens = estimateTokens(part.text)
+        if (message.role === "assistant") totals.assistantMessageTokens += tokens
+        else totals.userMessageTokens += tokens
+        return
+      }
+      if (part.type === "tool-call") {
+        const tokens = estimateTokens(`${part.name}${JSON.stringify(part.input) ?? ""}`)
+        totals.toolCallTokens += tokens
+        toolCallsByType.set(part.name, (toolCallsByType.get(part.name) ?? 0) + tokens)
+        return
+      }
+      if (part.type === "tool-result") {
+        const tokens = estimateTokens(
+          typeof part.result === "string" ? part.result : (JSON.stringify(part.result) ?? String(part.result)),
+        )
+        totals.toolResultTokens += tokens
+        toolResultsByType.set(part.name, (toolResultsByType.get(part.name) ?? 0) + tokens)
+        return
+      }
+      const tokens = Math.round(part.dataLength / 4)
+      totals.attachmentTokens += tokens
+      attachmentsByType.set(part.mediaType, (attachmentsByType.get(part.mediaType) ?? 0) + tokens)
+    })
+  })
+  const names = new Set([...toolCallsByType.keys(), ...toolResultsByType.keys()])
+  return {
+    ...totals,
+    toolCallsByType: Array.from(names)
+      .map((name) => ({
+        name,
+        callTokens: toolCallsByType.get(name) ?? 0,
+        resultTokens: toolResultsByType.get(name) ?? 0,
+      }))
+      .toSorted((left, right) => right.callTokens + right.resultTokens - left.callTokens - left.resultTokens),
+    attachmentsByType: Array.from(attachmentsByType, ([name, tokens]) => ({ name, tokens })).toSorted(
+      (left, right) => right.tokens - left.tokens,
+    ),
+  }
 }
 
 function analyzeMessages(messages: MessageBundle[]) {
@@ -470,6 +607,12 @@ function buildGrid(categories: ContextCategory[], contextWindow: number, termina
 
 function estimateTokens(content: string) {
   return Math.round(content.length / 4)
+}
+
+function estimateToolTokens(tool: SessionContextRequest["tools"][number]) {
+  return estimateTokens(
+    JSON.stringify({ name: tool.name, description: tool.description, input_schema: tool.inputSchema }) ?? "",
+  )
 }
 
 function skillSource(location: string, paths?: Pick<Path, "home" | "config" | "worktree" | "directory">) {

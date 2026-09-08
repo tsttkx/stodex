@@ -48,6 +48,8 @@ export function migrate(info: typeof ConfigV1.Info.Type) {
     autoMemoryEnabled: info.autoMemoryEnabled,
     autoMemoryDirectory: info.autoMemoryDirectory,
     autoDreamEnabled: info.autoDreamEnabled,
+    disableAllHooks: info.disableAllHooks,
+    statusLine: info.statusLine,
     watcher: info.watcher,
     formatter: info.formatter,
     lsp: info.lsp,
@@ -151,16 +153,28 @@ function migrateMcp(info: ConfigMCPV1.Info) {
       disabled,
       timeout: info.timeout === undefined ? undefined : { request: info.timeout },
     }
+  if (info.type === "websocket")
+    return {
+      type: info.type,
+      url: info.url,
+      headers: info.headers,
+      headers_helper: info.headersHelper,
+      disabled,
+      timeout: info.timeout === undefined ? undefined : { request: info.timeout },
+    }
   return {
     type: info.type,
+    transport: info.transport,
     url: info.url,
     headers: info.headers,
+    headers_helper: info.headersHelper,
     oauth: info.oauth && {
       client_id: info.oauth.clientId,
       client_secret: info.oauth.clientSecret,
       scope: info.oauth.scope,
       callback_port: info.oauth.callbackPort,
       redirect_uri: info.oauth.redirectUri,
+      auth_server_metadata_url: info.oauth.authServerMetadataUrl,
     },
     disabled,
     timeout: info.timeout === undefined ? undefined : { request: info.timeout },

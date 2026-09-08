@@ -11,9 +11,27 @@ import { QuestionTool } from "./question"
 import { ReadTool } from "./read"
 import { SkillTool } from "./skill"
 import { TodoWriteTool } from "./todowrite"
+import { PlanExitTool } from "./plan-exit"
+import { PlanEnterTool } from "./plan-enter"
+import { TaskTool } from "./task"
+import { TaskOutputTool } from "./task-output"
+import { TaskStopTool } from "./task-stop"
+import { TaskCreateTool } from "./task-create"
+import { TaskGetTool } from "./task-get"
+import { TaskListTool } from "./task-list"
+import { TaskUpdateTool } from "./task-update"
+import { ListMcpResourcesTool } from "./mcp-resources"
+import { NotebookEditTool } from "./notebook-edit"
+import { ToolSearchTool } from "./tool-search"
 import { WebFetchTool } from "./webfetch"
 import { WebSearchTool } from "./websearch"
 import { WriteTool } from "./write"
+import { TeamCreateTool } from "./team"
+import { TeamDeleteTool } from "./team-delete"
+import { SendMessageTool } from "./send-message"
+import { CronCreateTool } from "./cron-create"
+import { CronDeleteTool } from "./cron-delete"
+import { CronListTool } from "./cron-list"
 
 /**
  * Composes only the shipped Location-scoped built-in tool transforms.
@@ -23,10 +41,11 @@ import { WriteTool } from "./write"
  * than this static list. The caller intentionally supplies shared Location
  * services once to this merged set.
  *
- * TODO: Port the remaining launch-follow-up leaves deliberately: edit fuzzy
- * parity, task, LSP,
- * repo_clone, repo_overview, plan_exit, and Rune/code mode. Keep MCP and plugin
- * transforms separate from this static built-in list.
+ * Remaining Claude source leaves are conditional or depend on services outside
+ * this Core boundary (worktree session switching and swarm coordination).
+ * The opencode host registers the Claude LSPTool against its existing LSP
+ * service at the Location boundary; unrelated repository-specific tools are
+ * not Claude tools.
  */
 export const node = makeLocationNode({
   name: "built-in-tools",
@@ -41,8 +60,26 @@ export const node = makeLocationNode({
     ReadTool.node,
     SkillTool.node,
     TodoWriteTool.node,
+    PlanExitTool.node,
+    PlanEnterTool.node,
+    TaskTool.node,
+    TaskOutputTool.node,
+    TaskStopTool.node,
+    TaskCreateTool.node,
+    TaskGetTool.node,
+    TaskListTool.node,
+    TaskUpdateTool.node,
+    ListMcpResourcesTool.node,
+    NotebookEditTool.node,
+    ToolSearchTool.node,
     WebFetchTool.node,
     WebSearchTool.node,
     WriteTool.node,
+    TeamCreateTool.node,
+    TeamDeleteTool.node,
+    SendMessageTool.locationNode,
+    CronCreateTool.node,
+    CronDeleteTool.node,
+    CronListTool.node,
   ],
 })

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { WORKFLOW_RUN_ID_PATTERN } from '../engine/paths.js'
 
 /** Workflow tool input schema. args is any JSON value (object/array/string/etc.). */
 export const workflowInputSchema = z.object({
@@ -9,7 +10,7 @@ export const workflowInputSchema = z.object({
   name: z
     .string()
     .optional()
-    .describe('Named workflow, resolved from .stodex/workflows with .claude/workflows compatibility'),
+    .describe('Named workflow, resolved to .stodex/workflows/<name>.ts|js|mjs'),
   scriptPath: z
     .string()
     .optional()
@@ -22,6 +23,7 @@ export const workflowInputSchema = z.object({
     ),
   resumeFromRunId: z
     .string()
+    .regex(WORKFLOW_RUN_ID_PATTERN, 'resumeFromRunId must be a safe workflow run ID')
     .optional()
     .describe('Resume the specified run, replaying the journal'),
   description: z

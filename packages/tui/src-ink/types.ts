@@ -1,8 +1,10 @@
 import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import type { TuiConfig } from "./config"
+import type { ThemeSetting } from "@anthropic/ink"
+import type { PermissionMode } from "./permission-mode"
 
 export type EventSource = {
-  subscribe: (handler: (event: GlobalEvent) => void) => Promise<() => void>
+  subscribe: (handler: (event: GlobalEvent) => void, onReconnect?: () => void) => Promise<() => void>
 }
 
 export type TuiArgs = {
@@ -13,10 +15,14 @@ export type TuiArgs = {
   sessionID?: string
   fork?: boolean
   auto?: boolean
+  /** Claude Code canonical startup permission mode. */
+  permissionMode?: PermissionMode
 }
 
 export type TuiInput = {
   url: string
+  version?: string
+  configDirectory?: string
   args: TuiArgs
   config: TuiConfig.Resolved
   onSnapshot?: () => Promise<string[]>
@@ -24,4 +30,7 @@ export type TuiInput = {
   fetch?: typeof fetch
   headers?: RequestInit["headers"]
   events?: EventSource
+  saveTheme?: (setting: ThemeSetting) => void
+  saveSyntaxHighlightingDisabled?: (disabled: boolean) => void
+  pluginHost?: unknown
 }

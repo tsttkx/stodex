@@ -104,7 +104,7 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   const directories = yield* ConfigPaths.directories(ctx.directory)
   yield* Effect.promise(() => migrateTuiConfig({ directories, cwd: ctx.directory }))
 
-  for (const file of ConfigPaths.fileInDirectory(Global.Path.config, "tui")) {
+  for (const file of ConfigPaths.fileInDirectory(Global.make().config, "tui")) {
     yield* mergeFile(file)
   }
 
@@ -120,7 +120,8 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   }
 
   for (const dir of unique(directories).filter(
-    (item) => ConfigDirectory.is(item) || item === Flag.OPENCODE_CONFIG_DIR,
+    (item) =>
+      ConfigDirectory.is(item) || item === Flag.STODEX_CONFIG_DIR || item === Flag.OPENCODE_CONFIG_DIR,
   )) {
     for (const file of ConfigPaths.fileInDirectory(dir, "tui")) {
       yield* mergeFile(file)

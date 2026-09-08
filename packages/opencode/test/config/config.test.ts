@@ -432,7 +432,7 @@ test("loads project config from Cygwin paths on Windows", async () => {
   })
 })
 
-it.instance("ignores legacy tui keys in stodex config", () =>
+it.instance("ignores V2-owned UI and hook keys in the legacy config view", () =>
   Effect.gen(function* () {
     const test = yield* TestInstance
     yield* writeConfigEffect(test.directory, {
@@ -440,12 +440,18 @@ it.instance("ignores legacy tui keys in stodex config", () =>
       model: "test/model",
       theme: "legacy",
       tui: { scroll_speed: 4 },
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "printf test" }] }] },
+      allowedHttpHookUrls: ["https://example.com/*"],
+      httpHookAllowedEnvVars: ["TOKEN"],
     })
 
     const config = yield* Config.use.get()
     expect(config.model).toBe("test/model")
     expect((config as Record<string, unknown>).theme).toBeUndefined()
     expect((config as Record<string, unknown>).tui).toBeUndefined()
+    expect((config as Record<string, unknown>).hooks).toBeUndefined()
+    expect((config as Record<string, unknown>).allowedHttpHookUrls).toBeUndefined()
+    expect((config as Record<string, unknown>).httpHookAllowedEnvVars).toBeUndefined()
   }),
 )
 
@@ -1032,6 +1038,23 @@ it.effect("global config remains global when project config is disabled", () =>
         const config = yield* Config.use.get()
         expect(config.model).toBe("global/model")
         expect(config.plugin_origins?.find((item) => item.spec === "global-plugin")?.scope).toBe("global")
+      }),
+    ),
+  ),
+)
+
+it.effect("filters legacy configuration to Claude --setting-sources before instance startup", () =>
+  withProcessEnv(
+    "STODEX_CLAUDE_SETTING_SOURCES",
+    JSON.stringify(["projectSettings"]),
+    withConfigTree(
+      {
+        global: { instructions: ["user-source.md"] },
+        project: { instructions: ["project-source.md"] },
+        local: { instructions: ["local-source.md"] },
+      },
+      Effect.gen(function* () {
+        expect((yield* Config.use.get()).instructions).toEqual(["project-source.md"])
       }),
     ),
   ),

@@ -173,10 +173,16 @@ describe("ProviderTransform.options - setCacheKey", () => {
         system: [],
         messages: [{ role: "user", content: "Hello" }],
         tools: {},
+        maxOutputTokens: 2_048,
         provider: { id: "rightcode", options: {} } as any,
         auth: undefined,
         plugin: {
-          trigger: (_name: string, _input: unknown, output: unknown) => Effect.succeed(output),
+          trigger: (name: string, _input: unknown, output: unknown) =>
+            Effect.succeed(
+              name === "chat.params" && typeof output === "object" && output !== null
+                ? { ...output, maxOutputTokens: 4_096 }
+                : output,
+            ),
           list: () => Effect.succeed([]),
           init: () => Effect.void,
         } as any,
@@ -190,7 +196,61 @@ describe("ProviderTransform.options - setCacheKey", () => {
       expect(result.params.options.promptCacheKey).toBe(sessionID)
       expect(result.params.options.reasoningEffort).toBe("medium")
       expect(result.params.options.setCacheKey).toBeUndefined()
+      expect(result.params.maxOutputTokens).toBe(2_048)
     }
+  })
+
+  test("native general keeps the base interaction prompt while custom agents replace it", async () => {
+    const prepare = (name: string, native: boolean) =>
+      LLMRequestPrep.prepare({
+        user: {
+          id: "msg_user-system-prompt",
+          sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: name,
+          model: { providerID: "rightcode", modelID: "gpt-5.6-luna" },
+        } as any,
+        sessionID,
+        model: {
+          ...mockModel,
+          id: ModelV2.ID.make("gpt-5.6-luna"),
+          providerID: ProviderV2.ID.make("rightcode"),
+          api: {
+            id: "gpt-5.6-luna",
+            url: "https://rightcode.test/v1",
+            npm: "@ai-sdk/openai",
+          },
+        },
+        agent: {
+          name,
+          native,
+          mode: "primary",
+          prompt: "Stodex agent routing instructions",
+          options: {},
+          permission: [],
+        } as any,
+        system: [],
+        messages: [{ role: "user", content: "Hello" }],
+        tools: {},
+        provider: { id: "rightcode", options: {} } as any,
+        auth: undefined,
+        plugin: {
+          trigger: (_name: string, _input: unknown, output: unknown) => Effect.succeed(output),
+          list: () => Effect.succeed([]),
+          init: () => Effect.void,
+        } as any,
+        flags: { outputTokenMax: 32_000, client: "tui" } as any,
+        isWorkflow: false,
+      })
+
+    const general = await Effect.runPromise(prepare("general", true))
+    const custom = await Effect.runPromise(prepare("custom", false))
+
+    expect(general.system[0]).toContain("## Autonomy and persistence")
+    expect(general.system[0]).toContain("Stodex agent routing instructions")
+    expect(custom.system[0]).not.toContain("## Autonomy and persistence")
+    expect(custom.system[0]).toContain("Stodex agent routing instructions")
   })
 
   test("should set store=false for openai provider", () => {
@@ -4001,6 +4061,33 @@ describe("ProviderTransform.variants", () => {
   })
 
   describe("@ai-sdk/openai", () => {
+    for (const testCase of [
+      { id: "gpt-5.5", releaseDate: "2026-04-23" },
+      { id: "gpt-5.6-luna", releaseDate: "2026-07-09" },
+      { id: "gpt-5.6-terra", releaseDate: "2026-07-09" },
+      { id: "gpt-5.6-sol", releaseDate: "2026-07-09" },
+      { id: "grok-4.6", releaseDate: "2026-06-01" },
+      { id: "deepseek-v4-flash", releaseDate: "2026-04-24" },
+    ]) {
+      test(`${testCase.id} sends a selected effort through the Responses reasoning boundary`, () => {
+        const model = createMockModel({
+          id: testCase.id,
+          providerID: "relay",
+          api: {
+            id: testCase.id,
+            url: "https://relay.test/v1",
+            npm: "@ai-sdk/openai",
+          },
+          release_date: testCase.releaseDate,
+        })
+        const medium = ProviderTransform.variants(model).medium
+        expect(medium).toMatchObject({ reasoningEffort: "medium" })
+        expect(ProviderTransform.providerOptions(model, medium)).toMatchObject({
+          openai: { forceReasoning: true, reasoningEffort: "medium" },
+        })
+      })
+    }
+
     test("gpt-5-pro returns only high effort", () => {
       const model = createMockModel({
         id: "gpt-5-pro",

@@ -1,6 +1,5 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
-import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import { Slug } from "@opencode-ai/core/util/slug"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
@@ -13,7 +12,9 @@ import { Database } from "@opencode-ai/core/database/database"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { SessionV2 } from "@opencode-ai/core/session"
 import * as SessionExecutionLocal from "@opencode-ai/core/session/execution/local"
-import { locationServiceMapLayer } from "@opencode-ai/core/location-services"
+import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
+import { Hook } from "@opencode-ai/core/hook"
+import { AbsolutePath } from "@opencode-ai/core/schema"
 
 import { NotFoundError } from "@/storage/storage"
 import { eq } from "drizzle-orm"
@@ -27,7 +28,7 @@ import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
-import { PartTable, SessionTable } from "@opencode-ai/core/session/sql"
+import { MessageTable, PartTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { MessageV2 } from "./message-v2"
 import type { InstanceContext } from "../project/instance-context"
@@ -38,8 +39,8 @@ import { WorkspaceV2 } from "@opencode-ai/core/workspace"
 import { SessionID, MessageID, PartID } from "./schema"
 
 import type { Provider } from "@/provider/provider"
-import { Global } from "@opencode-ai/core/global"
-import { Effect, Layer, Option, Context, Schema, Types } from "effect"
+import { SessionPlan } from "@opencode-ai/core/session/plan"
+import { Cause, Effect, Layer, Option, Context, Schema, Types } from "effect"
 import { NonNegativeInt, optional } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -260,6 +261,7 @@ export type GlobalInfo = Types.DeepMutable<Schema.Schema.Type<typeof GlobalInfo>
 
 export const CreateInput = Schema.optional(
   Schema.Struct({
+    id: Schema.optional(SessionID),
     parentID: Schema.optional(SessionID),
     title: Schema.optional(Schema.String),
     agent: Schema.optional(Schema.String),
@@ -273,6 +275,7 @@ export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInpu
 
 export const ForkInput = Schema.Struct({
   sessionID: SessionID,
+  id: Schema.optional(SessionID),
   messageID: Schema.optional(MessageID),
 })
 export const GetInput = SessionID
@@ -329,11 +332,8 @@ export const Event = {
   Error: SessionV1.Event.Error,
 }
 
-export function plan(input: { slug: string; time: { created: number } }, instance: InstanceContext) {
-  const base = instance.project.vcs
-    ? path.join(instance.worktree, ConfigDirectory.primary, "plans")
-    : path.join(Global.Path.data, "plans")
-  return path.join(base, [input.time.created, input.slug].join("-") + ".md")
+export function plan(input: { slug: string; time: { created: number } }) {
+  return SessionPlan.getPlanFilePath({ slug: input.slug, timeCreated: input.time.created })
 }
 
 export const getUsage = (input: { model: Provider.Model; usage: Usage; metadata?: ProviderMetadata }) => {
@@ -414,9 +414,11 @@ export class BusyError extends Schema.TaggedErrorClass<BusyError>()("SessionBusy
 export type NotFound = NotFoundError
 
 export interface Interface {
+  readonly usage: (sessionIDs: readonly SessionID[]) => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
   readonly list: (input?: ListInput) => Effect.Effect<Info[]>
   readonly listGlobal: (input?: GlobalListInput) => Effect.Effect<GlobalInfo[]>
   readonly create: (input?: {
+    id?: SessionID
     parentID?: SessionID
     title?: string
     agent?: string
@@ -425,7 +427,7 @@ export interface Interface {
     permission?: PermissionV1.Ruleset
     workspaceID?: WorkspaceV2.ID
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: { sessionID: SessionID; id?: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
@@ -498,6 +500,7 @@ const layer: Layer.Layer<
     const background = yield* BackgroundJob.Service
     const events = yield* EventV2Bridge.Service
     const flags = yield* RuntimeFlags.Service
+    const locations = yield* LocationServiceMap.Service.pipe(Effect.provide(locationServiceMapLayer))
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -553,6 +556,41 @@ const layer: Layer.Layer<
         experimentalWorkspaces: flags.experimentalWorkspaces,
         ...input,
       })
+    })
+
+    const usage = Effect.fn("Session.usage")(function* (sessionIDs: readonly SessionID[]) {
+      if (sessionIDs.length === 0) return {}
+      const ctx = yield* InstanceState.context
+      // Aggregate in SQLite: the panel must never transfer every child's tool output
+      // just to restore counters. Prefer the V2 projection when both stores exist.
+      // Qualify correlated columns explicitly: Drizzle strips column prefixes in
+      // select expressions, which would bind them to the inner table/json_each.
+      const rows = yield* db.select({
+        id: SessionTable.id,
+        tokenCount: sql<number>`case when exists (
+          select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
+        ) then ${SessionTable}."tokens_input" + ${SessionTable}."tokens_output" + ${SessionTable}."tokens_reasoning"
+          + ${SessionTable}."tokens_cache_read" + ${SessionTable}."tokens_cache_write"
+        else coalesce((select sum(
+          coalesce(json_extract(${MessageTable}."data", '$.tokens.input'), 0)
+          + coalesce(json_extract(${MessageTable}."data", '$.tokens.output'), 0)
+          + coalesce(json_extract(${MessageTable}."data", '$.tokens.reasoning'), 0)
+          + coalesce(json_extract(${MessageTable}."data", '$.tokens.cache.read'), 0)
+          + coalesce(json_extract(${MessageTable}."data", '$.tokens.cache.write'), 0)
+        ) from ${MessageTable} where ${MessageTable}."session_id" = ${SessionTable}."id"
+          and json_extract(${MessageTable}."data", '$.role') = 'assistant'), 0) end`,
+        toolCount: sql<number>`case when exists (
+          select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
+        ) then (select count(*) from ${SessionMessageTable}, json_each(${SessionMessageTable}."data", '$.content') as content
+          where ${SessionMessageTable}."session_id" = ${SessionTable}."id" and ${SessionMessageTable}."type" = 'assistant'
+          and json_extract(content.value, '$.type') = 'tool' and json_extract(content.value, '$.name') != 'todowrite')
+        else (select count(*) from ${PartTable} where ${PartTable}."session_id" = ${SessionTable}."id"
+          and json_extract(${PartTable}."data", '$.type') = 'tool' and json_extract(${PartTable}."data", '$.tool') != 'todowrite') end`,
+      }).from(SessionTable).where(and(
+        inArray(SessionTable.id, [...sessionIDs]),
+        eq(SessionTable.project_id, ctx.project.id),
+      )).pipe(Effect.orDie)
+      return Object.fromEntries(rows.map((row) => [row.id, { tokenCount: row.tokenCount, toolCount: row.toolCount }]))
     })
 
     const listGlobal = Effect.fn("Session.listGlobal")(function* (input?: GlobalListInput) {
@@ -622,6 +660,21 @@ const layer: Layer.Layer<
           yield* remove(child.id)
         }
 
+        const location = locations.get({
+          directory: AbsolutePath.make(session.directory),
+          workspaceID: session.workspaceID,
+        })
+        yield* Hook.Service.pipe(
+          Effect.flatMap((hooks) => hooks.sessionEnd?.({ sessionID, reason: "other" }) ?? Effect.void),
+          Effect.provide(location),
+          Effect.catchCause((cause) =>
+            Effect.logError("SessionEnd hook failed during session removal", {
+              sessionID,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        )
+
         yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
         yield* events.remove(sessionID)
       } catch (error) {
@@ -668,6 +721,7 @@ const layer: Layer.Layer<
     })
 
     const create = Effect.fn("Session.create")(function* (input?: {
+      id?: SessionID
       parentID?: SessionID
       title?: string
       agent?: string
@@ -679,6 +733,7 @@ const layer: Layer.Layer<
       const ctx = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
       return yield* createNext({
+        id: input?.id,
         parentID: input?.parentID,
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
@@ -691,11 +746,16 @@ const layer: Layer.Layer<
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    const fork = Effect.fn("Session.fork")(function* (input: {
+      sessionID: SessionID
+      id?: SessionID
+      messageID?: MessageID
+    }) {
       const ctx = yield* InstanceState.context
       const original = yield* get(input.sessionID)
       const title = getForkedTitle(original.title)
       const session = yield* createNext({
+        id: input.id,
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
@@ -907,6 +967,7 @@ const layer: Layer.Layer<
     })
 
     return Service.of({
+      usage,
       list,
       listGlobal,
       create,
@@ -1013,7 +1074,7 @@ function listByProject(
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [BackgroundJob.node, RuntimeFlags.node, Database.node, EventV2Bridge.node],
+  deps: [BackgroundJob.node, RuntimeFlags.node, Database.node, EventV2Bridge.node, LocationServiceMap.node],
 })
 
 export * as Session from "./session"

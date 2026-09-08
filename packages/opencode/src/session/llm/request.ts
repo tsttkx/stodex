@@ -4,7 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceState } from "@/effect/instance-state"
 import { Permission } from "@/permission"
-import type { Agent } from "@/agent/agent"
+import { Agent, DEFAULT_AGENT } from "@/agent/agent"
 import type { MessageV2 } from "../message-v2"
 import type { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
@@ -28,6 +28,7 @@ type PrepareInput = {
   readonly messages: ModelMessage[]
   readonly small?: boolean
   readonly tools: Record<string, Tool>
+  readonly maxOutputTokens?: number
   readonly provider: Provider.Info
   readonly auth: Auth.Info | undefined
   readonly plugin: Plugin.Interface
@@ -60,9 +61,15 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
   const agentIdentity = `[session-agent] 本条消息由 agent「${input.agent.name}」处理${
     input.agent.description ? `：${input.agent.description}` : ""
   }。用户可以在消息之间随时切换 agent（本行始终反映当前这条消息的实际执行者）；关于「你现在是什么模式/agent」的问题，以本行为准回答，不要根据对话历史猜测。`
+  const agentPrompt =
+    input.agent.name === DEFAULT_AGENT && input.agent.native
+      ? [...SystemPrompt.provider(input.model), ...(input.agent.prompt ? [input.agent.prompt] : [])]
+      : input.agent.prompt
+        ? [input.agent.prompt]
+        : SystemPrompt.provider(input.model)
   const system = [
     [
-      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
+      ...agentPrompt,
       agentIdentity,
       ...input.system,
       ...(input.user.system ? [input.user.system] : []),
@@ -121,7 +128,12 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
           ...input.messages,
         ]
 
-  const params = yield* input.plugin.trigger(
+  const providerMaxOutputTokens = ProviderTransform.maxOutputTokens(input.model, input.flags.outputTokenMax)
+  const requestMaxOutputTokens =
+    input.maxOutputTokens === undefined
+      ? providerMaxOutputTokens
+      : Math.min(providerMaxOutputTokens, Math.max(1, Math.floor(input.maxOutputTokens)))
+  const transformedParams = yield* input.plugin.trigger(
     "chat.params",
     {
       sessionID: input.sessionID,
@@ -136,10 +148,23 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
         : undefined,
       topP: input.agent.topP ?? ProviderTransform.topP(input.model),
       topK: ProviderTransform.topK(input.model),
-      maxOutputTokens: ProviderTransform.maxOutputTokens(input.model, input.flags.outputTokenMax),
+      maxOutputTokens: requestMaxOutputTokens,
       options,
     },
   )
+  const params = input.maxOutputTokens === undefined
+    ? transformedParams
+    : {
+        ...transformedParams,
+        maxOutputTokens: Math.min(
+          typeof transformedParams.maxOutputTokens === "number" &&
+          Number.isFinite(transformedParams.maxOutputTokens) &&
+          transformedParams.maxOutputTokens > 0
+            ? Math.floor(transformedParams.maxOutputTokens)
+            : requestMaxOutputTokens,
+          requestMaxOutputTokens,
+        ),
+      }
 
   const { headers } = yield* input.plugin.trigger(
     "chat.headers",

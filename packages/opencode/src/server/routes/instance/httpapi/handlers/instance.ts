@@ -28,10 +28,13 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
 
     const getPath = Effect.fn("InstanceHttpApi.path")(function* () {
       const ctx = yield* InstanceState.context
+      const global = Global.make()
       return {
-        home: Global.Path.home,
-        state: Global.Path.state,
-        config: Global.Path.config,
+        home: global.home,
+        data: global.data,
+        plans: global.plans,
+        state: global.state,
+        config: global.config,
         worktree: ctx.worktree,
         directory: ctx.directory,
       }

@@ -22,7 +22,7 @@ import {
 const Parameters = Schema.Struct({
   script: Schema.optional(Schema.String).annotate({ description: "Self-contained JavaScript workflow source" }),
   name: Schema.optional(Schema.String).annotate({
-    description: `Named workflow from ${WORKFLOW_DIR_NAME}, with .claude/workflows compatibility`,
+    description: `Named workflow from ${WORKFLOW_DIR_NAME}`,
   }),
   scriptPath: Schema.optional(Schema.String).annotate({ description: "Workflow script path inside the project" }),
   args: Schema.optional(Schema.Unknown).annotate({ description: "JSON value exposed to the script as args" }),

@@ -1,9 +1,6 @@
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import {
-  WORKFLOW_COMPAT_DIR_NAME,
-  WORKFLOW_DIR_NAME,
-} from '../constants.js'
+import { join, resolve } from 'node:path'
+import { WORKFLOW_DIR_NAME } from '../constants.js'
 import type { HostHandle, WorkflowPorts } from '../ports.js'
 import type { JournalEntry, WorkflowRunResult } from '../types.js'
 import { createEngineContext } from './context.js'
@@ -11,6 +8,7 @@ import { WorkflowAbortedError, WorkflowError } from './errors.js'
 import { makeHooks, type SubWorkflowRunner } from './hooks.js'
 import { resolveNamedWorkflow } from './namedWorkflows.js'
 import { parseScript, type ParsedScript } from './script.js'
+import { containsPath } from './paths.js'
 
 export type RunWorkflowOptions = {
   /** Already-resolved script source code. */
@@ -82,8 +80,8 @@ export async function runWorkflow(
     meta: parsed.meta,
   })
 
-  // Sub-workflow executor: reuses the same ctx (sharing journal/concurrency/budget/counters), temporarily +1 depth
-  const runSubWorkflow: SubWorkflowRunner = async sub => {
+  // Sub-workflows share resources, while nesting depth remains local to each concurrent call chain.
+  const runSubWorkflow: SubWorkflowRunner = async (sub, depth) => {
     const script = await resolveSubScript(sub, opts.cwd)
     let subParsed: ParsedScript
     try {
@@ -93,19 +91,13 @@ export async function runWorkflow(
         `Sub-workflow script error: ${(e as Error).message}`,
       )
     }
-    const prevDepth = ctx.resources.depth
-    ctx.resources.depth += 1
-    try {
-      const subHooks = makeHooks(ctx, runSubWorkflow)
-      return await subParsed.execute(
-        subHooks,
-        sub.args,
-        ctx.resources.budget,
-        ctx.signal,
-      )
-    } finally {
-      ctx.resources.depth = prevDepth
-    }
+    const subHooks = makeHooks(ctx, runSubWorkflow, depth)
+    return subParsed.execute(
+      subHooks,
+      sub.args,
+      ctx.resources.budget,
+      ctx.signal,
+    )
   }
 
   const hooks = makeHooks(ctx, runSubWorkflow)
@@ -152,14 +144,18 @@ async function resolveSubScript(
   cwd: string,
 ): Promise<string> {
   if (sub.script) return sub.script
-  if (sub.scriptPath) return await readFile(sub.scriptPath, 'utf-8')
+  if (sub.scriptPath) {
+    const scriptPath = resolve(cwd, sub.scriptPath)
+    if (!containsPath(cwd, scriptPath)) {
+      throw new WorkflowError(`Sub-workflow script is outside the project: ${sub.scriptPath}`)
+    }
+    return readFile(scriptPath, 'utf-8')
+  }
   if (sub.name) {
-    const found =
-      (await resolveNamedWorkflow(join(cwd, WORKFLOW_DIR_NAME), sub.name)) ??
-      (await resolveNamedWorkflow(
-        join(cwd, WORKFLOW_COMPAT_DIR_NAME),
-        sub.name,
-      ))
+    const found = await resolveNamedWorkflow(
+      join(cwd, WORKFLOW_DIR_NAME),
+      sub.name,
+    )
     if (!found) throw new WorkflowError(`Sub-workflow "${sub.name}" not found`)
     return found.content
   }

@@ -1,6 +1,11 @@
 import { stringWidth } from "@anthropic/ink"
 import type { Key } from "@anthropic/ink"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  applyCommandSuggestion,
+  generateCommandSuggestions,
+  getCommandName,
+} from "./claude-command-suggestions"
 import type { StodexCommand } from "./ccb-bridge"
 import type { SuggestionItem } from "./suggestions"
 
@@ -56,19 +61,13 @@ export function useTypeahead({
   const all = useMemo(() => {
     if (!context) return []
     if (context.kind === "command") {
-      const query = context.query.toLowerCase()
-      return commands
-        .filter((command) => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(query))
-        .toSorted((left, right) => Number(!left.name.toLowerCase().startsWith(query)) - Number(!right.name.toLowerCase().startsWith(query)))
-        .slice(0, 30)
-        .map((command): SuggestionItem => ({
-          id: `command-${command.name}`,
-          displayText: `/${command.name}`,
-          description: command.description,
-          tag: command.run ? "local" : undefined,
-          kind: "command",
-          value: command.name,
-        }))
+      return generateCommandSuggestions(`/${context.query}`, commands).map((item): SuggestionItem => ({
+        ...item,
+        kind: "command",
+        value: item.metadata && typeof item.metadata === "object" && "name" in item.metadata
+          ? getCommandName(item.metadata as StodexCommand)
+          : item.displayText.slice(1),
+      }))
     }
     return files.map((file): SuggestionItem => ({
       id: `file-${file}`,
@@ -87,17 +86,14 @@ export function useTypeahead({
     const suggestion = suggestions[selectedSuggestion]
     if (!suggestion || !context) return
     if (suggestion.kind === "command") {
-      const value = `/${suggestion.value}`
-      if (execute) {
-        setTimeout(() => {
-          onChange("")
-          setCursorOffset(0)
-          onSubmit(value, true)
-        }, 0)
-        return
-      }
-      onChange(`${value} `)
-      setCursorOffset(value.length + 1)
+      applyCommandSuggestion(
+        suggestion,
+        execute,
+        commands,
+        onChange,
+        setCursorOffset,
+        onSubmit,
+      )
       return
     }
 

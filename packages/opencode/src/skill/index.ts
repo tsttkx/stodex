@@ -19,7 +19,6 @@ import { isRecord } from "@/util/record"
 import { escapeHtml } from "@/util/html"
 import ULTRACODE_PROMPT from "./ultracode.txt"
 
-const CLAUDE_EXTERNAL_DIR = ".claude"
 const AGENTS_EXTERNAL_DIR = ".agents"
 const EXTERNAL_SKILL_PATTERN = "skills/**/SKILL.md"
 const OPENCODE_SKILL_PATTERN = "{skill,skills}/**/SKILL.md"
@@ -180,7 +179,6 @@ const discoverSkills = Effect.fnUntraced(function* (
   fsys: FSUtil.Interface,
   global: Global.Interface,
   disableExternalSkills: boolean,
-  disableClaudeCodeSkills: boolean,
   directory: string,
   worktree: string,
 ) {
@@ -188,7 +186,6 @@ const discoverSkills = Effect.fnUntraced(function* (
 
   const externalDirs: string[] = []
   if (!disableExternalSkills) {
-    if (!disableClaudeCodeSkills) externalDirs.push(CLAUDE_EXTERNAL_DIR)
     externalDirs.push(AGENTS_EXTERNAL_DIR)
 
     for (const dir of externalDirs) {
@@ -268,7 +265,6 @@ const layer = Layer.effect(
           fsys,
           global,
           flags.disableExternalSkills,
-          flags.disableClaudeCodeSkills,
           ctx.directory,
           ctx.worktree,
         )

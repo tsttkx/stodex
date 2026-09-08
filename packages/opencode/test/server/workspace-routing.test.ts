@@ -31,6 +31,9 @@ describe("isLocalWorkspaceRoute", () => {
 })
 
 describe("getWorkspaceRouteSessionID", () => {
+  test("does not treat the usage collection endpoint as a session ID", () => {
+    expect(getWorkspaceRouteSessionID(new URL("http://localhost/session/usage"))).toBeNull()
+  })
   test("extracts session ID from path", () => {
     const url = new URL("http://localhost/session/ses_abc123/message")
     expect(getWorkspaceRouteSessionID(url)).toBe(SessionID.make("ses_abc123"))

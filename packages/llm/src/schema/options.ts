@@ -3,6 +3,75 @@ import { JsonSchema, ModelID, ProviderID } from "./ids"
 import type { AnyRoute } from "../route/client"
 import { isRecord } from "../utils/record"
 
+export const QUERY_SOURCES = [
+  // Claude Code's extracted source imports constants/querySource.js, but that
+  // generated file is absent from the source archive. Keep this list mechanical:
+  // every literal below comes from a querySource callsite or retry-source set.
+  "agent:builtin",
+  "agent_creation",
+  "agent_summary",
+  "agent:custom",
+  "agent:default",
+  "auto_dream",
+  "auto_mode",
+  "auto_mode_critique",
+  "away_summary",
+  "bash_classifier",
+  "bash_extract_prefix",
+  "chrome_mcp",
+  "compact",
+  "extract_memories",
+  "feedback",
+  "generate_session_title",
+  "hook_agent",
+  "hook_prompt",
+  "insights",
+  "magic_docs",
+  "mcp_datetime_parse",
+  "memdir_relevance",
+  "model_validation",
+  "permission_explainer",
+  "prompt_suggestion",
+  "rename_generate_name",
+  "repl_main_thread",
+  "repl_main_thread:outputStyle:custom",
+  "sdk",
+  "session_memory",
+  "session_search",
+  "side_question",
+  "skill_improvement_apply",
+  "speculation",
+  "teleport_generate_title",
+  "tool_use_summary_generation",
+  "verification_agent",
+  "web_fetch_apply",
+  "web_search_tool",
+] as const
+
+export type QuerySource = (typeof QUERY_SOURCES)[number] | `agent:builtin:${string}` | `repl_main_thread:outputStyle:${string}`
+const querySources = new Set<string>(QUERY_SOURCES)
+export const QuerySource = Schema.declare(
+  (value): value is QuerySource =>
+    typeof value === "string" &&
+    (querySources.has(value) ||
+      value.startsWith("agent:builtin:") ||
+      value.startsWith("repl_main_thread:outputStyle:")),
+  { expected: "a Claude Code query source" },
+)
+
+export const ThinkingConfig = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("adaptive") }),
+  Schema.Struct({ type: Schema.Literal("enabled"), budgetTokens: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("disabled") }),
+]).pipe(Schema.toTaggedUnion("type"))
+export type ThinkingConfig = Schema.Schema.Type<typeof ThinkingConfig>
+
+export const EffortValue = Schema.Union([
+  Schema.Literals(["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
+  Schema.Number,
+])
+export type EffortValue = Schema.Schema.Type<typeof EffortValue>
+
 export const mergeJsonRecords = (
   ...items: ReadonlyArray<Record<string, unknown> | undefined>
 ): Record<string, unknown> | undefined => {

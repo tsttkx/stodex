@@ -14,7 +14,11 @@ export function listen(rpc: Definition) {
 }
 
 export function emit(event: string, data: unknown) {
-  postMessage(JSON.stringify({ type: "rpc.event", event, data }))
+  try {
+    postMessage(JSON.stringify({ type: "rpc.event", event, data }))
+  } catch {
+    // A malformed or non-serializable event must not terminate the worker.
+  }
 }
 
 export function client<T extends Definition>(target: {
@@ -24,37 +28,59 @@ export function client<T extends Definition>(target: {
 }) {
   const pending = new Map<number, { resolve: (result: any) => void; reject: (error: Error) => void }>()
   const listeners = new Map<string, Set<(data: any) => void>>()
+  const errorListeners = new Set<(error: Error) => void>()
   let id = 0
-  target.onmessage = async (evt) => {
-    const parsed = JSON.parse(evt.data)
-    if (parsed.type === "rpc.result") {
-      const request = pending.get(parsed.id)
-      if (request) {
-        request.resolve(parsed.result)
-        pending.delete(parsed.id)
+  const notifyError = (value: unknown) => {
+    const error = value instanceof Error ? value : new Error(String(value))
+    for (const handler of errorListeners) {
+      try {
+        handler(error)
+      } catch {
+        // Error observers are advisory and must not break RPC dispatch.
       }
     }
-    if (parsed.type === "rpc.error") {
-      const request = pending.get(parsed.id)
-      if (request) {
-        request.reject(deserializeError(parsed.error))
-        pending.delete(parsed.id)
-      }
-    }
-    if (parsed.type === "rpc.event") {
-      const handlers = listeners.get(parsed.event)
-      if (handlers) {
-        for (const handler of handlers) {
-          handler(parsed.data)
+  }
+  const failPending = (value: unknown) => {
+    const error = value instanceof Error ? value : new Error(String(value))
+    pending.forEach((request) => request.reject(error))
+    pending.clear()
+    notifyError(error)
+  }
+  target.onmessage = (evt) => {
+    try {
+      const parsed = JSON.parse(evt.data)
+      if (parsed.type === "rpc.result") {
+        const request = pending.get(parsed.id)
+        if (request) {
+          request.resolve(parsed.result)
+          pending.delete(parsed.id)
         }
       }
+      if (parsed.type === "rpc.error") {
+        const request = pending.get(parsed.id)
+        if (request) {
+          request.reject(deserializeError(parsed.error))
+          pending.delete(parsed.id)
+        }
+      }
+      if (parsed.type !== "rpc.event") return
+      const handlers = listeners.get(parsed.event)
+      if (!handlers) return
+      for (const handler of [...handlers]) {
+        try {
+          handler(parsed.data)
+        } catch (error) {
+          notifyError(error)
+        }
+      }
+    } catch (error) {
+      failPending(error)
     }
   }
   if ("onerror" in target) {
     target.onerror = (event) => {
       const error = event.error instanceof Error ? event.error : new Error(event.message || "RPC worker failed")
-      pending.forEach((request) => request.reject(error))
-      pending.clear()
+      failPending(error)
     }
   }
   return {
@@ -62,7 +88,12 @@ export function client<T extends Definition>(target: {
       const requestId = id++
       return new Promise((resolve, reject) => {
         pending.set(requestId, { resolve, reject })
-        target.postMessage(JSON.stringify({ type: "rpc.request", method, input, id: requestId }))
+        try {
+          target.postMessage(JSON.stringify({ type: "rpc.request", method, input, id: requestId }))
+        } catch (error) {
+          pending.delete(requestId)
+          reject(error)
+        }
       })
     },
     on<Data>(event: string, handler: (data: Data) => void) {
@@ -75,6 +106,10 @@ export function client<T extends Definition>(target: {
       return () => {
         handlers!.delete(handler)
       }
+    },
+    onError(handler: (error: Error) => void) {
+      errorListeners.add(handler)
+      return () => errorListeners.delete(handler)
     },
   }
 }

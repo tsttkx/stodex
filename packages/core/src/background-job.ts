@@ -29,6 +29,7 @@ type Active = {
   tail: Deferred.Deferred<void>
   promoted: Deferred.Deferred<Info>
   onPromote?: Effect.Effect<void>
+  onCancel?: Effect.Effect<void>
 }
 
 type State = {
@@ -40,6 +41,7 @@ type FinishResult = {
   info?: Info
   done?: Deferred.Deferred<Info>
   scope?: Scope.Closeable
+  onCancel?: Effect.Effect<void>
 }
 
 type PromoteResult = {
@@ -67,6 +69,7 @@ export type StartInput = {
   title?: string
   metadata?: Record<string, unknown>
   onPromote?: Effect.Effect<void>
+  onCancel?: Effect.Effect<void>
   run: Effect.Effect<string, unknown>
 }
 
@@ -88,6 +91,7 @@ export type WaitResult = {
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
+  readonly updateMetadata: (id: string, metadata: Readonly<Record<string, unknown>>) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly extend: (input: ExtendInput) => Effect.Effect<boolean>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
@@ -151,6 +155,7 @@ export const make = Effect.gen(function* () {
       const next = {
         ...job,
         onPromote: undefined,
+        onCancel: undefined,
         pending: 0,
         output,
         info: {
@@ -199,6 +204,24 @@ export const make = Effect.gen(function* () {
     return snapshot(job)
   })
 
+  const updateMetadata: Interface["updateMetadata"] = Effect.fn("BackgroundJob.updateMetadata")(function* (
+    id,
+    metadata,
+  ) {
+    return yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [Info | undefined, Map<string, Active>] => {
+      const job = jobs.get(id)
+      if (!job) return [undefined, jobs]
+      const next = {
+        ...job,
+        info: {
+          ...job.info,
+          metadata: { ...job.info.metadata, ...metadata },
+        },
+      }
+      return [snapshot(next), new Map(jobs).set(id, next)]
+    })
+  })
+
   const start: Interface["start"] = Effect.fn("BackgroundJob.start")(function* (input) {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -233,6 +256,7 @@ export const make = Effect.gen(function* () {
               tail,
               promoted,
               onPromote: input.onPromote,
+              onCancel: input.onCancel,
             }
             return [{ info: snapshot(job), scope, token }, new Map(jobs).set(id, job)] as readonly [
               StartResult,
@@ -343,6 +367,7 @@ export const make = Effect.gen(function* () {
       const next = {
         ...job,
         onPromote: undefined,
+        onCancel: undefined,
         pending: 0,
         info: {
           ...job.info,
@@ -350,14 +375,18 @@ export const make = Effect.gen(function* () {
           completed_at,
         },
       }
-      return [{ info: snapshot(next), done: job.done, scope: job.scope }, new Map(jobs).set(id, next)]
+      return [
+        { info: snapshot(next), done: job.done, scope: job.scope, onCancel: job.onCancel },
+        new Map(jobs).set(id, next),
+      ]
     })
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
+    if (result.onCancel) yield* result.onCancel
     return result.info
   })
 
-  return Service.of({ list, get, start, extend, wait, waitForPromotion, promote, cancel })
+  return Service.of({ list, get, updateMetadata, start, extend, wait, waitForPromotion, promote, cancel })
 })
 
 const layer = Layer.effect(Service, make)

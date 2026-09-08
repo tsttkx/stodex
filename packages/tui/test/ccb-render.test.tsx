@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { renderSync, ThemeProvider } from "@anthropic/ink"
-import type { ToolPart } from "@opencode-ai/sdk/v2"
+import type { SessionMessage, ToolPart } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
 import React from "react"
 import stripAnsi from "strip-ansi"
@@ -10,6 +10,7 @@ import { ContextProgress } from "../src-ink/context-progress"
 import { Markdown } from "../src-ink/markdown"
 import { SelectList } from "../src-ink/select-list"
 import { StructuredDiff } from "../src-ink/structured-diff"
+import { adaptSessionMessages } from "../src-ink/state"
 import { isToolResultTruncated, ToolMessage } from "../src-ink/tool-message"
 
 function render(node: React.ReactNode, columns = 80, isTTY = true) {
@@ -177,6 +178,38 @@ test("CCB Bash tool uses the Bash header and running response style", () => {
   expect(out).toContain("Running…")
 })
 
+test("CCB Bash progress renders the Claude output tail, line count, timing, timeout, and bytes", () => {
+  const out = render(
+    <ToolMessage
+      part={toolPart(
+        "bash",
+        { command: "bun test" },
+        {
+          toolUseID: "bash-progress-0",
+          type: "bash_progress",
+          output: "three\nfour\nfive\nsix\nseven",
+          fullOutput: "one\ntwo\nthree\nfour\nfive\nsix\nseven",
+          elapsedTimeSeconds: 2,
+          totalLines: 20,
+          totalBytes: 2048,
+          timeoutMs: 10_000,
+        },
+        "running",
+      )}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  )
+  const compact = out.replace(/\s/g, "")
+
+  expect(out).not.toContain("one")
+  expect(out).toContain("three")
+  expect(out).toContain("seven")
+  expect(compact).toContain("~20lines")
+  expect(compact).toContain("(2s·timeout10s)")
+  expect(compact).toContain("2KB")
+})
+
 test("CCB permission failures render the durable rejected and denied states", () => {
   const rejected = render(
     <ToolMessage
@@ -209,6 +242,56 @@ test("CCB permission failures render the durable rejected and denied states", ()
   expect(rejected).not.toContain("Theuserrejectedpermission")
   expect(denied).toContain("Toolusedenied")
   expect(denied).not.toContain("Theuserhasspecifiedarule")
+})
+
+test("V2 interrupted tool results use Claude's interruption affordance", () => {
+  const out = render(
+    <ToolMessage
+      part={toolPart("bash", { command: "sleep" }, {}, "error", "Tool execution interrupted")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  )
+  const compact = out.replace(/\s/g, "")
+  expect(compact).toContain("Interrupted·WhatshouldClaudedoinstead?")
+  expect(compact).not.toContain("Toolexecutioninterrupted")
+})
+
+test("V2 completed tool content projects text instead of a JSON content array", () => {
+  const messages = adaptSessionMessages(
+    [
+      {
+        type: "assistant",
+        id: "msg_v2_tool_text",
+        time: { created: 1, completed: 2 },
+        agent: "general",
+        model: { providerID: "openai", id: "gpt-5.6" },
+        content: [
+          {
+            type: "tool",
+            id: "call_v2_tool_text",
+            name: "bash",
+            state: {
+              status: "completed",
+              input: { command: "Write-Output hello" },
+              content: [
+                { type: "text", text: "hello" },
+                { type: "text", text: "Command exited with code 0." },
+              ],
+              structured: { exit: 0, truncated: false },
+            },
+            time: { created: 1, completed: 2 },
+          },
+        ],
+      } satisfies SessionMessage,
+    ],
+    undefined,
+  )
+  const part = messages[0]?.parts[0]
+  if (part?.type !== "tool" || part.state.status !== "completed") throw new Error("expected completed tool")
+
+  expect(part.state.output).toBe("hello\nCommand exited with code 0.")
+  expect(part.state.output).not.toContain('"type":"text"')
 })
 
 test("CCB Search result follows the transcript collapse and expansion state", () => {

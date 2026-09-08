@@ -8,6 +8,8 @@
   "scripts": {
     "db": "bun drizzle-kit",
     "migration": "bun run script/migration.ts",
+    "models:check": "bun run script/update-models-dev.ts --check",
+    "models:update": "bun run script/update-models-dev.ts",
     "fix-node-pty": "bun run script/fix-node-pty.ts",
     "test": "bun test --only-failures",
     "typecheck": "tsgo --noEmit"
@@ -18,6 +20,7 @@
   "exports": {
     "./effect/layer-node": "./src/effect/layer-node.ts",
     "./effect/app-node": "./src/effect/app-node.ts",
+    "./session/base-instructions": "./src/session/base-instructions.ts",
     "./session/runner": "./src/session/runner/index.ts",
     "./system-context": "./src/system-context/index.ts",
     "./*": "./src/*.ts"
@@ -102,6 +105,8 @@
     "@silvia-odwyer/photon-node": "0.3.4",
     "@openrouter/ai-sdk-provider": "2.9.0",
     "ai-gateway-provider": "3.1.2",
+    "ajv": "8.20.0",
+    "axios": "catalog:",
     "bun-pty": "0.4.8",
     "cross-spawn": "catalog:",
     "diff": "catalog:",
@@ -113,13 +118,16 @@
     "google-auth-library": "10.5.0",
     "gray-matter": "4.0.3",
     "htmlparser2": "8.0.2",
+    "https-proxy-agent": "catalog:",
     "immer": "11.1.4",
     "ignore": "7.0.5",
     "jsonc-parser": "3.3.1",
+    "marked": "catalog:",
     "mime-types": "3.0.2",
     "minimatch": "10.2.5",
     "npm-package-arg": "13.0.2",
     "semver": "^7.6.3",
+    "shell-quote": "catalog:",
     "turndown": "7.2.0",
     "venice-ai-sdk-provider": "2.1.1",
     "which": "6.0.1",

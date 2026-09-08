@@ -1,14 +1,17 @@
-import { Box, Dialog, ScrollBox, stringWidth, Text, useAnimationFrame, useInput, useTerminalSize } from "@anthropic/ink"
+import { Box, Text, useInput, useTerminalSize } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import type { CoordinatorRunSnapshot, CoordinatorState, Message, Part } from "@opencode-ai/sdk/v2"
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { parseProgrammaticOutput, Transcript } from "../transcript"
+import { Transcript } from "../transcript"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle } from "../state"
 import { useAppActions, useAppState } from "../state"
-import { AgentList } from "./AgentList"
-import { filterActiveRuns, formatDuration } from "./selectors"
+import { filterActiveRuns } from "./selectors"
 import { staticWorkflowStatus, WORKFLOW_STATUS_COLOR, WORKFLOW_STATUS_GLYPH } from "./status"
 import type { WorkflowStatus } from "./status"
+import { FullscreenLayout } from "../../src-claude/components/FullscreenLayout"
+import { WorkflowsPanel, type WorkflowPanelAdapter } from "../../src-ccb/workflow/panel/WorkflowsPanel"
+import type { RunProgress } from "../../src-ccb/workflow/progress/store"
+import type { LocalJSXCommandOnDone } from "../../src-claude/types/command"
 
 type WorkflowItem = {
   id: string
@@ -21,6 +24,7 @@ type WorkflowItem = {
   startedAt: number
   updatedAt: number
   agents: WorkflowAgent[]
+  declaredPhases?: string[]
   dynamic?: DynamicWorkflowRun
 }
 
@@ -31,22 +35,10 @@ type WorkflowAgent = {
   status: WorkflowStatus
   state: string
   phase?: string
-  task: string
-  result?: string
-  activities: WorkflowActivity[]
+  model?: string
   tokenCount?: number
   toolCount?: number
   sessionId?: string
-  startedAt?: number
-  finishedAt?: number
-}
-
-type WorkflowActivity = {
-  label: string
-  status: WorkflowStatus
-  count?: number
-  startedAt?: number
-  finishedAt?: number
 }
 
 type AgentDetail = {
@@ -54,14 +46,6 @@ type AgentDetail = {
   workflowKind: WorkflowItem["kind"]
   agent: WorkflowAgent
 }
-
-const DETAIL_META_COLOR = "#A0A0A0"
-const DETAIL_MUTED_COLOR = "#666666"
-const DETAIL_COMPLETED_COLOR = "#6FCF97"
-const DETAIL_RUNNING_COLOR = "#F07846"
-const DETAIL_FAILED_COLOR = "#EB5757"
-const WORKFLOW_DETAIL_MAX_WIDTH = 120
-const WORKFLOW_DETAIL_MAX_HEIGHT = 20
 
 export type WorkflowPanelPage = "list" | "detail" | "agent"
 
@@ -72,14 +56,6 @@ export function clampSelected(selected: number, length: number) {
   return Math.min(value, length - 1)
 }
 
-export function workflowPanelWidth(columns: number) {
-  return Math.max(40, Math.min(WORKFLOW_DETAIL_MAX_WIDTH, columns - 4))
-}
-
-export function workflowDetailHeight(rows: number) {
-  return Math.max(6, Math.min(WORKFLOW_DETAIL_MAX_HEIGHT, rows - 12))
-}
-
 export function isRunTerminatedTransition(
   previous: Pick<DynamicWorkflowRun, "runId" | "status"> | null,
   current: Pick<DynamicWorkflowRun, "runId" | "status"> | null,
@@ -88,7 +64,7 @@ export function isRunTerminatedTransition(
   return current.status === "completed" || current.status === "failed" || current.status === "killed"
 }
 
-export function WorkflowsPanel({
+export function WorkflowPanel({
   page,
   setPage,
   selectedWorkflow,
@@ -96,7 +72,7 @@ export function WorkflowsPanel({
   selectedAgent,
   setSelectedAgent,
   onDone,
-  onNew,
+  onBackToBackgroundTasks,
 }: {
   page: WorkflowPanelPage
   setPage: (page: WorkflowPanelPage) => void
@@ -104,28 +80,18 @@ export function WorkflowsPanel({
   setSelectedWorkflow: React.Dispatch<React.SetStateAction<number>>
   selectedAgent: number
   setSelectedAgent: React.Dispatch<React.SetStateAction<number>>
-  onDone: () => void
-  onNew: () => void
+  onDone: LocalJSXCommandOnDone
+  onBackToBackgroundTasks?: () => void
 }) {
   const actions = useAppActions()
+  const terminal = useTerminalSize()
   const coordinator = useAppState((state) => state.coordinator)
   const dynamic = useAppState((state) => state.dynamicWorkflow)
   const permissions = useAppState((state) => state.permissions)
   const sessions = useAppState((state) => state.sessions)
   const messages = useAppState((state) => state.messages)
   const sessionStatus = useAppState((state) => state.status)
-  const [agentExpanded, setAgentExpanded] = useState(false)
-  const [confirmStop, setConfirmStop] = useState(false)
-  const [loadedDetailSession, setLoadedDetailSession] = useState<string>()
   const agentScrollRef = useRef<ScrollBoxHandle>(null)
-  const detailScrollRef = useRef<ScrollBoxHandle>(null)
-  const leftScrollRef = useRef<ScrollBoxHandle>(null)
-  const resultScrollRef = useRef<ScrollBoxHandle>(null)
-  const activityScrollRef = useRef<ScrollBoxHandle>(null)
-
-  useEffect(() => {
-    void Promise.all([actions.refreshCoordinator(), actions.refreshDynamicWorkflow()])
-  }, [actions])
 
   const permissionRunIDs = useMemo(
     () =>
@@ -137,18 +103,58 @@ export function WorkflowsPanel({
       ),
     [permissions],
   )
-  const workflows = useMemo(
+  const permissionSessionIDs = useMemo(() => new Set(permissions.map((request) => request.sessionID)), [permissions])
+  const items = useMemo(
     () =>
       workflowItems(
         coordinator,
         filterActiveRuns(dynamic?.runs ?? []),
         permissionRunIDs,
+        permissionSessionIDs,
         sessions,
         messages,
         sessionStatus,
       ),
-    [coordinator, dynamic?.runs, messages, permissionRunIDs, sessionStatus, sessions],
+    [coordinator, dynamic?.runs, messages, permissionRunIDs, permissionSessionIDs, sessionStatus, sessions],
   )
+  const [usage, setUsage] = useState<Record<string, { tokenCount: number; toolCount: number }>>({})
+  const sessionTimes = useMemo(() => new Map(sessions.map((session) => [session.id, session.time.updated])), [sessions])
+  const usageKey = JSON.stringify(items.flatMap((workflow) => workflow.agents.flatMap((agent) =>
+    agent.sessionId ? [[
+      agent.sessionId,
+      sessionTimes.get(agent.sessionId),
+      agent.status,
+      agent.tokenCount,
+      agent.toolCount,
+    ]] : [],
+  )))
+  useEffect(() => {
+    let cancelled = false
+    const targets = [...new Set((JSON.parse(usageKey) as [string, ...unknown[]][]).map(([id]) => id))]
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (let offset = 0; offset < targets.length && !cancelled; offset += 100) {
+          const result = await actions.getSessionUsage(targets.slice(offset, offset + 100)).catch(() => undefined)
+          if (result && !cancelled) setUsage((previous) => ({ ...previous, ...result }))
+        }
+      })()
+    }, 200)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [actions, usageKey])
+  const workflows = useMemo(() => items.map((workflow) => {
+    const agents = workflow.agents.map((agent) => {
+      const persisted = agent.sessionId ? usage[agent.sessionId] : undefined
+      if (!persisted) return agent
+      // Live events may only have populated the latest turn. Never replace a
+      // durable cumulative counter with that partial in-memory history.
+      return {
+        ...agent,
+        tokenCount: Math.max(persisted.tokenCount, agent.tokenCount ?? 0),
+        toolCount: Math.max(persisted.toolCount, agent.toolCount ?? 0),
+      }
+    })
+    return { ...workflow, agents, tokens: agents.reduce((total, agent) => total + (agent.tokenCount ?? 0), 0) }
+  }), [items, usage])
   const workflowIndex = clampSelected(selectedWorkflow, workflows.length)
   const focused = workflows[workflowIndex]
   const agents = focused?.agents ?? []
@@ -156,232 +162,103 @@ export function WorkflowsPanel({
   const agent = agents[agentIndex]
   const agentDetail =
     page === "agent" && focused && agent ? { workflowName: focused.name, workflowKind: focused.kind, agent } : undefined
-  const permission = permissions.find((request) => request.sessionID === agent?.sessionId)
-  const [clockRef] = useAnimationFrame(workflows.some((item) => item.status === "running") ? 1000 : null)
-  const { columns } = useTerminalSize()
-  const panelWidth = workflowPanelWidth(columns)
+  const agentPage: boolean = page === "agent"
+
+  const ccbRuns = useMemo(() => workflows.map(toCCBRun), [workflows])
+  const workflowAdapter = useMemo<WorkflowPanelAdapter>(
+    () => ({
+      runs: ccbRuns,
+      activeRunId: focused?.id,
+      activeAgentSessionId: agent?.sessionId,
+      load: async () => {
+        await Promise.all([actions.refreshCoordinator(), actions.refreshDynamicWorkflow()])
+      },
+      kill: async (runId) => {
+        const workflow = workflows.find((item) => item.id === runId)
+        if (!workflow) return
+        await stopWorkflow(workflow, actions)
+      },
+      killAgent: async (runId, agentId) => {
+        const workflow = workflows.find((item) => item.id === runId)
+        if (!workflow || workflow.kind !== "dynamic") return false
+        await actions.dynamicWorkflowControl({ action: "kill_agent", runId, agentId })
+        return true
+      },
+      resume: async (run) => {
+        const workflow = workflows.find((item) => item.id === run.runId)
+        if (!workflow) return
+        if (workflow.kind === "static") {
+          await actions.coordinatorControl({
+            action: "resume",
+            executionID: workflow.id,
+            reason: "Resume from Workflow panel",
+            allowUnchanged: true,
+          })
+          return
+        }
+        onDone(`Dynamic Workflow "${workflow.name}" can be resumed from the main session.`)
+      },
+      onWorkflowOpen: (run) => {
+        const workflowIndex = workflows.findIndex((item) => item.id === run.runId)
+        if (workflowIndex < 0) return
+        setSelectedWorkflow(workflowIndex)
+        setSelectedAgent(0)
+      },
+      onAgentOpen: (run, selected) => {
+        if (!selected.sessionId) return
+        const workflowIndex = workflows.findIndex((item) => item.id === run.runId)
+        const selectedIndex = workflows[workflowIndex]?.agents.findIndex(
+          (candidate) => candidate.sessionId === selected.sessionId,
+        )
+        if (workflowIndex < 0 || selectedIndex === undefined || selectedIndex < 0) return
+        setSelectedWorkflow(workflowIndex)
+        setSelectedAgent(selectedIndex)
+        setPage("agent")
+      },
+    }),
+    [actions, agent?.sessionId, ccbRuns, focused?.id, onDone, setPage, setSelectedAgent, setSelectedWorkflow, workflows],
+  )
 
   useEffect(() => {
-    if (page !== "detail" || !agent?.sessionId) return
-    const sessionID = agent.sessionId
-    let active = true
-    setLoadedDetailSession(undefined)
-    void actions.loadSession(sessionID).then(
-      () => {
-        if (!active) return
-        setLoadedDetailSession(sessionID)
-      },
-      () => undefined,
-    )
-    return () => {
-      active = false
-    }
+    if (page !== "agent" || !agent?.sessionId) return
+    void actions.loadSession(agent.sessionId).catch(() => undefined)
   }, [actions, agent?.sessionId, page])
 
-  React.useLayoutEffect(() => {
-    if (page !== "detail" || loadedDetailSession !== agent?.sessionId) return
-    detailScrollRef.current?.scrollTo(0)
-    resultScrollRef.current?.scrollTo(0)
-    activityScrollRef.current?.scrollTo(0)
-  }, [agent?.sessionId, loadedDetailSession, page])
-
-  useEffect(() => {
-    if (page !== "detail") return
-    detailScrollRef.current?.scrollTo(0)
-    resultScrollRef.current?.scrollTo(0)
-    activityScrollRef.current?.scrollTo(0)
-    const handle = leftScrollRef.current
-    if (!handle) return
-    const top = handle.getScrollTop() + handle.getPendingDelta()
-    const height = handle.getViewportHeight()
-    if (agentIndex < top) handle.scrollTo(agentIndex)
-    if (height > 0 && agentIndex >= top + height) handle.scrollTo(agentIndex - height + 1)
-  }, [agent?.id, agentIndex, focused?.id, page])
-
   useInput((input, key, event) => {
-    const stop = () => {
-      if (!focused || !["running", "paused", "permission"].includes(focused.status)) return
-      setConfirmStop(true)
-    }
-    if (confirmStop) {
-      if (input === "y" || input === "Y" || key.return) {
-        event.stopImmediatePropagation()
-        void stopWorkflow(focused, actions)
-        setConfirmStop(false)
-      }
-      if (input === "n" || input === "N" || key.escape) {
-        event.stopImmediatePropagation()
-        setConfirmStop(false)
-      }
+    if (page === "detail" && key.escape) {
+      event.stopImmediatePropagation()
+      if (onBackToBackgroundTasks) onBackToBackgroundTasks()
+      else setPage("list")
       return
     }
-    if (page === "agent") {
-      if (key.ctrl && input === "o") {
-        event.stopImmediatePropagation()
-        setAgentExpanded((value) => !value)
-        return
-      }
-      if (key.leftArrow || key.escape) {
-        event.stopImmediatePropagation()
-        setPage("detail")
-        return
-      }
-      const amount = key.pageUp
-        ? -10
-        : key.pageDown
-          ? 10
-          : key.upArrow || key.wheelUp
-            ? -3
-            : key.downArrow || key.wheelDown
-              ? 3
-              : undefined
-      if (amount === undefined) return
-      event.stopImmediatePropagation()
-      agentScrollRef.current?.scrollBy(amount)
-      return
-    }
-    if (page === "list") {
-      if (key.upArrow) {
-        event.stopImmediatePropagation()
-        setSelectedWorkflow((value) => clampSelected(value - 1, workflows.length))
-      }
-      if (key.downArrow) {
-        event.stopImmediatePropagation()
-        setSelectedWorkflow((value) => clampSelected(value + 1, workflows.length))
-      }
-      if (key.return && focused) {
-        event.stopImmediatePropagation()
-        setSelectedAgent(0)
-        setPage("detail")
-      }
-      if (input === "x") {
-        event.stopImmediatePropagation()
-        stop()
-      }
-      if (key.escape || input === "q") {
-        event.stopImmediatePropagation()
-        onDone()
-      }
-      return
-    }
-    if (key.wheelUp || key.wheelDown) {
-      event.stopImmediatePropagation()
-      const mouse = event.keypress.mouse
-      if (!mouse) return
-      const regions = [resultScrollRef.current, activityScrollRef.current]
-      scrollWorkflowDetail(
-        regions[workflowWheelTarget(regions, mouse.col - 1, mouse.row - 1)] ?? null,
-        key.wheelUp ? -3 : 3,
-      )
-      return
-    }
-    if (input === "j" || input === "k") {
-      event.stopImmediatePropagation()
-      scrollWorkflowDetail(detailScrollRef.current, input === "j" ? -1 : 1)
-      return
-    }
-    if (key.upArrow) {
-      event.stopImmediatePropagation()
-      setSelectedAgent((value) => clampSelected(value - 1, agents.length))
-    }
-    if (key.downArrow) {
-      event.stopImmediatePropagation()
-      setSelectedAgent((value) => clampSelected(value + 1, agents.length))
-    }
-    if (key.return && agent?.sessionId) {
-      event.stopImmediatePropagation()
-      setAgentExpanded(false)
-      setPage("agent")
-      void actions.loadSession(agent.sessionId)
-    }
+    if (!agentPage) return
     if (key.leftArrow || key.escape) {
       event.stopImmediatePropagation()
-      setPage("list")
+      setPage("detail")
+      return
     }
-    if (input === "x") {
-      event.stopImmediatePropagation()
-      stop()
-    }
-    if (input === "n") {
-      event.stopImmediatePropagation()
-      onNew()
-    }
+    const amount = key.pageUp
+      ? -10
+      : key.pageDown
+        ? 10
+        : key.upArrow || key.wheelUp
+          ? -3
+          : key.downArrow || key.wheelDown
+            ? 3
+            : undefined
+    if (amount === undefined) return
+    event.stopImmediatePropagation()
+    agentScrollRef.current?.scrollBy(amount)
   })
 
-  if (confirmStop) {
-    return (
-      <Dialog
-        title={`Stop workflow "${focused?.name ?? ""}"?`}
-        subtitle={
-          focused?.kind === "static"
-            ? "The current Static Workflow execution will be cancelled."
-            : "In-flight Dynamic Workflow agents will be aborted; the journal remains resumable."
-        }
-        onCancel={() => setConfirmStop(false)}
-        color="warning"
-      >
-        <Text color="subtle">Press y to confirm, or n/Esc to cancel.</Text>
-      </Dialog>
-    )
+  if (agentPage && agentDetail) {
+    return <WorkflowAgentDetail key={agentDetail.agent.sessionId} detail={agentDetail} scrollRef={agentScrollRef} />
   }
 
   return (
     <>
-      <Box
-        ref={clockRef}
-        flexDirection="column"
-        borderStyle={page === "detail" ? "single" : "round"}
-        borderColor="claude"
-        paddingX={page === "detail" ? 0 : 1}
-        width={page === "list" ? undefined : panelWidth}
-        flexShrink={page === "list" ? 1 : 0}
-        overflow="hidden"
-      >
-        {page === "detail" && focused ? (
-          <>
-            <Box paddingX={1} height={1} flexShrink={0}>
-              <Text color={DETAIL_META_COLOR}>&gt; Workflow detail</Text>
-            </Box>
-            <WorkflowPanelDivider width={panelWidth} />
-            <WorkflowDetail
-              workflow={focused}
-              agents={agents}
-              selected={agentIndex}
-              width={panelWidth}
-              scrollRef={detailScrollRef}
-              leftScrollRef={leftScrollRef}
-              resultScrollRef={resultScrollRef}
-              activityScrollRef={activityScrollRef}
-              permission={
-                permission
-                  ? `${permission.permission}(${permission.patterns.join(", ")}) requires approval.`
-                  : undefined
-              }
-            />
-            <WorkflowPanelDivider width={panelWidth} />
-            <Box paddingX={1} flexShrink={0}>
-              <WorkflowDetailFooter />
-            </Box>
-          </>
-        ) : (
-          <>
-            {page === "agent" && agentDetail ? (
-              <WorkflowAgentDetail detail={agentDetail} scrollRef={agentScrollRef} expanded={agentExpanded} />
-            ) : page === "list" ? (
-              <WorkflowList workflows={workflows} selected={workflowIndex} />
-            ) : (
-              <Text color="subtle">No workflows found</Text>
-            )}
-            <Box marginTop={1}>
-              <Text color="subtle">
-                {page === "list"
-                  ? "↑↓ select · Enter open · x stop · Esc close"
-                  : `↑/↓ or wheel scroll · Ctrl+O ${agentExpanded ? "collapse" : "expand"} · ← back`}
-              </Text>
-            </Box>
-          </>
-        )}
-      </Box>
+      {page === "detail" ? <Text bold>Workflow detail</Text> : null}
+      <WorkflowsPanel onDone={onDone} adapter={workflowAdapter} availableRows={page === "detail" ? terminal.rows - 3 : undefined} />
     </>
   )
 }
@@ -389,239 +266,54 @@ export function WorkflowsPanel({
 function WorkflowAgentDetail({
   detail,
   scrollRef,
-  expanded,
 }: {
   detail: AgentDetail
   scrollRef: React.RefObject<ScrollBoxHandle | null>
-  expanded: boolean
 }) {
-  const { rows } = useTerminalSize()
+  const [transcript, setTranscript] = useState(false)
+  const [showAll, setShowAll] = useState(false)
+  useInput((input, key, event) => {
+    if (key.ctrl && input === "o") {
+      event.stopImmediatePropagation()
+      setTranscript((value) => !value)
+    }
+    if (transcript && key.ctrl && input === "e") {
+      event.stopImmediatePropagation()
+      setShowAll((value) => !value)
+    }
+  })
   return (
-    <Box flexDirection="column">
-      <Box justifyContent="space-between">
-        <Text bold>{detail.agent.label}</Text>
-        <Text color={statusColor(detail.agent.status)}>
-          {statusGlyph(detail.agent.status)} {detail.agent.state}
-        </Text>
-      </Box>
-      <Text color="subtle">
-        {detail.workflowKind === "static"
-          ? `Static workflow · ${detail.agent.role} · role-scoped state-machine policy`
-          : `Dynamic workflow · ${detail.agent.role} · acceptEdits · inherited allowlist`}
-      </Text>
-      <Text color="subtle">{detail.workflowName}</Text>
-      <ScrollBox ref={scrollRef} width="100%" height={Math.max(8, rows - 10)} flexDirection="column">
-        <Transcript
-          expanded={expanded}
-          collapseLongMessages
-          sessionID={detail.agent.sessionId}
-          scrollRef={scrollRef}
-          hidePastReasoning={expanded}
-        />
-      </ScrollBox>
-    </Box>
-  )
-}
-
-function WorkflowList({ workflows, selected }: { workflows: WorkflowItem[]; selected: number }) {
-  const staticItems = workflows.filter((item) => item.kind === "static")
-  const dynamicItems = workflows.filter((item) => item.kind === "dynamic")
-  return (
-    <Box flexDirection="column">
-      <Text bold>Workflows</Text>
-      <Box marginTop={1} justifyContent="space-between">
-        <Text bold>Static · user-defined workflow</Text>
-        <Text color="subtle">{summary(staticItems)}</Text>
-      </Box>
-      {staticItems.length > 0 ? (
-        staticItems.map((item) => (
-          <WorkflowRow key={item.id} item={item} selected={workflows[selected]?.id === item.id} />
-        ))
-      ) : (
-        <Text color="subtle"> No Static Workflow runs</Text>
-      )}
-      <Box marginTop={1} justifyContent="space-between">
-        <Text bold>Dynamic · model-generated workflow</Text>
-        <Text color="subtle">{summary(dynamicItems)}</Text>
-      </Box>
-      {dynamicItems.length > 0 ? (
-        dynamicItems.map((item) => (
-          <WorkflowRow key={item.id} item={item} selected={workflows[selected]?.id === item.id} />
-        ))
-      ) : (
-        <Text color="subtle"> No Dynamic Workflow runs</Text>
-      )}
-    </Box>
-  )
-}
-
-function WorkflowRow({ item, selected }: { item: WorkflowItem; selected: boolean }) {
-  const elapsed = (item.status === "running" ? Date.now() : item.updatedAt) - item.startedAt
-  return (
-    <Box justifyContent="space-between">
-      <Text color={selected ? "claude" : statusColor(item.status)}>
-        {selected ? "❯ " : "  "}
-        {statusGlyph(item.status)} {item.name}
-      </Text>
-      <Text color="subtle">
-        {item.agentDone}/{item.agentTotal} agents · {formatTokens(item.tokens)} tok · {formatDuration(elapsed)}
-      </Text>
-    </Box>
-  )
-}
-
-function WorkflowDetail({
-  workflow,
-  agents,
-  selected,
-  width,
-  scrollRef,
-  leftScrollRef,
-  resultScrollRef,
-  activityScrollRef,
-  permission,
-}: {
-  workflow: WorkflowItem
-  agents: WorkflowAgent[]
-  selected: number
-  width: number
-  scrollRef: React.RefObject<ScrollBoxHandle | null>
-  leftScrollRef: React.RefObject<ScrollBoxHandle | null>
-  resultScrollRef: React.RefObject<ScrollBoxHandle | null>
-  activityScrollRef: React.RefObject<ScrollBoxHandle | null>
-  permission?: string
-}) {
-  const { rows } = useTerminalSize()
-  const agent = agents[selected]
-  const phaseCount = new Set(agents.flatMap((item) => (item.phase ? [item.phase] : []))).size
-  const detailHeight = workflowDetailHeight(rows)
-  const listHeight = Math.max(2, Math.min(6, Math.floor(detailHeight / 3)))
-  const sectionWidth = Math.max(8, Math.floor(width * 0.58) - 7)
-  const agentElapsed = agent
-    ? (agent.status === "running" && workflow.status === "running"
-        ? Date.now()
-        : (agent.finishedAt ?? workflow.updatedAt)) - (agent.startedAt ?? workflow.startedAt)
-    : 0
-  const agentRows = (
-    <AgentList
-      agents={agents}
-      selectedIndex={selected}
-      focused
-      showMeta={false}
-      showStatus
-      labelMax={Math.max(8, Math.floor(width * 0.42) - 10)}
-    />
-  )
-  return (
-    <Box width="100%" flexDirection="column" flexShrink={0} overflow="hidden">
-      <Box paddingX={1} height={1} flexShrink={0} justifyContent="space-between">
-        <Text bold>{workflow.name}</Text>
-        <Box flexShrink={0} paddingRight={1}>
-          <Text color={statusColor(workflow.status)}>{statusGlyph(workflow.status)} </Text>
-          <Text color={DETAIL_META_COLOR}>{formatTokens(workflow.tokens)} tok</Text>
-        </Box>
-      </Box>
-      <Box paddingX={1} height={1} flexShrink={0} overflow="hidden">
-        <Text color={DETAIL_META_COLOR} wrap="truncate-end">
-          {workflow.kind === "static"
-            ? "Static workflow · state-machine policy · role-scoped"
-            : "Dynamic workflow · acceptEdits · inherited allowlist"}
-          {` · ${workflow.agentDone}/${workflow.agentTotal} agents · `}
-          <Text color={statusColor(workflow.status)}>{workflow.status}</Text>
-        </Text>
-      </Box>
-      <WorkflowPanelDivider width={width} />
-      <Box flexDirection="row" paddingX={1} height={detailHeight} flexShrink={0} overflow="hidden">
-        <Box width="42%" height={detailHeight} flexDirection="column" flexShrink={0} paddingRight={1} overflow="hidden">
-          <Text color={DETAIL_RUNNING_COLOR} bold>
-            Agents / Phases <Text color={DETAIL_MUTED_COLOR}>· {phaseCount} phases</Text>
+    <FullscreenLayout
+      forceFullscreen
+      scrollRef={scrollRef}
+      scrollable={
+        <Box flexDirection="column" width="100%">
+          <Box justifyContent="space-between">
+            <Text bold>{detail.workflowName}</Text>
+            <Text color={statusColor(detail.agent.status)}>
+              {statusGlyph(detail.agent.status)} {detail.agent.state}
+            </Text>
+          </Box>
+          <Text color="subtle">
+            {detail.workflowKind === "static" ? "Static Workflow" : "Dynamic Workflow"} · {detail.agent.role} · {detail.agent.label}
           </Text>
-          {agents.length > detailHeight - 1 ? (
-            <ScrollBox
-              ref={leftScrollRef}
-              width="100%"
-              height={Math.max(1, detailHeight - 1)}
-              flexShrink={0}
-              flexDirection="column"
-            >
-              {agentRows}
-            </ScrollBox>
-          ) : (
-            agentRows
-          )}
+          <Transcript
+            screen={transcript ? "transcript" : "prompt"}
+            showAllInTranscript={showAll}
+            sessionID={detail.agent.sessionId}
+            scrollRef={scrollRef}
+            hideLogo
+          />
         </Box>
-        <Box height={detailHeight} flexShrink={0} overflow="hidden">
-          <Text color={DETAIL_MUTED_COLOR}>{Array.from({ length: detailHeight }, () => "│").join("\n")}</Text>
+      }
+      bottom={
+        <Box marginTop={1} paddingX={1}>
+          <Text color="subtle">
+            ↑/↓ or wheel scroll · Ctrl+O {transcript ? "collapse" : "transcript"}{transcript ? " · Ctrl+E show all" : ""} · ← back
+          </Text>
         </Box>
-        <Box flexGrow={1} flexShrink={1} height={detailHeight} flexDirection="column" paddingLeft={1} overflow="hidden">
-          <ScrollBox
-            ref={scrollRef}
-            width="100%"
-            height={Math.max(3, detailHeight - 1)}
-            flexShrink={0}
-            flexDirection="column"
-          >
-            {agent ? (
-              <Box flexDirection="column" paddingRight={1} flexShrink={0}>
-                <Box height={1} flexShrink={0} justifyContent="space-between">
-                  <Text color={DETAIL_RUNNING_COLOR} bold wrap="truncate-end">
-                    {agent.label}
-                  </Text>
-                  <Text color={detailStatusColor(agent.status)}>
-                    {agent.status}
-                    <Text color={DETAIL_MUTED_COLOR}> · {formatDuration(agentElapsed)}</Text>
-                  </Text>
-                </Box>
-                <Box flexDirection="row" flexWrap="wrap" flexShrink={0}>
-                  <Text color={DETAIL_META_COLOR}>{agent.role}</Text>
-                  <Text color={DETAIL_MUTED_COLOR}> · </Text>
-                  <Text color={detailStatusColor(agent.status)}>{agent.status}</Text>
-                  {agent.tokenCount !== undefined ? (
-                    <>
-                      <Text color={DETAIL_MUTED_COLOR}> · </Text>
-                      <Text color={DETAIL_META_COLOR}>{formatTokens(agent.tokenCount)} tok</Text>
-                    </>
-                  ) : null}
-                  {agent.toolCount !== undefined ? (
-                    <>
-                      <Text color={DETAIL_MUTED_COLOR}> · </Text>
-                      <Text color={DETAIL_META_COLOR}>{agent.toolCount} tool calls</Text>
-                    </>
-                  ) : null}
-                </Box>
-                <WorkflowDetailSection title="Task" dividerWidth={sectionWidth}>
-                  <Text>{agent.task}</Text>
-                </WorkflowDetailSection>
-                <WorkflowDetailSection
-                  title="Result"
-                  dividerWidth={sectionWidth}
-                  scrollRef={resultScrollRef}
-                  maxHeight={listHeight}
-                >
-                  <WorkflowResultList value={agent.result ?? statusResult(agent.state)} status={agent.status} />
-                </WorkflowDetailSection>
-                <WorkflowDetailSection
-                  title="Activity"
-                  dividerWidth={sectionWidth}
-                  scrollRef={activityScrollRef}
-                  maxHeight={listHeight}
-                >
-                  <WorkflowActivityList activities={agent.activities} agentFinishedAt={agent.finishedAt} />
-                </WorkflowDetailSection>
-                {permission ? (
-                  <WorkflowDetailSection title="Permission" dividerWidth={sectionWidth}>
-                    <Text color="warning">{permission}</Text>
-                  </WorkflowDetailSection>
-                ) : null}
-              </Box>
-            ) : (
-              <Text color={DETAIL_MUTED_COLOR}>Select an Agent to inspect its summary.</Text>
-            )}
-          </ScrollBox>
-          <WorkflowDetailScrollIndicator scrollRef={scrollRef} contentKey={agent?.id ?? ""} />
-        </Box>
-      </Box>
-    </Box>
+      }
+    />
   )
 }
 
@@ -629,6 +321,7 @@ function workflowItems(
   coordinator: CoordinatorState | undefined,
   dynamic: DynamicWorkflowRun[],
   permissionRunIDs: Set<string>,
+  permissionSessionIDs: Set<string>,
   sessions: AppState["sessions"],
   messages: AppState["messages"],
   sessionStatus: AppState["status"],
@@ -645,6 +338,7 @@ function workflowItems(
       run.execution.status,
       run.execution.graphRevision,
       actualAgents.some((agent) => agent.status === "running"),
+      actualAgents.some((agent) => agent.sessionId !== undefined && permissionSessionIDs.has(agent.sessionId)),
     )
     if (!["running", "paused", "permission"].includes(status)) return []
     const agents = actualAgents.map((agent) =>
@@ -667,6 +361,7 @@ function workflowItems(
           numberValue(run.execution.createdAt),
         ),
         agents,
+        declaredPhases: [...new Set(agents.flatMap((agent) => (agent.phase ? [agent.phase] : [])))],
       },
     ]
   })
@@ -690,10 +385,55 @@ function workflowItems(
         startedAt: run.startedAt,
         updatedAt: run.updatedAt,
         agents,
+        declaredPhases: run.declaredPhases,
         dynamic: run,
       }
     }),
   ]
+}
+
+function toCCBRun(workflow: WorkflowItem): RunProgress {
+  const status: RunProgress["status"] =
+    workflow.status === "paused"
+      ? "paused"
+      : workflow.status === "permission"
+        ? "permission"
+        : workflow.status === "completed"
+          ? "completed"
+          : workflow.status === "failed"
+            ? "failed"
+            : workflow.status === "stopped"
+              ? "killed"
+              : "running"
+  return {
+    runId: workflow.id,
+    workflowName: workflow.name,
+    status,
+    phases: workflow.dynamic?.phases ?? [],
+    declaredPhases:
+      workflow.declaredPhases ?? [...new Set(workflow.agents.flatMap((agent) => (agent.phase ? [agent.phase] : [])))],
+    currentPhase: workflow.agents.find((agent) => agent.status === "running")?.phase ?? null,
+    agents: workflow.agents.map((agent, index) => ({
+      id: Number.isFinite(Number(agent.id)) ? Number(agent.id) : index,
+      label: agent.label,
+      phase: agent.phase,
+      status:
+        agent.status === "running"
+          ? "running"
+          : agent.status === "paused" || agent.status === "permission"
+            ? "paused"
+            : "done",
+      resultKind: agent.status === "completed" ? "ok" : agent.status === "running" ? undefined : "dead",
+      tokenCount: agent.tokenCount,
+      toolCount: agent.toolCount,
+      model: agent.model,
+      sessionId: agent.sessionId,
+    })),
+    agentCount: workflow.agentTotal,
+    startedAt: workflow.startedAt,
+    updatedAt: workflow.updatedAt,
+    description: workflow.kind === "static" ? "Static Workflow" : "Dynamic Workflow",
+  }
 }
 
 function staticWorkflowAgents(
@@ -720,23 +460,9 @@ function staticWorkflowAgents(
       status,
       state: job.status,
       phase: typeof task?.phase === "number" ? `Phase ${task.phase}` : undefined,
-      task: task?.title ?? metrics.task ?? `${job.role} Agent for ${job.taskID}`,
-      result: readableAgentResult(metrics.error ?? metrics.result ?? task?.blockedReason ?? statusResult(job.status)),
-      activities: metrics.activities.length
-        ? metrics.activities
-        : [
-            {
-              label: `${job.role} · ${job.status}`,
-              status,
-              startedAt: job.startedAt === undefined ? undefined : numberValue(job.startedAt),
-              finishedAt: job.finishedAt === undefined ? undefined : numberValue(job.finishedAt),
-            },
-          ],
-      tokenCount: metrics.tokenCount,
-      toolCount: metrics.toolCount,
+      tokenCount: metrics?.tokenCount,
+      toolCount: metrics?.toolCount,
       sessionId: job.id,
-      startedAt: job.startedAt === undefined ? undefined : numberValue(job.startedAt),
-      finishedAt: job.finishedAt === undefined ? undefined : numberValue(job.finishedAt),
     }
   })
   const jobSessionIDs = new Set(coordinator.jobs.map((job) => job.id))
@@ -769,14 +495,10 @@ function staticSessionAgent(
     role: metadata?.role ?? session.agent ?? roleFromTitle(session.title) ?? "worker",
     status,
     state: metadata?.status ?? status,
-    task: metrics.task ?? (sessionLabel(session.title) || `${metadata?.role ?? "Static Workflow"} activity`),
-    result: readableAgentResult(metrics.error ?? metrics.result ?? statusResult(status)),
-    activities: metrics.activities,
-    tokenCount: metrics.tokenCount,
-    toolCount: metrics.toolCount,
+    tokenCount: metrics?.tokenCount,
+    toolCount: metrics?.toolCount,
+    model: session.model?.id,
     sessionId: session.id,
-    startedAt: session.time.created,
-    finishedAt: status === "running" ? undefined : session.time.updated,
   }
 }
 
@@ -825,18 +547,10 @@ function dynamicAgent(
     status,
     state: status,
     phase: agent.phase,
-    task: metrics?.task ?? agent.label ?? `Dynamic Workflow Agent ${agent.id + 1}`,
-    result: readableAgentResult(metrics?.error ?? metrics?.result ?? statusResult(status)),
-    activities: metrics?.activities.length
-      ? metrics.activities
-      : agent.toolCount
-        ? [{ label: `${agent.toolCount} tool calls`, status }]
-        : [],
-    tokenCount: metrics?.tokenCount || agent.tokenCount,
-    toolCount: metrics?.toolCount ?? agent.toolCount,
+    tokenCount: metrics || agent.tokenCount !== undefined ? Math.max(metrics?.tokenCount ?? 0, agent.tokenCount ?? 0) : undefined,
+    toolCount: metrics || agent.toolCount !== undefined ? Math.max(metrics?.toolCount ?? 0, agent.toolCount ?? 0) : undefined,
+    model: agent.model ?? session?.model?.id,
     sessionId: sessionID,
-    startedAt: session?.time.created,
-    finishedAt: session && status !== "running" ? session.time.updated : undefined,
   }
 }
 
@@ -854,14 +568,10 @@ function dynamicSessionAgent(
     role: session.agent ?? roleFromTitle(session.title) ?? "general",
     status,
     state: status,
-    task: metrics.task ?? (sessionLabel(session.title) || `Dynamic Workflow Agent ${index + 1}`),
-    result: readableAgentResult(metrics.error ?? metrics.result ?? statusResult(status)),
-    activities: metrics.activities,
-    tokenCount: metrics.tokenCount,
-    toolCount: metrics.toolCount,
+    tokenCount: metrics?.tokenCount,
+    toolCount: metrics?.toolCount,
+    model: session.model?.id,
     sessionId: session.id,
-    startedAt: session.time.created,
-    finishedAt: status === "running" ? undefined : session.time.updated,
   }
 }
 
@@ -886,170 +596,21 @@ function staticWorkflowMetadata(session: AppState["sessions"][number]) {
 }
 
 function sessionMetrics(sessionID: string, messages: AppState["messages"]) {
-  const list = messages[sessionID] ?? []
+  const list = messages[sessionID]
+  if (!list) return undefined
   const assistants = list.filter(
     (message): message is MessageBundle & { info: Extract<Message, { role: "assistant" }> } =>
       message.info.role === "assistant",
   )
-  const lastAssistant = assistants.at(-1)
-  const tools = list
-    .flatMap((message) => message.parts)
-    .filter((part): part is Extract<Part, { type: "tool" }> => part.type === "tool" && part.tool !== "todowrite")
-  const task = list
-    .filter((message) => message.info.role === "user")
-    .flatMap((message) => message.parts)
-    .flatMap((part) => {
-      if (part.type !== "text" || !part.text.trim() || parseProgrammaticOutput(part.text)) return []
-      const summary = taskSummary(part.text)
-      return summary ? [summary] : []
-    })
-    .at(0)
-  const results = assistants
-    .flatMap((message) => message.parts)
-    .flatMap((part) => {
-      if (part.type !== "text" || part.synthetic || !part.text.trim()) return []
-      return readableAgentResult(part.text).split("\n")
-    })
-    .filter((result, index, all) => result && all.indexOf(result) === index)
   return {
-    hasAssistant: Boolean(lastAssistant),
-    error:
-      lastAssistant?.info.role === "assistant" && lastAssistant.info.error
-        ? "message" in lastAssistant.info.error.data && typeof lastAssistant.info.error.data.message === "string"
-          ? lastAssistant.info.error.data.message
-          : lastAssistant.info.error.name
-        : undefined,
-    tokenCount: lastAssistant
-      ? lastAssistant.info.tokens.input +
-        lastAssistant.info.tokens.output +
-        lastAssistant.info.tokens.reasoning +
-        lastAssistant.info.tokens.cache.read
-      : 0,
-    toolCount: tools.length,
-    task,
-    result: results.length > 0 ? results.join("\n") : undefined,
-    activities: workflowActivities(tools),
+    tokenCount: assistants.reduce((total, message) => total + message.info.tokens.input +
+      message.info.tokens.output + message.info.tokens.reasoning +
+      message.info.tokens.cache.read + message.info.tokens.cache.write, 0),
+    toolCount: list
+      .flatMap((message) => message.parts)
+      .filter((part): part is Extract<Part, { type: "tool" }> => part.type === "tool" && part.tool !== "todowrite")
+      .length,
   }
-}
-
-function workflowActivities(tools: Extract<Part, { type: "tool" }>[]) {
-  return tools.reduce<WorkflowActivity[]>((activities, tool) => {
-    const title = "title" in tool.state && typeof tool.state.title === "string" ? tool.state.title : undefined
-    const label = workflowActivityLabel(tool.tool, title)
-    const status =
-      tool.state.status === "completed" ? "completed" : tool.state.status === "error" ? "failed" : "running"
-    const startedAt = "time" in tool.state ? tool.state.time.start : undefined
-    const finishedAt =
-      tool.state.status === "completed" || tool.state.status === "error" ? tool.state.time.end : undefined
-    const existing = activities.find((activity) => activity.label === label)
-    if (!existing) return [...activities, { label, status, count: 1, startedAt, finishedAt }]
-    return activities.map((activity) => {
-      if (activity.label !== label) return activity
-      return {
-        ...activity,
-        status:
-          activity.status === "running" || status === "running"
-            ? "running"
-            : activity.status === "failed" || status === "failed"
-              ? "failed"
-              : "completed",
-        count: (activity.count ?? 1) + 1,
-        startedAt:
-          activity.startedAt === undefined
-            ? startedAt
-            : startedAt === undefined
-              ? activity.startedAt
-              : Math.min(activity.startedAt, startedAt),
-        finishedAt:
-          activity.finishedAt === undefined
-            ? finishedAt
-            : finishedAt === undefined
-              ? activity.finishedAt
-              : Math.max(activity.finishedAt, finishedAt),
-      }
-    })
-  }, [])
-}
-
-function workflowActivityLabel(tool: string, title: string | undefined) {
-  if ((tool === "task" || tool === "workflow") && title) return compactSummary(title)
-  if (["read", "list"].includes(tool)) return "Read files"
-  if (["edit", "write", "apply_patch"].includes(tool)) return "Edit files"
-  if (["glob", "grep"].includes(tool)) return "Search project"
-  if (["bash", "shell"].includes(tool)) return "Run commands"
-  if (["websearch", "web_search"].includes(tool)) return "Search web"
-  if (["webfetch", "web_fetch"].includes(tool)) return "Fetch web content"
-  if (tool === "coordinator_planning" || tool === "coordinator_graph") return "Plan Static Workflow"
-  if (tool === "coordinator_review_verdict") return "Review task result"
-  if (tool === "coordinator_context_fetch") return "Load execution context"
-  if (tool === "coordinator_status") return "Check Workflow status"
-  if (tool === "coordinator_listen") return "Wait for Agent progress"
-  return tool
-    .split(/[-_]/)
-    .filter(Boolean)
-    .map((part) => `${part[0]?.toUpperCase() ?? ""}${part.slice(1)}`)
-    .join(" ")
-}
-
-function compactSummary(value: string) {
-  const text = value.replace(/\s+/g, " ").trim()
-  return text.length <= 160 ? text : `${text.slice(0, 159)}…`
-}
-
-function taskSummary(value: string) {
-  const text = value.replace(/<!--[\s\S]*?-->/g, "").trim()
-  if (!text || /^(?:<task\b|<coordinator-event\b|[\[{])/.test(text)) return
-  const heading = text.match(/^#{1,6}\s+(?:生产任务|任务|Task)\s*[:：]\s*(.+)$/im)?.[1]
-  if (heading) return compactSummary(heading)
-  const paragraph = text
-    .split(/\r?\n\s*\r?\n/)
-    .map((part) => part.replace(/^#{1,6}\s+/, "").trim())
-    .find(
-      (part) => part && !/^(?:执行实例产物根目录|本任务的\s+plan|路径基准合同|已失败的尝试|本轮硬性要求)/.test(part),
-    )
-  return paragraph ? compactSummary(paragraph) : undefined
-}
-
-function readableAgentResult(value: string) {
-  const output = parseProgrammaticOutput(value)
-  const text = (output ? (output.kind === "notification" ? output.summary : output.body) : value)
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(
-      /^#{1,6}\s+(?:(?:Internal|Full|Detailed)\s+(?:report|result|output)|(?:内部|完整|详细)(?:报告|结果|输出))\s*$[\s\S]*/gim,
-      " ",
-    )
-    .trim()
-  if (/^[\[{]/.test(text) || /^<(?:task|coordinator-event)\b/.test(text)) {
-    return "Structured result is available in Agent detail."
-  }
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^[-*+]\s+(?:\[[ xX]\]\s*)?/, "")
-        .replace(/^\d+[.)]\s+/, "")
-        .replace(/^(?:✓|○|×|■|·)\s*/, "")
-        .replace(/\*\*/g, "")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/^(?:摘要|总结|结果|结论|Summary|Result|Outcome)\s*[:：]\s*/i, "")
-        .trim(),
-    )
-    .filter(
-      (line) =>
-        line &&
-        !/^(?:摘要|总结|结果|结论|验证|产物(?:文件)?清单|Summary|Result|Outcome|Files?|Activity|Task|Error|Next)[:：]?$/i.test(
-          line,
-        ) &&
-        !/^(?:任务|工作|审查)?(?:已)?完成[。.!]?$|^(?:PASS|通过)[。.!]?$/i.test(line) &&
-        !/^[\[\]{}<>$]/.test(line) &&
-        !/^(?:const|let|var|function|class|import|export|if|for|while|return|throw|try|catch)\b/.test(line) &&
-        !/^[A-Za-z]:\\/.test(line),
-    )
-  if (lines.length === 0) return "Result is available in Agent detail."
-  return [...new Set(lines.map(compactSummary))].join("\n")
 }
 
 function sessionLabel(title: string) {
@@ -1075,17 +636,6 @@ function stopWorkflow(workflow: WorkflowItem | undefined, actions: ReturnType<ty
   return actions.dynamicWorkflowControl({ action: "kill", runId: workflow.id })
 }
 
-function summary(items: WorkflowItem[]) {
-  const running = items.filter((item) => item.status === "running").length
-  const waiting = items.filter((item) => item.status === "permission").length
-  const paused = items.filter((item) => item.status === "paused").length
-  return [
-    ...(running > 0 ? [String(running) + " running"] : []),
-    ...(waiting > 0 ? [String(waiting) + " waiting"] : []),
-    ...(paused > 0 ? [String(paused) + " paused"] : []),
-  ].join(" · ")
-}
-
 function dynamicStatus(status: DynamicWorkflowRun["status"]): WorkflowStatus {
   if (status === "completed") return "completed"
   if (status === "failed") return "failed"
@@ -1109,238 +659,10 @@ function statusColor(status: WorkflowStatus) {
   return WORKFLOW_STATUS_COLOR[status]
 }
 
-function statusResult(status: string) {
-  if (["completed", "done"].includes(status)) return "Completed successfully."
-  if (["failed", "blocked", "error", "orphaned"].includes(status)) return "The Agent did not complete successfully."
-  if (["cancelled", "killed", "superseded"].includes(status)) return "Stopped by the user."
-  if (status === "running") return "Agent is running."
-  return "Waiting to run."
-}
-
-function formatTokens(value: number) {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-  return String(value)
-}
-
 function numberValue(value: number | string) {
   if (typeof value === "number") return value
   const numeric = Number(value)
   if (Number.isFinite(numeric)) return numeric
   const timestamp = Date.parse(value)
   return Number.isFinite(timestamp) ? timestamp : Date.now()
-}
-
-function scrollWorkflowDetail(handle: ScrollBoxHandle | null, delta: number) {
-  if (!handle) return
-  const max = Math.max(0, handle.getScrollHeight() - handle.getViewportHeight())
-  handle.scrollTo(Math.max(0, Math.min(max, handle.getScrollTop() + handle.getPendingDelta() + delta)))
-}
-
-export function workflowWheelTarget(
-  regions: Array<Pick<ScrollBoxHandle, "containsPoint"> | null>,
-  col: number,
-  row: number,
-) {
-  return regions.findIndex((region) => region?.containsPoint(col, row))
-}
-
-function WorkflowDetailSection({
-  title,
-  children,
-  dividerWidth,
-  scrollRef,
-  maxHeight,
-}: {
-  title: string
-  children: React.ReactNode
-  dividerWidth: number
-  scrollRef?: React.RefObject<ScrollBoxHandle | null>
-  maxHeight?: number
-}) {
-  const lineWidth = Math.max(1, dividerWidth - stringWidth(title) - 1)
-  return (
-    <Box marginTop={1} flexDirection="column" flexShrink={0}>
-      <Box height={1} flexShrink={0} overflow="hidden">
-        <Text color={DETAIL_RUNNING_COLOR} bold>
-          {title}{" "}
-        </Text>
-        <Text color={DETAIL_MUTED_COLOR}>{"─".repeat(lineWidth)}</Text>
-      </Box>
-      {scrollRef && maxHeight ? (
-        <>
-          <ScrollBox ref={scrollRef} width="100%" maxHeight={maxHeight} flexShrink={0} flexDirection="column">
-            {children}
-          </ScrollBox>
-          <WorkflowDetailScrollIndicator scrollRef={scrollRef} contentKey={title} />
-        </>
-      ) : (
-        children
-      )}
-    </Box>
-  )
-}
-
-function WorkflowPanelDivider({ width }: { width: number }) {
-  return (
-    <Box height={1} flexShrink={0} overflow="hidden">
-      <Text color={DETAIL_MUTED_COLOR}>{"─".repeat(Math.max(1, width - 2))}</Text>
-    </Box>
-  )
-}
-
-function WorkflowResultList({ value, status }: { value: string; status: WorkflowStatus }) {
-  const lines = value
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^[-*]\s+/, "")
-        .replace(/^\d+\.\s+/, "")
-        .replace(/\*\*/g, "")
-        .replace(/`([^`]+)`/g, "$1"),
-    )
-    .filter((line) => line && !line.startsWith("```"))
-  return (
-    <Box flexDirection="column">
-      {(lines.length ? lines : ["—"]).map((line, index) => {
-        const marker = line.match(/^(✓|○|×|■|·)\s*/)
-        return (
-          <Box key={`${index}:${line}`} flexDirection="row" flexShrink={0}>
-            <Text color={resultStatusColor(status)}>{marker?.[1] ?? resultGlyph(status)} </Text>
-            <Text>{marker ? line.slice(marker[0].length) : line}</Text>
-          </Box>
-        )
-      })}
-    </Box>
-  )
-}
-
-function WorkflowActivityList({
-  activities,
-  agentFinishedAt,
-}: {
-  activities: WorkflowActivity[]
-  agentFinishedAt?: number
-}) {
-  if (activities.length === 0) return <Text color={DETAIL_MUTED_COLOR}>—</Text>
-  return (
-    <Box flexDirection="column">
-      {activities.map((activity, index) => {
-        const endedAt = activity.status === "running" ? Date.now() : (activity.finishedAt ?? agentFinishedAt)
-        return (
-          <Box key={`${index}:${activity.label}`} width="100%" flexShrink={0} justifyContent="space-between">
-            <Box flexGrow={1} flexShrink={1} overflow="hidden">
-              <Text color={activityStatusColor(activity.status)}>{activityGlyph(activity.status)} </Text>
-              {activity.startedAt === undefined ? null : (
-                <Text color={DETAIL_MUTED_COLOR}>{formatClockTime(activity.startedAt)} </Text>
-              )}
-              <Text wrap="truncate-end">
-                {activity.label}
-                {(activity.count ?? 1) > 1 ? ` × ${activity.count}` : ""}
-              </Text>
-            </Box>
-            <Text color={DETAIL_MUTED_COLOR}>
-              {" "}
-              {activity.startedAt === undefined || endedAt === undefined
-                ? "--:--"
-                : formatActivityDuration(endedAt - activity.startedAt)}
-            </Text>
-          </Box>
-        )
-      })}
-    </Box>
-  )
-}
-
-function WorkflowDetailScrollIndicator({
-  scrollRef,
-  contentKey,
-}: {
-  scrollRef: React.RefObject<ScrollBoxHandle | null>
-  contentKey: string
-}) {
-  const subscribe = React.useCallback(
-    (listener: () => void) => scrollRef.current?.subscribe(listener) ?? (() => {}),
-    [scrollRef, contentKey],
-  )
-  const snapshot = React.useCallback(() => {
-    const handle = scrollRef.current
-    if (!handle) return ""
-    const max = Math.max(0, handle.getScrollHeight() - handle.getViewportHeight())
-    const top = Math.max(0, Math.min(max, handle.getScrollTop() + handle.getPendingDelta()))
-    if (top > 0 && top < max) return "↑↓ more"
-    if (top > 0) return "↑ more"
-    if (top < max) return "↓ more"
-    return ""
-  }, [scrollRef, contentKey])
-  const indicator = React.useSyncExternalStore(subscribe, snapshot, () => "")
-  return (
-    <Box height={1} flexShrink={0}>
-      <Text color={DETAIL_MUTED_COLOR}>{indicator}</Text>
-    </Box>
-  )
-}
-
-function WorkflowDetailFooter() {
-  return (
-    <Text>
-      <Text color={DETAIL_META_COLOR}>↑/↓</Text>
-      <Text color={DETAIL_MUTED_COLOR}> agent · </Text>
-      <Text color={DETAIL_META_COLOR}>Enter</Text>
-      <Text color={DETAIL_MUTED_COLOR}> detail · </Text>
-      <Text color={DETAIL_META_COLOR}>j/k</Text>
-      <Text color={DETAIL_MUTED_COLOR}> scroll · </Text>
-      <Text color={DETAIL_META_COLOR}>x</Text>
-      <Text color={DETAIL_MUTED_COLOR}> stop · </Text>
-      <Text color={DETAIL_META_COLOR}>←</Text>
-      <Text color={DETAIL_MUTED_COLOR}> back</Text>
-    </Text>
-  )
-}
-
-function resultGlyph(status: WorkflowStatus) {
-  if (status === "completed") return "✓"
-  if (status === "failed") return "×"
-  if (status === "stopped") return "■"
-  return "○"
-}
-
-function activityGlyph(status: WorkflowStatus) {
-  if (status === "completed") return "·"
-  if (status === "failed") return "×"
-  if (status === "stopped") return "■"
-  return "○"
-}
-
-function formatClockTime(value: number) {
-  const date = new Date(value)
-  return [date.getHours(), date.getMinutes(), date.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":")
-}
-
-function formatActivityDuration(milliseconds: number) {
-  const seconds = Math.floor(Math.max(0, milliseconds) / 1000)
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-}
-
-function detailStatusColor(status: WorkflowStatus) {
-  if (status === "completed") return DETAIL_COMPLETED_COLOR
-  if (status === "running") return DETAIL_RUNNING_COLOR
-  if (status === "failed") return DETAIL_FAILED_COLOR
-  return DETAIL_META_COLOR
-}
-
-function resultStatusColor(status: WorkflowStatus) {
-  if (status === "failed") return DETAIL_FAILED_COLOR
-  return DETAIL_META_COLOR
-}
-
-function activityStatusColor(status: WorkflowStatus) {
-  if (status === "completed") return DETAIL_RUNNING_COLOR
-  if (status === "failed") return DETAIL_FAILED_COLOR
-  return DETAIL_META_COLOR
 }

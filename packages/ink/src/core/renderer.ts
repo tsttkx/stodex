@@ -1,5 +1,4 @@
-/** Debug logger — no-op placeholder until proper logger injection is added */
-const logForDebugging = (_message: string, _opts?: { level?: string }) => {}
+import { logForDebugging } from '../utils/debug.js'
 import { type DOMElement, markDirty } from './dom.js'
 import type { Frame } from './frame.js'
 import { consumeAbsoluteRemovedFlag } from './node-cache.js'

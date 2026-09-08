@@ -252,9 +252,9 @@ test('abort → killed', async () => {
 test('workflow() nesting (one level) shares counts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {
-    await mkdir(join(dir, '.claude', 'workflows'), { recursive: true })
+    await mkdir(join(dir, '.stodex', 'workflows'), { recursive: true })
     await writeFile(
-      join(dir, '.claude', 'workflows', 'child.ts'),
+      join(dir, '.stodex', 'workflows', 'child.ts'),
       `return agent('child')\n// child workflow`,
     )
     const ports = portsWith(
@@ -279,6 +279,52 @@ test('workflow() nesting (one level) shares counts', async () => {
     expect(result.returnValue).toBe('child-out')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('workflow() ignores the legacy .claude/workflows directory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
+  try {
+    await mkdir(join(dir, '.claude', 'workflows'), { recursive: true })
+    await writeFile(join(dir, '.claude', 'workflows', 'child.ts'), `return agent('child')`)
+    const result = await runWorkflow({
+      script: `return workflow('child')`,
+      runId: 'run-legacy-sub-workflow',
+      ports: portsWith(dir, new Map()),
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: dir,
+      budgetTotal: null,
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatch(/not found/i)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('workflow({ scriptPath }) rejects a sub-script outside the project', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-run-boundary-'))
+  const outside = await mkdtemp(join(tmpdir(), 'wf-run-outside-'))
+  try {
+    const scriptPath = join(outside, 'outside.js').replaceAll('\\', '\\\\')
+    await writeFile(join(outside, 'outside.js'), `return 'outside'`)
+    const result = await runWorkflow({
+      script: `return workflow({ scriptPath: "${scriptPath}" })`,
+      runId: 'run-sub-boundary',
+      ports: portsWith(dir, new Map()),
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: dir,
+      budgetTotal: null,
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error).toContain('outside the project')
+  } finally {
+    await Promise.all([
+      rm(dir, { recursive: true, force: true }),
+      rm(outside, { recursive: true, force: true }),
+    ])
   }
 })
 
@@ -585,8 +631,8 @@ test('maxConcurrency passthrough: parallel agents bounded by run-level concurren
 test('workflow() references a syntactically broken sub-script → failed', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {
-    await mkdir(join(dir, '.claude', 'workflows'), { recursive: true })
-    await writeFile(join(dir, '.claude', 'workflows', 'broken.ts'), `return ((`)
+    await mkdir(join(dir, '.stodex', 'workflows'), { recursive: true })
+    await writeFile(join(dir, '.stodex', 'workflows', 'broken.ts'), `return ((`)
     const ports = portsWith(dir, new Map())
     const result = await runWorkflow({
       script: `return workflow('broken')`,

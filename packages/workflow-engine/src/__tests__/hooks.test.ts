@@ -20,6 +20,7 @@ type CtxOverrides = Partial<{
   pending: { kind: 'skip' | 'retry' } | null
   journal: JournalEntry[]
   budgetTotal: number | null
+  maxConcurrency: number
   signal: AbortSignal
   truncated: string[]
   agentAdapterRegistry: AgentAdapterRegistry
@@ -92,6 +93,7 @@ function buildCtx(overrides: CtxOverrides = {}): {
     workflowName: 'w',
     cwd: '/tmp',
     budgetTotal: overrides.budgetTotal ?? null,
+    maxConcurrency: overrides.maxConcurrency,
     journal: overrides.journal,
   })
   const noopSub: SubWorkflowRunner = async () => null
@@ -141,6 +143,25 @@ test('agent dead → retry once succeeds → ok', async () => {
   })
   expect(await hooks.agent('p')).toBe('recovered')
   expect(calls).toBe(2)
+})
+
+test('agent retry shares one reservation across failed and successful output', async () => {
+  const limits: number[] = []
+  let calls = 0
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 5,
+    maxConcurrency: 1,
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
+      calls++
+      return calls === 1
+        ? { kind: 'dead' as const, usage: { outputTokens: 3 } }
+        : { kind: 'ok' as const, output: 'recovered', usage: { outputTokens: 2 } }
+    },
+  })
+  expect(await hooks.agent('p')).toBe('recovered')
+  expect(limits).toEqual([5, 2])
+  expect(ctx.resources.budget.spent()).toBe(5)
 })
 
 test('agent dead → retry still dead → throws (dead stays dead)', async () => {
@@ -438,38 +459,66 @@ test('agent throws when budget exhausted', async () => {
   await expect(hooks.agent('x')).rejects.toThrow()
 })
 
-test('agent budget check inside semaphore critical section (queued waiter sees latest spent)', async () => {
-  // When semaphore capacity < parallel agent count, some agents will queue.
-  // Old bug: assertCanSpend was before acquire, all waiters entered the queue with spent=0 and passed the check;
-  // after permits released waiters ran the runner and deducted the budget without re-checking → all over-spent.
-  // Fix: assertCanSpend moved into the critical section; waiters check spent after being woken before deciding to run.
-  // Force capacity=1 (serializing semaphore) to ensure N>1 agents must queue.
+test('parallel agents reserve one shared hard cap and receive bounded maxTokens', async () => {
+  const limits: number[] = []
   const { hooks, ctx } = buildCtx({
     budgetTotal: 10,
-    runner: async () => {
-      // make the runner a bit slow to ensure waiters truly queue
-      await new Promise(r => {
-        setTimeout(r, 5)
-      })
+    maxConcurrency: 2,
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
       return {
         kind: 'ok',
         output: 'x',
-        usage: { outputTokens: 6 }, // 6 tokens each, 2 runs exceed 10
+        usage: { outputTokens: params.maxTokens! },
       }
     },
   })
-  // replace the default semaphore with a single-permit one, forcing serialization
-  ctx.resources.semaphore = new Semaphore(1)
   const results = await hooks.parallel([
     () => hooks.agent('a'),
     () => hooks.agent('b'),
     () => hooks.agent('c'),
     () => hooks.agent('d'),
   ])
-  // at least 1 agent is caught as null by parallel (assertCanSpend throws)
-  expect(results.some(r => r === null)).toBe(true)
-  // not all 4 should run and spend 24; the cap is at-most-one-over (first two spend 12, last two blocked)
-  expect(ctx.resources.budget.spent()).toBeLessThanOrEqual(12)
+  expect(limits).toEqual([5, 5])
+  expect(results.filter((result) => result === 'x')).toHaveLength(2)
+  expect(results.filter((result) => result === null)).toHaveLength(2)
+  expect(ctx.resources.budget.spent()).toBe(10)
+})
+
+test('failed agent releases its reservation for the next agent', async () => {
+  const limits: number[] = []
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 10,
+    maxConcurrency: 1,
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
+      return params.prompt === 'fail'
+        ? { kind: 'dead' }
+        : { kind: 'ok', output: 'ok', usage: { outputTokens: params.maxTokens! } }
+    },
+  })
+  await expect(hooks.agent('fail')).rejects.toThrow()
+  expect(await hooks.agent('ok')).toBe('ok')
+  expect(limits).toEqual([10, 10, 10])
+  expect(ctx.resources.budget.spent()).toBe(10)
+})
+
+test('journal replay charges cached output before reserving live work', async () => {
+  const liveLimits: number[] = []
+  const cached: AgentRunResult = { kind: 'ok', output: 'cached', usage: { outputTokens: 6 } }
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 10,
+    maxConcurrency: 1,
+    journal: [{ key: agentCallKey('cached', { prompt: 'cached' }), seq: 0, result: cached }],
+    runner: async (params) => {
+      liveLimits.push(params.maxTokens!)
+      return { kind: 'ok', output: 'live', usage: { outputTokens: params.maxTokens! } }
+    },
+  })
+  expect(await hooks.agent('cached')).toBe('cached')
+  expect(await hooks.agent('live')).toBe('live')
+  expect(liveLimits).toEqual([4])
+  expect(ctx.resources.budget.spent()).toBe(10)
 })
 
 test('agent signal aborted → WorkflowAbortedError', async () => {
@@ -494,8 +543,8 @@ test('parallel over 4096 items throws', async () => {
 })
 
 test('workflow() nesting beyond one level throws', async () => {
-  const { hooks, ctx } = buildCtx()
-  ctx.resources.depth = 1
+  const { ctx } = buildCtx()
+  const hooks = makeHooks(ctx, async () => null, 1)
   await expect(hooks.workflow('child')).rejects.toThrow(WorkflowError)
 })
 

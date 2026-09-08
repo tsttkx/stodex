@@ -428,7 +428,7 @@ export function CollapsedReadSearchContent({
     }
     nonMemParts.push(
       <Text key="bash">
-        {verb} <Text bold>{bashCount}</Text> bash {bashCount === 1 ? 'command' : 'commands'}
+        {verb} <Text bold>{bashCount}</Text> shell {bashCount === 1 ? 'command' : 'commands'}
       </Text>,
     );
   }

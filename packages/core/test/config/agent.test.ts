@@ -75,6 +75,16 @@ describe("ConfigAgentPlugin.Plugin", () => {
                       { action: "edit", resource: "*", effect: "deny" },
                       { action: "read", resource: "*", effect: "deny" },
                     ],
+                    hooks: {
+                      Stop: [{ hooks: [{ type: "command", command: "review-complete" }] }],
+                      PreCompact: [
+                        { matcher: "manual", hooks: [{ type: "command", command: "prepare-summary" }] },
+                      ],
+                      PostCompact: [{ hooks: [{ type: "command", command: "record-summary" }] }],
+                      SessionStart: [
+                        { matcher: "compact", hooks: [{ type: "command", command: "restore-context" }] },
+                      ],
+                    },
                   },
                   removed: { description: "Removed later" },
                 },
@@ -125,6 +135,12 @@ describe("ConfigAgentPlugin.Plugin", () => {
         { action: "edit", resource: "*", effect: "deny" },
         { action: "read", resource: "*", effect: "deny" },
       ])
+      expect(reviewer.hooks).toMatchObject({
+        Stop: [{ hooks: [{ type: "command", command: "review-complete" }] }],
+        PreCompact: [{ matcher: "manual", hooks: [{ type: "command", command: "prepare-summary" }] }],
+        PostCompact: [{ hooks: [{ type: "command", command: "record-summary" }] }],
+        SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: "restore-context" }] }],
+      })
       expect(PermissionV2.evaluate("read", "README.md", reviewer.permissions).effect).toBe("deny")
       expect((yield* agents.get(AgentV2.ID.make("late")))?.permissions).toEqual([
         { action: "bash", resource: "*", effect: "ask" },
@@ -257,6 +273,11 @@ permissions:
   - action: edit
     resource: "*"
     effect: deny
+hooks:
+  Stop:
+    - hooks:
+        - type: command
+          command: native-complete
 ---
 Use native v2 fields.`,
             )
@@ -291,6 +312,7 @@ Use native v2 fields.`,
             system: "Use native v2 fields.",
             request: { headers: { "x-agent": "native" }, body: { effort: "high" } },
             permissions: [{ action: "edit", resource: "*", effect: "deny" }],
+            hooks: { Stop: [{ hooks: [{ type: "command", command: "native-complete" }] }] },
           })
           expect(yield* agents.get(AgentV2.ID.make("disabled"))).toBeUndefined()
           expect(yield* agents.get(AgentV2.ID.make("plan"))).toMatchObject({ system: "Make a plan.", mode: "primary" })

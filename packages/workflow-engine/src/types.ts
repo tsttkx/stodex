@@ -63,6 +63,8 @@ export type AgentRunResult =
   | { kind: 'skipped' }
   | {
       kind: 'dead'
+      /** Known provider output consumed before the attempt failed. */
+      usage?: { outputTokens: number }
       /**
        * Cause-of-death classification for log aggregation / post-hoc auditing. Optional for backward compatibility with old journals.
        * - no-structured-output: agent finished but finalize content has no StructuredOutput (neither called tools nor produced JSON in text)
