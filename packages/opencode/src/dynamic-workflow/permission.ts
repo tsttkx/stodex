@@ -62,7 +62,7 @@ export function evaluateDynamicWorkflowToolPermission(input: {
   return input.patterns.reduce<PermissionV1.Action>((result, pattern) => {
     const agent = match(input.permission, pattern, input.agentPermission)?.action ?? "ask"
     const inherited = match(input.permission, pattern, input.inheritedPermission)?.action ?? "allow"
-    if (agent === "deny" || inherited === "deny") return "deny"
+    if (result === "deny" || agent === "deny" || inherited === "deny") return "deny"
     const fixedInherited =
       input.permission === "edit" && insideProject(pattern) && inherited === "ask" ? "allow" : inherited
     if (result === "ask" || agent === "ask" || fixedInherited === "ask") return "ask"

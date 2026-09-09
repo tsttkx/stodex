@@ -15,6 +15,7 @@ export type CachedLayout = {
   height: number
   top?: number
   backgroundColor?: Color
+  inheritedBackgroundColor?: Color
 }
 
 export const nodeCache = new WeakMap<DOMElement, CachedLayout>()

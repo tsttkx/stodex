@@ -1,3 +1,5 @@
+import { useIsModalOverlayActive } from "../src-claude/context/overlayContext"
+import { useTurnRecap } from "./turn-recap"
 import {
   AlternateScreen,
   Ansi,
@@ -20,6 +22,11 @@ import path from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { BusySpinner } from "./busy-spinner"
+import { ClaudeSpinner } from "./claude-spinner"
+import { GoalCommand, GoalStatus } from "./goal"
+import { buildPrompt, USAGE_MESSAGE } from "@opencode-ai/schema/loop"
+import { buildContinuationPrompt } from "@opencode-ai/schema/goal-prompts"
+import { TodoList, useExpandedTaskView, useTaskListLifecycle } from "./TaskListV2"
 import { ContextProgress } from "./context-progress"
 import { PermissionDialog, QuestionDialog } from "./dialogs"
 import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
@@ -80,8 +87,11 @@ import {
   userTextOf,
 } from "./message-actions"
 import type { MessageActionCaps, MessageActionsNav, MessageActionsState } from "./message-actions"
+import { displayedEffort } from "./effort-display"
 import { PromptInputNotifications, useNotifications } from "./notifications"
 import { getStodexConfigDirectory } from "./stodex-paths"
+import { McpPanel } from "./mcp-panel"
+import { UserTextMessage } from "../src-claude/components/messages/UserTextMessage"
 
 const WorkflowPanel = React.lazy(() => import("./workflow/WorkflowsPanel").then(module => ({ default: module.WorkflowPanel })))
 const AgentsPanel = React.lazy(() => import("./agents/AgentsPanel").then(module => ({ default: module.AgentsPanel })))
@@ -92,7 +102,6 @@ const SkillsPanel = React.lazy(() => import("./skills-panel").then(module => ({ 
 const ClaudeHooksPanel = React.lazy(() => import("./claude-hooks-panel").then(module => ({ default: module.ClaudeHooksPanel })))
 const ClaudePermissionsPanel = React.lazy(() => import("./claude-permissions-panel").then(module => ({ default: module.ClaudePermissionsPanel })))
 const ClaudeConfigPanel = React.lazy(() => import("./claude-config-panel").then(module => ({ default: module.ClaudeConfigPanel })))
-const ClaudeMcpPanel = React.lazy(() => import("./claude-mcp-panel").then(module => ({ default: module.ClaudeMcpPanel })))
 const ClaudeStatusPanel = React.lazy(() => import("./claude-status-panel").then(module => ({ default: module.ClaudeStatusPanel })))
 const ClaudePluginPanel = React.lazy(() => import("./claude-plugin-panel").then(module => ({ default: module.ClaudePluginPanel })))
 const ClaudeDiffPanel = React.lazy(() => import("./claude-diff-panel").then(module => ({ default: module.ClaudeDiffPanel })))
@@ -147,6 +156,8 @@ export function TuiApp({
   const [stoppedAgentIDs, setStoppedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissedAgentIDs, setDismissedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
   const [localCommandOutputs, setAllLocalCommandOutputs] = useState<TranscriptLocalOutput[]>([])
+  const localOutputSessionRef = useRef(sessionID)
+  const [userInputOnProcessing, setUserInputOnProcessing] = useState<{ text: string; baseline: number }>()
   const [exportData, setExportData] = useState<{ content: string; defaultFilename: string }>()
   const [copyData, setCopyData] = useState<{ text: string; age: number }>()
   const [pendingTagRemoval, setPendingTagRemoval] = useState<string>()
@@ -228,12 +239,15 @@ export function TuiApp({
     return status?.type === "busy" ||
       status?.type === "retry" ||
       Boolean(target && state.liveActivity?.[target]) ||
+      Boolean(target && state.compactionProgress?.[target]) ||
       Boolean(target && state.pendingInputs[target]?.length)
   })
-  const showBusySpinner = busy || taskView.agents.some((task) => task.status === "running")
+  const showBusySpinner = busy || Boolean(userInputOnProcessing) || taskView.agents.some((task) => task.status === "running")
   // ccb 的状态行按阶段换动画节奏与措辞：等首包 / 正在输出 / 工具执行中
   const spinnerMode = useAppState((state): import("./state").SpinnerMode => {
     const target = viewingAgentID ?? state.sessionID
+    const compaction = target ? state.compactionProgress?.[target] : undefined
+    if (compaction) return compaction.phase === "compact" && compaction.responding ? "responding" : "requesting"
     const live = target ? state.liveActivity?.[target] : undefined
     if (live) return live.mode
     const messages = target ? state.messages[target] : undefined
@@ -248,14 +262,29 @@ export function TuiApp({
     state.permissions.find((request) => isRelatedSession(state, request.sessionID)),
   )
   const question = useAppState((state) => state.questions.find((request) => isRelatedSession(state, request.sessionID)))
-  const hasTodos = useAppState((state) => {
+  const todos = useAppState((state) => {
     const target = viewingAgentID ?? state.sessionID
-    return target ? (state.todos[target]?.length ?? 0) > 0 : false
+    return target ? state.todos[target] : undefined
   })
   const [prompt, setPromptState] = useState("")
   const [vimMode, setVimMode] = useState<"INSERT" | "NORMAL">("INSERT")
   const [isPromptInputActive, setIsPromptInputActive] = useState(false)
-  const [overlay, setOverlay] = useState<Overlay>()
+  const [overlay, setOverlay] = useState<Overlay | "goal">()
+  const [goalArgs, setGoalArgs] = useState("")
+  const [goalRevision, setGoalRevision] = useState(0)
+  const mcpStartup = useRef(false)
+  useEffect(() => {
+    if (loading || startupError) return
+    let active = true
+    void actions.getMcpProject().then((project) => {
+      if (active && (project.pending.length || project.errors.length)) setOverlay((current) => {
+        if (current) return current
+        mcpStartup.current = true
+        return "mcp"
+      })
+    }).catch(() => {})
+    return () => { active = false }
+  }, [loading, startupError, actions.getMcpProject])
   const workflowNavigation = useRef<WorkflowNavigation | undefined>(undefined)
   useEffect(() => {
     if (overlay !== "workflow") workflowNavigation.current = undefined
@@ -285,7 +314,7 @@ export function TuiApp({
   const virtualScrollActive = isFullscreenEnvEnabled() && !disableVirtualScroll
   const [showAllInTranscript, setShowAllInTranscript] = useState(false)
   const [dumpMode, setDumpMode] = useState(false)
-  const [frozenTranscriptState, setFrozenTranscriptState] = useState<{ messagesLength: number } | null>(null)
+  const [frozenTranscriptState, setFrozenTranscriptState] = useState<{ sessionID: string; messagesLength: number } | null>(null)
   const [cursor, setCursor] = useState<MessageActionsState | null>(null)
   const cursorNavRef = useRef<MessageActionsNav | null>(null)
   const transcriptJumpRef = useRef<JumpHandle>(null)
@@ -297,7 +326,11 @@ export function TuiApp({
   const transcriptEditorGeneration = useRef(0)
   const transcriptEditorRunning = useRef(false)
   const transcriptEditorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const [showTodos, setShowTodos] = useState(true)
+  const expandedTaskView = useExpandedTaskView()
+  const nativeTaskList = useAppState((state) => state.taskLists?.[viewingAgentID ?? state.sessionID ?? ""])
+  const nativeTasks = nativeTaskList?.tasks
+  useTaskListLifecycle(viewingAgentID ?? sessionID, nativeTaskList, todos, actions.clearCompletedTasks)
+  const showTodos = expandedTaskView === "tasks"
   const [handledSnapshots, setHandledSnapshots] = useState<ReadonlySet<string>>(() => new Set())
   const [snapshotPrompt, setSnapshotPrompt] = useState<string>()
   const nextContextOutputID = useRef(1)
@@ -306,10 +339,19 @@ export function TuiApp({
   const transcriptTargetID = viewingAgentID ?? sessionID
   const expanded = screen === "transcript"
   const handleEnterTranscript = useCallback(() => {
-    setFrozenTranscriptState({
-      messagesLength: transcriptTargetID ? (store.getState().messages[transcriptTargetID]?.length ?? 0) : 0,
-    })
+    const messages = transcriptTargetID ? store.getState().messages[transcriptTargetID] : undefined
+    setFrozenTranscriptState(transcriptTargetID && messages?.length
+      ? { sessionID: transcriptTargetID, messagesLength: messages.length }
+      : null)
   }, [store, transcriptTargetID])
+  // Stodex loads resumed history asynchronously. Entering Ctrl+O before it
+  // arrives must not freeze an empty slice for the lifetime of the view.
+  useLayoutEffect(() => {
+    if (!expanded || !transcriptTargetID || frozenTranscriptState?.sessionID === transcriptTargetID) return
+    const messages = taskMessages[transcriptTargetID]
+    if (!messages?.length) return
+    setFrozenTranscriptState({ sessionID: transcriptTargetID, messagesLength: messages.length })
+  }, [expanded, frozenTranscriptState, taskMessages, transcriptTargetID])
   const handleExitTranscript = useCallback(() => {
     setFrozenTranscriptState(null)
   }, [])
@@ -359,6 +401,7 @@ export function TuiApp({
   const pendingSnapshot = snapshotKey && !handledSnapshots.has(snapshotKey) ? snapshot : undefined
   const focusedInputDialog = isPromptInputActive ? undefined : permission ? "permission" : question ? "question" : undefined
   const hasSuppressedDialogs = isPromptInputActive && Boolean(permission || question)
+  const modalOverlayActive = useIsModalOverlayActive()
   const dialogOpen = Boolean(focusedInputDialog || overlay || pendingSnapshot)
   const permissionDialogOpen = focusedInputDialog === "permission"
   const previousPermissionDialogOpen = useRef(permissionDialogOpen)
@@ -437,6 +480,7 @@ export function TuiApp({
       ]
     })
   }, [contextSessionID])
+  useTurnRecap(contextSessionID, busy, loadingStartTimeRef.current, setLocalCommandOutputs, !viewingAgentID)
   const messageActionCaps: MessageActionCaps = {
     copy: (text) => {
       void setClipboard(text).then((raw) => {
@@ -476,8 +520,14 @@ export function TuiApp({
   useEffect(() => {
     setCursor(null)
   }, [viewedSession?.id])
-  useEffect(() => {
-    setAllLocalCommandOutputs([])
+  useLayoutEffect(() => {
+    const previous = localOutputSessionRef.current
+    localOutputSessionRef.current = sessionID
+    if (previous === sessionID) return
+    // Commands issued before the first prompt belong to the newly created session.
+    setAllLocalCommandOutputs((outputs) => previous === undefined && sessionID !== undefined
+      ? outputs.map((output) => output.sessionID === undefined ? { ...output, sessionID } : output)
+      : [])
   }, [sessionID])
   const showContext = useCallback((args?: string) => {
     const sessionID = contextSessionID
@@ -486,7 +536,7 @@ export function TuiApp({
     const detailed = args?.trim() === "all"
     void actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) }).then(async (data) => {
       const { LOCAL_COMMAND_STDOUT_TAG } = await import("../src-claude/constants/xml")
-      const { createUserMessage, formatCommandInputTags } = await import("../src-claude/utils/messages")
+      const { createUserMessage, formatCommandInputTags } = await import("../src-claude/utils/uiMessages")
       const { renderToAnsiString } = await import("../src-claude/utils/staticRender")
       const output = await renderToAnsiString(
         <ContextVisualization data={data} detailed={detailed} />,
@@ -550,6 +600,14 @@ export function TuiApp({
       { name: "agents", description: "Manage agents", run: () => setOverlay("agents") },
       { name: "resume", aliases: ["sessions", "continue"], description: "Resume a previous session", run: () => setOverlay("sessions") },
       { name: "compact", description: "Compact the current conversation", run: () => void actions.compact() },
+      { name: "goal", description: "Set, view, or control the persistent session goal", run: (args) => { setGoalArgs(args ?? ""); setOverlay("goal") } },
+      { name: "loop", description: "Run a prompt on a recurring interval", run: (args) => {
+        if (!args?.trim()) {
+          setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={USAGE_MESSAGE} /> }])
+          return
+        }
+        void actions.send(buildPrompt(args.trim())).catch((error) => store.setState((state) => ({ ...state, error: String(error) })))
+      } },
       {
         name: "export",
         description: "Export the current conversation to a file or clipboard",
@@ -641,7 +699,7 @@ export function TuiApp({
           const requested = args?.trim().toLowerCase() ?? ""
           const current = store.getState()
           const selected = selectModel(current)
-          const currentVariant = current.variant ?? selectSession(current)?.model?.variant ?? selectAgent(current)?.variant
+          const currentVariant = displayedEffort(selected, current.variant ?? selectSession(current)?.model?.variant ?? selectAgent(current)?.variant, current.providers.find(provider => provider.id === selected?.providerID)?.options)
           if (!requested) {
             setOverlay("effort")
             return
@@ -649,9 +707,9 @@ export function TuiApp({
           if (requested === "current" || requested === "status") {
             setLocalCommandOutputs((outputs) => [...outputs, {
               id: Date.now(),
-              content: <SystemTextMessage text={currentVariant && currentVariant !== "default"
+              content: <SystemTextMessage text={currentVariant
                 ? `Current effort level: ${currentVariant}`
-                : "Effort level: auto"} />,
+                : "Effort not supported"} />,
             }])
             return
           }
@@ -664,9 +722,12 @@ export function TuiApp({
           }
           if (requested === "auto" || requested === "unset") {
             actions.setVariant("default")
+            const defaultEffort = displayedEffort(selected, undefined, current.providers.find(provider => provider.id === selected?.providerID)?.options)
             setLocalCommandOutputs((outputs) => [...outputs, {
               id: Date.now(),
-              content: <SystemTextMessage text="Effort level set to auto" />,
+              content: <SystemTextMessage text={defaultEffort
+                ? `Effort level reset to model default: ${defaultEffort}`
+                : "Effort not supported"} />,
             }])
             return
           }
@@ -718,7 +779,15 @@ export function TuiApp({
           })
         },
       },
-      { name: "skills", description: "List available skills", run: () => setOverlay("skills") },
+      {
+        name: "skills", description: "Manage skill modes",
+        run: () => {
+          setOverlay("skills")
+          void actions.refreshSkills().catch((error) => {
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to load skills: ${error instanceof Error ? error.message : String(error)}`} /> }])
+          })
+        },
+      },
       {
         name: "hooks",
         description: "View configured hooks",
@@ -782,21 +851,8 @@ export function TuiApp({
         argumentHint: "[enable|disable [server-name]]",
         run: (args) => {
           setMcpArgs(args)
-          void Promise.all([
-            actions.getMcpStatus(),
-            actions.getSettingsConfig(),
-            actions.getMcpConfigDirectory(),
-          ]).then(([data, config, configDirectory]) => {
-            setMcpStatus(data)
-            setSettingsConfig(config)
-            setMcpConfigDirectory(configDirectory)
-            setOverlay("mcp")
-          }).catch(() => {
-            setMcpStatus({})
-            setSettingsConfig({ project: {}, global: {} })
-            setMcpConfigDirectory(input.directory ?? process.cwd())
-            setOverlay("mcp")
-          })
+          mcpStartup.current = false
+          setOverlay("mcp")
         },
       },
       {
@@ -1322,21 +1378,35 @@ export function TuiApp({
     if (!promptAppend) return
     setPrompt(promptRef.current + promptAppend.text)
   }, [promptAppend, setPrompt])
+  const sendPrompt = useCallback((text: string, delivery: "steer" | "queue" = "steer") => {
+    const processing = !viewingAgentID && delivery === "steer" && !text.trimStart().startsWith("/")
+      ? { text, baseline: store.getState().messages[store.getState().sessionID ?? ""]?.length ?? 0 }
+      : undefined
+    if (processing) {
+      if (!busy) loadingStartTimeRef.current = Date.now()
+      setUserInputOnProcessing(processing)
+    }
+    void actions.send(text, viewingAgentID, delivery).catch((error) => {
+      store.setState((state) => ({ ...state, error: error instanceof Error ? error.message : String(error) }))
+    }).finally(() => {
+      if (processing) setUserInputOnProcessing((current) => current === processing ? undefined : current)
+    })
+  }, [actions.send, busy, store, viewingAgentID])
   useEffect(() => {
     if (loading || initialPromptSent.current || pendingSnapshot) return
     const initialPrompt = [snapshotPrompt, input.args.prompt].filter((value): value is string => Boolean(value)).join("\n\n")
     if (!initialPrompt) return
     initialPromptSent.current = true
-    void actions.send(initialPrompt)
-  }, [actions, input.args.prompt, loading, pendingSnapshot, snapshotPrompt])
+    sendPrompt(initialPrompt)
+  }, [input.args.prompt, loading, pendingSnapshot, sendPrompt, snapshotPrompt])
   useEffect(() => {
     if (loading || pendingSnapshot) return
     const pending = pendingSubmissionRef.current
     if (!pending) return
     pendingSubmissionRef.current = undefined
     setPrompt("")
-    void actions.send(pending.text, viewingAgentID, pending.delivery)
-  }, [actions, loading, pendingSnapshot, setPrompt, viewingAgentID])
+    sendPrompt(pending.text, pending.delivery)
+  }, [loading, pendingSnapshot, sendPrompt, setPrompt])
   // Claude transcript search is a less-style modal pager. This is the
   // REPL.tsx raw-input path: `/` opens incremental search and n/N navigate
   // only after a successful query.
@@ -1399,7 +1469,7 @@ export function TuiApp({
           setTranscriptEditorStatus(status)
         }
         const allMessages = currentSessionMessages()
-        const messages = frozenTranscriptState
+        const messages = frozenTranscriptState && frozenTranscriptState.sessionID === transcriptTargetID
           ? allMessages.slice(0, frozenTranscriptState.messagesLength)
           : allMessages
         setStatus(`rendering ${messages.length} messages…`)
@@ -1513,7 +1583,7 @@ export function TuiApp({
         void actions.openSession(session.parentID)
       }
     },
-    { isActive: !dialogOpen },
+    { isActive: !dialogOpen && !modalOverlayActive },
   )
 
   const globalKeybindingProps = {
@@ -1548,6 +1618,12 @@ export function TuiApp({
     const transcriptScrollable = (
       <>
         {viewedAgentTask ? <TeammateViewHeader task={viewedAgentTask} /> : null}
+        {loading || (transcriptTargetID && !taskMessages[transcriptTargetID]) ? (
+          <Box>
+            <ClaudeSpinner />
+            <Text> Loading conversations…</Text>
+          </Box>
+        ) : null}
         <Transcript
           key={viewingAgentID ?? "main"}
           screen="transcript"
@@ -1562,7 +1638,7 @@ export function TuiApp({
           cursor={cursor}
           setCursor={setCursor}
           cursorNavRef={cursorNavRef}
-          frozenMessagesLength={frozenTranscriptState?.messagesLength}
+          frozenMessagesLength={frozenTranscriptState && frozenTranscriptState.sessionID === transcriptTargetID ? frozenTranscriptState.messagesLength : undefined}
           onSearchMatchesChange={(current, count) => {
             setTranscriptSearchCurrent(current)
             setTranscriptSearchCount(count)
@@ -1661,6 +1737,7 @@ export function TuiApp({
     setBtwQuestion(undefined)
     setIdeMode("connect")
     setMcpArgs(undefined)
+    mcpStartup.current = false
     setWorkflowPage("list")
     activeCommandRef.current = undefined
   }
@@ -1673,13 +1750,15 @@ export function TuiApp({
         priority: "immediate",
       })
     }
-    if (message && options?.display !== "skip" && command && !isFullscreenEnvEnabled()) {
+    // Claude suppresses only modal dismissal breadcrumbs in fullscreen.
+    // Actual command output, including failures, must remain in the transcript.
+    if (message && options?.display !== "skip" && command && !(isFullscreenEnvEnabled() && message.endsWith(" dismissed"))) {
       const sessionID = contextSessionID
       const afterMessageID = sessionID ? store.getState().messages[sessionID]?.at(-1)?.info.id ?? null : null
       const id = nextContextOutputID.current++
       void (async () => {
         const { LOCAL_COMMAND_STDOUT_TAG } = await import("../src-claude/constants/xml")
-        const { createCommandInputMessage, formatCommandInputTags } = await import("../src-claude/utils/messages")
+        const { createCommandInputMessage, formatCommandInputTags } = await import("../src-claude/utils/uiMessages")
         const { escapeXml } = await import("../src-claude/utils/xml")
         setLocalCommandOutputs((current) => [
           ...current,
@@ -1692,12 +1771,17 @@ export function TuiApp({
             ],
           },
         ])
+        repinTranscript()
       })()
     }
     closeOverlay()
   }
   const overlayView =
-    overlay === "backgroundTasks" ? (
+    overlay === "goal" ? <GoalCommand args={goalArgs} onDone={(result) => {
+      finishCommandOverlay(result.message, { display: "system" })
+      setGoalRevision((value) => value + 1)
+      if (result.shouldQuery && result.goal) void actions.send(buildContinuationPrompt(result.goal)).catch((error) => store.setState((state) => ({ ...state, error: String(error) })))
+    }} /> : overlay === "backgroundTasks" ? (
       <BackgroundTasksDialog
         tasks={backgroundDialogTasks}
         onDone={closeOverlay}
@@ -1749,6 +1833,7 @@ export function TuiApp({
         outputStyles={outputStyles}
         mcpStatus={mcpStatus}
         mcpArgs={mcpArgs}
+        mcpStartup={mcpStartup.current}
         mcpConfigDirectory={mcpConfigDirectory}
         ideMode={ideMode}
         keybindingWarnings={keybindingWarnings}
@@ -1805,6 +1890,7 @@ export function TuiApp({
   }
 
   const mainTranscript = (
+    <>
     <Transcript
       key={viewingAgentID ?? "main"}
       version={input.version}
@@ -1823,6 +1909,10 @@ export function TuiApp({
       setCursor={setCursor}
       cursorNavRef={cursorNavRef}
     />
+    {!viewingAgentID && !overlay && userInputOnProcessing && (taskMessages[sessionID ?? ""]?.length ?? 0) <= userInputOnProcessing.baseline && (
+      <UserTextMessage param={{ text: userInputOnProcessing.text, type: "text" }} addMargin={true} verbose={false} />
+    )}
+    </>
   )
   const mainBottom = (
     <>
@@ -1838,11 +1928,17 @@ export function TuiApp({
                 <BusySpinner
                   mode={spinnerMode}
                   showTodos={showTodos}
+                  showTeammateTree={expandedTaskView === "teammates"}
                   loadingStartTimeRef={loadingStartTimeRef}
                   sessionID={viewingAgentID}
                   teammateTasks={taskView.agents}
                   viewingAgentTaskID={viewingAgentID}
                 />
+              </Box>
+            ) : null}
+            {!showBusySpinner && showTodos && (todos?.length || nativeTasks?.length) ? (
+              <Box width="100%" flexDirection="column">
+                <TodoList key={viewingAgentID ?? session?.id} tasks={todos} nativeTasks={nativeTasks} isStandalone />
               </Box>
             ) : null}
             {cursor ? <MessageActionsBar cursor={cursor} /> : <PromptInput
@@ -1852,6 +1948,7 @@ export function TuiApp({
               viewingAgentName={viewedAgentTask?.name}
               commands={promptCommands}
               commandHandlers={commandHandlers}
+              header={<GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />}
               footer={
                 <>
                   <StatusLine
@@ -1898,10 +1995,15 @@ export function TuiApp({
                 setShowAllInTranscript(false)
                 if (loading) {
                   pendingSubmissionRef.current = { text: value, delivery }
+                  if (!viewingAgentID && delivery === "steer" && !value.trimStart().startsWith("/")) {
+                    if (!busy) loadingStartTimeRef.current = Date.now()
+                    setUserInputOnProcessing({ text: value, baseline: taskMessages[sessionID ?? ""]?.length ?? 0 })
+                  }
+                  setPrompt("")
                   return
                 }
                 setPrompt("")
-                void actions.send(value, viewingAgentID, delivery)
+                sendPrompt(value, delivery)
               }}
               onExit={() => {
                 if (viewingAgentID) {
@@ -1941,7 +2043,7 @@ export function TuiApp({
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         <ScrollKeybindingHandler
           scrollRef={transcriptRef}
-          isActive={Boolean(modal) || !focusedInputDialog || focusedInputDialog === "permission"}
+          isActive={overlay !== "mcp" && (Boolean(modal) || !focusedInputDialog || focusedInputDialog === "permission")}
           onScroll={trackTranscriptScroll}
         />
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null && !dialogOpen} />
@@ -2155,10 +2257,11 @@ function StatusLineInner({
     return state.models.find((candidate) => candidate.providerID === target.model?.providerID && candidate.modelID === target.model.id) ?? selectModel(state)
   })
   const permissionMode = useAppState((state) => state.permissionMode)
-  const variant = useAppState((state) => {
-    const value = state.variant ?? (sessionID ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant : (selectSession(state)?.model?.variant ?? selectAgent(state)?.variant))
-    return value === "default" ? undefined : value
-  })
+  const variant = useAppState((state) =>
+    state.variant ?? (sessionID ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant : (selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)),
+  )
+  const providers = useAppState(state => state.providers)
+  const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
   const used = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     const messages = target ? (state.messages[target] ?? []) : []
@@ -2171,11 +2274,12 @@ function StatusLineInner({
     return status?.type === "busy" ||
       status?.type === "retry" ||
       Boolean(target && state.liveActivity?.[target]) ||
-      Boolean(target && state.pendingInputs[target]?.length)
+      Boolean(target && state.pendingInputs[target]?.length) ||
+      Boolean(target && state.compactionProgress?.[target])
   })
   const hasTaskItems = useAppState((state) => {
     const target = sessionID ?? state.sessionID
-    return target ? (state.todos?.[target]?.length ?? 0) > 0 : false
+    return target ? (state.todos?.[target]?.length ?? 0) + (state.taskLists?.[target]?.tasks.length ?? 0) > 0 : false
   })
   const child = Boolean(sessionID || session?.parentID)
   const mode = permissionModeDisplay[permissionMode]
@@ -2222,7 +2326,7 @@ function StatusLineInner({
       <Box flexDirection="row" flexShrink={0} justifyContent="space-between" gap={1} height={1} overflow="hidden" paddingLeft={2} width={columns}>
         <Box flexDirection="row" flexShrink={1}>
           {child ? <><Text bold>@{session?.agent ?? roleFromTitle(session?.title ?? "")}</Text><Text dimColor> · </Text></> : null}
-          <Text>{model?.model.name ?? "No model"}</Text>{variant ? <Text dimColor> · {variant}</Text> : null}
+          <Text>{model?.model.name ?? "No model"}</Text>{effort ? <Text dimColor> · {effort}</Text> : null}
         </Box><Spacer /><ContextProgress used={used} limit={model?.model.limit.context ?? 0} />
       </Box>
       <Box height={1} overflow="hidden" paddingX={2}>
@@ -2450,6 +2554,7 @@ function OverlayView({
   outputStyles,
   mcpStatus,
   mcpArgs,
+  mcpStartup,
   mcpConfigDirectory,
   ideMode,
   keybindingWarnings,
@@ -2477,7 +2582,7 @@ function OverlayView({
   helpCommands,
   version,
 }: {
-  overlay: Overlay
+  overlay: Overlay | "goal"
   close: () => void
   setPrompt: (value: string) => void
   workflowPage: WorkflowPanelPage
@@ -2495,6 +2600,7 @@ function OverlayView({
   outputStyles: readonly import("@opencode-ai/sdk/v2").ConfigOutputStyleInfo[]
   mcpStatus: Record<string, { status: string; error?: string }> | undefined
   mcpArgs: string | undefined
+  mcpStartup: boolean
   mcpConfigDirectory: string | undefined
   ideMode: "connect" | "open"
   keybindingWarnings: KeybindingWarning[]
@@ -2524,6 +2630,7 @@ function OverlayView({
 }) {
   const actions = useAppActions()
   const models = useAppState((state) => state.models)
+  const providers = useAppState((state) => state.providers)
   const sessions = useAppState((state) => state.sessions)
   const commands = useAppState((state) => state.commands)
   const skills = useAppState((state) => state.skills)
@@ -2578,21 +2685,7 @@ function OverlayView({
     ) : null
   }
   if (overlay === "mcp") {
-    return mcpStatus && settingsConfig && mcpConfigDirectory ? (
-      <ClaudeMcpPanel
-        args={mcpArgs}
-        statuses={mcpStatus}
-        config={settingsConfig}
-        directory={directory}
-        configDirectory={mcpConfigDirectory}
-        onRefresh={actions.getMcpStatus}
-        onConnect={actions.connectMcp}
-        onDisconnect={actions.disconnectMcp}
-        onAuthenticate={actions.authenticateMcp}
-        onRemoveAuthentication={actions.removeMcpAuthentication}
-        onDone={onMcpDone}
-      />
-    ) : null
+    return <McpPanel args={mcpArgs} startup={mcpStartup} directory={directory} onDone={onMcpDone} />
   }
   if (overlay === "status") {
     return settingsConfig ? (
@@ -2704,6 +2797,7 @@ function OverlayView({
         models={models}
         current={model}
         variant={variant}
+        providers={providers}
         onCancel={close}
         onSelect={(choice, effort) => {
           actions.setModel(choice)
@@ -2724,6 +2818,7 @@ function OverlayView({
       configDirectory={configDirectory}
       skills={skills}
       directory={directory}
+      onModeChange={actions.setSkillMode}
       onDone={close}
     />
   }
@@ -2825,7 +2920,7 @@ function commandItems(commands: AppState["commands"]): PickerItem[] {
     { id: "vim", label: "vim", description: "Toggle between Vim and Normal editing modes" },
     { id: "theme", label: "theme", description: "Choose terminal theme" },
     { id: "keybindings", label: "keybindings", description: "Open or create your keybindings configuration file" },
-    { id: "skills", label: "skills", description: "List available skills" },
+    { id: "skills", label: "skills", description: "Manage skill modes" },
     { id: "hooks", label: "hooks", description: "View configured hooks" },
     { id: "permissions", label: "permissions", description: "Manage permission rules" },
     { id: "allowed-tools", label: "allowed-tools", description: "Manage allow, ask, and deny permission rules" },

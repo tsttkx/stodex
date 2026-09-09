@@ -8,17 +8,29 @@ import { InstructionContext } from "../instruction-context"
 import { SystemContextRegistry } from "./registry"
 import { FSUtil } from "../fs-util"
 import { Global } from "../global"
+import { ConfigDirectory } from "../config/directory"
+import { Flag } from "../flag/flag"
+import path from "node:path"
 
 const builtIns = Layer.effectDiscard(
   Effect.gen(function* () {
     const location = yield* Location.Service
+    const global = yield* Global.Service
     const registry = yield* SystemContextRegistry.Service
     const environment = [
       "<env>",
+      "  Application: Stodex",
       `  Working directory: ${location.directory}`,
       `  Workspace root folder: ${location.project.directory}`,
       `  Is directory a git repo: ${location.vcs?.type === "git" ? "yes" : "no"}`,
       `  Platform: ${process.platform}`,
+      `  Stodex global config directory: ${global.config}`,
+      `  Stodex project config directory: ${path.join(location.directory, ConfigDirectory.primary)}`,
+      "  Stodex config filenames: stodex.json or stodex.jsonc (also supported at the project root)",
+      `  Stodex config file override: ${Flag.STODEX_CONFIG ?? Flag.OPENCODE_CONFIG ?? "none"}`,
+      "  Project MCP configuration: .mcp.json in the working directory and its parent directories",
+      "  Stodex settings and permissions: settings.json and settings.local.json in the Stodex configuration directories",
+      "  Use these Stodex configuration locations when giving configuration advice. Other applications' config files are not Stodex defaults.",
       "</env>",
     ].join("\n")
     const context = SystemContext.combine([

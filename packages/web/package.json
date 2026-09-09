@@ -8,6 +8,8 @@
     "dev:remote": "VITE_API_URL=https://api.opencode.ai astro dev",
     "start": "astro dev",
     "build": "astro build",
+    "test": "bun test ./test",
+    "typecheck": "astro check",
     "preview": "astro preview",
     "astro": "astro"
   },
@@ -23,6 +25,7 @@
     "ai": "catalog:",
     "astro": "5.7.13",
     "diff": "catalog:",
+    "dompurify": "catalog:",
     "js-base64": "3.7.7",
     "lang-map": "0.4.0",
     "luxon": "catalog:",
@@ -36,6 +39,7 @@
     "vscode-languageserver-types": "3.17.5"
   },
   "devDependencies": {
+    "@playwright/test": "catalog:",
     "opencode": "workspace:*",
     "@types/node": "catalog:",
     "@astrojs/check": "0.9.6",

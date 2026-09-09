@@ -29,17 +29,22 @@ export function renderToolUseProgressMessage(): React.ReactNode {
 }
 
 export function renderToolResultMessage(
-  { bytes, code, codeText, result }: Output,
+  { bytes, code, codeText, result }: Partial<Output>,
   _progressMessagesForMessage: ProgressMessage<ToolProgressData>[],
   { verbose }: { verbose: boolean },
 ): React.ReactNode {
-  const formattedSize = formatFileSize(bytes)
+  const formattedSize = typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
+    ? formatFileSize(bytes)
+    : 'content'
+  const status = typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599
+    ? ` (${code}${codeText?.trim() ? ` ${codeText.trim()}` : ''})`
+    : ''
   if (verbose) {
     return (
       <Box flexDirection="column">
         <MessageResponse height={1}>
           <Text>
-            Received <Text bold>{formattedSize}</Text> ({code} {codeText})
+            Received <Text bold>{formattedSize}</Text>{status}
           </Text>
         </MessageResponse>
         <Box flexDirection="column">
@@ -51,7 +56,7 @@ export function renderToolResultMessage(
   return (
     <MessageResponse height={1}>
       <Text>
-        Received <Text bold>{formattedSize}</Text> ({code} {codeText})
+        Received <Text bold>{formattedSize}</Text>{status}
       </Text>
     </MessageResponse>
   )

@@ -39,7 +39,7 @@ import {
  */
 export function filterToolsByServer(tools: Tool[], serverName: string): Tool[] {
   const prefix = `mcp__${normalizeNameForMCP(serverName)}__`
-  return tools.filter(tool => tool.name?.startsWith(prefix))
+  return tools.filter(tool => tool.mcpInfo ? tool.mcpInfo.serverName === serverName : tool.name?.startsWith(prefix))
 }
 
 /**
@@ -118,7 +118,7 @@ export function excludeToolsByServer(
   serverName: string,
 ): Tool[] {
   const prefix = `mcp__${normalizeNameForMCP(serverName)}__`
-  return tools.filter(tool => !tool.name?.startsWith(prefix))
+  return tools.filter(tool => tool.mcpInfo ? tool.mcpInfo.serverName !== serverName : !tool.name?.startsWith(prefix))
 }
 
 /**
@@ -261,8 +261,8 @@ export function isMcpCommand(command: Command): boolean {
  * @param scope The config scope ('user', 'project', 'local', or 'dynamic')
  * @returns A description of where the config is stored
  */
-export function describeMcpConfigFilePath(scope: ConfigScope): string {
-  const boundaryPath = getMcpBoundary()?.describeConfigFilePath(scope)
+export function describeMcpConfigFilePath(scope: ConfigScope, serverName?: string): string {
+  const boundaryPath = getMcpBoundary()?.describeConfigFilePath(scope, serverName)
   if (boundaryPath) return boundaryPath
   switch (scope) {
     case 'user':

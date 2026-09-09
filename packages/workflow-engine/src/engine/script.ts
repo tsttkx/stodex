@@ -154,9 +154,11 @@ type WorkerRequest =
   | { type: "error"; name: string; message: string }
 
 function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budget: unknown, signal?: AbortSignal) {
+  if (signal?.aborted) return Promise.reject(new WorkflowAbortedError())
   return new Promise<unknown>((resolve, reject) => {
     const worker = new Worker(workerURL(), { type: "module" })
     let settled = false
+    const pending = new Set<Promise<unknown>>()
     const finish = (result: { value: unknown } | { error: unknown }) => {
       if (settled) return
       settled = true
@@ -179,9 +181,15 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
             : new ScriptError(event.message || "Workflow script worker failed"),
       })
     worker.onmessage = (event: MessageEvent<WorkerRequest>) => {
+      if (settled) return
       const message = event.data
       if (message.type === "done") {
-        finish({ value: message.value })
+        // A returned script may have launched hooks without awaiting them.
+        // Keep the worker and cancellation listener alive until its children settle.
+        void Promise.all([...pending]).then(
+          () => finish({ value: message.value }),
+          (error) => finish({ error }),
+        )
         return
       }
       if (message.type === "error") {
@@ -195,8 +203,11 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
         if (message.hook === "log") hooks.log(String(message.args[0] ?? ""))
         return
       }
-      void callHook(hooks, message.hook, message.args).then(
+      const operation = callHook(hooks, message.hook, message.args)
+      pending.add(operation)
+      void operation.then(
         (value) => {
+          pending.delete(operation)
           if (settled) return
           worker.postMessage({
             type: "hook_result",
@@ -206,6 +217,7 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
           })
         },
         (error) => {
+          pending.delete(operation)
           if (settled) return
           if (error instanceof WorkflowAbortedError) {
             finish({ error })

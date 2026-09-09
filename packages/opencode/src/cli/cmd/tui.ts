@@ -147,6 +147,7 @@ export function resolveTuiRequestTimeout(request: Request) {
   const pathname = new URL(request.url).pathname
   if (request.method === "POST" && /\/session\/[^/]+\/message$/.test(pathname)) return undefined
   if (request.method === "POST" && /\/session\/[^/]+\/command$/.test(pathname)) return undefined
+  if (request.method === "POST" && /^\/api\/session\/[^/]+\/compact$/.test(pathname)) return undefined
   return 60_000
 }
 
@@ -206,12 +207,12 @@ export function resolveThreadDirectory(project?: string, envPWD = process.env.PW
 
 export const TuiThreadCommand = cmd({
   command: "$0 [project]",
-  describe: "start opencode tui",
+  describe: "start stodex tui",
   builder: (yargs) =>
     withNetworkOptions(yargs)
       .positional("project", {
         type: "string",
-        describe: "path to start opencode in",
+        describe: "path to start stodex in",
       })
       .option("model", {
         type: "string",

@@ -10,6 +10,9 @@ import { PermissionV2 } from "@opencode-ai/core/permission"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SkillV2 } from "@opencode-ai/core/skill"
+import { SkillSettings } from "@opencode-ai/core/skill/settings"
+import { Location } from "@opencode-ai/core/location"
+import { tempLocationLayer } from "./fixture/location"
 import { SkillTool } from "@opencode-ai/core/tool/skill"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
@@ -108,17 +111,19 @@ describe("SkillTool", () => {
             }),
           )
           const skillToolLayer = AppNodeBuilder.build(
-            LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, SkillTool.node]),
+            LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, SkillTool.node, SkillSettings.node]),
             [
               [PermissionV2.node, permission],
               [SkillV2.node, skills],
               [Hook.node, hooks],
+              [Location.node, tempLocationLayer],
               [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
             ],
           )
 
           return yield* Effect.gen(function* () {
             const registry = yield* ToolRegistry.Service
+            const settings = yield* SkillSettings.Service
             expect((yield* toolDefinitions(registry))[0]).toMatchObject({
               name: "skill",
               description: SkillTool.description,
@@ -171,6 +176,21 @@ describe("SkillTool", () => {
               { sessionID, action: "skill", resources: ["effect"], save: ["effect"] },
               { sessionID, action: "skill", resources: ["effect"], save: ["effect"] },
             ])
+            for (const mode of ["name-only", "user-only", "off", "on"] as const) {
+              yield* settings.update("effect", mode)
+              const output = yield* executeTool(registry, {
+                sessionID,
+                ...toolIdentity,
+                // The old provider-turn snapshot must not bypass a newly disabled skill.
+                skills: [info],
+                call: { type: "tool-call", id: `call-mode-${mode}`, name: "skill", input: { name: "effect" } },
+              })
+              if (mode === "off" || mode === "user-only") {
+                expect(output).toEqual({ type: "error", value: `Skill effect cannot be used by the model (${mode}).` })
+                continue
+              }
+              expect(output).toEqual({ type: "text", value: SkillTool.toModelOutput(info, [reference]) })
+            }
             expect(
               yield* executeTool(registry, {
                 sessionID,

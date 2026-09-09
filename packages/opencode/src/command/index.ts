@@ -11,6 +11,7 @@ import { Effect, Layer, Context, Schema } from "effect"
 import { Config } from "@/config/config"
 import { MCP } from "../mcp"
 import { Skill } from "../skill"
+import { SkillSettings } from "@opencode-ai/core/skill/settings"
 import PROMPT_INITIALIZE from "./template/initialize.txt"
 import PROMPT_REVIEW from "./template/review.txt"
 import { LegacyEvent } from "@opencode-ai/schema/legacy-event"
@@ -223,12 +224,16 @@ const layer = Layer.effect(
 
     const get = Effect.fn("Command.get")(function* (name: string) {
       const s = yield* InstanceState.get(state)
-      return s.commands[name]
+      const command = s.commands[name]
+      if (command?.source !== "skill") return command
+      const info = yield* skill.get(name)
+      return info && SkillSettings.userInvocable(info) ? command : undefined
     })
 
     const list = Effect.fn("Command.list")(function* () {
       const s = yield* InstanceState.get(state)
-      return Object.values(s.commands)
+      const enabled = new Set((yield* skill.all()).filter(SkillSettings.userInvocable).map((item) => item.name))
+      return Object.values(s.commands).filter((command) => command.source !== "skill" || enabled.has(command.name))
     })
 
     return Service.of({ get, list })

@@ -20,6 +20,7 @@ describe("supportedVariant", () => {
   test("clears a stale variant after switching models", () => {
     expect(supportedVariant(model({ low: {} }), "high")).toBeUndefined()
     expect(supportedVariant(model(undefined), "high")).toBeUndefined()
+    expect(supportedVariant(model({ high: { disabled: true } }), "high")).toBeUndefined()
   })
 
   test("keeps the explicit model default selection", () => {

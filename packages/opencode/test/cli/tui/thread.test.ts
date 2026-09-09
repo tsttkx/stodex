@@ -11,6 +11,8 @@ describe("tui thread", () => {
   test("does not time out long-running session execution requests", () => {
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/message", { method: "POST" }))).toBeUndefined()
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/command", { method: "POST" }))).toBeUndefined()
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/session/ses_123/compact", { method: "POST" }))).toBeUndefined()
+    expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/session/ses_123/compact"))).toBe(60_000)
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/session/ses_123/message"))).toBe(60_000)
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/api/v2/session/ses_123/message"))).toBe(60_000)
     expect(resolveTuiRequestTimeout(new Request("http://opencode.internal/session/ses_123/message"))).toBe(60_000)

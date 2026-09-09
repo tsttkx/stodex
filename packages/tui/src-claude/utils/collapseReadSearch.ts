@@ -7,7 +7,7 @@ import { POWERSHELL_TOOL_NAME } from '../tools/PowerShellTool/toolName.js'
 import { FILE_EDIT_TOOL_NAME } from '../tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
 import { REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
-import { getReplPrimitiveTools } from '../tools/REPLTool/primitiveTools.js'
+import { replPresentationTools } from '../stodex/presentation-tools.js'
 import {
   type BranchAction,
   type CommitKind,
@@ -199,7 +199,7 @@ export function getToolSearchOrReadInfo(
   // vanish from the summary line.
   const tool =
     findToolByName(tools, toolName) ??
-    findToolByName(getReplPrimitiveTools(), toolName)
+    findToolByName(replPresentationTools, toolName)
   if (!tool?.isSearchOrReadCommand) {
     return {
       isCollapsible: false,

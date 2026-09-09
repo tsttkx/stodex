@@ -5,11 +5,7 @@ import { getIsRemoteMode } from '../../bootstrap/state.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage } from '../errors.js'
-import {
-  type ConfigChangeSource,
-  executeConfigChangeHooks,
-  hasBlockingResult,
-} from '../hooks.js'
+import type { ConfigChangeSource } from '../hooks.js'
 import { createSignal } from '../signal.js'
 import { jsonStringify } from '../slowOperations.js'
 import { SETTING_SOURCES, type SettingSource } from './constants.js'
@@ -289,6 +285,7 @@ function handleChange(path: string): void {
 
   // Fire ConfigChange hook first — if blocked (exit code 2 or decision: 'block'),
   // skip applying the change to the session
+  const { executeConfigChangeHooks, hasBlockingResult } = require('../hooks.js') as typeof import('../hooks.js')
   void executeConfigChangeHooks(
     settingSourceToConfigChangeSource(source),
     path,
@@ -341,6 +338,7 @@ function handleDelete(path: string): void {
       pendingDeletions.delete(p)
 
       // Fire ConfigChange hook first — if blocked, skip applying the deletion
+      const { executeConfigChangeHooks, hasBlockingResult } = require('../hooks.js') as typeof import('../hooks.js')
       void executeConfigChangeHooks(
         settingSourceToConfigChangeSource(src),
         p,

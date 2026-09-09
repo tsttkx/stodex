@@ -60,10 +60,11 @@ export async function runWorkflow(
     journalInvalidated = true
   }
 
+  const controller = new AbortController()
   const ctx = createEngineContext({
     ports,
     host: opts.host,
-    signal: opts.signal,
+    signal: AbortSignal.any([opts.signal, controller.signal]),
     runId: opts.runId,
     workflowName,
     cwd: opts.cwd,
@@ -124,11 +125,16 @@ export async function runWorkflow(
     )
     result = { status: 'completed', returnValue }
   } catch (e) {
+    controller.abort()
     if (e instanceof WorkflowAbortedError) {
       result = { status: 'killed' }
     } else {
       result = { status: 'failed', error: (e as Error).message }
     }
+  }
+  // Host operations outlive the script worker; retain ownership until cancellation settles.
+  while (ctx.resources.pendingOperations.size > 0) {
+    await Promise.allSettled([...ctx.resources.pendingOperations])
   }
   emitTerminalPhaseDone()
   ports.progressEmitter.emit({

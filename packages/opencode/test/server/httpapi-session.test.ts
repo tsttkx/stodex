@@ -4,7 +4,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { Cause, Config, Effect, Exit, Layer } from "effect"
+import { Cause, Config, Effect, Exit, Fiber, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse, HttpRouter, HttpServer } from "effect/unstable/http"
 import { layerWebSocketConstructorGlobal } from "effect/unstable/socket/Socket"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
@@ -29,6 +29,7 @@ import { Database } from "@opencode-ai/core/database/database"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { TaskStore } from "@opencode-ai/core/task-store"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import * as DateTime from "effect/DateTime"
 import { eq } from "drizzle-orm"
@@ -240,7 +241,7 @@ function waitForCompletedAssistant(sessionID: SessionIDType, headers: Record<str
   )
 }
 
-function writeV2TestProviderConfig(directory: string, url: string) {
+function writeV2TestProviderConfig(directory: string, url: string, options?: { autoMemoryEnabled?: boolean }) {
   return Effect.promise(() =>
     Bun.write(
       path.join(directory, "stodex.json"),
@@ -248,6 +249,7 @@ function writeV2TestProviderConfig(directory: string, url: string) {
         $schema: "https://opencode.ai/config.json",
         formatter: false,
         lsp: false,
+        autoMemoryEnabled: options?.autoMemoryEnabled,
         providers: {
           test: {
             name: "Test",
@@ -731,6 +733,110 @@ describe("session HttpApi", () => {
     { timeout: 20_000 },
   )
 
+  it.instance(
+    "persists skill modes through the public API without restarting the location",
+    () => Effect.gen(function* () {
+      const test = yield* TestInstance
+      const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+      const file = path.join(test.directory, ".stodex", "skills", "docx", "SKILL.md")
+      yield* Effect.promise(async () => {
+        await mkdir(path.dirname(file), { recursive: true })
+        await Bun.write(file, "---\nname: docx\ndescription: Word documents\n---\nDocument instructions")
+      })
+      const list = () => requestJson<{ data: Array<{ name: string; mode?: string }> }>("/api/skill", { headers })
+      expect((yield* list()).data.some((skill) => skill.name === "docx")).toBe(true)
+      for (const mode of ["name-only", "user-only", "off", "on"]) {
+        const changed = yield* requestJson<{ data: Array<{ name: string; mode?: string }> }>("/api/skill/mode", {
+          method: "PATCH", headers, body: JSON.stringify({ name: "docx", mode }),
+        })
+        expect(changed.data.find((skill) => skill.name === "docx")?.mode).toBe(mode)
+        expect((yield* list()).data.find((skill) => skill.name === "docx")?.mode).toBe(mode)
+        const commands = yield* requestJson<Array<{ name: string }>>("/command", { headers })
+        expect(commands.some((command) => command.name === "docx")).toBe(mode !== "off")
+      }
+      expect(yield* Effect.promise(() => Bun.file(path.join(test.directory, ".stodex", "skill-settings.json")).json())).toMatchObject({ docx: "on" })
+      const invalid = yield* request("/api/skill/mode", { method: "PATCH", headers, body: JSON.stringify({ name: "docx", mode: "invalid" }) })
+      expect(invalid.status).toBe(400)
+      const missing = yield* request("/api/skill/mode", { method: "PATCH", headers, body: JSON.stringify({ name: "missing", mode: "off" }) })
+      expect(missing.status).toBe(400)
+    }),
+    { git: true, config: { formatter: false, lsp: false } },
+    { timeout: 30000 },
+  )
+
+  it.instance(
+    "serves persisted TaskCreate tasks separately from legacy todos",
+    () => Effect.gen(function* () {
+      const test = yield* TestInstance
+      const store = yield* TaskStore.Service
+      const session = yield* createSession({ title: "persisted native tasks" })
+      const listID = TaskStore.listID(session.id)
+      yield* Effect.addFinalizer(() => store.removeList(listID))
+      const first = yield* store.create({ listID, subject: "查看本文件夹内容", description: "查看目录", status: "completed", blocks: [], blockedBy: [] })
+      const second = yield* store.create({ listID, subject: "查看本文件夹全部内容", description: "查看全部目录", status: "completed", blocks: [], blockedBy: [] })
+      const headers = { "x-opencode-directory": test.directory }
+      const load = requestJson<{ listID: string; tasks: TaskStore.Info[] }>(`/api/session/${session.id}/task`, { headers })
+      expect(yield* load).toMatchObject({ listID, tasks: [
+        { id: first.id, subject: first.subject, status: "completed" },
+        { id: second.id, subject: second.subject, status: "completed" },
+      ] })
+      yield* store.update({ listID, taskID: second.id, updates: { status: "in_progress", owner: "worker", activeForm: "正在检查" } })
+      yield* store.block({ listID, from: first.id, to: second.id })
+      expect((yield* load).tasks[1]).toMatchObject({ status: "in_progress", owner: "worker", activeForm: "正在检查", blockedBy: [first.id] })
+      yield* store.remove({ listID, taskID: first.id })
+      expect((yield* load).tasks).toMatchObject([{ id: second.id, blockedBy: [] }])
+      const clear = (target: string) => requestJson<boolean>(`/api/session/${session.id}/task/clear-completed`, {
+        method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ listID: target }),
+      })
+      expect(yield* clear(listID)).toBe(false)
+      yield* store.update({ listID, taskID: second.id, updates: { status: "completed" } })
+      expect(yield* clear("wrong-list")).toBe(false)
+      expect((yield* load).tasks).toHaveLength(1)
+      expect(yield* clear(listID)).toBe(true)
+      expect((yield* load).tasks).toEqual([])
+      expect(yield* clear(listID)).toBe(false)
+      expect((yield* store.create({ listID, subject: "New work", description: "Next list", status: "pending", blocks: [], blockedBy: [] })).id).toBe("3")
+      const missing = yield* request("/api/session/ses_missing_task_list/task", { headers })
+      expect(missing.status).toBe(404)
+    }).pipe(Effect.provide(AppNodeBuilder.build(TaskStore.node))),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.live(
+    "interrupts the running provider retry through the public v2 HttpApi",
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.error(503, { error: { message: "Provider busy" } })
+      yield* llm.text("This retry must not run")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url)
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const session = yield* createSession({
+        title: "interrupt retry", agent: "build",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      }).pipe(provideInstanceEffect(directory))
+      const admitted = yield* request(`/api/session/${session.id}/prompt`, {
+        method: "POST", headers,
+        body: JSON.stringify({ id: "msg_interrupt_retry", prompt: { text: "Retry interrupt regression" }, resume: false }),
+      })
+      expect(admitted.status).toBe(200)
+      const running = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers }).pipe(Effect.forkChild)
+      yield* llm.wait(1).pipe(Effect.timeout("10 seconds"))
+      const interrupted = yield* request(`/api/session/${session.id}/interrupt`, { method: "POST", headers }).pipe(
+        Effect.timeout("2 seconds"),
+      )
+      expect(interrupted.status).toBe(204)
+      yield* Fiber.await(running)
+      const status = yield* requestJson<Record<string, { type: string }>>("/session/status", { headers })
+      expect(status[session.id]?.type ?? "idle").toBe("idle")
+      expect(yield* llm.pending).toBe(1)
+      // Let the original backoff deadline pass to detect an orphan retry fiber.
+      yield* Effect.sleep("1 second")
+      expect(yield* llm.pending).toBe(1)
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 20_000 },
+  )
+
   it.live(
     "propagates v2 resume model failures through the public HttpApi",
     () =>
@@ -962,7 +1068,7 @@ describe("session HttpApi", () => {
         yield* llm.text("durable compact summary", { usage: { input: 4, output: 3 } })
 
         const directory = yield* tmpdirScoped({ git: true })
-        yield* writeV2TestProviderConfig(directory, llm.url)
+        yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
         const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
         const session = yield* createSession({
           title: "v2 compact",
@@ -1004,7 +1110,7 @@ describe("session HttpApi", () => {
         yield* llm.text("legacy route compact summary", { usage: { input: 4, output: 3 } })
 
         const directory = yield* tmpdirScoped({ git: true })
-        yield* writeV2TestProviderConfig(directory, llm.url)
+        yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
         const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
         const session = yield* createSession({
           title: "legacy summarize",
@@ -1526,3 +1632,23 @@ describe("session HttpApi", () => {
     { git: true, config: { formatter: false, lsp: false } },
   )
 })
+
+
+it.instance("serves persistent goal commands and replacement confirmation", () => Effect.gen(function* () {
+  const test = yield* TestInstance
+  const session = yield* createSession({ title: "Goal API" })
+  const url = `/session/${session.id}/goal`
+  const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+  const get = yield* request(url, { headers })
+  expect(get.status).toBe(200)
+  expect(yield* responseJson(get)).toBeNull()
+  const created = yield* request(url, { headers, method: "POST", body: JSON.stringify({ arguments: "Verify all requirements" }) })
+  expect(created.status).toBe(200)
+  expect(yield* responseJson(created)).toMatchObject({ shouldQuery: true, needsConfirmation: false, goal: { objective: "Verify all requirements", status: "active" } })
+  const replace = yield* request(url, { headers, method: "POST", body: JSON.stringify({ arguments: "Replace it" }) })
+  expect(yield* responseJson(replace)).toMatchObject({ shouldQuery: false, needsConfirmation: true, goal: { objective: "Verify all requirements" } })
+  const paused = yield* request(url, { headers, method: "POST", body: JSON.stringify({ arguments: "pause" }) })
+  expect(yield* responseJson(paused)).toMatchObject({ shouldQuery: false, goal: { status: "paused" } })
+  const cleared = yield* request(url, { headers, method: "POST", body: JSON.stringify({ arguments: "clear" }) })
+  expect(yield* responseJson(cleared)).toMatchObject({ goal: null })
+}))

@@ -19,6 +19,26 @@ const blockingModel = Model.make({
 const blockingRequest = (querySource: Parameters<typeof LLM.request>[0]["querySource"], text: string) =>
   LLM.request({ model: blockingModel, querySource, messages: [Message.user(text)], tools: [] })
 
+test("compaction budget does not reserve the catalog's maximum possible output", () => {
+  const grok = Model.make({
+    id: "grok-4.6", provider: "test",
+    route: OpenAIChat.route.with({ limits: { context: 500_000, output: 500_000 } }),
+  })
+  expect(SessionCompaction.autoCompactThreshold(grok)).toBe(425_000)
+  expect(SessionCompaction.autoCompactThreshold(grok, 100_000)).toBe(400_000)
+  expect(SessionCompaction.autoCompactThreshold(grok, 500_000)).toBe(425_000)
+})
+
+test("compaction budget retains explicit reserves and respects small windows and input limits", () => {
+  const small = Model.make({ id: "small", provider: "test", route: OpenAIChat.route.with({ limits: { context: 24_000 } }) })
+  expect(SessionCompaction.autoCompactThreshold(small)).toBe(7_616)
+  const tiny = Model.make({ ...small, route: OpenAIChat.route.with({ limits: { context: 16_000 } }) })
+  expect(SessionCompaction.autoCompactThreshold(tiny)).toBe(13_600)
+  expect(SessionCompaction.autoCompactThreshold(tiny, 12_000)).toBe(4_000)
+  const limited = Model.make({ ...small, route: OpenAIChat.route.with({ limits: { context: 500_000, input: 372_000, output: 128_000 } }) })
+  expect(SessionCompaction.autoCompactThreshold(limited)).toBe(372_000)
+})
+
 test("compaction prompt preserves detailed work state and relevant files", () => {
   const prompt = SessionCompaction.getCompactPrompt()
 

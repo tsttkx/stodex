@@ -27,12 +27,11 @@ import { getGlobalConfig } from '../utils/config.js';
 import { isEnvTruthy } from '../utils/envUtils.js';
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
 import { applyGrouping } from '../utils/groupToolUses.js';
-import { buildMessageLookups, createAssistantMessage, deriveUUID, getMessagesAfterCompactBoundary, getToolUseID, getToolUseIDs, hasUnresolvedHooksFromLookup, isNotEmptyMessage, normalizeMessages, reorderMessagesInUI, type StreamingThinking, type StreamingToolUse, shouldShowUserMessage } from '../utils/messages.js';
+import { buildMessageLookups, createAssistantMessage, deriveUUID, getMessagesAfterCompactBoundary, getToolUseID, getToolUseIDs, hasUnresolvedHooksFromLookup, isNotEmptyMessage, normalizeMessages, reorderMessagesInUI, type StreamingThinking, type StreamingToolUse, shouldShowUserMessage } from '../utils/uiMessages.js';
 import { plural } from '../utils/stringUtils.js';
 import { renderableSearchText } from '../utils/transcriptSearch.js';
 import { Divider } from './design-system/Divider.js';
 import type { UnseenDivider } from './FullscreenLayout.js';
-import { LogoV2 } from './LogoV2/LogoV2.js';
 import { StreamingMarkdown } from './Markdown.js';
 import { hasContentAfterIndex, MessageRow } from './MessageRow.js';
 import { InVirtualListContext, type MessageActionsNav, MessageActionsSelectedContext, type MessageActionsState } from './messageActions.js';
@@ -40,7 +39,6 @@ import { AssistantThinkingMessage } from './messages/AssistantThinkingMessage.js
 import { isNullRenderingAttachment } from './messages/nullRenderingAttachments.js';
 import { OffscreenFreeze } from './OffscreenFreeze.js';
 import type { ToolUseConfirm } from './permissions/PermissionRequest.js';
-import { StatusNotices } from './StatusNotices.js';
 import type { JumpHandle } from './VirtualMessageList.js';
 
 // Memoed logo header: this box is the FIRST sibling before all MessageRows
@@ -52,6 +50,9 @@ import type { JumpHandle } from './VirtualMessageList.js';
 // doesn't invalidate the logo subtree. LogoV2/StatusNotices internally
 // subscribe to useAppState/useSettings for their own updates.
 const LogoHeader = React.memo(function LogoHeader(t0) {
+  // Stodex supplies its own welcome panel and passes hideLogo.
+  const { LogoV2 } = require('./LogoV2/LogoV2.js') as typeof import('./LogoV2/LogoV2.js');
+  const { StatusNotices } = require('./StatusNotices.js') as typeof import('./StatusNotices.js');
   const $ = _c(3);
   const {
     agentDefinitions
@@ -795,7 +796,8 @@ export function shouldRenderStatically(message: RenderableMessage, streamingTool
       {
         // api errors always render dynamically, since we hide
         // them as soon as we see another non-error message.
-        return message.subtype !== 'api_error';
+        return message.subtype !== 'api_error' && message.subtype !== 'goal_completed' &&
+          message.subtype !== 'completed_turn' && message.subtype !== 'turn_recap';
       }
     case 'grouped_tool_use':
       {

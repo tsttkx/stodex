@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Random, Ref, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Random, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { Headers, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { LLM, LLMError, TransportReason } from "../src"
@@ -597,6 +597,28 @@ describe("RequestExecutor", () => {
           ]),
         ),
       )
+    }),
+  )
+
+  it.effect("interrupts retry backoff without sending another request", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      const retrying = yield* Deferred.make<void>()
+      yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        const fiber = yield* executor.execute(request, {
+          onRetry: () => Deferred.succeed(retrying, undefined),
+        }).pipe(Effect.forkChild)
+        yield* Deferred.await(retrying)
+        expect(yield* Ref.get(attempts)).toBe(1)
+        yield* Fiber.interrupt(fiber)
+        yield* TestClock.adjust(120_000)
+        expect(yield* Ref.get(attempts)).toBe(1)
+        expect(yield* Fiber.await(fiber)).toMatchObject({ _tag: "Failure" })
+      }).pipe(Effect.provide(countedResponsesLayer(attempts, [
+        new Response("busy", { status: 503, headers: { "retry-after": "60" } }),
+        new Response("should not execute", { status: 200 }),
+      ])))
     }),
   )
 

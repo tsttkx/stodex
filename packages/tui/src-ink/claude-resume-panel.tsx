@@ -4,7 +4,6 @@ import {
   Divider,
   KeyboardShortcutHint,
   Text,
-  useAnimationFrame,
   useInput,
   useTerminalSize,
   useIsInsideModal,
@@ -16,6 +15,7 @@ import { Select } from "./claude/CustomSelect"
 import TextInput from "./claude/TextInput"
 import { truncateToWidth } from "./claude/truncate"
 import { ClaudeSearchBox } from "./claude-search-box"
+import { ClaudeSpinner } from "./claude-spinner"
 import { ClaudeTagTabs } from "./claude-tag-tabs"
 import { claudeSessionDisplayTitle } from "./claude-resume"
 import type { ResumeSessionMetadata } from "./claude-resume"
@@ -298,21 +298,4 @@ function relativeTime(updated: number) {
   if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ago`
   if (seconds < 604_800) return `${Math.floor(seconds / 86_400)}d ago`
   return new Intl.RelativeTimeFormat("en", { numeric: "always" }).format(-Math.floor(seconds / 604_800), "week")
-}
-
-const spinnerCharacters =
-  process.env.TERM === "xterm-ghostty"
-    ? ["·", "✢", "✳", "✶", "✻", "*"]
-    : process.platform === "darwin"
-      ? ["·", "✢", "✳", "✶", "✻", "✽"]
-      : ["·", "✢", "*", "✶", "✻", "✽"]
-const spinnerFrames = [...spinnerCharacters, ...[...spinnerCharacters].reverse()]
-
-function ClaudeSpinner() {
-  const [ref, time] = useAnimationFrame(120)
-  return (
-    <Box ref={ref} flexWrap="wrap" height={1} width={2}>
-      <Text color="text">{spinnerFrames[Math.floor(time / 120) % spinnerFrames.length]}</Text>
-    </Box>
-  )
 }

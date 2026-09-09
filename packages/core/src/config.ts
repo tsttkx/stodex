@@ -39,6 +39,8 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   shell: Schema.String.pipe(Schema.optional).annotate({
     description: "Default shell to use for terminal and shell tool execution",
   }),
+  showTurnDuration: Schema.optional(Schema.Boolean).annotate({ description: "Show elapsed time after completed turns" }),
+  showRecaps: Schema.optional(Schema.Boolean).annotate({ description: "Generate a brief recap after completed turns" }),
   editorMode: Schema.Literals(["normal", "vim", "emacs"]).pipe(Schema.optional).annotate({
     description: "Prompt editor mode; emacs is retained for backward compatibility",
   }),

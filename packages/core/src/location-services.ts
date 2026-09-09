@@ -1,4 +1,4 @@
-import { Effect, Layer, LayerMap } from "effect"
+import { Effect, Layer } from "effect"
 import { AgentV2 } from "./agent"
 import { AISDK } from "./aisdk"
 import { Catalog } from "./catalog"
@@ -35,6 +35,7 @@ import { SessionTodo } from "./session/todo"
 import { SessionShell } from "./session/shell"
 import { SkillV2 } from "./skill"
 import { SkillGuidance } from "./skill/guidance"
+import { SkillSettings } from "./skill/settings"
 import { Snapshot } from "./snapshot"
 import { SystemContextBuiltIns } from "./system-context/builtins"
 import { SystemContextRegistry } from "./system-context/registry"
@@ -68,6 +69,7 @@ export const locationServices = LayerNode.group([
   Watcher.node,
   Pty.node,
   SkillV2.node,
+  SkillSettings.node,
   SystemContextRegistry.node,
   SystemContextBuiltIns.node,
   LocationMutation.node,
@@ -106,7 +108,7 @@ export function buildLocationServiceMap(
 ): Layer.Layer<LocationServiceMap.Service> {
   return Layer.effect(
     LocationServiceMap.Service,
-    LayerMap.make(
+    LocationServiceMap.make(
       (ref: Location.Ref) => {
         const allReplacements = replacements.concat([[Location.node, Location.boundNode(ref)]])
         // Apply replacements during hoist, not afterward: replacements can
@@ -127,7 +129,6 @@ export function buildLocationServiceMap(
           Layer.provide(LayerNode.compile(location.hoisted, undefined, { allowUnbound: true })),
         )
       },
-      { idleTimeToLive: "60 minutes" },
     ),
   )
 }

@@ -37,15 +37,17 @@ export type SelectionState = {
   scrolledOffAbove: string[]
   /** Symmetric: rows scrolled out BELOW when dragging up. Appended. */
   scrolledOffBelow: string[]
-  /** Soft-wrap bits parallel to scrolledOffAbove — true means the row
+  /** Soft-wrap metadata parallel to scrolledOffAbove — nonzero means the row
    *  is a continuation of the one before it (the `\n` was inserted by
    *  word-wrap, not in the source). Captured alongside the text at
    *  scroll time since the screen's softWrap bitmap shifts with content.
    *  getSelectedText uses these to join wrapped rows back into logical
-   *  lines. */
-  scrolledOffAboveSW: boolean[]
+   *  lines. Numbers retain the preceding row's content-end column so a
+   *  viewport-edge join preserves its separator spaces; booleans support
+   *  callers holding earlier drag accumulators. */
+  scrolledOffAboveSW: Array<boolean | number>
   /** Parallel to scrolledOffBelow. */
-  scrolledOffBelowSW: boolean[]
+  scrolledOffBelowSW: Array<boolean | number>
   /** Pre-clamp anchor row. Set when shiftSelection clamps anchor so a
    *  reverse scroll can restore the true position and pop accumulators.
    *  Without this, PgDn (clamps anchor) → PgUp leaves anchor at the wrong
@@ -54,6 +56,9 @@ export type SelectionState = {
   virtualAnchorRow?: number
   /** Same for focus. */
   virtualFocusRow?: number
+  /** Rendered scroll region owning the selection. Endpoints remain text-local
+   *  (possibly off-screen) so wheel reversals restore their exact columns. */
+  scrollViewport?: { id: object; top: number; bottom: number; left: number; right: number }
   /** True if the mouse-down that started this selection had the alt
    *  modifier set (SGR button bit 0x08). On macOS xterm.js this is a
    *  signal that VS Code's macOptionClickForcesSelection is OFF — if it
@@ -94,6 +99,7 @@ export function startSelection(
   s.scrolledOffBelowSW = []
   s.virtualAnchorRow = undefined
   s.virtualFocusRow = undefined
+  s.scrollViewport = undefined
   s.lastPressHadAlt = false
 }
 
@@ -130,6 +136,7 @@ export function clearSelection(s: SelectionState): void {
   s.scrolledOffBelowSW = []
   s.virtualAnchorRow = undefined
   s.virtualFocusRow = undefined
+  s.scrollViewport = undefined
   s.lastPressHadAlt = false
 }
 
@@ -677,6 +684,76 @@ export function hasSelection(s: SelectionState): boolean {
   return s.anchor !== null && s.focus !== null
 }
 
+/** Translate after paint, while the previous screen still holds outgoing rows.
+ *  Work is bounded by selected rows leaving the viewport, never scroll distance
+ *  or transcript length. Released selections survive entirely off-screen. */
+export function scrollSelection(
+  s: SelectionState,
+  screen: Screen,
+  delta: number,
+  viewport: NonNullable<SelectionState['scrollViewport']>,
+): void {
+  if (!s.anchor || !s.focus || delta === 0) return
+  if (s.scrollViewport && s.scrollViewport.id !== viewport.id) return
+  if (!s.scrollViewport) {
+    const inside = (point: Point) => point.row >= viewport.top && point.row <= viewport.bottom &&
+      point.col >= viewport.left && point.col <= viewport.right
+    if (!inside(s.anchor) || (!s.isDragging && !inside(s.focus))) return
+  }
+  const anchor = { col: s.anchor.col, row: s.virtualAnchorRow ?? s.anchor.row }
+  const focus = { col: s.focus.col, row: s.virtualFocusRow ?? s.focus.row }
+  const span = s.anchorSpan
+  s.anchor = anchor
+  s.focus = focus
+  s.virtualAnchorRow = undefined
+  s.virtualFocusRow = undefined
+  s.scrollViewport = viewport
+  captureScrolledRows(
+    s,
+    screen,
+    delta > 0 ? viewport.top : Math.max(viewport.top, viewport.bottom + delta + 1),
+    delta > 0 ? Math.min(viewport.bottom, viewport.top + delta - 1) : viewport.bottom,
+    delta > 0 ? 'above' : 'below',
+  )
+  // captureScrolledRows resets clamped drag columns. Here rows stay unclamped,
+  // so retain the original boundary columns for the reverse-scroll round trip.
+  s.anchor = { col: anchor.col, row: anchor.row - delta }
+  s.focus = s.isDragging ? focus : { col: focus.col, row: focus.row - delta }
+  if (span) {
+    s.anchorSpan = {
+      kind: span.kind,
+      lo: { ...span.lo, row: span.lo.row - delta },
+      hi: { ...span.hi, row: span.hi.row - delta },
+    }
+  }
+  if (s.isDragging) return
+  const first = Math.min(s.anchor.row, s.focus.row)
+  const last = Math.max(s.anchor.row, s.focus.row)
+  const above = Math.min(last - first + 1, Math.max(0, viewport.top - first))
+  const below = Math.min(last - first + 1, Math.max(0, last - viewport.bottom))
+  // A boundary/page jump can move selected text from above to below without
+  // ever painting it. Transfer those saved rows instead of dropping them.
+  if (s.scrolledOffAbove.length + s.scrolledOffBelow.length === last - first + 1 && (
+    (s.scrolledOffAbove.length > above && s.scrolledOffBelow.length < below) ||
+    (s.scrolledOffBelow.length > below && s.scrolledOffAbove.length < above)
+  )) {
+    const rows = [...s.scrolledOffAbove, ...s.scrolledOffBelow]
+    const wraps = [...s.scrolledOffAboveSW, ...s.scrolledOffBelowSW]
+    s.scrolledOffAbove = rows.slice(0, above)
+    s.scrolledOffAboveSW = wraps.slice(0, above)
+    s.scrolledOffBelow = below ? rows.slice(-below) : []
+    s.scrolledOffBelowSW = below ? wraps.slice(-below) : []
+    return
+  }
+  s.scrolledOffAbove.length = Math.min(s.scrolledOffAbove.length, above)
+  s.scrolledOffAboveSW.length = s.scrolledOffAbove.length
+  const returned = Math.max(0, s.scrolledOffBelow.length - below)
+  if (returned > 0) {
+    s.scrolledOffBelow.splice(0, returned)
+    s.scrolledOffBelowSW.splice(0, returned)
+  }
+}
+
 /**
  * Normalized selection bounds: start is always before end in reading order.
  * Returns null if no active selection.
@@ -702,6 +779,8 @@ export function isCellSelected(
 ): boolean {
   const b = selectionBounds(s)
   if (!b) return false
+  if (s.scrollViewport && (row < s.scrollViewport.top || row > s.scrollViewport.bottom ||
+    col < s.scrollViewport.left || col > s.scrollViewport.right)) return false
   const { start, end } = b
   if (row < start.row || row > end.row) return false
   if (row === start.row && col < start.col) return false
@@ -718,10 +797,11 @@ function extractRowText(
   row: number,
   colStart: number,
   colEnd: number,
+  nextContentEnd?: number,
 ): string {
   const noSelect = screen.noSelect
   const rowOff = row * screen.width
-  const contentEnd = row + 1 < screen.height ? screen.softWrap[row + 1]! : 0
+  const contentEnd = nextContentEnd ?? (row + 1 < screen.height ? screen.softWrap[row + 1]! : 0)
   const lastCol = contentEnd > 0 ? Math.min(colEnd, contentEnd - 1) : colEnd
   let line = ''
   for (let col = colStart; col <= lastCol; col++) {
@@ -750,7 +830,7 @@ function extractRowText(
 function joinRows(
   lines: string[],
   text: string,
-  sw: boolean | undefined,
+  sw: boolean | number | undefined,
 ): void {
   if (sw && lines.length > 0) {
     lines[lines.length - 1] += text
@@ -781,10 +861,14 @@ export function getSelectedText(s: SelectionState, screen: Screen): string {
     joinRows(lines, s.scrolledOffAbove[i]!, s.scrolledOffAboveSW[i])
   }
 
-  for (let row = start.row; row <= end.row; row++) {
-    const rowStart = row === start.row ? start.col : 0
-    const rowEnd = row === end.row ? end.col : screen.width - 1
-    joinRows(lines, extractRowText(screen, row, rowStart, rowEnd), sw[row]! > 0)
+  const first = Math.max(0, start.row, s.scrollViewport?.top ?? 0)
+  const last = Math.min(screen.height - 1, end.row, s.scrollViewport?.bottom ?? screen.height - 1)
+  for (let row = first; row <= last; row++) {
+    const rowStart = Math.max(row === start.row ? start.col : 0, s.scrollViewport?.left ?? 0)
+    const rowEnd = Math.min(row === end.row ? end.col : screen.width - 1, s.scrollViewport?.right ?? screen.width - 1)
+    const nextWrap = row === last ? s.scrolledOffBelowSW[0] : undefined
+    joinRows(lines, extractRowText(screen, row, rowStart, rowEnd,
+      typeof nextWrap === 'number' ? nextWrap : undefined), sw[row]! > 0)
   }
 
   for (let i = 0; i < s.scrolledOffBelow.length; i++) {
@@ -822,19 +906,20 @@ export function captureScrolledRows(
   const { start, end } = b
   // Intersect [firstRow, lastRow] with [start.row, end.row]. Rows outside
   // the selection aren't captured — they weren't selected.
-  const lo = Math.max(firstRow, start.row)
-  const hi = Math.min(lastRow, end.row)
+  const lo = Math.max(0, firstRow, start.row)
+  const hi = Math.min(screen.height - 1, lastRow, end.row)
   if (lo > hi) return
 
   const width = screen.width
   const sw = screen.softWrap
   const captured: string[] = []
-  const capturedSW: boolean[] = []
+  const capturedSW: number[] = []
   for (let row = lo; row <= hi; row++) {
-    const colStart = row === start.row ? start.col : 0
-    const colEnd = row === end.row ? end.col : width - 1
-    captured.push(extractRowText(screen, row, colStart, colEnd))
-    capturedSW.push(sw[row]! > 0)
+    const colStart = Math.max(row === start.row ? start.col : 0, s.scrollViewport?.left ?? 0)
+    const colEnd = Math.min(row === end.row ? end.col : width - 1, s.scrollViewport?.right ?? width - 1)
+    const nextWrap = row === (s.scrollViewport?.bottom ?? screen.height - 1) ? s.scrolledOffBelowSW[0] : undefined
+    captured.push(extractRowText(screen, row, colStart, colEnd, typeof nextWrap === 'number' ? nextWrap : undefined))
+    capturedSW.push(sw[row] ?? 0)
   }
 
   if (side === 'above') {
@@ -894,15 +979,18 @@ export function applySelectionOverlay(
   screen: Screen,
   selection: SelectionState,
   stylePool: StylePool,
-): void {
+): boolean {
   const b = selectionBounds(selection)
-  if (!b) return
+  if (!b) return false
   const { start, end } = b
   const width = screen.width
   const noSelect = screen.noSelect
-  for (let row = start.row; row <= end.row && row < screen.height; row++) {
-    const colStart = row === start.row ? start.col : 0
-    const colEnd = row === end.row ? Math.min(end.col, width - 1) : width - 1
+  const first = Math.max(0, start.row, selection.scrollViewport?.top ?? 0)
+  const last = Math.min(end.row, screen.height - 1, selection.scrollViewport?.bottom ?? screen.height - 1)
+  if (first > last) return false
+  for (let row = first; row <= last; row++) {
+    const colStart = Math.max(row === start.row ? start.col : 0, selection.scrollViewport?.left ?? 0)
+    const colEnd = Math.min(row === end.row ? end.col : width - 1, width - 1, selection.scrollViewport?.right ?? width - 1)
     const rowOff = row * width
     for (let col = colStart; col <= colEnd; col++) {
       const idx = rowOff + col
@@ -914,4 +1002,5 @@ export function applySelectionOverlay(
       setCellStyleId(screen, col, row, stylePool.withSelectionBg(cell.styleId))
     }
   }
+  return true
 }

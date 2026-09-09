@@ -318,6 +318,7 @@
         "@opencode-ai/effect-drizzle-sqlite": "workspace:*",
         "@opencode-ai/effect-sqlite-node": "workspace:*",
         "@opencode-ai/llm": "workspace:*",
+        "@opencode-ai/omp": "workspace:*",
         "@opencode-ai/plugin": "workspace:*",
         "@opencode-ai/schema": "workspace:*",
         "@openrouter/ai-sdk-provider": "2.9.0",
@@ -503,6 +504,7 @@
       "devDependencies": {
         "@cloudflare/workers-types": "catalog:",
         "@tsconfig/node22": "22.0.2",
+        "@types/bun": "catalog:",
         "@types/node": "catalog:",
         "typescript": "catalog:",
       },
@@ -579,6 +581,7 @@
       "name": "@opencode-ai/llm",
       "version": "1.17.15",
       "dependencies": {
+        "@opencode-ai/omp": "workspace:*",
         "@opencode-ai/schema": "workspace:*",
         "@smithy/eventstream-codec": "4.2.14",
         "@smithy/util-utf8": "4.2.2",
@@ -592,6 +595,18 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@typescript/native-preview": "catalog:",
+      },
+    },
+    "packages/omp": {
+      "name": "@opencode-ai/omp",
+      "dependencies": {
+        "gpt-tokenizer": "4.0.0",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "@typescript/native-preview": "catalog:",
+        "typescript": "catalog:",
       },
     },
     "packages/opencode": {
@@ -750,6 +765,7 @@
     "packages/schema": {
       "name": "@opencode-ai/schema",
       "dependencies": {
+        "@opencode-ai/omp": "workspace:*",
         "effect": "catalog:",
       },
       "devDependencies": {
@@ -968,6 +984,8 @@
       "dependencies": {
         "@alcalzone/ansi-tokenize": "^0.3.0",
         "@anthropic/ink": "workspace:*",
+        "@opencode-ai/omp": "workspace:*",
+        "@opencode-ai/schema": "workspace:*",
         "@opencode-ai/sdk": "workspace:*",
         "auto-bind": "^5.0.1",
         "bidi-js": "^1.0.3",
@@ -1069,6 +1087,7 @@
         "ai": "catalog:",
         "astro": "5.7.13",
         "diff": "catalog:",
+        "dompurify": "catalog:",
         "js-base64": "3.7.7",
         "lang-map": "0.4.0",
         "luxon": "catalog:",
@@ -1083,6 +1102,7 @@
       },
       "devDependencies": {
         "@astrojs/check": "0.9.6",
+        "@playwright/test": "catalog:",
         "@types/node": "catalog:",
         "opencode": "workspace:*",
         "typescript": "catalog:",
@@ -2017,6 +2037,8 @@
     "@opencode-ai/httpapi-codegen": ["@opencode-ai/httpapi-codegen@workspace:packages/httpapi-codegen"],
 
     "@opencode-ai/llm": ["@opencode-ai/llm@workspace:packages/llm"],
+
+    "@opencode-ai/omp": ["@opencode-ai/omp@workspace:packages/omp"],
 
     "@opencode-ai/plugin": ["@opencode-ai/plugin@workspace:packages/plugin"],
 
@@ -3897,6 +3919,8 @@
     "gopd": ["gopd@1.2.0", "https://mirrors.cloud.tencent.com/npm/gopd/-/gopd-1.2.0.tgz", {}, "sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg=="],
 
     "got": ["got@11.8.6", "https://mirrors.cloud.tencent.com/npm/got/-/got-11.8.6.tgz", { "dependencies": { "@sindresorhus/is": "^4.0.0", "@szmarczak/http-timer": "^4.0.5", "@types/cacheable-request": "^6.0.1", "@types/responselike": "^1.0.0", "cacheable-lookup": "^5.0.3", "cacheable-request": "^7.0.2", "decompress-response": "^6.0.0", "http2-wrapper": "^1.0.0-beta.5.2", "lowercase-keys": "^2.0.0", "p-cancelable": "^2.0.0", "responselike": "^2.0.0" } }, "sha512-6tfZ91bOr7bOXnK7PRDCGBLa1H4U080YHNaAQ2KsMGlLEzRbk44nsZF2E1IeRc3vtJHPVbKCYgdFbaGO2ljd8g=="],
+
+    "gpt-tokenizer": ["gpt-tokenizer@4.0.0", "https://mirrors.cloud.tencent.com/npm/gpt-tokenizer/-/gpt-tokenizer-4.0.0.tgz", {}, "sha512-YAWIyzvuVUHEfW7tFfFAxH8qQb+Q3RU9nYOTy7skMNX5qzU6Q8jxTHZLyO56ug1vYvCR7wndzpd3jwD86/mhjQ=="],
 
     "graceful-fs": ["graceful-fs@4.2.11", "https://mirrors.cloud.tencent.com/npm/graceful-fs/-/graceful-fs-4.2.11.tgz", {}, "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ=="],
 

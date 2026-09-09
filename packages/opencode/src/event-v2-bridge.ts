@@ -9,7 +9,8 @@ import { Project } from "@opencode-ai/core/project"
 import { SessionStore } from "@opencode-ai/core/session/store"
 import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { AbsolutePath } from "@opencode-ai/core/schema"
-import { Context, Effect, Layer } from "effect"
+import { EventManifest } from "@opencode-ai/schema/event-manifest"
+import { Context, Effect, Layer, Schema } from "effect"
 
 export class Service extends Context.Service<Service, EventV2.Interface>()("@opencode/EventV2Bridge") {}
 
@@ -52,11 +53,15 @@ const layer = Layer.effect(
         const session =
           typeof sessionID === "string" ? yield* sessions.get(SessionSchema.ID.make(sessionID)) : undefined
         const location = event.location ?? session?.location
+        // GlobalBus crosses JSON/worker boundaries. Encode domain values (notably
+        // DateTime) with the event codec so SDK consumers receive epoch millis.
+        const definition = EventManifest.Latest.get(event.type)
+        const properties = definition ? Schema.encodeUnknownSync(definition.data)(event.data) : event.data
         GlobalBus.emit("event", {
           directory: location?.directory ?? ctx?.directory,
           project: ctx?.project.id,
           workspace: workspaceID ?? location?.workspaceID,
-          payload: { id: event.id, type: event.type, properties: event.data },
+          payload: { id: event.id, type: event.type, properties },
         })
         if (event.durable === undefined) return
         GlobalBus.emit("event", {
@@ -70,7 +75,7 @@ const layer = Layer.effect(
               type: EventV2.versionedType(event.type, event.durable.version),
               seq: event.durable.seq,
               aggregateID: event.durable.aggregateID,
-              data: event.data,
+              data: properties,
             },
           },
         })

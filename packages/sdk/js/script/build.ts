@@ -8,6 +8,7 @@ import { $ } from "bun"
 import path from "path"
 
 import { createClient } from "@hey-api/openapi-ts"
+import { patchSse } from "./patch-sse"
 
 const opencode = path.resolve(dir, "../../opencode")
 
@@ -111,6 +112,11 @@ if (sseTypesPatched === sseTypesSource) {
   throw new Error(`SseFn patch did not apply; @hey-api/openapi-ts output may have changed (${sseTypesPath})`)
 }
 await Bun.write(sseTypesPath, sseTypesPatched)
+
+await $`bun prettier --write src/v2/gen/core/serverSentEvents.gen.ts`
+for (const target of ["./src/gen/core/serverSentEvents.gen.ts", "./src/v2/gen/core/serverSentEvents.gen.ts"]) {
+  await Bun.write(target, patchSse(await Bun.file(target).text()))
+}
 
 await $`bun prettier --write src/gen`
 await $`bun prettier --write src/v2`

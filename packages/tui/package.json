@@ -25,6 +25,7 @@
     "@alcalzone/ansi-tokenize": "^0.3.0",
     "@anthropic/ink": "workspace:*",
     "@opencode-ai/sdk": "workspace:*",
+    "@opencode-ai/schema": "workspace:*",
     "bidi-js": "^1.0.3",
     "auto-bind": "^5.0.1",
     "chalk": "^5.6.2",
@@ -50,7 +51,8 @@
     "supports-hyperlinks": "^4.4.0",
     "type-fest": "^5.5.0",
     "usehooks-ts": "^3.1.1",
-    "wrap-ansi": "^10.0.0"
+    "wrap-ansi": "^10.0.0",
+    "@opencode-ai/omp": "workspace:*"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

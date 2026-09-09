@@ -15,6 +15,8 @@ import { HookProgressMessage } from "./messages/HookProgressMessage"
 import { InterruptedByUser, isInterruptedMessage } from "./messages/InterruptedByUser"
 import type { MessageBundle, SessionHookActivity } from "./state"
 import { StructuredDiff } from "./structured-diff"
+import { normalizeWebSearchResult } from "../src-claude/stodex/web-search-result"
+import { renderToolResultMessage } from "../src-claude/tools/WebSearchTool/UI"
 
 type ToolPart = Extract<MessageBundle["parts"][number], { type: "tool" }>
 type ToolState = ToolPart["state"]
@@ -53,7 +55,7 @@ export function ToolMessage({
   const selectedBackground = useSelectedMessageBg()
   const state = part.state
   const tool = normalizeTool(part.tool)
-  if (tool === "todowrite") return null
+  if (["todowrite", "taskcreate", "taskget", "tasklist", "taskupdate"].includes(tool) && state.status !== "error") return null
   if (tool === "question" && state.status !== "error") {
     return state.status === "completed" ? <QuestionResult state={state} /> : null
   }
@@ -329,7 +331,7 @@ function ToolResult({
       />
     )
   }
-  if (tool === "websearch") return <WebSearchResult state={part.state} />
+  if (tool === "websearch") return renderToolResultMessage(normalizeWebSearchResult(part, parseJson(part.state.output)))
   if (tool === "skill") return <SkillResult />
   if (tool === "lsp") {
     return (
@@ -505,15 +507,6 @@ function WebFetchResult({
         <OutputLine content={state.output} contentExpanded suppressExpandHint={suppressExpandHint} />
       ) : null}
     </Box>
-  )
-}
-
-function WebSearchResult({ state }: { state: Extract<ToolState, { status: "completed" }> }) {
-  const duration = state.time.end - state.time.start
-  return (
-    <MessageResponse height={1}>
-      <Text>Did 1 search in {formatDuration(duration)}</Text>
-    </MessageResponse>
   )
 }
 

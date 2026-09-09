@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test"
+import { Context, Effect, Layer } from "effect"
+import { LocationServiceMap } from "../src/location-service-map"
+import { Location } from "../src/location"
+import { AbsolutePath } from "../src/schema"
+import { WorkspaceV2 } from "../src/workspace"
+
+class Value extends Context.Service<Value, { id: number; location: Location.Ref }>()("test/LocationMapValue") {}
+
+const directory = AbsolutePath.make(process.platform === "win32" ? "D:\\startup-project" : "/startup-project")
+
+test("fresh location refs share initialization across concurrent layer and context lookups", async () => {
+  let initialized = 0
+  let released = 0
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const locations = yield* LocationServiceMap.make((location) => Layer.effect(Value, Effect.acquireRelease(
+      Effect.sync(() => ({ id: ++initialized, location })),
+      () => Effect.sync(() => { released++ }),
+    )))
+    const values = yield* Effect.all([
+      Value.pipe(Effect.provide(locations.get(Location.Ref.make({ directory })))),
+      Value.pipe(Effect.provide(locations.get({ directory, workspaceID: undefined }))),
+      locations.contextEffect({ directory }).pipe(Effect.map((context) => Context.get(context, Value))),
+    ], { concurrency: "unbounded" })
+    expect(initialized).toBe(1)
+    expect(values[0]).toBe(values[1])
+    expect(values[0]).toBe(values[2])
+  })))
+  expect(released).toBe(1)
+})
+
+test("location caching keeps directories and explicit workspaces isolated", async () => {
+  let initialized = 0
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const locations = yield* LocationServiceMap.make((location) => Layer.effect(Value,
+      Effect.sync(() => ({ id: ++initialized, location })),
+    ))
+    const refs = [
+      { directory },
+      { directory: AbsolutePath.make(`${directory}-other`) },
+      { directory, workspaceID: WorkspaceV2.ID.make("wrk_first") },
+      { directory, workspaceID: WorkspaceV2.ID.make("wrk_second") },
+    ]
+    const values = yield* Effect.forEach(refs, (ref) => Value.pipe(Effect.provide(locations.get(ref))))
+    expect(new Set(values.map((value) => value.id)).size).toBe(4)
+    for (const [index, ref] of refs.entries()) {
+      const value = yield* Value.pipe(Effect.provide(locations.get({ ...ref })))
+      expect(value).toBe(values[index])
+    }
+    expect(initialized).toBe(4)
+  })))
+})
+
+test("invalidation with a fresh ref rebuilds only that location and releases resources", async () => {
+  let initialized = 0
+  let released = 0
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const locations = yield* LocationServiceMap.make((location) => Layer.effect(Value, Effect.acquireRelease(
+      Effect.sync(() => ({ id: ++initialized, location })),
+      () => Effect.sync(() => { released++ }),
+    )))
+    const first = yield* locations.contextEffect({ directory }).pipe(
+      Effect.map((context) => Context.get(context, Value)),
+      Effect.scoped,
+    )
+    const otherRef = { directory, workspaceID: WorkspaceV2.ID.make("wrk_other") }
+    const other = yield* Value.pipe(Effect.provide(locations.get(otherRef)))
+    yield* locations.invalidate(Location.Ref.make({ directory }))
+    const next = yield* Value.pipe(Effect.provide(locations.get({ directory })))
+    expect(next).not.toBe(first)
+    expect(next.id).toBe(3)
+    const unchanged = yield* Value.pipe(Effect.provide(locations.get({ ...otherRef })))
+    expect(unchanged).toBe(other)
+    expect(initialized).toBe(3)
+  })))
+  expect(released).toBe(3)
+})

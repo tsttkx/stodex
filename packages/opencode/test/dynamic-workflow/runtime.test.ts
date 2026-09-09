@@ -15,6 +15,54 @@ import { MessageID, SessionID } from "../../src/session/schema"
 import { tmpdir } from "../fixture/fixture"
 
 describe("Dynamic Workflow Stodex adapter", () => {
+  test("a returning script retains its unawaited agent and can still be stopped", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const launched = await runtime.launch(
+      await runtime.prepare({ script: 'agent("work"); return "finished"' }),
+      host(new AbortController().signal, started, release, finished),
+    )
+    await withTimeout(started.promise)
+    expect((await runtime.getRun(launched.runId))?.status).toBe('running')
+    expect(runtime.control({ action: 'kill', runId: launched.runId })).toEqual({ ok: true })
+    expect((await withTimeout(finished.promise)).status).toBe('killed')
+    release.resolve()
+  })
+
+  test("a script exception cancels its outstanding host agent before terminal notification", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const taskHost = host(new AbortController().signal, started, release, finished)
+    const aborted = Promise.withResolvers<void>()
+    const execute = taskHost.task.execute
+    taskHost.task.execute = (params, context) => {
+      context.abort.addEventListener('abort', () => aborted.resolve(), { once: true })
+      return execute(params, context)
+    }
+    await runtime.launch(await runtime.prepare({ script: 'agent("work"); throw new Error("script failed")' }), taskHost)
+    expect((await withTimeout(finished.promise)).status).toBe('failed')
+    await withTimeout(aborted.promise)
+    release.resolve()
+  })
+
+  test("kill during launch persistence prevents an already cancelled run from executing", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const runId = 'wfr_cancel_before_script'
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const prepared = await runtime.prepare({ script: 'return "must not execute"', resumeFromRunId: runId })
+    const launching = runtime.launch(prepared, host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished))
+    expect(runtime.control({ action: 'kill', runId })).toEqual({ ok: true })
+    await launching
+    expect((await withTimeout(finished.promise)).status).toBe('killed')
+  })
+
   test("keeps ordinary agents separate from coordinator state-machine roles", () => {
     expect(resolveDynamicWorkflowAgent()).toBe("general")
     expect(resolveDynamicWorkflowAgent("general")).toBe("general")

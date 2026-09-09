@@ -257,6 +257,37 @@ function statusName(status: Record<string, MCPNS.Status> | MCPNS.Status, server:
   return status[server]?.status
 }
 
+it.instance("inspection uses cached tool definitions and disabling removes callable tools", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer()
+    server.state.tools = [{
+      name: "search_cf", description: "Search problems",
+      inputSchema: { type: "object", properties: { rating: { type: "integer" } }, required: ["rating"] },
+      annotations: { readOnlyHint: true },
+    }]
+    const mcp = yield* MCP.Service
+    yield* mcp.add("algo-searcher", { type: "remote", url: server.url, oauth: false })
+    const requests = server.state.requests.length
+    const first = (yield* mcp.inspect())["algo-searcher"]!
+    expect(first.status).toBe("connected")
+    expect(first.scope).toBe("dynamic")
+    expect(first.capabilities).toContain("tools")
+    expect(first.tools).toHaveLength(1)
+    expect(first.tools[0]).toMatchObject({ name: "search_cf", description: "Search problems", inputSchema: { required: ["rating"] }, annotations: { readOnlyHint: true } })
+    expect((yield* mcp.tools())[first.tools[0]!.fullName]).toBeDefined()
+    yield* mcp.inspect()
+    expect(server.state.requests.length).toBe(requests)
+    yield* mcp.setEnabled("algo-searcher", false)
+    expect((yield* mcp.inspect())["algo-searcher"]!.tools).toEqual([])
+    expect(yield* mcp.tools()).toEqual({})
+    yield* Effect.promise(server.restart)
+    yield* mcp.setEnabled("algo-searcher", true)
+    expect((yield* mcp.inspect())["algo-searcher"]!.tools).toHaveLength(1)
+  }),
+  {},
+  { timeout: 30000 },
+)
+
 const remote = (url: string, timeout?: number) => ({ type: "remote" as const, url, oauth: false as const, timeout })
 
 it.instance("advertises and lists the instance directory as its root", () =>
@@ -558,6 +589,85 @@ it.instance("MCP tools adapter preserves definitions, permissions, execution, ca
   }),
 )
 
+it.instance("MCP collision aliases restrict V2 calls without granting their current key", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    const instances = yield* InstanceStore.Service
+    const test = yield* TestInstance
+    yield* mcp.add("alias", remote(server.url))
+    const original = (yield* mcp.tools()).alias_test_tool!
+    for (const denied of ["old_ambiguous", "stable_tool"]) {
+      const asked: string[] = []
+      const calls: string[] = []
+      const layer = AppNodeBuilder.build(
+        MCPInstructionsAdapter.toolsNode({
+          instances,
+          mcp: {
+            ...mcp,
+            tools: () =>
+              Effect.succeed({
+                stable_tool: {
+                  ...original,
+                  permissionAliases: ["old_ambiguous"],
+                  invoke: async (...args) => {
+                    calls.push("actual")
+                    return original.invoke!(...args)
+                  },
+                },
+              }),
+          },
+        }),
+        [
+          [
+            Location.node,
+            Layer.succeed(
+              Location.Service,
+              Location.Service.of({
+                directory: AbsolutePath.make(test.directory),
+                project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) },
+              }),
+            ),
+          ],
+          [
+            PermissionV2.node,
+            Layer.mock(PermissionV2.Service, {
+              assert: (request) => {
+                asked.push(request.action)
+                expect(request.denyAliases).toEqual(["old_ambiguous"])
+                return request.action === denied || request.denyAliases?.includes(denied)
+                  ? Effect.fail(
+                      new PermissionV2.BlockedError({ rules: [{ action: denied, resource: "*", effect: "deny" }] }),
+                    )
+                  : Effect.void
+              },
+            }),
+          ],
+          [Hook.node, Layer.mock(Hook.Service, { hasStop: false })],
+          [QuestionV2.node, Layer.mock(QuestionV2.Service, { ask: () => Effect.succeed([["unused"]]) })],
+        ],
+      )
+      yield* Effect.gen(function* () {
+        const tools = yield* MCPTools.Service
+        const tool = (yield* tools.list(SessionV2.ID.make("ses_alias"))).get("stable_tool")!
+        const result = yield* CoreTool.settle(
+          tool,
+          { type: "tool-call", id: "call_alias", name: "stable_tool", input: {} },
+          {
+            sessionID: SessionV2.ID.make("ses_alias"),
+            agent: AgentV2.ID.make("build"),
+            assistantMessageID: SessionMessage.ID.make("msg_alias"),
+            toolCallID: "call_alias",
+          },
+        ).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+      }).pipe(Effect.provide(layer))
+      expect(asked).toEqual(["stable_tool"])
+      expect(calls).toEqual([])
+    }
+  }),
+)
+
 it.instance("routes MCP elicitation through Question and Claude ElicitationResult hooks", () =>
   Effect.gen(function* () {
     const server = yield* lifecycleServer({ capabilities: { tools: {} } })
@@ -629,7 +739,8 @@ it.instance("routes MCP elicitation through Question and Claude ElicitationResul
     ])
     const program = Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_elicitation"))).get("elicit_test_tool") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_elicitation"))).get("elicit_test_tool") ??
         (yield* Effect.die("missing elicit_test_tool"))
       yield* CoreTool.settle(
         tool,
@@ -687,10 +798,11 @@ it.instance("lets a Claude Elicitation hook answer without opening Question", ()
       [
         QuestionV2.node,
         Layer.mock(QuestionV2.Service, {
-          ask: () => Effect.sync(() => {
-            questions++
-            return [["should-not-open"]]
-          }),
+          ask: () =>
+            Effect.sync(() => {
+              questions++
+              return [["should-not-open"]]
+            }),
         }),
       ],
       [
@@ -708,7 +820,8 @@ it.instance("lets a Claude Elicitation hook answer without opening Question", ()
     ])
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_hook_answer"))).get("hook-answer_test_tool") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_hook_answer"))).get("hook-answer_test_tool") ??
         (yield* Effect.die("missing hook-answer_test_tool"))
       yield* CoreTool.settle(
         tool,
@@ -757,10 +870,11 @@ it.instance("turns a blocking Claude Elicitation hook into decline", () =>
       [
         QuestionV2.node,
         Layer.mock(QuestionV2.Service, {
-          ask: () => Effect.sync(() => {
-            questions++
-            return [["should-not-open"]]
-          }),
+          ask: () =>
+            Effect.sync(() => {
+              questions++
+              return [["should-not-open"]]
+            }),
         }),
       ],
       [
@@ -777,7 +891,8 @@ it.instance("turns a blocking Claude Elicitation hook into decline", () =>
     ])
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_hook_block"))).get("hook-block_test_tool") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_hook_block"))).get("hook-block_test_tool") ??
         (yield* Effect.die("missing hook-block_test_tool"))
       yield* CoreTool.settle(
         tool,
@@ -873,7 +988,8 @@ it.instance("preserves Claude elicitation defaults, primitive types, enums, and 
     ])
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_typed_elicit"))).get("typed-elicit_test_tool") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_typed_elicit"))).get("typed-elicit_test_tool") ??
         (yield* Effect.die("missing typed-elicit_test_tool"))
       yield* CoreTool.settle(
         tool,
@@ -963,7 +1079,8 @@ it.instance("runs Claude ElicitationResult and notification hooks when the user 
     ])
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_cancel_elicit"))).get("cancel-elicit_test_tool") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_cancel_elicit"))).get("cancel-elicit_test_tool") ??
         (yield* Effect.die("missing cancel-elicit_test_tool"))
       yield* CoreTool.settle(
         tool,
@@ -1025,9 +1142,7 @@ it.instance("returns cancel when an MCP elicitation request is aborted", () =>
         Layer.mock(Hook.Service, {
           hasStop: false,
           elicitation: () =>
-            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(
-              Effect.as({ executions: [], blockingErrors: [] }),
-            ),
+            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(Effect.as({ executions: [], blockingErrors: [] })),
           elicitationResult: (input) =>
             Effect.promise(async () => {
               await Bun.write(cancelledFile, input.action)
@@ -1046,7 +1161,8 @@ it.instance("returns cancel when an MCP elicitation request is aborted", () =>
     ])
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
-      const tool = (yield* service.list(SessionV2.ID.make("ses_mcp_abort_elicit"))).get("abort-elicit_elicit_abort") ??
+      const tool =
+        (yield* service.list(SessionV2.ID.make("ses_mcp_abort_elicit"))).get("abort-elicit_elicit_abort") ??
         (yield* Effect.die("missing abort-elicit_elicit_abort"))
       yield* Effect.exit(
         CoreTool.settle(
@@ -1112,9 +1228,7 @@ it.instance("accepts an early MCP URL completion notification and runs Claude ho
         Layer.mock(Hook.Service, {
           hasStop: false,
           elicitation: () =>
-            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(
-              Effect.as({ executions: [], blockingErrors: [] }),
-            ),
+            Effect.promise(() => Bun.write(readyFile, "ready")).pipe(Effect.as({ executions: [], blockingErrors: [] })),
           elicitationResult: (input) =>
             Effect.sync(() => {
               events.push(`result:${input.action}`)
@@ -1123,7 +1237,8 @@ it.instance("accepts an early MCP URL completion notification and runs Claude ho
           notification: (input) =>
             Effect.gen(function* () {
               events.push(input.notificationType)
-              if (input.notificationType === "elicitation_complete") yield* Deferred.succeed(completionObserved, undefined)
+              if (input.notificationType === "elicitation_complete")
+                yield* Deferred.succeed(completionObserved, undefined)
               return {
                 executions: [],
                 blockingErrors: [],
@@ -1137,7 +1252,8 @@ it.instance("accepts an early MCP URL completion notification and runs Claude ho
     yield* Effect.gen(function* () {
       const service = yield* MCPTools.Service
       const available = yield* service.list(SessionV2.ID.make("ses_mcp_url_elicit"))
-      const tool = available.get("url-elicit_elicit_url") ??
+      const tool =
+        available.get("url-elicit_elicit_url") ??
         (yield* Effect.die(`missing url-elicit_elicit_url; available: ${Array.from(available.keys()).join(", ")}`))
       const output = yield* CoreTool.settle(
         tool,
@@ -1441,10 +1557,9 @@ it.instance("interrupts a direct MCP permission tool call with the caller signal
     const mcp = yield* MCP.Service
     yield* mcp.configureSession("ses_permission_abort", { permissions: remote(server.url) }, true)
     const controller = new AbortController()
-    const promise = Effect.runPromiseExit(
-      mcp.callTool("ses_permission_abort", "mcp__permissions__test_tool", {}),
-      { signal: controller.signal },
-    )
+    const promise = Effect.runPromiseExit(mcp.callTool("ses_permission_abort", "mcp__permissions__test_tool", {}), {
+      signal: controller.signal,
+    })
     controller.abort()
 
     expect(Exit.isFailure(yield* Effect.promise(() => promise))).toBe(true)

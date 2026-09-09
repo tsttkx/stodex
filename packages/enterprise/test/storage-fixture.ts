@@ -1,0 +1,91 @@
+import { afterAll, mock } from "bun:test"
+import { createHash } from "node:crypto"
+
+// Only the signed cloud HTTP boundary is replaced. Storage, Share, and their CAS retry logic are real.
+export const cloud = {
+  objects: new Map<string, string>(),
+  writes: [] as { path: string; headers: Headers; status: number }[],
+  conflict: 0,
+  fail: 0,
+  omitETag: false,
+  barrier: undefined as { remaining: number; waiting: (() => void)[] } | undefined,
+  holdReads(count: number) {
+    this.barrier = { remaining: count, waiting: [] }
+  },
+  async fetch(input: RequestInfo | URL, init?: RequestInit) {
+    const request = input instanceof Request ? input : new Request(input, init)
+    const url = new URL(request.url)
+    const path = decodeURIComponent(url.pathname.replace(/^\/[^/]+\//, ""))
+    if (url.searchParams.get("list-type") === "2") {
+      const prefix = url.searchParams.get("prefix") ?? ""
+      const after = url.searchParams.get("start-after")
+      const limit = Number(url.searchParams.get("max-keys") ?? 1000)
+      const keys = [...this.objects.keys()]
+        .filter((key) => key.startsWith(prefix) && (!after || key > after))
+        .sort()
+        .slice(0, limit)
+      return new Response(
+        `<ListBucketResult>${keys.map((key) => `<Contents><Key>${key}</Key></Contents>`).join("")}</ListBucketResult>`,
+      )
+    }
+    const value = this.objects.get(path)
+    const etag = value === undefined ? undefined : `"${createHash("sha256").update(value).digest("hex")}"`
+    if (request.method === "GET") {
+      // Hold snapshots of both reads so concurrent workers definitely start from the same version.
+      const barrier = this.barrier
+      if (path.startsWith("share_snapshot/") && barrier && barrier.remaining > 0) {
+        barrier.remaining--
+        await new Promise<void>((resolve) => {
+          barrier.waiting.push(resolve)
+          if (barrier.remaining === 0) {
+            this.barrier = undefined
+            barrier.waiting.forEach((release) => release())
+          }
+        })
+      }
+      return value === undefined
+        ? new Response(null, { status: 404 })
+        : new Response(value, { headers: this.omitETag ? {} : { etag: etag! } })
+    }
+    if (request.method === "PUT") {
+      const body = await request.text()
+      const match = request.headers.get("if-match")
+      const none = request.headers.get("if-none-match")
+      const current = this.objects.get(path)
+      const currentETag = current === undefined ? undefined : `"${createHash("sha256").update(current).digest("hex")}"`
+      const status =
+        this.fail ||
+        (this.conflict > 0
+          ? (this.conflict--, 409)
+          : (match && match !== currentETag) || (none === "*" && current !== undefined)
+            ? 412
+            : 200)
+      this.writes.push({ path, headers: request.headers, status })
+      if (status === 200) this.objects.set(path, body)
+      return new Response(null, { status })
+    }
+    if (request.method === "DELETE") {
+      this.objects.delete(path)
+      return new Response(null, { status: 204 })
+    }
+    throw new Error(`Unexpected cloud operation: ${request.method} ${url}`)
+  },
+}
+
+const previous = {
+  OPENCODE_STORAGE_ADAPTER: process.env.OPENCODE_STORAGE_ADAPTER,
+  OPENCODE_STORAGE_BUCKET: process.env.OPENCODE_STORAGE_BUCKET,
+}
+process.env.OPENCODE_STORAGE_ADAPTER = "s3"
+process.env.OPENCODE_STORAGE_BUCKET = "fixture"
+mock.module("aws4fetch", () => ({
+  AwsClient: class {
+    fetch = cloud.fetch.bind(cloud)
+  },
+}))
+afterAll(() => {
+  for (const [key, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+})

@@ -98,19 +98,21 @@ export function renderToolUseProgressMessage(
   }
 }
 
-export function renderToolResultMessage(output: Output): React.ReactNode {
+export function renderToolResultMessage(output: Omit<Output, 'durationSeconds'> & { durationSeconds?: number }): React.ReactNode {
   const { searchCount } = getSearchSummary(output.results ?? [])
   const timeDisplay =
-    output.durationSeconds >= 1
-      ? `${Math.round(output.durationSeconds)}s`
-      : `${Math.round(output.durationSeconds * 1000)}ms`
+    typeof output.durationSeconds === 'number' && Number.isFinite(output.durationSeconds) && output.durationSeconds >= 0
+      ? output.durationSeconds >= 1
+        ? `${Math.round(output.durationSeconds)}s`
+        : `${Math.round(output.durationSeconds * 1000)}ms`
+      : undefined
 
   return (
     <Box justifyContent="space-between" width="100%">
       <MessageResponse height={1}>
         <Text>
           Did {searchCount} search
-          {searchCount !== 1 ? 'es' : ''} in {timeDisplay}
+          {searchCount !== 1 ? 'es' : ''}{timeDisplay === undefined ? '' : ` in ${timeDisplay}`}
         </Text>
       </MessageResponse>
     </Box>

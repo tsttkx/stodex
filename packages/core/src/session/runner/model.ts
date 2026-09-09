@@ -1,7 +1,9 @@
 export * as SessionRunnerModel from "./model"
 
 import { makeLocationNode } from "../../effect/app-node"
-import { type Model } from "@opencode-ai/llm"
+import { clampEffort, modelSwitchEffort } from "@opencode-ai/omp/runtime"
+import { ANTHROPIC_THINKING } from "@opencode-ai/omp/thinking-budgets"
+import { mergeJsonRecords, type Model } from "@opencode-ai/llm"
 import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
 import * as OpenAICompatibleChat from "@opencode-ai/llm/protocols/openai-compatible-chat"
 import * as OpenAIResponses from "@opencode-ai/llm/protocols/openai-responses"
@@ -135,15 +137,29 @@ const apiKey = (model: ModelV2.Info, credential?: Credential.Value) => {
 
 const withDefaults = (model: ModelV2.Info, route: AnyRoute) => {
   const body = model.request.body
-  const httpBody = Object.hasOwn(body, "apiKey")
-    ? Object.fromEntries(Object.entries(body).filter(([key]) => key !== "apiKey"))
-    : body
+  const normalized = model.capabilities.reasoning !== undefined || model.thinking !== undefined
+  const httpBody = Object.fromEntries(
+    Object.entries(body).flatMap(([key, value]) => {
+      if (key === "apiKey") return []
+      if (!normalized) return [[key, value]]
+      if (key === "thinking" || key === "reasoning_effort") return []
+      if ((key === "reasoning" || key === "output_config") && typeof value === "object" && value !== null) {
+        const rest = Object.fromEntries(Object.entries(value).filter(([name]) => name !== "effort"))
+        return Object.keys(rest).length > 0 ? [[key, rest]] : []
+      }
+      return [[key, value]]
+    }),
+  )
   return route.with({
     provider: model.providerID,
     endpoint: model.api.url === undefined ? undefined : { baseURL: model.api.url },
     headers: model.request.headers,
     http: { body: httpBody },
-    limits: { context: model.limit.context, output: model.limit.output },
+    limits: {
+      context: model.limit.context > 0 ? model.limit.context : undefined,
+      input: model.limit.input,
+      output: model.limit.output > 0 ? model.limit.output : undefined,
+    },
   })
 }
 
@@ -151,21 +167,47 @@ const withVariant = (
   model: ModelV2.Info,
   variantID: ModelV2.VariantID | undefined,
 ): Effect.Effect<ModelV2.Info, VariantUnavailableError> => {
-  const id = variantID === "default" || variantID === undefined ? model.request.variant : variantID
+  const body = model.request.body
+  const hasEffort =
+    [body.reasoning, body.output_config].some(
+      (value) => typeof value === "object" && value !== null && "effort" in value,
+    ) ||
+    body.reasoning_effort !== undefined ||
+    body.thinking !== undefined
+  // OMP's defaultThinkingLevel is high; preserve an explicit model/provider default.
+  const fallback = hasEffort
+    ? undefined
+    : model.thinking
+      ? modelSwitchEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking })
+      : (model.variants.find((item) => item.id === "high")?.id ??
+        model.variants.find((item) => ["none", "minimal", "low", "medium", "xhigh", "max"].includes(item.id))?.id)
+  const requested = variantID === "default" || variantID === undefined ? (model.request.variant ?? fallback) : variantID
+  const id =
+    requested && model.thinking && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(requested)
+      ? clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested)
+      : requested
   const variant = model.variants.find((item) => item.id === id)
-  if (!variant && variantID !== undefined && variantID !== "default")
+  if (!variant && id !== undefined)
     return Effect.fail(
       new VariantUnavailableError({
         providerID: model.providerID,
         modelID: model.id,
-        variant: variantID,
+        variant: ModelV2.VariantID.make(id),
       }),
     )
   return Effect.succeed(
     variant
       ? produce(model, (draft) => {
           Object.assign(draft.request.headers, variant.headers)
-          Object.assign(draft.request.body, variant.body)
+          if (model.thinking && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(variant.id)) {
+            delete draft.request.body.reasoning_effort
+            delete draft.request.body.thinking
+            for (const key of ["reasoning", "output_config"]) {
+              const value = draft.request.body[key]
+              if (value && typeof value === "object" && "effort" in value) delete value.effort
+            }
+          }
+          Object.assign(draft.request.body, mergeJsonRecords(draft.request.body, variant.body))
         })
       : model,
   )
@@ -181,9 +223,8 @@ const openAIProviderOptions = (model: ModelV2.Info) => {
       ? (body.reasoning as Record<string, unknown>)
       : undefined
   const effort =
-    typeof reasoning?.effort === "string" &&
-    ["none", "minimal", "low", "medium", "high", "xhigh"].includes(reasoning.effort)
-      ? reasoning.effort
+    typeof (reasoning?.effort ?? body.reasoning_effort) === "string"
+      ? (reasoning?.effort ?? body.reasoning_effort)
       : undefined
   const options = {
     store: typeof body.store === "boolean" ? body.store : undefined,
@@ -207,6 +248,25 @@ const anthropicProviderOptions = (model: ModelV2.Info) => {
       : typeof thinking?.budget_tokens === "number"
         ? thinking.budget_tokens
         : undefined
+  if (model.capabilities.reasoning !== undefined || model.thinking !== undefined) {
+    const output = model.request.body.output_config
+    const requested = typeof output === "object" && output !== null && "effort" in output ? output.effort : undefined
+    const effort =
+      typeof requested === "string"
+        ? clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested)
+        : undefined
+    const selected =
+      model.capabilities.reasoning === false || thinking?.type === "disabled" || effort === "none"
+        ? { type: "disabled" }
+        : thinking?.type === "enabled" && configuredBudget !== undefined
+          ? { type: "enabled", budgetTokens: configuredBudget }
+          : model.thinking?.mode === "anthropic-adaptive"
+            ? { type: "adaptive" }
+            : effort
+              ? { type: "enabled", budgetTokens: ANTHROPIC_THINKING[effort] }
+              : undefined
+    return { anthropic: { thinking: selected, effort } }
+  }
   const id = model.api.id.toLowerCase()
   const disabled = (value: string | undefined) =>
     value !== undefined && ["1", "true", "yes", "on"].includes(value.toLowerCase())
@@ -262,7 +322,16 @@ export const fromCatalogModel = (
       withDefaults(resolved, OpenAIResponses.route)
         .with({ providerOptions: openAIProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.bearer(key) })
-        .model({ id: resolved.api.id }),
+        .model({
+          id: resolved.api.id,
+          compatibility: {
+            reasoning: resolved.capabilities.reasoning,
+            thinking: resolved.thinking,
+            omp: resolved.compat,
+            requestModelId: resolved.requestModelId,
+            omitMaxOutputTokens: resolved.omitMaxOutputTokens,
+          },
+        }),
     )
   }
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/anthropic") {
@@ -270,14 +339,33 @@ export const fromCatalogModel = (
       withDefaults(resolved, AnthropicMessages.route)
         .with({ providerOptions: anthropicProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.header("x-api-key", key) })
-        .model({ id: resolved.api.id }),
+        .model({
+          id: resolved.api.id,
+          compatibility: {
+            reasoning: resolved.capabilities.reasoning,
+            thinking: resolved.thinking,
+            omp: resolved.compat,
+            requestModelId: resolved.requestModelId,
+            omitMaxOutputTokens: resolved.omitMaxOutputTokens,
+          },
+        }),
     )
   }
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/openai-compatible" && resolved.api.url) {
     return Effect.succeed(
       withDefaults(resolved, OpenAICompatibleChat.route)
+        .with({ providerOptions: openAIProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.bearer(key) })
-        .model({ id: resolved.api.id }),
+        .model({
+          id: resolved.api.id,
+          compatibility: {
+            reasoning: resolved.capabilities.reasoning,
+            thinking: resolved.thinking,
+            omp: resolved.compat,
+            requestModelId: resolved.requestModelId,
+            omitMaxOutputTokens: resolved.omitMaxOutputTokens,
+          },
+        }),
     )
   }
   return Effect.fail(
@@ -320,6 +408,8 @@ export const runtimeOptions = (model: Model) => {
       ? (body.output_config as Record<string, unknown>)
       : undefined
   const configuredEffort =
+    model.defaults?.providerOptions?.anthropic?.effort ??
+    model.route.defaults.providerOptions?.anthropic?.effort ??
     model.defaults?.providerOptions?.openai?.reasoningEffort ??
     model.route.defaults.providerOptions?.openai?.reasoningEffort ??
     reasoning?.effort ??
@@ -335,6 +425,13 @@ export const runtimeOptions = (model: Model) => {
     return Number.isNaN(numeric) || process.env.USER_TYPE !== "ant" ? undefined : numeric
   })()
   const effort = configuredEffort ?? envEffort
+  if (model.compatibility?.reasoning !== undefined || model.compatibility?.thinking !== undefined) {
+    const effective = typeof effort === "string" ? clampEffort(model.compatibility, effort) : undefined
+    return {
+      thinking: effective === "none" ? { type: "disabled" as const } : resolvedThinking,
+      effort: effective === "none" && model.route.protocol === "anthropic-messages" ? undefined : effective,
+    }
+  }
   const values =
     model.route.protocol === "anthropic-messages"
       ? ["low", "medium", "high", "max"]

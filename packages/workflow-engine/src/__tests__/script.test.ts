@@ -19,6 +19,28 @@ const stubHooks: WorkflowHooks = {
   workflow: async () => null,
 }
 
+test("an already aborted signal prevents script execution", async () => {
+  const controller = new AbortController()
+  controller.abort()
+  await expect(parseScript('return "must not execute"').execute(stubHooks, undefined, undefined, controller.signal))
+    .rejects.toThrow('aborted')
+})
+
+test("returning without awaiting an agent keeps the execution owned until the hook settles", async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<string>()
+  const execution = parseScript('agent("work"); return "finished"').execute({
+    ...stubHooks,
+    agent: () => { started.resolve(); return release.promise },
+  }, undefined, undefined)
+  const state = { finished: false }
+  void execution.then(() => { state.finished = true })
+  await started.promise
+  expect(state.finished).toBe(false)
+  release.resolve('agent result')
+  expect(await execution).toBe('finished')
+})
+
 test("extractMeta extracts plain literals and strips the statement", () => {
   const src = `export const meta = { name: 'x', description: 'y' }\nreturn 1`
   const { meta, body } = extractMeta(src)

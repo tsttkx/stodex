@@ -1,3 +1,5 @@
+import { chatThinking, chatToolChoice, outputTokenParam } from "@opencode-ai/omp/protocol"
+import { wireEffort, wireModelId } from "@opencode-ai/omp/runtime"
 import { Effect, Schema } from "effect"
 import { Route } from "../route/client"
 import { Auth } from "../route/auth"
@@ -96,7 +98,20 @@ export const bodyFields = {
   stream: Schema.Literal(true),
   stream_options: Schema.optional(Schema.Struct({ include_usage: Schema.Boolean })),
   store: Schema.optional(Schema.Boolean),
-  reasoning_effort: Schema.optional(OpenAIOptions.OpenAIReasoningEffort),
+  reasoning_effort: Schema.optional(Schema.String),
+  max_completion_tokens: Schema.optional(Schema.Number),
+  thinking: Schema.optional(
+    Schema.Struct({
+      type: Schema.Literals(["enabled", "disabled"]),
+      effort: Schema.optional(Schema.String),
+      keep: Schema.optional(Schema.Literal("all")),
+    }),
+  ),
+  enable_thinking: Schema.optional(Schema.Boolean),
+  preserve_thinking: Schema.optional(Schema.Boolean),
+  chat_template_kwargs: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  reasoning: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  venice_parameters: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   max_tokens: Schema.optional(Schema.Number),
   temperature: Schema.optional(Schema.Number),
   top_p: Schema.optional(Schema.Number),
@@ -330,17 +345,47 @@ const lowerMessages = Effect.fn("OpenAIChat.lowerMessages")(function* (request: 
   return messages
 })
 
-const lowerOptions = Effect.fn("OpenAIChat.lowerOptions")(function* (request: LLMRequest) {
+const lowerOptions = Effect.fn("OpenAIChat.lowerOptions")(function* (
+  request: LLMRequest,
+  toolChoice: typeof OpenAIChatToolChoice.Type | undefined,
+) {
   const store = OpenAIOptions.store(request)
-  const resolvedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  const selectedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  const normalized =
+    request.model.compatibility?.reasoning !== undefined || request.model.compatibility?.thinking !== undefined
+  const resolvedEffort =
+    normalized && typeof selectedEffort === "string"
+      ? wireEffort(request.model.compatibility!, selectedEffort)
+      : selectedEffort
   if (typeof resolvedEffort === "number") return yield* invalid("OpenAI Chat does not support numeric effort")
+  if (request.model.compatibility?.omp) {
+    const params = yield* Effect.try({
+      try: () =>
+        chatThinking(
+          {
+            id: request.model.id,
+            ...request.model.compatibility!,
+            provider: request.model.provider,
+            omp: request.model.compatibility!.omp!,
+          },
+          typeof selectedEffort === "string" ? selectedEffort : undefined,
+          toolChoice,
+        ),
+      catch: (error) => invalid(error instanceof Error ? error.message : String(error)),
+    })
+    return {
+      ...(store !== undefined ? { store } : {}),
+      ...params,
+      reasoning_effort: params.reasoning_effort ?? undefined,
+    }
+  }
   const rawMaxEffort = [request.model.route.defaults.http?.body, request.model.defaults?.http?.body].some(
     (body) => body?.reasoning_effort === "max",
   )
-  if (resolvedEffort === "max" && !rawMaxEffort)
+  if (resolvedEffort === "max" && !rawMaxEffort && !normalized)
     return yield* invalid("OpenAI Chat does not support reasoning effort max")
-  const reasoningEffort = resolvedEffort === "max" ? undefined : resolvedEffort
-  if (reasoningEffort && !OpenAIOptions.isReasoningEffort(reasoningEffort))
+  const reasoningEffort = resolvedEffort === "max" && !normalized ? undefined : resolvedEffort
+  if (reasoningEffort !== undefined && !OpenAIOptions.isReasoningEffort(reasoningEffort))
     return yield* invalid(`OpenAI Chat does not support reasoning effort ${reasoningEffort}`)
   return {
     ...(store !== undefined ? { store } : {}),
@@ -353,8 +398,35 @@ const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (request: LLMR
   // validation, and HTTP execution are composed by `Route.make`.
   const generation = request.generation
   const toolSchemaCompatibility = request.model.compatibility?.toolSchema
+  const compat = request.model.compatibility
+  const output = compat?.omp
+    ? outputTokenParam(
+        {
+          id: request.model.id,
+          ...compat,
+          provider: request.model.provider,
+          omp: compat.omp,
+          output: request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output,
+        },
+        "max_tokens",
+        generation?.maxTokens,
+        compat.omitMaxOutputTokens,
+      )
+    : undefined
+  const requestedToolChoice = request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined
+  const selected = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  const toolChoice = compat?.omp
+    ? chatToolChoice(
+        { id: request.model.id, ...compat, provider: request.model.provider, omp: compat.omp },
+        typeof selected === "string" ? selected : undefined,
+        requestedToolChoice,
+      )
+    : requestedToolChoice
   return {
-    model: request.model.id,
+    model: wireModelId(
+      { id: request.model.id, ...request.model.compatibility },
+      typeof request.effort === "string" ? request.effort : undefined,
+    ),
     messages: yield* lowerMessages(request),
     tools:
       request.tools.length === 0
@@ -362,17 +434,18 @@ const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (request: LLMR
         : request.tools.map((tool) =>
             lowerTool(tool, ToolSchemaProjection.modelCompatibility(tool.inputSchema, toolSchemaCompatibility)),
           ),
-    tool_choice: request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined,
+    tool_choice: toolChoice,
     stream: true as const,
     stream_options: { include_usage: true },
-    max_tokens: generation?.maxTokens,
+    max_tokens: compat?.omp ? (output?.field === "max_tokens" ? output.value : undefined) : generation?.maxTokens,
+    max_completion_tokens: output?.field === "max_completion_tokens" ? output.value : undefined,
     temperature: generation?.temperature,
     top_p: generation?.topP,
     frequency_penalty: generation?.frequencyPenalty,
     presence_penalty: generation?.presencePenalty,
     seed: generation?.seed,
     stop: generation?.stop,
-    ...(yield* lowerOptions(request)),
+    ...(yield* lowerOptions(request, toolChoice)),
   }
 })
 

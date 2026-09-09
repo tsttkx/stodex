@@ -5,7 +5,7 @@ import { SpinnerAnimationRow } from "./spinner/SpinnerAnimationRow"
 import { TeammateSpinnerTree } from "./spinner/TeammateSpinnerTree"
 import type { AppState, SpinnerMode } from "./state"
 import { useAppState } from "./state"
-import { TaskListV2 } from "./TaskListV2"
+import { TodoList } from "./TaskListV2"
 import type { LocalAgentTask } from "./tasks/types"
 import { getSpinnerVerbs } from "../src-claude/constants/spinnerVerbs"
 
@@ -36,15 +36,19 @@ export function BusySpinner({
 }) {
   const fallbackResponseLength = useRef(0)
   const target = useAppState((state) => sessionID ?? state.sessionID)
+  const compaction = useAppState((state) => target ? state.compactionProgress?.[target] : undefined)
+  const compactStartRef = useRef(0)
+  if (compaction) compactStartRef.current = compaction.startedAt
   const leaderTarget = useAppState((state) => state.sessionID)
   const live = useAppState((state) => target ? state.liveActivity?.[target] : undefined)
   const leaderLive = useAppState((state) => leaderTarget ? state.liveActivity?.[leaderTarget] : undefined)
-  const responseLengthRef = live?.responseLengthRef ?? fallbackResponseLength
+  const responseLengthRef = compaction?.responseLengthRef ?? live?.responseLengthRef ?? fallbackResponseLength
   const messages = useAppState((state) => target ? state.messages[target] : undefined)
   const leaderMessages = useAppState((state) => leaderTarget ? state.messages[leaderTarget] : undefined)
   const leaderStatus = useAppState((state) => leaderTarget ? state.status[leaderTarget] : undefined)
   if (!live) fallbackResponseLength.current = selectResponseLength(messages)
   const todos = useAppState((state) => target ? state.todos[target] ?? emptyTodos : emptyTodos)
+  const nativeTasks = useAppState((state) => target ? state.taskLists?.[target]?.tasks : undefined)
   const leaderTodos = useAppState((state) => leaderTarget ? state.todos[leaderTarget] ?? emptyTodos : emptyTodos)
   const { columns } = useTerminalSize()
   const hasActiveTools = live?.activeTools.size ? live.activeTools.size > 0 : selectHasActiveTools(messages)
@@ -58,24 +62,32 @@ export function BusySpinner({
     .filter((value): value is number => value !== undefined)
     .sort((left, right) => left - right)
     .at(0)
-  const leaderIsIdle = runningTeammates.length > 0 && !leaderLive && leaderStatus?.type !== "busy" && leaderStatus?.type !== "retry"
+  const leaderIsIdle = !compaction && runningTeammates.length > 0 && !leaderLive && leaderStatus?.type !== "busy" && leaderStatus?.type !== "retry"
   const activeTodo = todos.find((todo) => todo.status === "in_progress")
+  const activeTask = nativeTasks?.find((task) => task.status === "in_progress")
   const [verb] = useState(() => {
     const verbs = getSpinnerVerbs()
     return verbs[Math.floor(Math.random() * verbs.length)] ?? "Working"
   })
   const [now, setNow] = useState(Date.now)
+  const retryDeadline = live?.retry ? live.retry.startedAt + live.retry.delayMs : undefined
   useEffect(() => {
-    if (!live?.retry) return
+    if (!Number.isFinite(retryDeadline)) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 250)
     return () => clearInterval(timer)
-  }, [live?.retry])
-  const retrySeconds = live?.retry
-    ? Math.ceil(Math.max(0, live.retry.startedAt + live.retry.delayMs - now) / 1_000)
+  }, [retryDeadline])
+  const retrySeconds = retryDeadline !== undefined && Number.isFinite(retryDeadline)
+    ? Math.ceil(Math.max(0, retryDeadline - now) / 1_000)
     : undefined
-  const message = live?.retry
-    ? `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}… (attempt ${live.retry.attempt}/${live.retry.maxRetries})`
-    : `${activeTodo?.content ?? verb}…`
+  const fullMessage = compaction
+    ? compaction.phase === "compact" ? "Compacting conversation…" : `Running ${compaction.phase} hooks…`
+    : live?.retry
+    ? `${retrySeconds === undefined ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${live.retry.attempt}/${live.retry.maxRetries})`
+    : `${activeTask?.activeForm ?? activeTask?.subject ?? activeTodo?.content ?? verb}…`
+  const message = compaction && fullMessage.length > Math.max(1, columns - 7)
+    ? `${fullMessage.slice(0, Math.max(0, columns - 8))}…`
+    : fullMessage
   const leaderActiveTodo = leaderTodos.find((todo) => todo.status === "in_progress")
   const leaderVerb = leaderIsIdle
     ? undefined
@@ -135,15 +147,18 @@ export function BusySpinner({
         hasActiveTools={hasActiveTools}
         responseLengthRef={responseLengthRef}
         message={message}
-        loadingStartTimeRef={loadingStartTimeRef}
+        loadingStartTimeRef={compaction ? compactStartRef : loadingStartTimeRef}
+        overrideColor={compaction ? "claudeBlue_FOR_SYSTEM_SPINNER" : undefined}
+        overrideShimmerColor={compaction ? "claudeBlueShimmer_FOR_SYSTEM_SPINNER" : undefined}
+        compactProgressActive={compaction?.phase === "compact" || compaction?.responding === true}
         verbose={verbose}
         columns={columns}
-        hasRunningTeammates={runningTeammates.length > 0}
-        teammateTokens={teammateTokens}
-        foregroundedTeammate={foregroundedTeammate}
-        earliestTeammateStart={earliestTeammateStart}
+        hasRunningTeammates={!compaction && runningTeammates.length > 0}
+        teammateTokens={compaction ? 0 : teammateTokens}
+        foregroundedTeammate={compaction ? undefined : foregroundedTeammate}
+        earliestTeammateStart={compaction ? undefined : earliestTeammateStart}
         leaderIsIdle={false}
-        thinkingStatus={thinkingStatus}
+        thinkingStatus={compaction ? null : thinkingStatus}
       />
       {showTeammateTree && runningTeammates.length > 0 ? (
         <TeammateSpinnerTree
@@ -154,9 +169,9 @@ export function BusySpinner({
           leaderVerb={leaderVerb}
           leaderTokenCount={leaderTokenCount}
         />
-      ) : showTodos && todos.length > 0 ? (
+      ) : showTodos && (todos.length > 0 || nativeTasks?.length) ? (
         <Box width="100%" flexDirection="column">
-          <MessageResponse><TaskListV2 tasks={todos} /></MessageResponse>
+          <MessageResponse><TodoList key={target} tasks={todos} nativeTasks={nativeTasks} /></MessageResponse>
         </Box>
       ) : null}
     </Box>

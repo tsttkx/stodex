@@ -32,6 +32,7 @@ import { SendMessageTool } from "./send-message"
 import { CronCreateTool } from "./cron-create"
 import { CronDeleteTool } from "./cron-delete"
 import { CronListTool } from "./cron-list"
+import { GoalTool } from "./goal"
 
 /**
  * Composes only the shipped Location-scoped built-in tool transforms.
@@ -81,5 +82,6 @@ export const node = makeLocationNode({
     CronCreateTool.node,
     CronDeleteTool.node,
     CronListTool.node,
+    GoalTool.node,
   ],
 })

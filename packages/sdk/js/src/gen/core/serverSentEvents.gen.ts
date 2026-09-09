@@ -122,8 +122,12 @@ export const createSseClient = <TData = unknown>({
         try {
           while (true) {
             const { done, value } = await reader.read()
-            if (done) break
-            buffer += value
+            buffer += value ?? ""
+            // Keep a trailing CR until the next chunk distinguishes CRLF from CR.
+            const trailingCarriageReturn = !done && buffer.endsWith("\r")
+            if (trailingCarriageReturn) buffer = buffer.slice(0, -1)
+            buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+            if (trailingCarriageReturn) buffer += "\r"
 
             const chunks = buffer.split("\n\n")
             buffer = chunks.pop() ?? ""
@@ -182,6 +186,7 @@ export const createSseClient = <TData = unknown>({
                 yield data as any
               }
             }
+            if (done) break
           }
         } finally {
           signal.removeEventListener("abort", abortHandler)

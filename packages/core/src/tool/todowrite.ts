@@ -20,7 +20,8 @@ export const Output = Schema.Struct({
 })
 export type Output = typeof Output.Type
 
-export const toModelOutput = (output: Output) => JSON.stringify(output.todos, null, 2)
+// Claude TodoWriteTool.mapToolResultToToolResultBlockParam.
+export const toModelOutput = (_output: Output) => "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress. Please proceed with the current tasks if applicable"
 
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -31,8 +32,11 @@ const layer = Layer.effectDiscard(
     yield* tools
       .register({
         [name]: Tool.make({
-          description:
-            "Create and maintain a structured task list for the current coding session. Use it to track progress during multi-step work and keep todo statuses current.",
+          description: `Create and maintain the visible task list for the current coding session.
+Use proactively for complex multi-step work, multiple user requests, or when the user asks for a todo list.
+Skip trivial single-step tasks and purely conversational or informational replies.
+Send the complete updated list each time. Mark the current task in_progress before starting it, keep only one task in_progress at a time, and mark each task completed as soon as it is done. Keep blocked or unfinished work pending or in_progress; do not mark it completed.
+Use this tool to update the user's progress display, rather than only writing a checklist in your reply.`,
           searchHint: "manage the session task checklist",
           shouldDefer: true,
           input: Input,
@@ -48,7 +52,9 @@ const layer = Layer.effectDiscard(
                 agent: context.agent,
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               })
-              yield* todos.update({ sessionID: context.sessionID, todos: input.todos })
+              // Claude TodoWriteTool clears the persistent list as soon as all
+              // items are completed, while retaining the submitted tool result.
+              yield* todos.update({ sessionID: context.sessionID, todos: input.todos.every((todo) => todo.status === "completed") ? [] : input.todos })
               return { todos: input.todos }
             }).pipe(Effect.mapError(() => new ToolFailure({ message: "Unable to update todos" }))),
         }),

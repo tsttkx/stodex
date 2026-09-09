@@ -29,6 +29,66 @@ const layer = AppNodeBuilder.build(LayerNode.group([Catalog.node, Integration.no
 const it = testEffect(layer)
 
 describe("ModelsDevPlugin", () => {
+  it.effect("excludes retired models and their modes after catalog refresh", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const integrations = yield* Integration.Service
+      let retired = false
+      const row = {
+        name: "Free model",
+        release_date: "2026-01-01",
+        attachment: false,
+        reasoning: false,
+        temperature: true,
+        tool_call: true,
+        cost: { input: 0, output: 0 },
+        limit: { context: 200000, output: 32000 },
+      }
+      const models = ModelsDev.Service.of({
+        get: () =>
+          Effect.succeed({
+            acme: {
+              id: "acme",
+              name: "Acme",
+              env: [],
+              npm: "@ai-sdk/openai-compatible",
+              api: "https://acme.test/v1",
+              models: {
+                "glm-4.7-free": {
+                  ...row,
+                  id: "glm-4.7-free",
+                  status: retired ? "deprecated" : undefined,
+                  experimental: { modes: { fast: { provider: { body: { service_tier: "priority" } } } } },
+                },
+                "current-free": { ...row, id: "current-free" },
+              },
+            },
+          }),
+        refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
+        status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
+      })
+      yield* ModelsDevPlugin.effect(
+        host({ catalog: catalogHost(catalog), integration: integrationHost(integrations) }),
+      ).pipe(Effect.provideService(ModelsDev.Service, models))
+      yield* catalog.transform((draft) =>
+        draft.model.default.set(ProviderV2.ID.make("acme"), ModelV2.ID.make("glm-4.7-free")),
+      )
+      expect((yield* catalog.model.default())?.id).toBe(ModelV2.ID.make("glm-4.7-free"))
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toContain("glm-4.7-free-fast")
+      retired = true
+      yield* catalog.reload()
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual(["current-free"])
+      expect((yield* catalog.model.default())?.id).toBe(ModelV2.ID.make("current-free"))
+      expect(yield* catalog.model.get(ProviderV2.ID.make("acme"), ModelV2.ID.make("glm-4.7-free"))).toMatchObject({
+        status: "deprecated",
+        enabled: false,
+      })
+      retired = false
+      yield* catalog.reload()
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toContain("glm-4.7-free")
+    }),
+  )
+
   it.effect("projects models.dev modes as separate models instead of variants", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
@@ -102,9 +162,9 @@ describe("ModelsDevPlugin", () => {
       const base = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4"))
       const fast = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4-fast"))
 
-      expect(base?.variants).toEqual([
-        { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
-      ])
+      expect(base?.variants.map((variant) => variant.id)).toEqual(
+        ["none", "low", "medium", "high", "xhigh"].map((id) => ModelV2.VariantID.make(id)),
+      )
       expect(base?.request.body).toEqual({})
       expect(fast).toMatchObject({
         id: "gpt-5.4-fast",
@@ -115,9 +175,7 @@ describe("ModelsDevPlugin", () => {
           headers: { "x-mode": "fast" },
           body: { service_tier: "priority" },
         },
-        variants: [
-          { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning_effort: "low" } },
-        ],
+        variants: base?.variants,
       })
       expect(fast?.cost).toEqual([
         { input: 5, output: 30, cache: { read: 0.5, write: 0 } },
@@ -157,7 +215,14 @@ describe("ModelsDevPlugin", () => {
               id: "opencode",
               name: "OpenCode Zen",
               env: ["OPENCODE_API_KEY"],
-              models: {},
+              models: {
+                "free-model": {
+                  id: "free-model", name: "Free model", release_date: "2026-01-01",
+                  attachment: false, reasoning: false, tool_call: true,
+                  limit: { context: 200_000, output: 32_000 },
+                  cost: { input: 0, output: 0 },
+                },
+              },
             },
             acme: {
               id: "acme",
@@ -204,6 +269,8 @@ describe("ModelsDevPlugin", () => {
       })
 
       yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
       yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
 
       const providerID = ProviderV2.ID.make("acme")
@@ -214,7 +281,7 @@ describe("ModelsDevPlugin", () => {
       })
       expect(model?.limit).toEqual({ context: 1_000_000, output: 64_000 })
       expect((yield* catalog.model.available()).map((item) => item.id)).toContain(ModelV2.ID.make("reasoning-model"))
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeDefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
 
       online.name = "Reasoning Model Updated"
       online.context = 1_500_000
@@ -222,6 +289,7 @@ describe("ModelsDevPlugin", () => {
       yield* catalog.reload()
 
       const refreshed = yield* catalog.model.get(providerID, ModelV2.ID.make("reasoning-model"))
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
       expect(refreshed?.name).toBe("Reasoning Model Updated")
       expect(refreshed?.limit).toEqual({ context: 1_500_000, output: 96_000 })
       expect(refreshed?.api.url).toBe("https://relay.acme.test/v1")
@@ -298,14 +366,8 @@ describe("ModelsDevPlugin", () => {
       yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
       yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
 
-      const codemao = yield* catalog.model.get(
-        ProviderV2.ID.make("codemao"),
-        ModelV2.ID.make("gpt-5.6-sol"),
-      )
-      const rightcode = yield* catalog.model.get(
-        ProviderV2.ID.make("rightcode"),
-        ModelV2.ID.make("gpt-5.6-sol"),
-      )
+      const codemao = yield* catalog.model.get(ProviderV2.ID.make("codemao"), ModelV2.ID.make("gpt-5.6-sol"))
+      const rightcode = yield* catalog.model.get(ProviderV2.ID.make("rightcode"), ModelV2.ID.make("gpt-5.6-sol"))
       expect(codemao).toMatchObject({
         providerID: "codemao",
         name: "GPT-5.6 Sol",
@@ -334,18 +396,14 @@ describe("ModelsDevPlugin", () => {
           id: ModelV2.VariantID.make("high"),
           headers: {},
           body: {
-            store: false,
-            include: ["reasoning.encrypted_content"],
-            reasoning: { effort: "high", summary: "auto" },
+            reasoning: { effort: "high" },
           },
         },
         {
           id: ModelV2.VariantID.make("xhigh"),
           headers: {},
           body: {
-            store: false,
-            include: ["reasoning.encrypted_content"],
-            reasoning: { effort: "xhigh", summary: "auto" },
+            reasoning: { effort: "xhigh" },
           },
         },
       ])

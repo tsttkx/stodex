@@ -5,7 +5,7 @@ export type McpBoundary = {
   removeAuthentication: (serverName: string) => Promise<void>
   isAuthenticated: (serverName: string) => boolean | undefined
   getConfigByName: (serverName: string) => ScopedMcpServerConfig | null
-  describeConfigFilePath: (scope: ConfigScope) => string | undefined
+  describeConfigFilePath: (scope: ConfigScope, serverName?: string) => string | undefined
 }
 
 let current: McpBoundary | undefined

@@ -2,6 +2,7 @@ import path from "path"
 import { Effect, Schema } from "effect"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { Skill } from "../skill"
+import { SkillSettings } from "@opencode-ai/core/skill/settings"
 import * as Tool from "./tool"
 import DESCRIPTION from "./skill.txt"
 
@@ -23,6 +24,9 @@ export const SkillTool = Tool.define(
           const info = yield* skill
             .require(params.name)
             .pipe(Effect.catchTag("Skill.NotFoundError", (error) => Effect.die(new Error(error.message))))
+
+          if (!SkillSettings.modelInvocable(info))
+            return yield* Effect.die(new Error(`Skill ${params.name} cannot be used by the model (${SkillSettings.mode(info)}).`))
 
           yield* ctx.ask({
             permission: "skill",

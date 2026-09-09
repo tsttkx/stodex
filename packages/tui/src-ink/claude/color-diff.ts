@@ -95,7 +95,7 @@ const DEFAULT_BG: Color = { r: 0, g: 0, b: 0, a: 1 }
 function detectColorMode(theme: string): ColorMode {
   if (theme.includes('ansi')) return 'ansi'
   const ct = process.env.COLORTERM ?? ''
-  return ct === 'truecolor' || ct === '24bit' ? 'truecolor' : 'color256'
+  return ct === 'truecolor' || ct === '24bit' || process.env.WT_SESSION ? 'truecolor' : 'color256'
 }
 
 // Port of ansi_colours::ansi256_from_rgb — approximates RGB to the xterm-256
@@ -301,8 +301,8 @@ function buildTheme(themeName: string, mode: ColorMode): Theme {
 
   if (isDark) {
     const fg = rgb(248, 248, 242)
-    const deleteLine = rgb(61, 1, 0)
-    const deleteWord = rgb(92, 2, 0)
+    const deleteLine = rgb(58, 30, 32)
+    const deleteWord = rgb(85, 40, 43)
     const deleteDecoration = rgb(220, 90, 90)
     if (isDaltonized) {
       return {
@@ -318,8 +318,8 @@ function buildTheme(themeName: string, mode: ColorMode): Theme {
       }
     }
     return {
-      addLine: tc ? rgb(2, 40, 0) : ansiIdx(22),
-      addWord: tc ? rgb(4, 71, 0) : ansiIdx(28),
+      addLine: rgb(28, 48, 34),
+      addWord: rgb(40, 72, 47),
       addDecoration: rgb(80, 200, 80),
       deleteLine,
       deleteWord,
@@ -998,4 +998,3 @@ export const __test = {
   detectColorMode,
   detectLanguage,
 }
-

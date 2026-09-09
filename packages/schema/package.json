@@ -12,7 +12,8 @@
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "@opencode-ai/omp": "workspace:*"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

@@ -45,7 +45,7 @@ export class SyncServer extends DurableObject<Env> {
   async publish(key: string, content: any) {
     const sessionID = await this.getSessionID()
     if (
-      !key.startsWith(`session/info/${sessionID}`) &&
+      key !== `session/info/${sessionID}` &&
       !key.startsWith(`session/message/${sessionID}/`) &&
       !key.startsWith(`session/part/${sessionID}/`)
     )
@@ -65,15 +65,17 @@ export class SyncServer extends DurableObject<Env> {
     }
   }
 
-  public async share(sessionID: string) {
-    let secret = await this.getSecret()
-    if (secret) return secret
-    secret = randomUUID()
-
-    await this.ctx.storage.put("secret", secret)
-    await this.ctx.storage.put("sessionID", sessionID)
-
-    return secret
+  public async share(sessionID: string, providedSecret?: string) {
+    return this.ctx.storage.transaction(async (storage) => {
+      const existing = await storage.get<string>("secret")
+      if (existing) {
+        if (providedSecret !== existing || sessionID !== (await storage.get<string>("sessionID"))) return undefined
+        return existing
+      }
+      const secret = randomUUID()
+      await storage.put({ secret, sessionID })
+      return secret
+    })
   }
 
   public async getData() {
@@ -84,7 +86,7 @@ export class SyncServer extends DurableObject<Env> {
   }
 
   public async assertSecret(secret: string) {
-    if (secret !== (await this.getSecret())) throw new Error("Invalid secret")
+    if (!secret || secret !== (await this.getSecret())) throw new Error("Invalid secret")
   }
 
   private async getSecret() {
@@ -97,14 +99,21 @@ export class SyncServer extends DurableObject<Env> {
 
   async clear() {
     const sessionID = await this.getSessionID()
-    const list = await this.env.Bucket.list({
-      prefix: `session/message/${sessionID}/`,
-      limit: 1000,
-    })
-    for (const item of list.objects) {
-      await this.env.Bucket.delete(item.key)
+    if (sessionID) {
+      for (const type of ["message", "part"]) {
+        let cursor: string | undefined
+        do {
+          const list = await this.env.Bucket.list({
+            prefix: `share/session/${type}/${sessionID}/`,
+            limit: 1000,
+            cursor,
+          })
+          if (list.objects.length) await this.env.Bucket.delete(list.objects.map((item) => item.key))
+          cursor = list.truncated ? list.cursor : undefined
+        } while (cursor)
+      }
+      await this.env.Bucket.delete(`share/session/info/${sessionID}.json`)
     }
-    await this.env.Bucket.delete(`session/info/${sessionID}`)
     await this.ctx.storage.deleteAll()
   }
 
@@ -116,12 +125,14 @@ export class SyncServer extends DurableObject<Env> {
 export default new Hono<{ Bindings: Env }>()
   .get("/", (c) => c.text("Hello, world!"))
   .post("/share_create", async (c) => {
-    const body = await c.req.json<{ sessionID: string }>()
+    const body = await c.req.json<{ sessionID: string; secret?: string }>()
     const sessionID = body.sessionID
+    if (typeof sessionID !== "string" || !sessionID) return c.json({ error: "Session ID is required" }, 400)
     const short = SyncServer.shortName(sessionID)
     const id = c.env.SYNC_SERVER.idFromName(short)
     const stub = c.env.SYNC_SERVER.get(id)
-    const secret = await stub.share(sessionID)
+    const secret = await stub.share(sessionID, body.secret)
+    if (!secret) return c.json({ error: "Share already exists" }, 409)
     return c.json({
       secret,
       url: `https://${c.env.WEB_DOMAIN}/s/${short}`,
@@ -275,10 +286,10 @@ export default new Hono<{ Bindings: Env }>()
         issuer: GITHUB_ISSUER,
         audience: EXPECTED_AUDIENCE,
       })
-      const sub = payload.sub // e.g. 'repo:my-org/my-repo:ref:refs/heads/main'
-      const parts = sub.split(":")[1].split("/")
-      owner = parts[0]
-      repo = parts[1]
+      const repository = payload.sub?.match(/^repo:([^/:]+)\/([^/:]+):/)
+      if (!repository) throw new Error("Invalid repository subject")
+      owner = repository[1]
+      repo = repository[2]
     } catch (err) {
       console.error("Token verification failed:", err)
       return c.json({ error: "Invalid or expired token" }, { status: 403 })
@@ -302,6 +313,7 @@ export default new Hono<{ Bindings: Env }>()
     const installationAuth = await auth({
       type: "installation",
       installationId: installation.id,
+      repositoryNames: [repo],
     })
 
     return c.json({ token: installationAuth.token })
@@ -323,7 +335,7 @@ export default new Hono<{ Bindings: Env }>()
       // Verify permissions
       const userClient = new Octokit({ auth: token })
       const { data: repoData } = await userClient.repos.get({ owner, repo })
-      if (!repoData.permissions.admin && !repoData.permissions.push && !repoData.permissions.maintain)
+      if (!repoData.permissions?.admin && !repoData.permissions?.push && !repoData.permissions?.maintain)
         throw new Error("User does not have write permissions")
 
       // Get installation token
@@ -344,6 +356,7 @@ export default new Hono<{ Bindings: Env }>()
       const installationAuth = await auth({
         type: "installation",
         installationId: installation.id,
+        repositoryIds: [repoData.id],
       })
 
       return c.json({ token: installationAuth.token })

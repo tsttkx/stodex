@@ -50,6 +50,8 @@ import { SessionInput } from "../input"
 import { SessionRecovery } from "../recovery"
 import { SessionMessage } from "../message"
 import { Prompt } from "../prompt"
+import { SessionGoal } from "../goal"
+import { AutoMode } from "../../permission/auto-mode"
 import { PlanModePrompt } from "../plan-mode-prompt"
 import { SessionPlan } from "../plan"
 import { SessionSchema } from "../schema"
@@ -65,6 +67,7 @@ import {
   Service,
 } from "./index"
 import { SessionRunnerModel } from "./model"
+import { ToolGuidance } from "./tool-guidance"
 import { createLLMEventPublisher } from "./publish-llm-event"
 import { toLLMMessages } from "./to-llm-message"
 import { Snapshot } from "../../snapshot"
@@ -299,6 +302,8 @@ const layer = Layer.effect(
     const outputStore = yield* ToolOutputStore.Service
     const models = yield* SessionRunnerModel.Service
     const store = yield* SessionStore.Service
+    const goals = yield* SessionGoal.Service
+    const autoMode = AutoMode.make(llm)
     const recovery = yield* SessionRecovery.Service
     const location = yield* Location.Service
     const mcpInstructions = yield* MCPInstructions.Service
@@ -877,6 +882,7 @@ const layer = Layer.effect(
       const execution = yield* Effect.serviceOption(SessionExecution.Service)
       const interruptSession = execution._tag === "Some" ? execution.value.interrupt : undefined
       const observedSession = yield* getSession(sessionID)
+      const turnGoal = querySource === "repl_main_thread" && !observedSession.parentID ? yield* goals.get(sessionID) : null
       if (
         observedSession.location.directory !== location.directory ||
         observedSession.location.workspaceID !== location.workspaceID
@@ -1496,6 +1502,9 @@ const layer = Layer.effect(
         AnthropicMessages.taskBudgetBetaHeader(model, taskBudget),
       ].filter((header): header is string => header !== undefined)
       const anthropicBeta = anthropicBetas.length > 0 ? DeferredTools.betaHeader(model, anthropicBetas) : undefined
+      const toolGuidance = agent.info?.system
+        ? undefined
+        : ToolGuidance.render(toolMaterialization?.definitions ?? [], deferred.enabled)
       const request = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
         agent: agent.id,
@@ -1521,8 +1530,11 @@ const layer = Layer.effect(
           cache: skipCacheWrite ? { tools: true, system: true } : undefined,
           system: [
             ...cacheSafeParams.systemPrompt.filter(
-              (part) => !/^You are powered by the model [^/\s]+\/[^\s]+\.$/.test(part.text),
+              (part) =>
+                !/^You are powered by the model [^/\s]+\/[^\s]+\.$/.test(part.text) &&
+                !part.text.startsWith(ToolGuidance.heading + "\n"),
             ),
+            ...(toolGuidance ? [SystemPart.make(toolGuidance)] : []),
             ...(lastUser?.type === "user" && lastUser.system ? [SystemPart.make(lastUser.system)] : []),
             ...Object.values(cacheSafeParams.systemContext)
               .filter((part) => part.length > 0)
@@ -1679,6 +1691,7 @@ const layer = Layer.effect(
           mcpInstructions: postCompactContext.pipe(Effect.map((context) => context.mcpInstructions)),
         })
         if (!compacted) return yield* new CompactionFailedError({ sessionID: session.id })
+        latestContextRequests.delete(session.id)
         PromptCacheBreak.notifyCompaction(querySource, session.id)
         latestCacheSafeParams.delete(session.id)
         instructionsLoadedSessions.delete(session.id)
@@ -1712,6 +1725,7 @@ const layer = Layer.effect(
         mcpInstructions: postCompactContext.pipe(Effect.map((context) => context.mcpInstructions)),
       })
       if (proactivelyCompacted) {
+        latestContextRequests.delete(session.id)
         PromptCacheBreak.notifyCompaction(querySource, session.id)
         return yield* Effect.die(continueAfterCompaction(currentStep, taskBudgetAfterCompaction(entries, taskBudget)))
       }
@@ -1900,7 +1914,7 @@ const layer = Layer.effect(
                 sessionID: session.id,
                 callID: event.id,
                 availableTools: toolMaterialization.definitions.map((definition) => definition.name),
-                run: () =>
+                run: (request) =>
                   Effect.gen(function* () {
                     const result = yield* hooks.permissionRequest({
                       ...hookInput,
@@ -1909,7 +1923,14 @@ const layer = Layer.effect(
                       toolInput: preToolInput,
                     })
                     yield* publishToolHookResult("PermissionRequest", result, false)
-                    return result.decision
+                    if (result.decision) return result.decision
+                    const current = yield* getSession(session.id)
+                    if (current.metadata?.permissionMode !== "auto" || current.metadata.staticWorkflow !== undefined ||
+                      request.action === "workflow.start" || request.metadata?.securityCheck === true ||
+                      preTool.permissionDecision === "ask" || event.name.startsWith("coordinator_") ||
+                      (event.name === "task" && typeof preToolInput === "object" && preToolInput !== null &&
+                        "subagent_type" in preToolInput && ["coordinator", "intake", "architect", "scheduler", "worker", "reviewer"].includes(String(preToolInput.subagent_type)))) return
+                    return yield* autoMode.classify({ sessionID: session.id, model, messages: yield* getContext(session.id).pipe(Effect.orDie), tool: event.name, args: preToolInput })
                   }),
               }) ?? Effect.void
               const settledInput = permission?.behavior === "allow" ? permission.updatedInput : preToolInput
@@ -1963,6 +1984,7 @@ const layer = Layer.effect(
                         if (postFailure.preventContinuation) needsContinuation = false
                         return
                       }
+                      autoMode.recordSuccess(session.id)
                       const postTool = yield* hooks.postToolUse({
                         ...hookInput,
                         onProgress: (progress) => publishHookProgress(session.id, "PostToolUse", progress, event.id),
@@ -2026,6 +2048,7 @@ const layer = Layer.effect(
             ))
           ) {
             PromptCacheBreak.notifyCompaction(querySource, session.id)
+            latestContextRequests.delete(session.id)
             return yield* Effect.die(
               continueAfterOverflowCompaction(currentStep, taskBudgetAfterCompaction(entries, taskBudget)),
             )
@@ -2096,6 +2119,8 @@ const layer = Layer.effect(
             )
           }
           if (stepSettlement && !publisher.hasProviderError() && !structuredFailure) {
+            if (turnGoal?.status === "active")
+              yield* goals.account(sessionID, turnGoal.createdAt, stepSettlement.tokens.input + stepSettlement.tokens.output + stepSettlement.tokens.reasoning + stepSettlement.tokens.cache.read + stepSettlement.tokens.cache.write)
             const cacheBreak = yield* Effect.promise(() =>
               PromptCacheBreak.check({
                 querySource,
@@ -2138,7 +2163,7 @@ const layer = Layer.effect(
             return yield* Effect.failCause(settled.cause)
           return {
             needsContinuation: !publisher.hasProviderError() && needsContinuation,
-            finish: structuredFailure ? undefined : stepSettlement?.finish,
+            finish: structuredFailure || publisher.hasProviderError() ? undefined : stepSettlement?.finish,
             promoted: promoted > 0,
             step: currentStep,
             maxTurns: agent.info?.steps,
@@ -2377,6 +2402,7 @@ const layer = Layer.effect(
       const emittedMessageIDs = new Set((yield* getContext(input.sessionID)).map((message) => message.id))
       while (shouldRun) {
         let needsContinuation = true
+        let completedNormally = false
         let step = 1
         let maxOutputTokensRecoveryCount = 0
         while (needsContinuation) {
@@ -2396,6 +2422,7 @@ const layer = Layer.effect(
             fallbackState,
           )
           taskBudget = result.taskBudget
+          completedNormally = result.finish === "stop"
           if (input.onMessage) {
             for (const message of yield* getContext(input.sessionID)) {
               if (emittedMessageIDs.has(message.id)) continue
@@ -2449,6 +2476,7 @@ const layer = Layer.effect(
           const spent = (yield* getSession(input.sessionID)).cost - initialCost
           const maxBudgetReached = maxBudgetUsd !== undefined && spent >= maxBudgetUsd
           if (maxBudgetReached) {
+            completedNormally = false
             yield* events.publish(SessionEvent.Synthetic, {
               sessionID: input.sessionID,
               messageID: SessionMessage.ID.create(),
@@ -2478,6 +2506,7 @@ const layer = Layer.effect(
               ? { maxTurns, turnCount: turnCount + 1 }
               : undefined)
           if (maxTurnsReached) {
+            completedNormally = false
             yield* events.publish(SessionEvent.Synthetic, {
               sessionID: input.sessionID,
               messageID: SessionMessage.ID.create(),
@@ -2731,6 +2760,18 @@ const layer = Layer.effect(
             }
           }
         }
+        const pendingGoalSession = yield* getSession(input.sessionID)
+        if (completedNormally && input.querySource === "repl_main_thread" && !pendingGoalSession.parentID &&
+          pendingGoalSession.agent !== "plan" && pendingGoalSession.metadata?.permissionMode !== "plan" &&
+          !(yield* SessionInput.hasPending(db, input.sessionID, "steer")) &&
+          !(yield* SessionInput.hasPending(db, input.sessionID, "queue"))) {
+          const continuation = yield* goals.continuation(input.sessionID)
+          if (continuation) yield* SessionInput.admit(db, events, {
+            id: SessionMessage.ID.create(), sessionID: input.sessionID,
+            prompt: Prompt.make({ text: continuation }), delivery: "queue",
+            metadata: { goalContinuation: true },
+          })
+        }
         const queued = yield* SessionInput.nextPending(db, input.sessionID, "queue")
         if (!queued) {
           yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
@@ -2857,6 +2898,7 @@ export const node = makeLocationNode({
     ToolOutputStore.node,
     SessionRunnerModel.node,
     SessionStore.node,
+    SessionGoal.node,
     SessionRecovery.node,
     Location.node,
     MCPInstructions.node,

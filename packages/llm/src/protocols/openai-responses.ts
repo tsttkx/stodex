@@ -1,3 +1,5 @@
+import { responsesEffort, outputTokenParam } from "@opencode-ai/omp/protocol"
+import { wireEffort, wireModelId } from "@opencode-ai/omp/runtime"
 import { Effect, Schema } from "effect"
 import { Route } from "../route/client"
 import { Auth } from "../route/auth"
@@ -458,16 +460,32 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
 const lowerOptions = Effect.fn("OpenAIResponses.lowerOptions")(function* (request: LLMRequest) {
   const store = OpenAIOptions.store(request)
   const promptCacheKey = OpenAIOptions.promptCacheKey(request)
-  const resolvedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  const selectedEffort = request.effort ?? OpenAIOptions.reasoningEffort(request)
+  const normalized =
+    request.model.compatibility?.reasoning !== undefined || request.model.compatibility?.thinking !== undefined
+  const resolvedEffort =
+    request.model.compatibility?.omp && typeof selectedEffort === "string"
+      ? responsesEffort(
+          {
+            id: request.model.id,
+            ...request.model.compatibility,
+            provider: request.model.provider,
+            omp: request.model.compatibility.omp,
+          },
+          selectedEffort,
+        )
+      : normalized && typeof selectedEffort === "string"
+        ? wireEffort(request.model.compatibility!, selectedEffort)
+        : selectedEffort
   if (typeof resolvedEffort === "number") return yield* invalid("OpenAI Responses does not support numeric effort")
   const rawMaxEffort = [request.model.route.defaults.http?.body, request.model.defaults?.http?.body].some((body) => {
     const reasoning = ProviderShared.isRecord(body?.reasoning) ? body.reasoning : undefined
     return reasoning?.effort === "max"
   })
-  if (resolvedEffort === "max" && !rawMaxEffort)
+  if (resolvedEffort === "max" && !rawMaxEffort && !normalized)
     return yield* invalid("OpenAI Responses does not support reasoning effort max")
-  const effort = resolvedEffort === "max" ? undefined : resolvedEffort
-  if (effort && !OpenAIOptions.isReasoningEffort(effort))
+  const effort = resolvedEffort === "max" && !normalized ? undefined : resolvedEffort
+  if (effort !== undefined && !OpenAIOptions.isReasoningEffort(effort))
     return yield* invalid(`OpenAI Responses does not support reasoning effort ${effort}`)
   const summary = OpenAIOptions.reasoningSummary(request)
   const include = OpenAIOptions.include(request)
@@ -489,8 +507,26 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
   const generation = request.generation
   const options = yield* lowerOptions(request)
   const toolSchemaCompatibility = request.model.compatibility?.toolSchema
+  const compat = request.model.compatibility
+  const output = compat?.omp
+    ? outputTokenParam(
+        {
+          id: request.model.id,
+          ...compat,
+          provider: request.model.provider,
+          omp: compat.omp,
+          output: request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output,
+        },
+        "max_output_tokens",
+        generation?.maxTokens,
+        compat.omitMaxOutputTokens,
+      )
+    : undefined
   return {
-    model: request.model.id,
+    model: wireModelId(
+      { id: request.model.id, ...request.model.compatibility },
+      typeof request.effort === "string" ? request.effort : undefined,
+    ),
     input: yield* lowerMessages(request),
     tools:
       request.tools.length === 0
@@ -500,7 +536,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
           ),
     tool_choice: request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined,
     stream: true as const,
-    max_output_tokens: generation?.maxTokens,
+    max_output_tokens: compat?.omp ? output?.value : generation?.maxTokens,
     temperature: generation?.temperature,
     top_p: generation?.topP,
     ...options,

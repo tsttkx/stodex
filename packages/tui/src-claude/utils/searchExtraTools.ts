@@ -25,10 +25,6 @@ import {
   SEARCH_EXTRA_TOOLS_TOOL_NAME,
 } from '@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/prompt.js'
 import type { Message } from '../types/message.js'
-import {
-  countToolDefinitionTokens,
-  TOOL_TOKEN_COUNT_OVERHEAD,
-} from './analyzeContext.js'
 import { count } from './array.js'
 import { getMergedBetas } from './betas.js'
 import { getContextWindowForModel } from './context.js'
@@ -130,6 +126,7 @@ const getDeferredToolTokenCount = memoize(
     if (deferredTools.length === 0) return 0
 
     try {
+      const { countToolDefinitionTokens, TOOL_TOKEN_COUNT_OVERHEAD } = await import('./analyzeContext.js')
       const total = await countToolDefinitionTokens(
         deferredTools,
         getToolPermissionContext,

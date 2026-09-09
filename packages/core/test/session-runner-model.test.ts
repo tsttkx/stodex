@@ -85,6 +85,22 @@ const resolverSession = SessionV2.Info.make({
   location: { directory: AbsolutePath.make("/project") },
 })
 
+it.effect("default effort reaches the native request while explicit model defaults win", () => Effect.gen(function* () {
+  const catalog = model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }, [
+    { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning: { effort: "low" } } },
+    { id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning: { effort: "high" } } },
+  ])
+  const selected = { ...resolverSession, model: { id: catalog.id, providerID: catalog.providerID } }
+  const resolved = yield* SessionRunnerModel.resolve(selected, catalog)
+  const prepared = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: resolved, prompt: "hello" }))
+  expect(prepared.body.reasoning?.effort).toBe("high")
+  const configured = yield* SessionRunnerModel.resolve(selected, ModelV2.Info.make({ ...catalog,
+    request: { ...catalog.request, body: { reasoning: { effort: "low", summary: "auto" } } },
+  }))
+  const second = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: configured, prompt: "hello" }))
+  expect(second.body.reasoning).toEqual({ effort: "low", summary: "auto" })
+}))
+
 const addResolverModel = (catalog: Catalog.Draft, provider: string, id: string, cost: number) => {
   const providerID = ProviderV2.ID.make(provider)
   const modelID = ModelV2.ID.make(id)

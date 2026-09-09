@@ -162,19 +162,32 @@ const nvidiaProviderConfig = {
   models: { "nvidia-model": { name: "NVIDIA Model" } },
 }
 
-it.instance("keeps only free OpenCode Zen models when stodex.json has no provider entries", () =>
+it.instance("does not load OpenCode Zen when stodex.json has no provider entries", () =>
   Effect.gen(function* () {
     const providers = yield* list
-    expect(Object.keys(providers)).toEqual(["opencode"])
-    expect(providers[ProviderV2.ID.opencode].options.apiKey).toBe("public")
-    expect(Object.keys(providers[ProviderV2.ID.opencode].models).length).toBeGreaterThan(0)
-    expect(
-      Object.values(providers[ProviderV2.ID.opencode].models).every(
-        (model) => model.cost.input === 0 && model.cost.output === 0,
-      ),
-    ).toBe(true)
+    expect(providers).toEqual({})
   }),
   15_000,
+)
+
+it.instance(
+  "saved Zen credentials and an explicit allowlist cannot restore the removed provider",
+  Effect.gen(function* () {
+    yield* setProcessEnv("OPENCODE_API_KEY", "saved-zen-key")
+    const providers = yield* list
+    expect(providers[ProviderV2.ID.opencode]).toBeUndefined()
+    expect(providers[ProviderV2.ID.make("openai")]).toBeDefined()
+    const error = yield* Provider.use.getModel(ProviderV2.ID.opencode, ModelV2.ID.make("free-model")).pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Provider.ModelNotFoundError)
+    expect((yield* Provider.use.defaultModel()).providerID).toBe(ProviderV2.ID.make("openai"))
+  }),
+  { config: {
+    enabled_providers: ["opencode", "openai"],
+    provider: {
+      opencode: { options: { apiKey: "saved-zen-key" }, models: { "free-model": { name: "Free model" } } },
+      openai: openaiProviderConfig,
+    },
+  } },
 )
 
 it.instance(
@@ -319,7 +332,7 @@ it.instance(
   Effect.gen(function* () {
     const providers = yield* list
     expect(providers[ProviderV2.ID.make("relay")]).toBeUndefined()
-    expect(providers[ProviderV2.ID.opencode]).toBeDefined()
+    expect(providers[ProviderV2.ID.opencode]).toBeUndefined()
   }),
   {
     config: {
@@ -617,12 +630,11 @@ test("parseModel handles model IDs with slashes", () => {
   expect(String(result.modelID)).toBe("anthropic/claude-3-opus")
 })
 
-it.instance("defaultModel uses OpenCode Zen when no providers are configured", () =>
+it.instance("defaultModel requires a configured provider instead of falling back to Zen", () =>
   Effect.gen(function* () {
     yield* setProcessEnv("ANTHROPIC_API_KEY", "test-api-key")
-    const model = yield* Provider.use.defaultModel()
-    expect(model.providerID).toBe(ProviderV2.ID.opencode)
-    expect((yield* list)[ProviderV2.ID.opencode].models[model.modelID]).toBeDefined()
+    const error = yield* Provider.use.defaultModel().pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Provider.NoProvidersError)
   }),
 )
 
@@ -643,12 +655,11 @@ it.instance(
 )
 
 it.instance(
-  "defaultModel keeps OpenCode Zen with an empty provider config",
+  "defaultModel does not restore Zen with an empty provider config",
   Effect.gen(function* () {
     yield* setProcessEnv("ANTHROPIC_API_KEY", "test-api-key")
-    const model = yield* Provider.use.defaultModel()
-    expect(model.providerID).toBe(ProviderV2.ID.opencode)
-    expect((yield* list)[ProviderV2.ID.opencode].models[model.modelID]).toBeDefined()
+    const error = yield* Provider.use.defaultModel().pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Provider.NoProvidersError)
   }),
   { config: { provider: {} } },
 )
@@ -2127,7 +2138,7 @@ it.instance(
 // Tests that need plugin file setup or multi-instance flows fall back to a
 // scoped tmpdir + provideInstance pattern via it.effect.
 
-const instanceStoreLayer = LayerNode.compile(InstanceStore.node, [
+const instanceStoreLayer = AppNodeBuilder.build(LayerNode.group([InstanceStore.node, InstanceBootstrap.node]), [
   [InstanceStore.bootstrapNode, InstanceBootstrap.node],
 ])
 const provideMultiInstance = <A, E, R>(eff: Effect.Effect<A, E, R>) =>

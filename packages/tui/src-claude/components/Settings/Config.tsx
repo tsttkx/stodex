@@ -483,6 +483,15 @@ export function Config({
       });
     }
   }] : []), {
+    id: 'showRecaps',
+    label: 'Show recaps',
+    value: globalConfig.showRecaps ?? true,
+    type: 'boolean' as const,
+    onChange(showRecaps: boolean) {
+      saveGlobalConfig(current => ({ ...current, showRecaps }));
+      setGlobalConfig({ ...getGlobalConfig(), showRecaps });
+    }
+  }, {
     id: 'showTurnDuration',
     label: 'Show turn duration',
     value: globalConfig.showTurnDuration,

@@ -94,22 +94,15 @@ export function getScrollDrainNode(): DOMElement | null {
   return scrollDrainNode
 }
 
-// At-bottom follow scroll event this frame. When streaming content
-// triggers scrollTop = maxScroll, the ScrollBox records the delta +
-// viewport bounds here. ink.tsx consumes it post-render to translate any active
-// text selection by -delta so the highlight stays anchored to the TEXT
-// (native terminal behavior — the selection walks up the screen as content
-// scrolls, eventually clipping at the top). The frontFrame screen buffer
-// still holds the old content at that point — captureScrolledRows reads
-// from it before the front/back swap to preserve the text for copy.
+// Actual painted scroll deltas, including wheel drain and virtual clamps.
+// Ink consumes these before swapping screens, while outgoing rows are readable.
 export type FollowScroll = {
   delta: number
-  viewportTop: number
-  viewportBottom: number
+  viewport: { id: object; top: number; bottom: number; left: number; right: number }
 }
-let followScroll: FollowScroll | null = null
+let followScroll: FollowScroll[] | null = null
 
-export function consumeFollowScroll(): FollowScroll | null {
+export function consumeFollowScroll(): FollowScroll[] | null {
   const f = followScroll
   followScroll = null
   return f
@@ -480,6 +473,7 @@ function renderNodeToOutput(
       cached.y === y &&
       cached.width === width &&
       cached.height === height &&
+      cached.inheritedBackgroundColor === inheritedBackgroundColor &&
       prevScreen
     ) {
       const fx = Math.floor(x)
@@ -498,6 +492,12 @@ function renderNodeToOutput(
       // so the overlays survive.
       blitEscapingAbsoluteDescendants(node, output, prevScreen, fx, fy, fw, fh)
       return
+    }
+
+    // A clean descendant can still contain its ancestor's previous background.
+    // This also prevents the ScrollBox blit/shift path from restoring that color.
+    if (cached && cached.inheritedBackgroundColor !== inheritedBackgroundColor) {
+      prevScreen = undefined
     }
 
     // Clear stale content from the old position when re-rendering.
@@ -552,7 +552,7 @@ function renderNodeToOutput(
     // y+1, not y). HelpV2's third shortcuts column hits this — skipping
     // unconditionally drops "ctrl + z to suspend" from /help output.
     if (height === 0 && siblingSharesY(node, yogaNode)) {
-      nodeCache.set(node, { x, y, width, height, top: yogaTop })
+      nodeCache.set(node, { x, y, width, height, top: yogaTop, inheritedBackgroundColor })
       node.dirty = false
       return
     }
@@ -814,15 +814,6 @@ function renderNodeToOutput(
             node.stickyScroll = true
           }
         }
-        const followDelta = (node.scrollTop ?? 0) - scrollTopBeforeFollow
-        if (followDelta > 0) {
-          const vpTop = node.scrollViewportTop ?? 0
-          followScroll = {
-            delta: followDelta,
-            viewportTop: vpTop,
-            viewportBottom: vpTop + innerHeight - 1,
-          }
-        }
         // Drain pendingScrollDelta. Native terminals (proportional burst
         // events) use proportional drain; xterm.js (VS Code, sparse events +
         // app-side accel curve) uses adaptive small-step drain. isXtermJs()
@@ -891,6 +882,18 @@ function renderNodeToOutput(
           // The content wrapper's cached y (which encodes -scrollTop) is
           // the only node that survives to witness the scroll.
           const contentCached = nodeCache.get(content)
+          if (contentCached && cached?.y === y && contentCached.y !== contentY && innerHeight > 0) {
+            (followScroll ??= []).push({
+              delta: Math.floor(contentCached.y) - Math.floor(contentY),
+              viewport: {
+                id: node,
+                top: Math.ceil(node.scrollViewportTop ?? 0),
+                bottom: Math.ceil((node.scrollViewportTop ?? 0) + innerHeight) - 1,
+                left: Math.ceil(x + yogaNode.getComputedBorder(LayoutEdge.Left) + yogaNode.getComputedPadding(LayoutEdge.Left)),
+                right: Math.ceil(x + width - yogaNode.getComputedBorder(LayoutEdge.Right) - yogaNode.getComputedPadding(LayoutEdge.Right)) - 1,
+              },
+            })
+          }
           let hint: ScrollHint | null = null
           if (contentCached && contentCached.y !== contentY) {
             // delta = newScrollTop - oldScrollTop (positive = scrolled down).
@@ -1179,6 +1182,7 @@ function renderNodeToOutput(
             y: contentY,
             width: contentYoga.getComputedWidth(),
             height: contentYoga.getComputedHeight(),
+            inheritedBackgroundColor: boxBackgroundColor,
           })
           content.dirty = false
         }
@@ -1247,7 +1251,7 @@ function renderNodeToOutput(
     }
 
     // Cache layout bounds for dirty tracking
-    const rect = { x, y, width, height, top: yogaTop }
+    const rect = { x, y, width, height, top: yogaTop, inheritedBackgroundColor }
     nodeCache.set(node, rect)
     if (node.style.position === 'absolute') {
       absoluteRectsCur.push(rect)

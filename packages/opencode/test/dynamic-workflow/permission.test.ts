@@ -9,6 +9,24 @@ import {
 } from "../../src/dynamic-workflow/permission"
 
 describe("Dynamic Workflow permissions", () => {
+  test("multi-file denies remain dominant regardless of resource order or rule source", () => {
+    for (const patterns of [["secret.txt", "public.txt"], ["public.txt", "secret.txt"], ["secret.txt", "ask.txt", "public.txt"]]) {
+      for (const source of ["agentPermission", "inheritedPermission"] as const) {
+        const permissions = {
+          agentPermission: [{ permission: "*", pattern: "*", action: "allow" as const }],
+          inheritedPermission: [{ permission: "*", pattern: "*", action: "allow" as const }],
+        }
+        expect(evaluateDynamicWorkflowToolPermission({
+          permission: "edit", patterns, ...permissions,
+          [source]: [
+            { permission: "*", pattern: "*", action: "allow" },
+            { permission: "edit", pattern: "secret.txt", action: "deny" },
+            { permission: "edit", pattern: "ask.txt", action: "ask" },
+          ],
+        })).toBe("deny")
+      }
+    }
+  })
   test("script tool allowlist only removes capabilities", () => {
     const permission = {
       workflowID: "run-1",

@@ -1,3 +1,5 @@
+import { TurnCompletionMessage, TurnRecapMessage } from "../../../src-ink/turn-recap"
+import { GoalCompletionMessage, type GoalCompletion } from "../../../src-ink/goal-completion"
 import { c as _c } from "react/compiler-runtime";
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { Box, Text, type TextProps } from '../../ink.js';
@@ -42,6 +44,9 @@ export function SystemTextMessage(t0) {
     isTranscriptMode
   } = t0;
   const bg = useSelectedMessageBg();
+  if (message.subtype === "completed_turn") return <TurnCompletionMessage durationMs={message.durationMs as number} completedAt={message.completedAt as number} />;
+  if (message.subtype === "turn_recap") return <TurnRecapMessage text={message.content as string} />;
+  if (message.subtype === "goal_completed") return <GoalCompletionMessage completion={message.goalCompletion as GoalCompletion} addMargin={addMargin} verbose={verbose} />;
   if (message.subtype === "turn_duration") {
     let t1;
     if ($[0] !== addMargin || $[1] !== message) {

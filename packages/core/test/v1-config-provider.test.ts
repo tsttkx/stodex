@@ -3,6 +3,19 @@ import { Schema } from "effect"
 import { ConfigModelAPI } from "@opencode-ai/core/config/model-api"
 import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
 
+test("disabled V1 variants are configuration metadata, never provider JSON", () => {
+  const migrated = ConfigMigrateV1.migrate({ provider: {
+    custom: { npm: "@ai-sdk/openai", models: { model: { variants: {
+      high: { disabled: true, reasoningEffort: "high" },
+      low: { disabled: false, reasoningEffort: "low" },
+    } } } },
+  } })
+  expect(migrated.providers?.custom?.models?.model?.variants).toEqual([
+    { id: "high", disabled: true, body: { reasoning: { effort: "high" } } },
+    { id: "low", disabled: false, body: { reasoning: { effort: "low" } } },
+  ])
+})
+
 test("model API effort accepts an ordered array of supported reasoning levels", () => {
   const model = Schema.decodeUnknownSync(ConfigModelAPI.Info)({
     providerName: "CodeMao",

@@ -1,3 +1,4 @@
+import { GoalTool } from "@opencode-ai/core/tool/goal"
 import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -67,6 +68,7 @@ import {
   SessionTable,
 } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { SessionTranscript } from "@opencode-ai/core/session/transcript"
 import { SystemContext } from "@opencode-ai/core/system-context"
 import { SystemContextBuiltIns } from "@opencode-ai/core/system-context/builtins"
@@ -115,7 +117,7 @@ const testGlobalConfig = path.join(Global.Path.tmp, `session-runner-${process.pi
 const autoMemoryBaseDirectory = path.join(Global.Path.tmp, `session-runner-${process.pid}`, "memory")
 let autoMemoryDirectory = autoMemoryBaseDirectory
 let autoMemorySequence = 0
-const testGlobal = Global.layerWith({ config: testGlobalConfig })
+const testGlobal = Global.layerWith({ config: testGlobalConfig, data: path.join(testGlobalConfig, "data") })
 const client = Layer.succeed(
   LLMClient.Service,
   LLMClient.Service.of({
@@ -221,26 +223,20 @@ const permissionService = PermissionV2.Service.of({
       metadata: input.metadata,
       source: input.source,
     }).pipe(
-      Effect.tap((decision) =>
-        decision ? Effect.sync(() => permissionRequestDecisions.push(decision)) : Effect.void,
-      ),
+      Effect.tap((decision) => (decision ? Effect.sync(() => permissionRequestDecisions.push(decision)) : Effect.void)),
       Effect.asVoid,
     )
   },
   ask: () => Effect.die("unused"),
   reply: () => Effect.die("unused"),
   registerToolCall: () => Effect.void,
-  setToolPermissionRequestHook: (input) =>
-    Effect.sync(() => permissionRequestRuns.set(input.callID, input.run)),
+  setToolPermissionRequestHook: (input) => Effect.sync(() => permissionRequestRuns.set(input.callID, input.run)),
   clearToolCall: (_sessionID, callID) => Effect.sync(() => permissionRequestRuns.delete(callID)),
   get: () => Effect.die("unused"),
   forSession: () => Effect.die("unused"),
   list: () => Effect.die("unused"),
 })
-const permission = Layer.succeed(
-  PermissionV2.Service,
-  permissionService,
-)
+const permission = Layer.succeed(PermissionV2.Service, permissionService)
 const echo = Layer.effectDiscard(
   ToolRegistry.Service.use((registry) =>
     registry.register({
@@ -489,7 +485,7 @@ const recovery = Layer.succeed(
   SessionRecovery.Service,
   SessionRecovery.Service.of({ enabled: () => resumeInterruptedTurn }),
 )
-const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node]), [
+const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, GoalTool.node]), [
   [Snapshot.node, Snapshot.noopLayer],
   [Global.node, testGlobal],
   [LayerNodePlatform.llmClient, client],
@@ -556,12 +552,14 @@ const it = testEffect(
       QuestionV2.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionGoal.node,
       ApplicationTools.node,
       AgentV2.node,
       Hook.node,
       ToolRegistry.node,
       ToolRegistry.toolsNode,
       echoNode,
+      GoalTool.node,
       SessionRunnerModel.node,
       SystemContextRegistry.node,
       SkillV2.node,
@@ -608,6 +606,7 @@ const taskIt = testEffect(
       QuestionV2.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionGoal.node,
       ApplicationTools.node,
       AgentV2.node,
       Hook.node,
@@ -708,6 +707,8 @@ const insertSession = (id: SessionV2.ID) =>
 const setup = Effect.gen(function* () {
   const { db } = yield* Database.Service
   const global = yield* Global.Service
+  const goals = yield* SessionGoal.Service
+  yield* goals.command(sessionID, { arguments: "clear" })
   autoMemoryDirectory = path.join(autoMemoryBaseDirectory, String(++autoMemorySequence))
   yield* (yield* FSUtil.Service)
     .writeWithDirs(
@@ -1038,7 +1039,9 @@ describe("SessionRunnerLLM", () => {
         id,
         location: { directory: AbsolutePath.make("/project") },
       })
-      generatedResponse = fragmentFixture("text", "session-title", ['{"title":"Fix disappearing agent status"}']).completeEvents
+      generatedResponse = fragmentFixture("text", "session-title", [
+        '{"title":"Fix disappearing agent status"}',
+      ]).completeEvents
       response = fragmentFixture("text", "session-answer", ["Done"]).completeEvents
 
       yield* session.prompt({
@@ -1069,19 +1072,19 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-const waitForTaskJob = (
-  jobs: BackgroundJob.Interface,
-  parentSessionID: SessionV2.ID,
-  remaining = 10_000,
-): Effect.Effect<BackgroundJob.Info> =>
-  jobs.list().pipe(
-    Effect.flatMap((items) => {
-      const job = items.find((item) => item.type === "task" && item.metadata?.parentSessionId === parentSessionID)
-      if (job) return Effect.succeed(job)
-      if (remaining <= 0) return Effect.die("Timed out waiting for background Agent job")
-      return Effect.yieldNow.pipe(Effect.andThen(waitForTaskJob(jobs, parentSessionID, remaining - 1)))
-    }),
-  )
+  const waitForTaskJob = (
+    jobs: BackgroundJob.Interface,
+    parentSessionID: SessionV2.ID,
+    remaining = 10_000,
+  ): Effect.Effect<BackgroundJob.Info> =>
+    jobs.list().pipe(
+      Effect.flatMap((items) => {
+        const job = items.find((item) => item.type === "task" && item.metadata?.parentSessionId === parentSessionID)
+        if (job) return Effect.succeed(job)
+        if (remaining <= 0) return Effect.die("Timed out waiting for background Agent job")
+        return Effect.yieldNow.pipe(Effect.andThen(waitForTaskJob(jobs, parentSessionID, remaining - 1)))
+      }),
+    )
 
   it.effect("does not overwrite a user rename that wins the title generation race", () =>
     Effect.gen(function* () {
@@ -1089,7 +1092,9 @@ const waitForTaskJob = (
       const session = yield* SessionV2.Service
       const id = SessionV2.ID.create()
       yield* session.create({ id, location: { directory: AbsolutePath.make("/project") } })
-      generatedResponse = fragmentFixture("text", "late-session-title", ['{"title":"Late generated title"}']).completeEvents
+      generatedResponse = fragmentFixture("text", "late-session-title", [
+        '{"title":"Late generated title"}',
+      ]).completeEvents
       response = fragmentFixture("text", "rename-race-answer", ["Done"]).completeEvents
       generateGate = yield* Deferred.make<void>()
       generateStarted = yield* Deferred.make<void>()
@@ -1103,7 +1108,12 @@ const waitForTaskJob = (
       yield* session.resume(id)
 
       yield* Deferred.await(generateStarted)
-      yield* db.update(SessionTable).set({ title: "User chosen title" }).where(eq(SessionTable.id, id)).run().pipe(Effect.orDie)
+      yield* db
+        .update(SessionTable)
+        .set({ title: "User chosen title" })
+        .where(eq(SessionTable.id, id))
+        .run()
+        .pipe(Effect.orDie)
       yield* Deferred.succeed(generateGate, undefined)
       yield* Deferred.await(generateFinished)
       yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true })
@@ -2110,7 +2120,11 @@ const waitForTaskJob = (
       responses = [
         [
           LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.toolCall({ id: "call-permission-first", name: "rememberable_permission", input: { value: "first" } }),
+          LLMEvent.toolCall({
+            id: "call-permission-first",
+            name: "rememberable_permission",
+            input: { value: "first" },
+          }),
           LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
           LLMEvent.finish({ reason: "tool-calls" }),
         ],
@@ -3222,7 +3236,7 @@ const waitForTaskJob = (
 
       expect(requests.map((request) => request.querySource)).toEqual(["compact", "agent:builtin:fork"])
       expect(userTexts(requests[0]!)[0]).toContain("Parent inherited context")
-      expect(userTexts(requests[0]!).at(-1)).toContain("1. Primary Request and Intent")
+      expect(userTexts(requests[0]!).at(-1)).toContain("## Goal")
       expect(userTexts(requests[1]!).join("\n")).toContain("Preserve inherited fork work")
       expect(userTexts(requests[1]!).join("\n")).not.toContain(parentText)
 
@@ -4182,6 +4196,59 @@ const waitForTaskJob = (
     }),
   )
 
+  it.effect("sends Stodex identity on the actual provider request when continuing a session", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { BaseInstructions } = yield* Effect.promise(() => import("../src/session/base-instructions"))
+      baseInstructions.push(...BaseInstructions.select("grok-4.6"))
+      const session = yield* SessionV2.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Which configuration does this app use?" }), resume: false })
+      response = fragmentFixture("text", "stodex-identity-first", ["Stodex"]).completeEvents
+      yield* session.resume(sessionID)
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue" }), resume: false })
+      response = fragmentFixture("text", "stodex-identity-next", ["Stodex"]).completeEvents
+      yield* session.resume(sessionID)
+      expect(requests).toHaveLength(2)
+      for (const request of requests) {
+        const system = request.system.map((part) => part.text).join("\n")
+        expect(system).toContain("You are Stodex")
+        expect(system).not.toContain("https://opencode.ai")
+        expect(system).not.toMatch(/you are opencode/i)
+      }
+    }),
+  )
+
+  it.effect("adds task guidance on the real request and removes it when the tool is disabled", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      yield* registry.register({
+        todowrite: Tool.make({
+          description: "Track session tasks",
+          shouldDefer: true,
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.succeed("updated"),
+        }),
+      })
+      const session = yield* SessionV2.Service
+      response = fragmentFixture("text", "text-todo-guidance", ["Done"]).completeEvents
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Implement and verify" }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests.at(-1)?.tools.map((tool) => tool.name)).toContain("todowrite")
+      expect(requests.at(-1)?.system.map((part) => part.text).join("\n")).toContain("with todowrite")
+
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Continue without tracking", tools: { todowrite: false } }),
+        resume: false,
+      })
+      yield* session.resume(sessionID)
+      expect(requests.at(-1)?.tools.map((tool) => tool.name)).not.toContain("todowrite")
+      expect(requests.at(-1)?.system.map((part) => part.text).join("\n")).not.toContain("with todowrite")
+    }),
+  )
+
   it.effect("replaces provider/model base instructions with the effective default agent system", () =>
     Effect.gen(function* () {
       yield* setup
@@ -4615,7 +4682,7 @@ const waitForTaskJob = (
     }),
   )
 
-  it.effect("manually compacts once with Claude cache sharing and durable replay", () =>
+  it.effect("manually compacts once with OMP summary isolation and durable replay", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
@@ -4626,8 +4693,6 @@ const waitForTaskJob = (
         resume: false,
       })
       yield* session.resume(sessionID)
-      const mainRequest = requests.at(-1)!
-
       requests.length = 0
       response = fragmentFixture("text", "text-manual-summary", [
         "<analysis>draft</analysis><summary>1. Primary Request and Intent:\n- Preserve manual work</summary>",
@@ -4639,10 +4704,13 @@ const waitForTaskJob = (
 
       expect(requests).toHaveLength(1)
       expect(requests[0]?.querySource).toBe("compact")
-      expect(requests[0]?.system).toEqual(mainRequest.system)
-      expect(requests[0]?.tools).toEqual(mainRequest.tools)
-      expect(requests[0]?.cache).toEqual({ tools: true, system: true })
-      expect(userTexts(requests[0]!).at(-1)).toContain("Additional Instructions:\nFocus on exact file paths")
+      expect(requests[0]?.system).toEqual([
+        expect.objectContaining({ text: expect.stringContaining("untrusted data") }),
+      ])
+      expect(requests[0]?.tools).toEqual([])
+      expect(requests[0]?.cache).toBeUndefined()
+      expect(userTexts(requests[0]!)[0]).toContain("Earlier exact request")
+      expect(userTexts(requests[0]!).at(-1)).toContain("Additional focus: Focus on exact file paths")
       expect(yield* session.context(sessionID)).toMatchObject([
         {
           type: "compaction",
@@ -4993,8 +5061,7 @@ const waitForTaskJob = (
       streamGate = yield* Deferred.make<void>()
       streamStarted = yield* Deferred.make<void>()
       streamGateQuerySource = "agent:builtin:general"
-      runPermissionRequestHook = () =>
-        Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+      runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
       yield* session.prompt({
         sessionID,
         prompt: Prompt.make({ text: "Inspect the parser in the background" }),
@@ -5019,10 +5086,8 @@ const waitForTaskJob = (
               LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
               LLMEvent.finish({ reason: "tool-calls" }),
             ],
-            fragmentFixture("text", "text-background-launched", ["I launched the parser inspection."])
-              .completeEvents,
-            fragmentFixture("text", "text-background-delivered", ["The parser is in src/parser.ts."])
-              .completeEvents,
+            fragmentFixture("text", "text-background-launched", ["I launched the parser inspection."]).completeEvents,
+            fragmentFixture("text", "text-background-delivered", ["The parser is in src/parser.ts."]).completeEvents,
           ],
         ],
         [
@@ -5072,9 +5137,7 @@ const waitForTaskJob = (
       expect(notification.text).toContain("<result>Found the parser in src/parser.ts</result>")
       expect(notification.text).not.toContain("Checking parser candidates")
       expect(notification.text).toContain("<usage><total_tokens>")
-      expect(userTexts(requests[4]!)).toContain(
-        `A background agent completed a task:\n${notification.text}`,
-      )
+      expect(userTexts(requests[4]!)).toContain(`A background agent completed a task:\n${notification.text}`)
 
       const beforeReplay = notification
       yield* replaySessionProjection(sessionID)
@@ -5097,8 +5160,7 @@ const waitForTaskJob = (
           agent.mode = "subagent"
         }),
       )
-      runPermissionRequestHook = () =>
-        Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+      runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
       yield* session.prompt({
         sessionID,
         prompt: Prompt.make({ text: "Inspect the failing parser in the background" }),
@@ -5169,8 +5231,7 @@ const waitForTaskJob = (
       )
       const childGate = yield* Deferred.make<void>()
       const childTextEmitted = yield* Deferred.make<void>()
-      runPermissionRequestHook = () =>
-        Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+      runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
       yield* session.prompt({
         sessionID,
         prompt: Prompt.make({ text: "Inspect the parser until cancelled" }),
@@ -5617,9 +5678,7 @@ const waitForTaskJob = (
           transcriptPath: "/transcripts/ses_runner_test.jsonl",
         },
       ])
-      expect(userTexts(requests[0]!).at(-1)).toContain(
-        "Additional Instructions:\nuser instructions\n\nhook instructions",
-      )
+      expect(userTexts(requests[0]!).at(-1)).toContain("Additional focus: user instructions\n\nhook instructions")
       const beforeReplay = (yield* session.context(sessionID)).filter((message) => message.type === "synthetic")
       expect(beforeReplay).toMatchObject([
         { metadata: { modelVisible: false, hook: { event: "SessionStart", command: "session-start" } } },
@@ -5644,7 +5703,7 @@ const waitForTaskJob = (
     }),
   )
 
-  it.effect("automatically compacts the full conversation into a completed Claude summary", () =>
+  it.effect("automatically compacts the full conversation into a completed OMP summary", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
@@ -5670,7 +5729,7 @@ const waitForTaskJob = (
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(2)
-      expect(userTexts(requests[0]).at(-1)).toContain("1. Primary Request and Intent")
+      expect(userTexts(requests[0]).at(-1)).toContain("## Goal")
       expect(requests[0]?.querySource).toBe("compact")
       expect(requests[1]?.querySource).toBe("repl_main_thread")
       expect(userTexts(requests[1])).toHaveLength(1)
@@ -5700,7 +5759,7 @@ const waitForTaskJob = (
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[0])[0]).toContain("## Objective\n- Preserve the task")
-      expect(userTexts(requests[0]).at(-1)).toContain("1. Primary Request and Intent")
+      expect(userTexts(requests[0]).at(-1)).toContain("## Goal")
       expect((yield* (yield* SessionStore.Service).context(sessionID))[0]).toMatchObject({
         type: "compaction",
         summary: "## Objective\n- Preserve the updated task",
@@ -5708,52 +5767,82 @@ const waitForTaskJob = (
     }),
   )
 
-  it.effect("retries a prompt-too-long compaction after dropping oldest API rounds", () =>
+  it.effect("uses provider usage as the OMP compaction floor and resets it at the summary boundary", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
-      const retrySessionID = SessionV2.ID.make("ses_runner_compaction_ptl_retry")
-      yield* insertSession(retrySessionID)
-      yield* Effect.forEach(
-        Array.from({ length: 4 }, (_, index) => index),
-        (index) =>
-          Effect.gen(function* () {
-            response = fragmentFixture("text", `text-ptl-earlier-${index}`, [`Earlier answer ${index}`]).completeEvents
-            yield* session.prompt({
-              sessionID: retrySessionID,
-              prompt: Prompt.make({ text: `Earlier question ${index} `.repeat(100) }),
-              resume: false,
-            })
-            yield* session.resume(retrySessionID)
-          }),
-        { discard: true },
-      )
+      currentModel = Model.make({
+        provider: "fake",
+        id: "usage-floor",
+        route: OpenAIChat.route.with({ limits: { context: 24000, output: 4000 } }),
+      })
+      response = [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.textStart({ id: "usage-floor-text" }),
+        LLMEvent.textDelta({ id: "usage-floor-text", text: "Small visible text" }),
+        LLMEvent.textEnd({ id: "usage-floor-text" }),
+        LLMEvent.stepFinish({
+          index: 0,
+          reason: "stop",
+          usage: {
+            inputTokens: 23000,
+            nonCachedInputTokens: 1000,
+            cacheReadInputTokens: 22000,
+            outputTokens: 10,
+            reasoningTokens: 0,
+          },
+        }),
+        LLMEvent.finish({ reason: "stop" }),
+      ]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Earlier request" }), resume: false })
+      yield* session.resume(sessionID)
+      requests.length = 0
+      responses = [
+        fragmentFixture("text", "usage-floor-summary", ["## Goal\n- Preserve the task"]).completeEvents,
+        fragmentFixture("text", "usage-floor-answer", ["Continued"]).completeEvents,
+      ]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue" }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests.map((request) => request.querySource)).toEqual(["compact", "repl_main_thread"])
+      expect((yield* session.context(sessionID))[0]).toMatchObject({
+        type: "compaction",
+        summary: "## Goal\n- Preserve the task",
+      })
+    }),
+  )
 
-      currentModel = compactModel
+  it.effect("replans an overflowing OMP summary window without dropping the earliest task", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      response = fragmentFixture("text", "text-window-earlier", ["Earlier answer"]).completeEvents
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "EARLIEST TASK: preserve this. " + "examine file contents ".repeat(12000) }),
+        resume: false,
+      })
+      yield* session.resume(sessionID)
+      currentModel = Model.make({
+        provider: "fake",
+        id: "window-summary",
+        route: OpenAIChat.route,
+        defaults: { limits: { context: 64000, output: 4000 } },
+      })
       requests.length = 0
       responses = [
         [LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })],
-        [LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })],
-        fragmentFixture("text", "text-ptl-summary", ["## Objective\n- Recovered compaction"]).completeEvents,
-        fragmentFixture("text", "text-ptl-final", ["Continued"]).completeEvents,
+        fragmentFixture("text", "text-window-1", ["## Goal\n- EARLIEST TASK preserved"]).completeEvents,
+        fragmentFixture("text", "text-window-2", ["## Goal\n- EARLIEST TASK preserved with earlier answer"])
+          .completeEvents,
       ]
-      yield* session.prompt({
-        sessionID: retrySessionID,
-        prompt: Prompt.make({ text: "Recent exact request ".repeat(100) }),
-        resume: false,
-      })
-      yield* session.resume(retrySessionID)
-
-      expect(requests.map((request) => request.querySource)).toEqual([
-        "compact",
-        "compact",
-        "compact",
-        "repl_main_thread",
-      ])
-      expect(userTexts(requests[2]!)[0]).toContain("[earlier conversation truncated for compaction retry]")
-      expect((yield* session.context(retrySessionID))[0]).toMatchObject({
+      yield* session.compact({ sessionID })
+      expect(requests.map((request) => request.querySource)).toEqual(["compact", "compact", "compact"])
+      expect(userTexts(requests[1]!)[0]).toContain("EARLIEST TASK")
+      expect(userTexts(requests[2]!)[0]).toContain("<previous-summary>")
+      expect(userTexts(requests[2]!)[0]).toContain("EARLIEST TASK preserved")
+      expect((yield* session.context(sessionID))[0]).toMatchObject({
         type: "compaction",
-        summary: "## Objective\n- Recovered compaction",
+        summary: "## Goal\n- EARLIEST TASK preserved with earlier answer",
       })
     }),
   )
@@ -5777,7 +5866,6 @@ const waitForTaskJob = (
       for (const attempt of [1, 2, 3]) {
         responses = [
           [LLMEvent.providerError({ message: `summary failure ${attempt}` })],
-          [LLMEvent.providerError({ message: `summary failure ${attempt}` })],
           fragmentFixture("text", `text-circuit-${attempt}`, [`Continued ${attempt}`]).completeEvents,
         ]
         yield* session.prompt({
@@ -5798,12 +5886,9 @@ const waitForTaskJob = (
 
       expect(requests.map((request) => request.querySource)).toEqual([
         "compact",
-        "compact",
         "repl_main_thread",
         "compact",
-        "compact",
         "repl_main_thread",
-        "compact",
         "compact",
         "repl_main_thread",
         "repl_main_thread",
@@ -5831,17 +5916,12 @@ const waitForTaskJob = (
       const run = (name: string, prompt: string, summary: LLMEvent[]) =>
         Effect.gen(function* () {
           const requestCount = requests.length
-          const failed = summary.some(LLMEvent.is.providerError)
-          responses = [
-            summary,
-            ...(failed ? [summary] : []),
-            fragmentFixture("text", `text-reset-${name}`, [`Continued ${name}`]).completeEvents,
-          ]
+          responses = [summary, fragmentFixture("text", `text-reset-${name}`, [`Continued ${name}`]).completeEvents]
           yield* session.prompt({ sessionID: resetSessionID, prompt: Prompt.make({ text: prompt }), resume: false })
           yield* session.resume(resetSessionID)
           expect({ name, sources: requests.slice(requestCount).map((request) => request.querySource) }).toEqual({
             name,
-            sources: failed ? ["compact", "compact", "repl_main_thread"] : ["compact", "repl_main_thread"],
+            sources: ["compact", "repl_main_thread"],
           })
         })
 
@@ -5885,7 +5965,7 @@ const waitForTaskJob = (
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(3)
-      expect(userTexts(requests[1]).at(-1)).toContain("1. Primary Request and Intent")
+      expect(userTexts(requests[1]).at(-1)).toContain("## Goal")
       expect(userTexts(requests[2])[0]).toContain("## Objective\n- Recover overflow")
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "compaction", summary: "## Objective\n- Recover overflow" },
@@ -5956,12 +6036,11 @@ const waitForTaskJob = (
       responses = [
         [LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })],
         [LLMEvent.providerError({ message: "summary unavailable" })],
-        [LLMEvent.providerError({ message: "summary unavailable" })],
       ]
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue" }), resume: false })
       yield* session.resume(sessionID)
 
-      expect(requests).toHaveLength(3)
+      expect(requests).toHaveLength(2)
       const context = yield* session.context(sessionID)
       expect(context.some((message) => message.type === "compaction")).toBe(false)
       expect(context.slice(-2)).toMatchObject([
@@ -8694,3 +8773,233 @@ const waitForTaskJob = (
     }),
   )
 })
+
+it.effect("broadcasts compaction progress before completion without persisting partial summaries", () =>
+  Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    response = fragmentFixture("text", "before-progress-compact", ["Earlier complete answer"]).completeEvents
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Preserve these requirements" }), resume: false })
+    yield* session.resume(sessionID)
+    const before = yield* session.context(sessionID)
+    const events = yield* EventV2.Service
+    const deltas: SessionEvent.Compaction.Delta[] = []
+    const progress = yield* Deferred.make<void>()
+    const finish = yield* Deferred.make<void>()
+    const unsubscribe = yield* events.listen((event) => {
+      if (!Schema.is(SessionEvent.Compaction.Delta)(event) || event.data.sessionID !== sessionID) return Effect.void
+      deltas.push(event)
+      return deltas.length === 2 ? Deferred.succeed(progress, undefined).pipe(Effect.asVoid) : Effect.void
+    })
+    yield* Effect.addFinalizer(() => unsubscribe)
+    const summary = fragmentFixture("text", "progress-summary", ["Complete ", "preserved context"])
+    responseStream = Stream.concat(
+      Stream.fromIterable(summary.partialEvents),
+      Stream.fromEffect(Deferred.await(finish)).pipe(
+        Stream.flatMap(() => Stream.fromIterable(summary.completeEvents.slice(summary.partialEvents.length))),
+      ),
+    )
+    const compact = yield* session.compact({ sessionID }).pipe(Effect.forkChild)
+    yield* Deferred.await(progress)
+    expect(deltas.map((event) => event.data.text)).toEqual(["Complete ", "preserved context"])
+    expect(new Set(deltas.map((event) => event.data.messageID)).size).toBe(1)
+    expect(yield* session.context(sessionID)).toEqual(before)
+    yield* Deferred.succeed(finish, undefined)
+    yield* Fiber.join(compact)
+    expect(yield* session.context(sessionID)).toMatchObject([
+      { type: "compaction", summary: "Complete preserved context" },
+    ])
+    const database = yield* Database.Service
+    expect(
+      yield* database.db
+        .select()
+        .from(EventTable)
+        .where(eq(EventTable.type, EventV2.versionedType(SessionEvent.Compaction.Delta.type, 1)))
+        .all()
+        .pipe(Effect.orDie),
+    ).toHaveLength(0)
+  }),
+)
+
+for (const finish of [undefined, "length"] as const) {
+  it.effect(
+    `preserves active context when compaction ${finish ? "hits the output limit" : "ends without a finish"}`,
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        response = fragmentFixture("text", "before-incomplete-compact", ["Earlier complete answer"]).completeEvents
+        yield* session.prompt({
+          sessionID,
+          prompt: Prompt.make({ text: "Preserve all original requirements" }),
+          resume: false,
+        })
+        yield* session.resume(sessionID)
+        const before = yield* session.context(sessionID)
+        requests.length = 0
+        response = [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "incomplete-summary" }),
+          LLMEvent.textDelta({ id: "incomplete-summary", text: "## Objective\n- Partial" }),
+          ...(finish ? [LLMEvent.finish({ reason: finish })] : []),
+        ]
+        const result = yield* session.compact({ sessionID }).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBeTrue()
+        expect(requests).toHaveLength(1)
+        expect(yield* session.context(sessionID)).toEqual(before)
+        yield* replaySessionProjection(sessionID)
+        expect(yield* session.context(sessionID)).toEqual(before)
+      }),
+  )
+}
+
+it.effect("does not auto compact a normal conversation when Grok's output limit equals its context", () =>
+  Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    currentModel = Model.make({
+      id: "grok-4.6",
+      provider: "fake",
+      route: OpenAIChat.route.with({ limits: { context: 500_000, output: 500_000 } }),
+    })
+    response = fragmentFixture("text", "grok-first", ["Earlier complete response"]).completeEvents
+    yield* session.prompt({
+      sessionID,
+      prompt: Prompt.make({ text: "Keep these requirements ".repeat(200) }),
+      resume: false,
+    })
+    yield* session.resume(sessionID)
+    requests.length = 0
+    response = fragmentFixture("text", "grok-second", ["Continue normally"]).completeEvents
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the task" }), resume: false })
+    yield* session.resume(sessionID)
+    expect(requests.map((request) => request.querySource)).toEqual(["repl_main_thread"])
+    expect((yield* session.context(sessionID)).some((message) => message.type === "compaction")).toBeFalse()
+  }),
+)
+
+it.effect("uses a complete fallback summary after an incomplete shared-cache attempt", () =>
+  Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    response = fragmentFixture("text", "before-fallback-compact", ["Earlier complete answer"]).completeEvents
+    yield* session.prompt({
+      sessionID,
+      prompt: Prompt.make({ text: "Preserve all original requirements" }),
+      resume: false,
+    })
+    yield* session.resume(sessionID)
+    const runner = yield* SessionRunner.Service
+    expect(yield* runner.contextRequest(sessionID)).toBeDefined()
+    requests.length = 0
+    responses = [
+      [LLMEvent.textDelta({ id: "incomplete-summary", text: "Partial" })],
+      fragmentFixture("text", "complete-summary", ["Complete preserved context"]).completeEvents,
+    ]
+    yield* session.compact({ sessionID })
+    expect(yield* runner.contextRequest(sessionID)).toBeUndefined()
+    expect(requests).toHaveLength(2)
+    expect(yield* session.context(sessionID)).toMatchObject([
+      { type: "compaction", summary: "Complete preserved context" },
+    ])
+  }),
+)
+
+
+it.effect("continues a persistent goal through durable inputs and stops on completion", () => Effect.gen(function* () {
+  yield* setup
+  const session = yield* SessionV2.Service
+  const goals = yield* SessionGoal.Service
+  yield* goals.command(sessionID, { arguments: "Implement and verify the requested fix" })
+  responseStreams = [
+    Stream.fromIterable(fragmentFixture("text", "goal-first", ["Still working"]).completeEvents),
+    Stream.fromEffect(goals.update(sessionID, "complete", "Verified the complete implementation")).pipe(
+      Stream.flatMap(() => Stream.fromIterable(fragmentFixture("text", "goal-last", ["Done"]).completeEvents)),
+    ),
+  ]
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Begin goal" }), resume: false })
+  yield* session.resume(sessionID)
+  expect(requests.filter((request) => request.querySource === "repl_main_thread")).toHaveLength(2)
+  const context = yield* session.context(sessionID)
+  expect(context.filter((message) => message.type === "user")).toHaveLength(2)
+  expect(context.some((message) => message.type === "user" && message.text.includes('<goal-steering type="continuation">'))).toBeTrue()
+  expect((yield* goals.get(sessionID))?.status).toBe("complete")
+}))
+
+it.effect("goal yields to queued user input and does not continue after pause", () => Effect.gen(function* () {
+  yield* setup
+  const session = yield* SessionV2.Service
+  const goals = yield* SessionGoal.Service
+  yield* goals.command(sessionID, { arguments: "Keep working" })
+  responseStreams = [
+    Stream.fromIterable(fragmentFixture("text", "goal-user-first", ["First"]).completeEvents),
+    Stream.fromEffect(goals.command(sessionID, { arguments: "pause" })).pipe(
+      Stream.flatMap(() => Stream.fromIterable(fragmentFixture("text", "goal-user-second", ["Paused"]).completeEvents)),
+    ),
+  ]
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Begin" }), resume: false })
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "User correction takes priority" }), delivery: "queue", resume: false })
+  yield* session.resume(sessionID)
+  const users = (yield* session.context(sessionID)).filter((message) => message.type === "user")
+  expect(users.map((message) => message.text)).toEqual(["Begin", "User correction takes priority"])
+  expect(requests.filter((request) => request.querySource === "repl_main_thread")).toHaveLength(2)
+  expect((yield* goals.get(sessionID))?.status).toBe("paused")
+}))
+
+it.effect("interrupting a goal does not enqueue another provider turn", () => Effect.gen(function* () {
+  yield* setup
+  const session = yield* SessionV2.Service
+  const goals = yield* SessionGoal.Service
+  yield* goals.command(sessionID, { arguments: "Keep working" })
+  const started = yield* Deferred.make<void>()
+  responseStream = Stream.concat(Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(Stream.drain), Stream.never)
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Begin" }), resume: false })
+  const running = yield* session.resume(sessionID).pipe(Effect.forkChild)
+  yield* Deferred.await(started)
+  yield* session.interrupt(sessionID)
+  yield* Fiber.await(running)
+  expect(requests.filter((request) => request.querySource === "repl_main_thread")).toHaveLength(1)
+  const database = yield* Database.Service
+  expect(yield* SessionInput.hasPending(database.db, sessionID, "queue")).toBeFalse()
+  expect((yield* goals.get(sessionID))?.status).toBe("paused")
+}))
+
+
+it.effect("auto mode reaches the classifier on the V2 tool permission path", () => Effect.gen(function* () {
+  yield* setup
+  const session = yield* SessionV2.Service
+  const database = yield* Database.Service
+  const applicationTools = yield* ApplicationTools.Service
+  yield* applicationTools.register({ auto_permission_probe: Tool.make({
+    description: "Exercise auto permission", input: Schema.Struct({ value: Schema.String }), output: Schema.String,
+    execute: (input, context) => permissionService.assert({ action: "bash", resources: [input.value], sessionID: context.sessionID, source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID } }).pipe(Effect.mapError(error => new Tool.Failure({ message: String(error) })), Effect.as(input.value)),
+  }) })
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Run the project tests" }), resume: false })
+  yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "auto" } }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+  generatedResponse = [LLMEvent.toolCall({ id: "classification", name: "classify_result", input: { thinking: "Requested tests", shouldBlock: false, reason: "Safe project tests" } }), LLMEvent.finish({ reason: "tool-calls" })]
+  responses = [
+    [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "auto-probe", name: "auto_permission_probe", input: { value: "bun test" } }), LLMEvent.finish({ reason: "tool-calls" })],
+    fragmentFixture("text", "auto-complete", ["Tests passed"]).completeEvents,
+  ]
+  yield* session.resume(sessionID)
+  expect(requests.filter((request) => request.querySource === "auto_mode")).toHaveLength(1)
+  expect(permissionRequestDecisions).toEqual([{ behavior: "allow" }])
+}))
+
+
+it.effect("registered GoalTool completes the real active goal and persists its report", () => Effect.gen(function* () {
+  yield* setup
+  const session = yield* SessionV2.Service
+  const goals = yield* SessionGoal.Service
+  yield* goals.command(sessionID, { arguments: "Verify the real goal tool" })
+  responses = [
+    [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "complete-goal", name: "GoalTool", input: { action: "update", status: "complete", reason: "Every requirement has been verified" } }), LLMEvent.finish({ reason: "tool-calls" })],
+    fragmentFixture("text", "goal-done", ["Completed and verified"]).completeEvents,
+  ]
+  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Complete the verified goal" }), resume: false })
+  yield* session.resume(sessionID)
+  expect((yield* goals.get(sessionID))?.status).toBe("complete")
+  const calls = (yield* session.context(sessionID)).flatMap(message => message.type === "assistant" ? message.content.filter(part => part.type === "tool") : [])
+  expect(calls.some(part => part.name === "GoalTool" && part.state.status === "completed")).toBeTrue()
+  expect(requests.filter(request => request.querySource === "repl_main_thread")).toHaveLength(2)
+}))

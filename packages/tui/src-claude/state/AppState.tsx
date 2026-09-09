@@ -1,11 +1,10 @@
+import { isBypassPermissionsModeDisabled } from '../utils/permissions/bypassAvailability.js';
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
 import React, { useContext, useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
 import { MailboxProvider } from '../context/mailbox.js';
 import { useSettingsChange } from '../hooks/useSettingsChange.js';
 import { logForDebugging } from '../utils/debug.js';
-import { createDisabledBypassPermissionsContext, isBypassPermissionsModeDisabled } from '../utils/permissions/permissionSetup.js';
-import { applySettingsChange } from '../utils/settings/applySettingsChange.js';
 import type { SettingSource } from '../utils/settings/constants.js';
 import { createStore } from './store.js';
 
@@ -61,7 +60,8 @@ export function AppStateProvider(t0) {
       const {
         toolPermissionContext
       } = store.getState();
-      if (toolPermissionContext.isBypassPermissionsModeAvailable && isBypassPermissionsModeDisabled()) {
+      if (!toolPermissionContext.isBypassPermissionsModeAvailable) return;
+      if (isBypassPermissionsModeDisabled()) {
         logForDebugging("Disabling bypass permissions mode on mount (remote settings loaded before mount)");
         store.setState(_temp);
       }
@@ -81,7 +81,10 @@ export function AppStateProvider(t0) {
   useEffect(t2, t3);
   let t4;
   if ($[6] !== store.setState) {
-    t4 = source => applySettingsChange(source, store.setState);
+    t4 = source => {
+      const { applySettingsChange } = require('../utils/settings/applySettingsChange.js') as typeof import('../utils/settings/applySettingsChange.js');
+      applySettingsChange(source, store.setState);
+    };
     $[6] = store.setState;
     $[7] = t4;
   } else {
@@ -109,6 +112,7 @@ export function AppStateProvider(t0) {
   return t6;
 }
 function _temp(prev) {
+  const { createDisabledBypassPermissionsContext } = require('../utils/permissions/permissionSetup.js') as typeof import('../utils/permissions/permissionSetup.js');
   return {
     ...prev,
     toolPermissionContext: createDisabledBypassPermissionsContext(prev.toolPermissionContext)

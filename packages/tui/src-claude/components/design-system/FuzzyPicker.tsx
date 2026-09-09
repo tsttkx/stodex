@@ -28,6 +28,7 @@ type Props<T> = {
   /** 'right' keeps hints stable (no bounce), but needs width. */
   previewPosition?: 'bottom' | 'right';
   visibleCount?: number;
+  listWidth?: number;
   /**
    * 'up' puts items[0] at the bottom next to the input (atuin-style). Arrows
    * always match screen direction — ↑ walks visually up regardless.
@@ -75,6 +76,7 @@ export function FuzzyPicker<T>({
   renderPreview,
   previewPosition = 'bottom',
   visibleCount: requestedVisible = DEFAULT_VISIBLE,
+  listWidth,
   direction = 'down',
   onQueryChange,
   onSelect,
@@ -178,8 +180,8 @@ export function FuzzyPicker<T>({
   // Structure must not depend on preview truthiness — when focused goes
   // undefined (e.g. delete clears matches), switching row→fragment would
   // change both layout AND gap count, bouncing the searchBox below.
-  const listGroup = renderPreview && previewPosition === 'right' ? <Box flexDirection="row" gap={2} height={visibleCount + (matchLabel ? 1 : 0)}>
-        <Box flexDirection="column" flexShrink={0}>
+  const listGroup = renderPreview && previewPosition === 'right' ? <Box flexDirection="row" gap={2} height={visibleCount + (matchLabel ? 1 : 0)} flexShrink={0}>
+        <Box flexDirection="column" flexShrink={0} width={listWidth}>
           {listBlock}
           {matchLabel && <Text dimColor>{matchLabel}</Text>}
         </Box>
@@ -195,7 +197,7 @@ export function FuzzyPicker<T>({
       </Box>;
   const inputAbove = direction !== 'up';
   return <Pane color="permission">
-      <Box flexDirection="column" gap={1} tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
+      <Box flexDirection="column" flexShrink={0} gap={1} tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
         <Text bold color="permission">
           {title}
         </Text>
@@ -264,7 +266,7 @@ function List(t0) {
         const isFocused = actualIndex === focusedIndex;
         const atLowEdge = i === 0 && windowStart > 0;
         const atHighEdge = i === visible.length - 1 && windowStart + visibleCount < total;
-        return <ListItem key={getKey(item)} isFocused={isFocused} showScrollUp={direction === "up" ? atHighEdge : atLowEdge} showScrollDown={direction === "up" ? atLowEdge : atHighEdge} styled={false}>{renderItem(item, isFocused)}</ListItem>;
+        return <ListItem key={getKey(item)} isFocused={isFocused} showScrollUp={direction === "up" ? atHighEdge : atLowEdge} showScrollDown={direction === "up" ? atLowEdge : atHighEdge} styled={false} declareCursor={false}>{renderItem(item, isFocused)}</ListItem>;
       };
       $[14] = direction;
       $[15] = focusedIndex;

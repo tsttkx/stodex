@@ -7,6 +7,7 @@ import { makeLocationNode } from "../effect/app-node"
 import { FSUtil } from "../fs-util"
 import { Hook } from "../hook"
 import { SkillV2 } from "../skill"
+import { SkillSettings } from "../skill/settings"
 import { PermissionV2 } from "../permission"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
@@ -61,6 +62,7 @@ const layer = Layer.effectDiscard(
     const fs = yield* FSUtil.Service
     const hooks = yield* Hook.Service
     const skills = yield* SkillV2.Service
+    const settings = yield* SkillSettings.Service
     const permission = yield* PermissionV2.Service
     yield* tools
       .register({
@@ -73,8 +75,10 @@ const layer = Layer.effectDiscard(
             Effect.gen(function* () {
               const current = new Map((yield* skills.list()).map((skill) => [skill.name, skill]))
               for (const skill of context.skills ?? []) current.set(skill.name, skill)
-              const skill = current.get(input.name)
+              const skill = (yield* settings.apply(current.has(input.name) ? [current.get(input.name)!] : []))[0]
               if (!skill) return yield* unableToLoad(input.name)
+              if (!SkillSettings.modelInvocable(skill))
+                return yield* new ToolFailure({ message: `Skill ${input.name} cannot be used by the model (${SkillSettings.mode(skill)}).` })
               return yield* Effect.gen(function* () {
                 yield* permission.assert({
                   action: name,
@@ -124,5 +128,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/skill",
   layer,
-  deps: [ToolRegistry.node, FSUtil.node, SkillV2.node, PermissionV2.node, Hook.node],
+  deps: [ToolRegistry.node, FSUtil.node, SkillV2.node, SkillSettings.node, PermissionV2.node, Hook.node],
 })

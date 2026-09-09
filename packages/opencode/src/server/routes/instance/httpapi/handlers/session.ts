@@ -1,6 +1,7 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { SessionV2 } from "@opencode-ai/core/session"
+import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
@@ -49,6 +50,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
   Effect.gen(function* () {
     const session = yield* Session.Service
     const sessionV2 = yield* SessionV2.Service
+    const goals = yield* SessionGoal.Service
     const shareSvc = yield* SessionShare.Service
     const promptSvc = yield* SessionPrompt.Service
     const revertSvc = yield* SessionRevert.Service
@@ -443,6 +445,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
       .handle("command", command)
+      .handle("goal", (ctx) => requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.get(SessionV2.ID.make(ctx.params.sessionID)))))
+      .handle("goalCommand", (ctx) => requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.command(SessionV2.ID.make(ctx.params.sessionID), ctx.payload))))
       .handle("sideQuestion", sideQuestion)
       .handle("shell", shell)
       .handle("revert", revert)

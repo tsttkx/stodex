@@ -481,7 +481,11 @@ test('re-emit phase_done for currentPhase before terminal state (killed path)', 
       new Map([['x', { kind: 'ok', output: '1', usage: { outputTokens: 1 } }]]),
     )
     const ac = new AbortController()
-    ac.abort()
+    const emit = ports.progressEmitter.emit
+    ports.progressEmitter.emit = (event) => {
+      emit(event)
+      if (event.type === 'phase_started') ac.abort()
+    }
     await runWorkflow({
       script: `phase('Run')\nreturn agent('x')`,
       runId: 'run-kill-phase',

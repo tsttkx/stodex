@@ -54,6 +54,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { MoveSession } from "@opencode-ai/core/control-plane/move-session"
 import { Database } from "@opencode-ai/core/database/database"
 import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
+import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import { EventV2 } from "@opencode-ai/core/event"
@@ -317,6 +318,7 @@ export function createRoutes(
           cors(corsOptions),
           AppNodeBuilderV1.build(MoveSession.node, [[LocationServiceMap.node, locationServiceMapV2]]),
           HttpServer.layerServices,
+          AppNodeBuilderV1.build(SessionGoal.node),
         ]),
         Layer.provide(Layer.succeed(CorsConfig)(corsOptions)),
         Layer.provide(sessionLocationLayer),

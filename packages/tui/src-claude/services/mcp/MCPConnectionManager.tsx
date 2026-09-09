@@ -11,7 +11,6 @@ import type {
   ScopedMcpServerConfig,
   ServerResource,
 } from './types.js'
-import { useManageMCPConnections } from './useManageMCPConnections.js'
 
 export interface MCPConnectionContextValue {
   reconnectMcpServer: (serverName: string) => Promise<{
@@ -57,6 +56,7 @@ export function MCPConnectionManager({
   dynamicMcpConfig,
   isStrictMcpConfig,
 }: MCPConnectionManagerProps): React.ReactNode {
+  const { useManageMCPConnections } = require('./useManageMCPConnections.js') as typeof import('./useManageMCPConnections.js')
   const { reconnectMcpServer, toggleMcpServer } = useManageMCPConnections(
     dynamicMcpConfig,
     isStrictMcpConfig,

@@ -36,6 +36,8 @@ export function migrate(info: typeof ConfigV1.Info.Type) {
   return {
     $schema: info.$schema,
     shell: info.shell,
+    showTurnDuration: info.showTurnDuration,
+    showRecaps: info.showRecaps,
     model: info.model,
     default_agent: info.default_agent,
     autoupdate: info.autoupdate,
@@ -230,8 +232,16 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, packageName?: st
       : []),
   ]
   const capabilities =
-    info.tool_call !== undefined || info.modalities?.input !== undefined || info.modalities?.output !== undefined
-      ? { tools: info.tool_call ?? false, input: info.modalities?.input ?? [], output: info.modalities?.output ?? [] }
+    info.reasoning !== undefined ||
+    info.tool_call !== undefined ||
+    info.modalities?.input !== undefined ||
+    info.modalities?.output !== undefined
+      ? {
+          tools: info.tool_call,
+          reasoning: info.reasoning,
+          input: info.modalities?.input,
+          output: info.modalities?.output,
+        }
       : undefined
   return {
     family: info.family,
@@ -248,6 +258,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, packageName?: st
         ? undefined
         : { id: info.id },
     capabilities,
+    thinking: info.thinking,
+    compat: info.compat,
+    requestModelId: info.requestModelId,
+    omitMaxOutputTokens: info.omitMaxOutputTokens,
     request: (info.headers || request) && {
       headers: info.headers,
       body: request,
@@ -256,7 +270,8 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, packageName?: st
       info.variants &&
       Object.entries(info.variants).map(([id, options]) => ({
         id,
-        body: lowerer.request(options),
+        disabled: options.disabled,
+        body: lowerer.request(Object.fromEntries(Object.entries(options).filter(([key]) => key !== "disabled"))),
       })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,

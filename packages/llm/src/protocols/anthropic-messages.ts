@@ -1,3 +1,6 @@
+import { wireEffort, wireModelId } from "@opencode-ai/omp/runtime"
+import { ensureMaxTokensForThinking } from "@opencode-ai/omp/anthropic-thinking"
+import { CLAUDE_CODE_MAX_OUTPUT_TOKENS } from "@opencode-ai/omp/anthropic-output"
 import { Effect, Schema } from "effect"
 import { Route } from "../route/client"
 import { Auth } from "../route/auth"
@@ -188,7 +191,7 @@ const AnthropicThinking = Schema.Union([
 ]).pipe(Schema.toTaggedUnion("type"))
 
 const AnthropicOutputConfig = Schema.Struct({
-  effort: Schema.optional(Schema.Literals(["low", "medium", "high", "max"])),
+  effort: Schema.optional(Schema.Literals(["low", "medium", "high", "xhigh", "max", "adaptive"])),
   task_budget: Schema.optional(
     Schema.Struct({
       type: Schema.Literal("tokens"),
@@ -389,11 +392,7 @@ const lowerToolResultContentItem = Effect.fn("AnthropicMessages.lowerToolResultC
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
   if (item.type === "tool-reference")
     return { type: "tool_reference" as const, tool_name: item.name } satisfies AnthropicToolReferenceBlock
-  const media = yield* ProviderShared.validateToolFile(
-    "Anthropic Messages",
-    item,
-    ANTHROPIC_IMAGE_MIMES,
-  )
+  const media = yield* ProviderShared.validateToolFile("Anthropic Messages", item, ANTHROPIC_IMAGE_MIMES)
   return {
     type: "image" as const,
     source: {
@@ -561,9 +560,7 @@ const formatFileSize = (sizeInBytes: number) => {
   return `${gb.toFixed(1).replace(/\.0$/, "")}GB`
 }
 
-const validateImagesForAPI = Effect.fn("AnthropicMessages.validateImagesForAPI")(function* (
-  request: LLMRequest,
-) {
+const validateImagesForAPI = Effect.fn("AnthropicMessages.validateImagesForAPI")(function* (request: LLMRequest) {
   const oversizedImages: Array<{ readonly index: number; readonly size: number }> = []
   let imageIndex = 0
   const validate = (data: string | Uint8Array) => {
@@ -697,10 +694,24 @@ const lowerThinking = Effect.fn("AnthropicMessages.lowerThinking")(function* (re
         ? thinking.budget_tokens
         : undefined
   if (budget === undefined) return yield* invalid("Anthropic thinking provider option requires budgetTokens")
-  return { type: "enabled" as const, budget_tokens: Math.min(maxTokens - 1, budget) }
+  if (!Number.isFinite(budget) || budget <= 0) return yield* invalid("Anthropic thinking budget must be positive")
+  return {
+    type: "enabled" as const,
+    budget_tokens: request.model.compatibility?.thinking ? budget : Math.min(maxTokens - 1, budget),
+  }
 })
 
 const lowerEffort = Effect.fn("AnthropicMessages.lowerEffort")(function* (request: LLMRequest) {
+  if (request.model.compatibility?.thinking) {
+    const mode = request.model.compatibility.thinking.mode
+    if (mode !== "anthropic-adaptive" && mode !== "anthropic-budget-effort") return {}
+    if (typeof request.effort !== "string") return {}
+    const effort = wireEffort(request.model.compatibility, request.effort)
+    if (effort === undefined || effort === "none") return {}
+    const mapped = (["low", "medium", "high", "xhigh", "max", "adaptive"] as const).find((value) => value === effort)
+    if (!mapped) return yield* invalid(`Unsupported Anthropic effort mapping: ${effort}`)
+    return { output_config: { effort: mapped } }
+  }
   if (!modelSupportsEffort(request.model) || request.effort === undefined) return {}
   if (typeof request.effort === "number")
     return process.env.USER_TYPE === "ant" ? { anthropic_internal: { effort_override: request.effort } } : {}
@@ -718,8 +729,11 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
   const toolChoice = request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined
   const generation = request.generation
   const toolSchemaCompatibility = request.model.compatibility?.toolSchema
-  const outputLimit = request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output ?? 4096
-  const maxTokens = generation?.maxTokens ?? outputLimit
+  const outputLimit =
+    request.model.defaults?.limits?.output ??
+    request.model.route.defaults.limits?.output ??
+    (request.model.compatibility?.omp ? CLAUDE_CODE_MAX_OUTPUT_TOKENS : (generation?.maxTokens ?? 4096))
+  const maxTokens = Math.min(generation?.maxTokens ?? outputLimit, outputLimit)
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
@@ -746,27 +760,35 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
   const effort = yield* lowerEffort(request)
   const budget = taskBudget(request)
   const outputConfig =
-    budget === undefined
-      ? effort.output_config
-      : { ...(effort.output_config ?? {}), task_budget: budget }
+    budget === undefined ? effort.output_config : { ...(effort.output_config ?? {}), task_budget: budget }
   if (breakpoints.dropped > 0) {
     yield* Effect.logWarning(
       `Anthropic Messages: dropped ${breakpoints.dropped} cache breakpoint(s); the API allows at most ${ANTHROPIC_BREAKPOINT_CAP} per request.`,
     )
   }
+  const output = { max_tokens: maxTokens, thinking: yield* lowerThinking(request, maxTokens) }
+  if (request.model.compatibility?.thinking) {
+    yield* Effect.try({
+      try: () => ensureMaxTokensForThinking(output, outputLimit),
+      catch: (error) => invalid(error instanceof Error ? error.message : String(error)),
+    })
+  }
   return {
-    model: request.model.id,
+    model: wireModelId(
+      { id: request.model.id, ...request.model.compatibility },
+      typeof request.effort === "string" ? request.effort : undefined,
+    ),
     system,
     messages,
     tools,
     tool_choice: toolChoice,
     stream: true as const,
-    max_tokens: generation?.maxTokens ?? outputLimit,
+    max_tokens: output.max_tokens,
     temperature: generation?.temperature,
     top_p: generation?.topP,
     top_k: generation?.topK,
     stop_sequences: generation?.stop,
-    thinking: yield* lowerThinking(request, maxTokens),
+    thinking: output.thinking,
     ...(effort.anthropic_internal === undefined ? {} : { anthropic_internal: effort.anthropic_internal }),
     ...(outputConfig === undefined ? {} : { output_config: outputConfig }),
   }

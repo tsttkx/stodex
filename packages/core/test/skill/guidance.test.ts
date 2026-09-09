@@ -34,6 +34,25 @@ const layer = (list: () => SkillV2.Info[]) =>
   ])
 
 describe("SkillGuidance", () => {
+  it.effect("reconciles a mode change in an existing conversation", () => {
+    const agent = AgentV2.Info.empty(build)
+    let current: SkillV2.Info[] = [effect]
+    return Effect.gen(function* () {
+      const guidance = yield* SkillGuidance.Service
+      const original = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap(SystemContext.initialize))
+      current = [{ ...effect, mode: "name-only" }]
+      const named = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
+      expect(named._tag).toBe("Updated")
+      if (named._tag === "Updated") {
+        expect(named.text).toContain("<name>effect</name>")
+        expect(named.text).not.toContain("Build applications with Effect")
+      }
+      current = [{ ...effect, mode: "off" }]
+      const disabled = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
+      expect(disabled).toMatchObject({ _tag: "Updated", text: expect.stringContaining("No skills are currently available.") })
+    }).pipe(Effect.provide(layer(() => current)))
+  })
+
   it.effect("renders described skills while per-skill denial remains a call-time check", () => {
     const agent = AgentV2.Info.empty(build)
     const permissions = [{ action: "skill", resource: "denied", effect: "deny" }] as const

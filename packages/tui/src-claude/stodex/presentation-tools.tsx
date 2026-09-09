@@ -387,7 +387,7 @@ function createPresentationTool(name: string): PresentationTool {
       }
     },
     userFacingName(input) {
-      if (isHiddenTool(toolName)) return toolName
+      if (toolName === 'TodoWrite') return ''
       return ui?.userFacingName?.(input) ?? toolName
     },
     renderToolUseMessage(input, options) {
@@ -511,6 +511,9 @@ const TOOL_NAMES = [
 ] as const
 
 export const presentationTools: PresentationTools = TOOL_NAMES.map(createPresentationTool)
+
+// Same primitive names as Claude's REPL registry, using Stodex's presentation boundary.
+export const replPresentationTools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'NotebookEdit', 'Agent'].map(presentationToolFor)
 
 export function presentationToolsFor(names: readonly string[]): PresentationTools {
   return [...presentationTools, ...names.map(createPresentationTool)]

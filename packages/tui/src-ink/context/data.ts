@@ -1,4 +1,5 @@
 import path from "node:path"
+import { contextBudget } from "@opencode-ai/schema/context-budget"
 import type { Agent, Config, Model, Path, SessionContextRequest, ToolListItem } from "@opencode-ai/sdk/v2"
 import type { MemoryFileInfo } from "../memory/types"
 import type { MessageBundle } from "../state"
@@ -12,7 +13,6 @@ import type {
 } from "./types"
 
 const AUTOCOMPACT_BUFFER_NAME = "Autocompact buffer"
-const DEFAULT_COMPACTION_BUFFER = 20_000
 const CACHE_THRESHOLD = 70
 
 export async function analyzeContext(input: {
@@ -97,8 +97,13 @@ export async function analyzeContext(input: {
         .filter((tool) => tool.isMcp !== true && tool.deferLoading === true && !loadedToolNames.has(tool.name))
         .map((tool) => ({ name: tool.name, tokens: estimateToolTokens(tool), isLoaded: false }))
     : []
-  const lastUsage = input.messages.findLast(
-    (message) => message.info.role === "assistant" && message.info.tokens.input + message.info.tokens.cache.read > 0,
+  const boundary = input.messages.findLastIndex((message) =>
+    message.contextSummary !== undefined ||
+    (message.info.role === "assistant" && message.info.summary && message.info.finish && !message.info.error),
+  )
+  const lastUsage = input.messages.slice(boundary + 1).findLast(
+    (message) => message.info.role === "assistant" && !message.info.summary &&
+      message.info.tokens.input + message.info.tokens.cache.read + message.info.tokens.cache.write > 0,
   )
   const apiUsage =
     lastUsage?.info.role === "assistant"
@@ -289,13 +294,7 @@ export async function analyzeContext(input: {
   const autoCompactEnabled = input.compaction?.auto !== false
   const autoCompactThreshold =
     contextWindow > 0 && autoCompactEnabled
-      ? input.model?.limit.input
-        ? Math.max(
-            0,
-            input.model.limit.input -
-              (input.compaction?.reserved ?? Math.min(DEFAULT_COMPACTION_BUFFER, input.model.limit.output)),
-          )
-        : Math.max(0, contextWindow - (input.request?.model.output ?? input.model?.limit.output ?? 0))
+      ? contextBudget(contextWindow, input.compaction?.reserved, input.model?.limit.input).threshold
       : undefined
   const reservedTokens = autoCompactThreshold === undefined ? 0 : Math.max(0, contextWindow - autoCompactThreshold)
   if (reservedTokens > 0) {
@@ -348,6 +347,8 @@ export async function analyzeContext(input: {
 }
 
 function currentContextMessages(messages: MessageBundle[]) {
+  const projectedBoundary = messages.findLastIndex((message) => message.contextSummary !== undefined)
+  if (projectedBoundary >= 0) return messages.slice(projectedBoundary)
   const summaryIndex = messages.findLastIndex(
     (message) =>
       message.info.role === "assistant" && message.info.summary && message.info.finish && !message.info.error,
@@ -433,6 +434,7 @@ function analyzeMessages(messages: MessageBundle[]) {
     userMessageTokens: 0,
   }
   messages.forEach((message) => {
+    if (message.contextSummary !== undefined) totals.userMessageTokens += estimateTokens(message.contextSummary)
     message.parts.forEach((part) => {
       if (part.type === "text" || part.type === "reasoning") {
         const tokens = estimateTokens(part.text)

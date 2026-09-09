@@ -15,7 +15,7 @@ import {
 import type { PastedText } from "./claude-prompt"
 import VimTextInput from "./claude/VimTextInput"
 import TextInput from "./claude/TextInput"
-import HistorySearchInput from "./claude/HistorySearchInput"
+import { HistorySearchDialog } from "./history-search"
 import { getPromptMode, getPromptValue, usePromptHistory } from "./prompt-history"
 import { PromptInputFooterSuggestions } from "./suggestions"
 import { useTypeahead } from "./use-typeahead"
@@ -43,6 +43,7 @@ export function PromptInput({
   commands,
   commandHandlers,
   footer,
+  header,
   searchFiles,
   history = [],
   onChange,
@@ -64,6 +65,7 @@ export function PromptInput({
   commands: StodexCommand[]
   commandHandlers: StodexCommandHandler[]
   footer: React.ReactNode
+  header?: React.ReactNode
   searchFiles: (query: string) => Promise<string[]>
   history?: readonly string[]
   onChange: (value: string) => void
@@ -129,15 +131,6 @@ export function PromptInput({
   useKeybindings(
     { "chat:messageActions": () => onMessageActionsEnter?.() },
     { context: "Chat", isActive: active && !historyState.searchOpen },
-  )
-  useKeybindings(
-    {
-      "historySearch:next": () => historyState.moveSearch(1),
-      "historySearch:accept": historyState.acceptSearch,
-      "historySearch:cancel": historyState.closeSearch,
-      "historySearch:execute": historyState.acceptSearch,
-    },
-    { context: "HistorySearch", isActive: historyState.searchOpen },
   )
   useMaybeTruncateInput({
     input: value,
@@ -380,6 +373,16 @@ export function PromptInput({
     )
   }
 
+  if (historyState.searchOpen) return <HistorySearchDialog
+    initialQuery={value}
+    onCancel={historyState.closeSearch}
+    onSelect={(entry) => {
+      historyState.closeSearch()
+      setHistoryValue(getPromptValue(entry.display), getPromptMode(entry.display))
+      setPastedContents(fromClaudePastedContents(entry.pastedContents ?? {}))
+    }}
+  />
+
   return (
     <Box flexDirection="column" marginTop={1} width={columns}>
       {hasSuppressedDialogs ? (
@@ -393,22 +396,7 @@ export function PromptInput({
         </Box>
       ) : null}
       <PromptInputQueuedCommands commands={queued} />
-      {historyState.searchOpen ? (
-        <Box flexDirection="column" paddingX={2} borderColor="suggestion" borderStyle="round">
-          <HistorySearchInput
-            value={historyState.searchQuery}
-            onChange={historyState.setSearchQuery}
-            historyFailedMatch={historyState.historyFailedMatch}
-            onSubmit={historyState.acceptSearch}
-            onExit={historyState.closeSearch}
-            onHistoryUp={() => historyState.moveSearch(-1)}
-            onHistoryDown={() => historyState.moveSearch(1)}
-          />
-          {historyState.matches[historyState.searchIndex] ? (
-            <Text dimColor wrap="truncate-end">{historyState.matches[historyState.searchIndex]!.value}</Text>
-          ) : <Text dimColor>No history matches</Text>}
-        </Box>
-      ) : null}
+      {header}
       <Box
         flexDirection="row"
         alignItems="flex-start"

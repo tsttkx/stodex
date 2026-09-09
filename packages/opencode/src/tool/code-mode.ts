@@ -7,6 +7,9 @@ import { McpCatalog } from "@/mcp/catalog"
 import { Agent } from "@/agent/agent"
 import { Session } from "@/session/session"
 import { Permission } from "@/permission"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { Wildcard } from "@opencode-ai/core/util/wildcard"
+import { readDynamicWorkflowSessionPermission } from "@/dynamic-workflow/permission"
 import { Plugin } from "@/plugin"
 
 export const CODE_MODE_TOOL = "execute"
@@ -41,7 +44,9 @@ function groupByServer(mcpTools: Record<string, MCP.McpTool>, servers: readonly 
   const groups = new Map<string, CatalogEntry[]>()
   for (const key of Object.keys(mcpTools).sort((a, b) => a.localeCompare(b))) {
     const server =
-      byLongest.find((name) => key.startsWith(name + "_")) ?? (key.includes("_") ? key.slice(0, key.indexOf("_")) : key)
+      (mcpTools[key]!.server ? McpCatalog.sanitize(mcpTools[key]!.server!) : undefined) ??
+      byLongest.find((name) => key.startsWith(name + "_")) ??
+      (key.includes("_") ? key.slice(0, key.indexOf("_")) : key)
     const local = server && key.startsWith(server + "_") ? key.slice(server.length + 1) : key
     const entry: CatalogEntry = {
       path: `${server}.${local}`,
@@ -137,6 +142,8 @@ const invokeChildTool = Effect.fn("CodeMode.invokeChildTool")(function* (input: 
   args: Record<string, unknown>
   callID: string
   ctx: Tool.Context
+  ruleset: PermissionV1.Ruleset
+  aliasRulesets: PermissionV1.Ruleset[]
 }) {
   yield* input.plugin.trigger(
     "tool.execute.before",
@@ -144,20 +151,30 @@ const invokeChildTool = Effect.fn("CodeMode.invokeChildTool")(function* (input: 
     { args: input.args },
   )
   const result: CallToolResult = yield* Effect.gen(function* () {
-    yield* input.ctx.ask({ permission: input.entry.key, metadata: {}, patterns: ["*"], always: ["*"] })
-    // Deliberately mirrors McpCatalog.convertTool's transport call so the MCP service stays free of tool-loop concerns.
-    return yield* Effect.promise(async () => {
-      const raw = await input.entry.tool.client.callTool(
-        { name: input.entry.tool.def.name, arguments: input.args },
-        CallToolResultSchema,
-        {
-          resetTimeoutOnProgress: true,
-          signal: input.ctx.abort,
-          timeout: input.entry.tool.timeout,
-          // The MCP SDK only sends a progress token when this hook is present, enabling timeout resets.
-          onprogress: () => {},
-        },
+    for (const alias of input.entry.tool.permissionAliases ?? []) {
+      if (
+        input.aliasRulesets.some((rules) => {
+          const rule = Permission.evaluate(alias, "*", rules)
+          return rule.action === "deny" && !Wildcard.match(input.entry.key, rule.permission)
+        })
       )
+        return yield* new PermissionV1.DeniedError({ ruleset: input.ruleset })
+    }
+    yield* input.ctx.ask({ permission: input.entry.key, metadata: {}, patterns: ["*"], always: ["*"] })
+    return yield* Effect.promise(async () => {
+      const options = {
+        resetTimeoutOnProgress: true,
+        signal: input.ctx.abort,
+        timeout: input.entry.tool.timeout,
+        onprogress: () => {},
+      }
+      const raw = input.entry.tool.invoke
+        ? await input.entry.tool.invoke(input.args, input.ctx.sessionID, options)
+        : await input.entry.tool.client.callTool(
+            { name: input.entry.tool.def.name, arguments: input.args },
+            CallToolResultSchema,
+            options,
+          )
       if (raw.isError)
         throw new Error(
           raw.content
@@ -226,6 +243,10 @@ export const CodeModeTool = Tool.define(
               args: (input ?? {}) as Record<string, unknown>,
               callID: `${ctx.callID ?? entry.key}/${childCalls}`,
               ctx,
+              ruleset,
+              aliasRulesets: readDynamicWorkflowSessionPermission(session.metadata)
+                ? [agent.permission, session.permission ?? []]
+                : [ruleset],
             })
             return projectMcpResult(result, (attachment: Attachment) => void attachments.push(attachment))
           }).pipe(

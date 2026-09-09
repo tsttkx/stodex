@@ -55,6 +55,143 @@ function request(headers: Record<string, string>, variant?: string) {
 const decode = Schema.decodeUnknownSync(Config.Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("removes Zen from saved configuration and falls back to a configured provider", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((draft) => draft.update(Integration.ID.make("opencode"), (item) => {
+        item.name = "OpenCode Zen"
+      }))
+      yield* addPlugin(Config.Service.of({
+        entries: () => Effect.succeed([new Config.Document({
+          type: "document",
+          info: decode({
+            model: "opencode/free-model",
+            providers: {
+              opencode: {
+                env: ["OPENCODE_API_KEY"],
+                api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://opencode.ai/zen/v1" },
+                request: { body: { apiKey: "saved-zen-key" } },
+                models: { "free-model": { name: "Free model" } },
+              },
+              custom: { models: { chat: { name: "Configured model" } } },
+            },
+          }),
+        })]),
+      }))
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
+      expect((yield* catalog.model.default())?.providerID).toBe(ProviderV2.ID.make("custom"))
+      yield* catalog.reload()
+      yield* integrations.reload()
+      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
+    }),
+  )
+
+  it.effect("removes disabled variants from the catalog and clears a disabled default", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* addPlugin(
+        Config.Service.of({
+          entries: () =>
+            Effect.succeed([
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  providers: {
+                    custom: {
+                      models: {
+                        chat: {
+                          request: { variant: "high" },
+                          variants: [{ id: "high", body: { reasoning: { effort: "high" } } }, { id: "low" }],
+                        },
+                      },
+                    },
+                  },
+                }),
+              }),
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  providers: {
+                    custom: {
+                      models: {
+                        chat: {
+                          variants: [{ id: "high", disabled: true }],
+                        },
+                      },
+                    },
+                  },
+                }),
+              }),
+            ]),
+        }),
+      )
+      const selected = required(yield* catalog.model.get(ProviderV2.ID.make("custom"), ModelV2.ID.make("chat")))
+      expect(selected.variants.map((item) => item.id)).toEqual([ModelV2.VariantID.make("low")])
+      expect(selected.request.variant).toBeUndefined()
+    }),
+  )
+  it.effect("keeps capabilities and disabled effort overrides across later OMP policy changes", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* addPlugin(
+        Config.Service.of({
+          entries: () =>
+            Effect.succeed([
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  providers: {
+                    anthropic: {
+                      api: { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://api.anthropic.com/v1" },
+                      models: {
+                        "claude-opus-4-6": {
+                          capabilities: { tools: true, reasoning: true, input: ["text", "image"], output: ["text"] },
+                          request: { variant: "max" },
+                          variants: [
+                            { id: "max", disabled: true },
+                            { id: "high", headers: { first: "kept" } },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                }),
+              }),
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  providers: {
+                    anthropic: {
+                      models: {
+                        "claude-opus-4-6": {
+                          capabilities: { reasoning: true },
+                          compat: { supportsEffort: true },
+                          variants: [{ id: "high", headers: { second: "kept" } }],
+                        },
+                      },
+                    },
+                  },
+                }),
+              }),
+            ]),
+        }),
+      )
+      const model = required(
+        yield* catalog.model.get(ProviderV2.ID.make("anthropic"), ModelV2.ID.make("claude-opus-4-6")),
+      )
+      expect(model.capabilities).toEqual({ tools: true, reasoning: true, input: ["text", "image"], output: ["text"] })
+      expect(model.variants.some((variant) => variant.id === "max")).toBe(false)
+      expect(model.thinking?.efforts).not.toContain("max")
+      expect(model.request.variant).toBeUndefined()
+      expect(model.variants.find((variant) => variant.id === "high")?.headers).toEqual({
+        first: "kept",
+        second: "kept",
+      })
+    }),
+  )
   it.effect("does not inject providers or models when none are configured", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
@@ -78,7 +215,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
   it.effect("keeps configured model variant bodies unchanged", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
-      const providerID = ProviderV2.ID.opencode
+      const providerID = ProviderV2.ID.make("custom")
       const modelID = ModelV2.ID.make("alpha-gpt-next")
       const config = Config.Service.of({
         entries: () =>
@@ -87,8 +224,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
               type: "document",
               info: decode({
                 providers: {
-                  opencode: {
-                    api: { type: "aisdk", package: "@ai-sdk/openai", url: "https://opencode.test/v1" },
+                  custom: {
+                    api: { type: "aisdk", package: "@ai-sdk/openai", url: "https://custom.test/v1" },
                     models: {
                       "alpha-gpt-next": {
                         variants: [
@@ -129,7 +266,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
   it.effect("keeps layered model variant bodies unchanged", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
-      const providerID = ProviderV2.ID.opencode
+      const providerID = ProviderV2.ID.make("custom")
       const modelID = ModelV2.ID.make("alpha-gpt-next")
       const config = Config.Service.of({
         entries: () =>
@@ -138,8 +275,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
               type: "document",
               info: decode({
                 providers: {
-                  opencode: {
-                    api: { type: "aisdk", package: "@ai-sdk/openai", url: "https://opencode.test/v1" },
+                  custom: {
+                    api: { type: "aisdk", package: "@ai-sdk/openai", url: "https://custom.test/v1" },
                   },
                 },
               }),
@@ -148,7 +285,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
               type: "document",
               info: decode({
                 providers: {
-                  opencode: {
+                  custom: {
                     models: {
                       "alpha-gpt-next": {
                         variants: [{ id: "high", body: { reasoningEffort: "high" } }],

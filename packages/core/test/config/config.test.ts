@@ -953,3 +953,11 @@ describe("Config", () => {
   )
 
 })
+
+
+it.effect("preserves recap preferences through legacy and current config schemas", () => Effect.gen(function* () {
+  const legacy = yield* Schema.decodeUnknownEffect(ConfigV1.Info)({ showRecaps: false, showTurnDuration: false })
+  const current = yield* Schema.decodeUnknownEffect(Config.Info)(ConfigMigrateV1.migrate(legacy))
+  expect(current.showRecaps).toBe(false)
+  expect(current.showTurnDuration).toBe(false)
+}))

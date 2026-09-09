@@ -180,6 +180,8 @@ function globalConfigPatch(previous: GlobalConfig, next: GlobalConfig) {
   if (next.autoUpdates !== previous.autoUpdates) {
     patch.autoupdate = next.autoUpdates
   }
+  if (next.showRecaps !== previous.showRecaps) patch.showRecaps = next.showRecaps
+  if (next.showTurnDuration !== previous.showTurnDuration) patch.showTurnDuration = next.showTurnDuration
   if (next.copyFullResponse !== previous.copyFullResponse) {
     patch.copyFullResponse = next.copyFullResponse
   }

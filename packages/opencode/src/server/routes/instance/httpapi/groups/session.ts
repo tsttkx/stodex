@@ -25,6 +25,7 @@ import { described } from "./metadata"
 import { QueryBoolean } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { Goal } from "@opencode-ai/schema/goal"
 
 const root = "/session"
 export const ListQuery = Schema.Struct({
@@ -113,6 +114,14 @@ export const SessionApi = HttpApi.make("session")
   .add(
     HttpApiGroup.make("session")
       .add(
+        HttpApiEndpoint.get("goal", `${root}/:sessionID/goal`, {
+          params: { sessionID: SessionID }, query: WorkspaceRoutingQuery,
+          success: Schema.NullOr(Goal.State), error: [ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.goal", summary: "Get the persistent session goal" })),
+        HttpApiEndpoint.post("goalCommand", `${root}/:sessionID/goal`, {
+          params: { sessionID: SessionID }, query: WorkspaceRoutingQuery,
+          payload: Goal.Command, success: Goal.Result, error: [ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.goalCommand", summary: "Set, view, or control the session goal" })),
         HttpApiEndpoint.get("list", SessionPaths.list, {
           query: ListQuery,
           success: described(Schema.Array(Session.Info), "List of sessions"),

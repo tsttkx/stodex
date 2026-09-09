@@ -48,6 +48,47 @@ const awaitDeferred = <T>(deferred: Deferred.Deferred<T>, message: string) =>
 const remove = (id: SessionID) => SessionNs.use.remove(id)
 
 describe("session.created event", () => {
+  it.instance("encodes retry timestamps and durable timestamps for GlobalBus consumers", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const events = yield* EventV2Bridge.Service
+      const info = yield* session.create({})
+      const timestamp = DateTime.makeUnsafe(1_800_000_000_000)
+      const received = yield* Deferred.make<unknown>()
+      const durable = yield* Deferred.make<unknown>()
+      const listener = (event: { payload: { type?: string; properties?: unknown; syncEvent?: EventV2.SerializedEvent } }) => {
+        if (event.payload.type === SessionEvent.Retried.type)
+          Deferred.doneUnsafe(received, Effect.succeed(event.payload.properties))
+        if (event.payload.syncEvent?.type === EventV2.versionedType(SessionEvent.Text.Ended.type, 1))
+          Deferred.doneUnsafe(durable, Effect.succeed(event.payload.syncEvent.data))
+      }
+      GlobalBus.on("event", listener)
+      yield* Effect.addFinalizer(() => Effect.sync(() => GlobalBus.off("event", listener)))
+      yield* events.publish(SessionEvent.Retried, {
+        sessionID: info.id,
+        timestamp,
+        attempt: 5,
+        maxRetries: 10,
+        delayMs: 2_000,
+        error: { message: "Provider busy", isRetryable: true },
+      })
+      expect(yield* awaitDeferred(received, "retry not forwarded")).toMatchObject({
+        timestamp: DateTime.toEpochMillis(timestamp), attempt: 5, maxRetries: 10, delayMs: 2_000,
+      })
+      yield* events.publish(SessionEvent.Text.Ended, {
+        sessionID: info.id,
+        assistantMessageID: SessionMessage.ID.make("msg_retry_timestamp"),
+        textID: "text-retry-timestamp",
+        text: "Recovered",
+        timestamp,
+      })
+      expect(yield* awaitDeferred(durable, "durable event not forwarded")).toMatchObject({
+        timestamp: DateTime.toEpochMillis(timestamp), text: "Recovered",
+      })
+      yield* session.remove(info.id)
+    }),
+  )
+
   it.instance("should emit session.created event when session is created", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service

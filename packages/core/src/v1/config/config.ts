@@ -36,6 +36,8 @@ export const Info = Schema.Struct({
   }),
   shell: Schema.optional(Schema.String).annotate({ description: "Default shell to use for terminal and bash tool" }),
   logLevel: Schema.optional(LogLevelRef).annotate({ description: "Log level" }),
+  showTurnDuration: Schema.optional(Schema.Boolean).annotate({ description: "Show elapsed time after completed turns" }),
+  showRecaps: Schema.optional(Schema.Boolean).annotate({ description: "Generate a brief recap after completed turns" }),
   editorMode: Schema.optional(Schema.Literals(["normal", "vim", "emacs"])).annotate({
     description: "Prompt editor mode; emacs is retained for backward compatibility",
   }),

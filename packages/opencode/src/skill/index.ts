@@ -7,6 +7,8 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { Global } from "@opencode-ai/core/global"
 import { SkillPlugin } from "@opencode-ai/core/plugin/skill"
+import { SkillSettings } from "@opencode-ai/core/skill/settings"
+import { Mode } from "@opencode-ai/schema/skill"
 import { Permission } from "@/permission"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Config } from "@/config/config"
@@ -42,6 +44,9 @@ export const Info = Schema.Struct({
   description: Schema.optional(Schema.String),
   location: Schema.String,
   content: Schema.String,
+  mode: Schema.optional(Mode),
+  disableModelInvocation: Schema.optional(Schema.Boolean),
+  userInvocable: Schema.optional(Schema.Boolean),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -53,7 +58,12 @@ const Issue = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 
-function isSkillFrontmatter(data: unknown): data is { name: string; description?: string } {
+function isSkillFrontmatter(data: unknown): data is {
+  name: string
+  description?: string
+  "disable-model-invocation"?: unknown
+  "user-invocable"?: unknown
+} {
   return (
     isRecord(data) &&
     typeof data.name === "string" &&
@@ -139,6 +149,7 @@ const add = Effect.fnUntraced(function* (state: State, match: string, events: Ev
     description: md.data.description,
     location: match,
     content: md.content,
+    ...SkillSettings.invocationSettings(md.data),
   }
 })
 
@@ -294,19 +305,23 @@ const layer = Layer.effect(
 
     const get = Effect.fn("Skill.get")(function* (name: string) {
       const s = yield* InstanceState.get(state)
-      return s.skills[name]
+      const skill = s.skills[name]
+      if (!skill) return
+      const settings = yield* SkillSettings.read(fsys, yield* InstanceState.directory).pipe(Effect.orDie)
+      return { ...skill, mode: SkillSettings.mode(skill, settings) }
     })
 
     const require = Effect.fn("Skill.require")(function* (name: string) {
       const s = yield* InstanceState.get(state)
-      const info = s.skills[name]
+      const info = yield* get(name)
       if (info) return info
       return yield* new NotFoundError({ name, available: Object.keys(s.skills).toSorted() })
     })
 
     const all = Effect.fn("Skill.all")(function* () {
       const s = yield* InstanceState.get(state)
-      return Object.values(s.skills)
+      const settings = yield* SkillSettings.read(fsys, yield* InstanceState.directory).pipe(Effect.orDie)
+      return Object.values(s.skills).map((skill) => ({ ...skill, mode: SkillSettings.mode(skill, settings) }))
     })
 
     const dirs = Effect.fn("Skill.dirs")(function* () {
@@ -314,8 +329,7 @@ const layer = Layer.effect(
     })
 
     const available = Effect.fn("Skill.available")(function* (agent?: Agent.Info) {
-      const s = yield* InstanceState.get(state)
-      const list = Object.values(s.skills).toSorted((a, b) => a.name.localeCompare(b.name))
+      const list = (yield* all()).filter(SkillSettings.modelInvocable).toSorted((a, b) => a.name.localeCompare(b.name))
       if (!agent) return list
       return list.filter((skill) => Permission.evaluate("skill", skill.name, agent.permission).action !== "deny")
     })
@@ -325,7 +339,7 @@ const layer = Layer.effect(
 )
 
 export function fmt(list: Info[], opts: { verbose: boolean }) {
-  const described = list.filter((skill) => skill.description !== undefined)
+  const described = list.filter((skill) => SkillSettings.modelInvocable(skill) && (skill.description !== undefined || skill.mode === "name-only"))
   if (described.length === 0) return "No skills are currently available."
   if (opts.verbose) {
     return [
@@ -335,8 +349,10 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
         .flatMap((skill) => [
           "  <skill>",
           `    <name>${skill.name}</name>`,
-          `    <description>${skill.description}</description>`,
-          `    <location>${escapeHtml(skill.location)}</location>`,
+          ...(skill.mode === "name-only" ? [] : [
+            `    <description>${skill.description}</description>`,
+            `    <location>${escapeHtml(skill.location)}</location>`,
+          ]),
           "  </skill>",
         ]),
       "</available_skills>",
@@ -347,7 +363,7 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
     "## Available Skills",
     ...described
       .toSorted((a, b) => a.name.localeCompare(b.name))
-      .map((skill) => `- **${skill.name}**: ${skill.description}`),
+      .map((skill) => skill.mode === "name-only" ? `- **${skill.name}**` : `- **${skill.name}**: ${skill.description}`),
   ].join("\n")
 }
 

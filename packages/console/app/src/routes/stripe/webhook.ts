@@ -1,7 +1,7 @@
 import type { Stripe } from "stripe"
 import { Billing } from "@opencode-ai/console-core/billing.js"
-import type { APIEvent } from "@solidjs/start/server"
-import { and, Database, eq, sql } from "@opencode-ai/console-core/drizzle/index.js"
+import type { APIEvent } from "@solidjs/start"
+import { and, Database, eq, or, sql } from "@opencode-ai/console-core/drizzle/index.js"
 import { BillingTable, LiteTable, PaymentTable } from "@opencode-ai/console-core/schema/billing.sql.js"
 import { Identifier } from "@opencode-ai/console-core/identifier.js"
 import { centsToMicroCents } from "@opencode-ai/console-core/util/price.js"
@@ -77,6 +77,8 @@ export async function POST(input: APIEvent) {
         if (!paymentMethod || typeof paymentMethod === "string") throw new Error("Payment method not expanded")
 
         await Database.transaction(async (tx) => {
+          await lockBilling(tx, workspaceID)
+          if (await hasPayment(tx, workspaceID, invoiceID, paymentID)) return
           await tx
             .update(BillingTable)
             .set({
@@ -241,8 +243,10 @@ export async function POST(input: APIEvent) {
         )
         if (!workspaceID) throw new Error("Workspace ID not found for customer")
 
-        await Database.use((tx) =>
-          tx.insert(PaymentTable).values({
+        await Database.transaction(async (tx) => {
+          await lockBilling(tx, workspaceID)
+          if (await hasPayment(tx, workspaceID, invoiceID, paymentID)) return
+          await tx.insert(PaymentTable).values({
             workspaceID,
             id: Identifier.create("payment"),
             amount: centsToMicroCents(amountInCents),
@@ -254,8 +258,8 @@ export async function POST(input: APIEvent) {
               currency: body.data.object.currency === "inr" ? "inr" : undefined,
               couponID,
             },
-          }),
-        )
+          })
+        })
       } else if (body.data.object.billing_reason === "manual") {
         const workspaceID = body.data.object.metadata?.workspaceID
         const amountInCents = body.data.object.metadata?.amount && parseInt(body.data.object.metadata?.amount)
@@ -273,6 +277,16 @@ export async function POST(input: APIEvent) {
             expand: ["payments"],
           })
           await Database.transaction(async (tx) => {
+            await lockBilling(tx, workspaceID)
+            if (
+              await hasPayment(
+                tx,
+                workspaceID,
+                invoiceID,
+                invoice.payments?.data[0]?.payment.payment_intent as string | undefined,
+              )
+            )
+              return
             await tx
               .update(BillingTable)
               .set({
@@ -339,19 +353,20 @@ export async function POST(input: APIEvent) {
       )
       if (!workspaceID) throw new Error("Workspace ID not found")
 
-      const payment = await Database.use((tx) =>
-        tx
+      await Database.transaction(async (tx) => {
+        await lockBilling(tx, workspaceID)
+        const payment = await tx
           .select({
             amount: PaymentTable.amount,
             enrichment: PaymentTable.enrichment,
+            timeRefunded: PaymentTable.timeRefunded,
           })
           .from(PaymentTable)
           .where(and(eq(PaymentTable.paymentID, paymentIntentID), eq(PaymentTable.workspaceID, workspaceID)))
-          .then((rows) => rows[0]),
-      )
-      if (!payment) throw new Error("Payment not found")
-
-      await Database.transaction(async (tx) => {
+          .for("update")
+          .then((rows) => rows[0])
+        if (!payment) throw new Error("Payment not found")
+        if (payment.timeRefunded) return
         await tx
           .update(PaymentTable)
           .set({
@@ -377,4 +392,30 @@ export async function POST(input: APIEvent) {
     .catch((error: any) => {
       return Response.json({ message: error.message }, { status: 500 })
     })
+}
+
+async function lockBilling(tx: Database.TxOrDb, workspaceID: string) {
+  // Use the same database lock order for credits and refunds across all workers.
+  const billing = await tx
+    .select({ id: BillingTable.id })
+    .from(BillingTable)
+    .where(eq(BillingTable.workspaceID, workspaceID))
+    .for("update")
+  if (billing.length === 0) throw new Error("Workspace billing not found")
+}
+
+async function hasPayment(tx: Database.TxOrDb, workspaceID: string, invoiceID: string, paymentID?: string) {
+  // A locking read sees the preceding worker's commit even under repeatable read.
+  const payments = await tx
+    .select({ id: PaymentTable.id })
+    .from(PaymentTable)
+    .where(
+      and(
+        eq(PaymentTable.workspaceID, workspaceID),
+        or(eq(PaymentTable.invoiceID, invoiceID), paymentID ? eq(PaymentTable.paymentID, paymentID) : undefined),
+      ),
+    )
+    .limit(1)
+    .for("update")
+  return payments.length > 0
 }

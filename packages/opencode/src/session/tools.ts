@@ -5,6 +5,7 @@ import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
 import { McpCatalog } from "@/mcp/catalog"
 import { Permission } from "@/permission"
+import { Wildcard } from "@opencode-ai/core/util/wildcard"
 import { Tool } from "@/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { ToolRegistry } from "@/tool/registry"
@@ -179,9 +180,11 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         }).pipe(Effect.orDie)
       }
       if (!dynamicWorkflowToolAllowed(dynamicWorkflow, toolID)) {
-        return Effect.fail(new PermissionV1.DeniedError({
-          ruleset: [{ permission: toolID, pattern: "*", action: "deny" }],
-        })).pipe(Effect.orDie)
+        return Effect.fail(
+          new PermissionV1.DeniedError({
+            ruleset: [{ permission: toolID, pattern: "*", action: "deny" }],
+          }),
+        ).pipe(Effect.orDie)
       }
       const action = evaluateDynamicWorkflowToolPermission({
         permission: req.permission,
@@ -190,31 +193,37 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         inheritedPermission: input.session.permission ?? [],
       })
       if (action === "deny") {
-        return Effect.fail(new PermissionV1.DeniedError({
-          ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []).filter(
-            (rule) => rule.action === "deny",
-          ),
-        })).pipe(Effect.orDie)
+        return Effect.fail(
+          new PermissionV1.DeniedError({
+            ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []).filter(
+              (rule) => rule.action === "deny",
+            ),
+          }),
+        ).pipe(Effect.orDie)
       }
       if (action === "allow") return Effect.void
       if (!dynamicWorkflow.interactive) {
-        return Effect.fail(new DynamicWorkflowPermissionRequiredError({
-          workflowID: dynamicWorkflow.workflowID,
-          permission: req.permission,
-          patterns: [...req.patterns],
-          toolID,
-        })).pipe(Effect.orDie)
+        return Effect.fail(
+          new DynamicWorkflowPermissionRequiredError({
+            workflowID: dynamicWorkflow.workflowID,
+            permission: req.permission,
+            patterns: [...req.patterns],
+            toolID,
+          }),
+        ).pipe(Effect.orDie)
       }
-      return permission.ask({
-        ...req,
-        metadata: {
-          ...req.metadata,
-          ...dynamicWorkflowApprovalMetadata(dynamicWorkflow, toolID),
-        },
-        sessionID: input.session.id,
-        tool: { messageID: input.processor.message.id, callID: options.toolCallId },
-        ruleset: [{ permission: req.permission, pattern: "*", action: "ask" }],
-      }).pipe(Effect.orDie)
+      return permission
+        .ask({
+          ...req,
+          metadata: {
+            ...req.metadata,
+            ...dynamicWorkflowApprovalMetadata(dynamicWorkflow, toolID),
+          },
+          sessionID: input.session.id,
+          tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+          ruleset: [{ permission: req.permission, pattern: "*", action: "ask" }],
+        })
+        .pipe(Effect.orDie)
     },
   })
 
@@ -537,7 +546,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   if (flags.experimentalCodeMode) return visibleDynamicWorkflowTools(tools, dynamicWorkflow)
 
   for (const [key, entry] of Object.entries(yield* mcp.tools())) {
-    const item = McpCatalog.convertTool(entry.def, entry.client, entry.timeout)
+    const item = McpCatalog.convertTool(
+      entry.def,
+      entry.client,
+      entry.timeout,
+      entry.invoke ? (args, options) => entry.invoke!(args, input.session.id, options) : undefined,
+    )
     const execute = item.execute
     if (!execute) continue
 
@@ -555,6 +569,16 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             { args: approved },
           )
           const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
+            for (const alias of entry.permissionAliases ?? []) {
+              const ruleset = Permission.merge(input.agent.permission, input.session.permission ?? [])
+              const denied = (
+                dynamicWorkflow ? [input.agent.permission, input.session.permission ?? []] : [ruleset]
+              ).some((rules) => {
+                const rule = Permission.evaluate(alias, "*", rules)
+                return rule.action === "deny" && !Wildcard.match(key, rule.permission)
+              })
+              if (denied) return yield* Effect.die(new PermissionV1.DeniedError({ ruleset }))
+            }
             yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
             return yield* Effect.promise(() => execute(approved, opts))
           }).pipe(
@@ -647,9 +671,7 @@ function visibleDynamicWorkflowTools<T>(
   permission: ReturnType<typeof readDynamicWorkflowSessionPermission>,
 ) {
   if (!permission) return tools
-  return Object.fromEntries(
-    Object.entries(tools).filter(([toolID]) => dynamicWorkflowToolAllowed(permission, toolID)),
-  )
+  return Object.fromEntries(Object.entries(tools).filter(([toolID]) => dynamicWorkflowToolAllowed(permission, toolID)))
 }
 
 function toRecord(value: unknown) {

@@ -119,6 +119,10 @@ function makeMcp(instructions: MCP.ServerInstructions[] = []) {
   return Layer.succeed(
     MCP.Service,
     MCP.Service.of({
+      inspect: () => Effect.succeed({}),
+      project: () => Effect.succeed({ pending: [], errors: [] }),
+      approveProject: () => Effect.die("unexpected MCP approval in prompt tests"),
+      setEnabled: () => Effect.die("unexpected MCP settings update in prompt tests"),
       status: () => Effect.succeed({}),
       clients: () => Effect.succeed({}),
       instructions: () => Effect.succeed(instructions),

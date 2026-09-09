@@ -79,10 +79,6 @@ export namespace Share {
     return (await Storage.read<Snapshot>(["share_snapshot", shareID]))?.data
   }
 
-  async function writeSnapshot(shareID: string, data: Data[]) {
-    await Storage.write<Snapshot>(["share_snapshot", shareID], { data })
-  }
-
   async function legacy(shareID: string) {
     const compaction: Compaction = (await Storage.read<Compaction>(["share_compaction", shareID])) ?? {
       data: [],
@@ -92,10 +88,7 @@ export namespace Share {
       prefix: ["share_event", shareID],
       before: compaction.event,
     }).then((x) => x.toReversed())
-    if (list.length === 0) {
-      if (compaction.data.length > 0) await writeSnapshot(shareID, compaction.data)
-      return compaction.data
-    }
+    if (list.length === 0) return compaction.data
 
     const next = merge(
       compaction.data,
@@ -104,13 +97,6 @@ export namespace Share {
       ),
     )
 
-    await Promise.all([
-      Storage.write(["share_compaction", shareID], {
-        event: list.at(-1)?.at(-1),
-        data: next,
-      }),
-      writeSnapshot(shareID, next),
-    ])
     return next
   }
 
@@ -121,9 +107,11 @@ export namespace Share {
       sessionID: body.sessionID,
       secret: crypto.randomUUID(),
     }
-    const exists = await get(info.id)
-    if (exists) throw new Errors.AlreadyExists(info.id)
-    await Promise.all([Storage.write(["share", info.id], info), writeSnapshot(info.id, [])])
+    await Storage.mutate<Info>(["share", info.id], (current) => {
+      if (current) throw new Errors.AlreadyExists(info.id)
+      return info
+    })
+    await Storage.mutate<Snapshot>(["share_snapshot", info.id], (current) => current ?? { data: [] })
     return info
   })
 
@@ -136,9 +124,8 @@ export namespace Share {
     if (!share) throw new Errors.NotFound(body.id)
     if (share.secret !== body.secret) throw new Errors.InvalidSecret(body.id)
     await Storage.remove(["share", body.id])
+    await Promise.all([Storage.remove(["share_snapshot", body.id]), Storage.remove(["share_compaction", body.id])])
     const groups = await Promise.all([
-      Storage.list({ prefix: ["share_snapshot", body.id] }),
-      Storage.list({ prefix: ["share_compaction", body.id] }),
       Storage.list({ prefix: ["share_event", body.id] }),
       Storage.list({ prefix: ["share_data", body.id] }),
     ])
@@ -162,13 +149,21 @@ export namespace Share {
       const share = await get(input.share.id)
       if (!share) throw new Errors.NotFound(input.share.id)
       if (share.secret !== input.share.secret) throw new Errors.InvalidSecret(input.share.id)
-      const data = (await readSnapshot(input.share.id)) ?? (await legacy(input.share.id))
-      await writeSnapshot(input.share.id, merge(data, input.data))
+      await Storage.mutate<Snapshot>(["share_snapshot", input.share.id], async (current) => ({
+        data: merge(current?.data ?? (await legacy(input.share.id)), input.data),
+      }))
     },
   )
 
   export async function data(shareID: string) {
-    return (await readSnapshot(shareID)) ?? legacy(shareID)
+    const snapshot = await readSnapshot(shareID)
+    if (snapshot) return snapshot
+    return (
+      await Storage.mutate<Snapshot>(
+        ["share_snapshot", shareID],
+        async (current) => current ?? { data: await legacy(shareID) },
+      )
+    ).data
   }
 
   export const syncOld = fn(

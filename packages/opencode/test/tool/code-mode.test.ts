@@ -371,6 +371,72 @@ describe("code mode execute", () => {
     expect(asked.map((req: any) => req.permission)).toEqual(["a_tool", "b_tool"])
   })
 
+  test("collision aliases restrict execution without granting the new name", async () => {
+    const called: string[] = []
+    for (const denied of ["old_ambiguous", "stable_tool"]) {
+      const tool = await build(
+        {
+          stable_tool: {
+            ...mcpTool("actual", () => {
+              called.push("actual")
+              return { content: [{ type: "text", text: "ok" }] }
+            }),
+            permissionAliases: ["old_ambiguous"],
+          },
+        },
+        undefined,
+        [{ permission: "old_ambiguous", pattern: "*", action: denied === "old_ambiguous" ? "deny" : "allow" }],
+      )
+      const asked: string[] = []
+      const output = await Effect.runPromise(
+        tool.execute(
+          { code: "try { return await tools.stable.tool({}) } catch (e) { return e.message }" },
+          {
+            ...ctx,
+            ask: (request) => {
+              asked.push(request.permission)
+              return request.permission === denied ? Effect.die(new Error(`denied ${denied}`)) : Effect.void
+            },
+          },
+        ),
+      )
+      expect(output.output).not.toBe("ok")
+      expect(asked).toEqual(denied === "old_ambiguous" ? [] : ["stable_tool"])
+    }
+    expect(called).toEqual([])
+  })
+
+  test("canonical aliases preserve default-deny allowlists without extra prompts", async () => {
+    const tool = await build(
+      {
+        stable_tool: {
+          ...mcpTool("actual", () => ({ content: [{ type: "text", text: "ok" }] })),
+          permissionAliases: ["old_tool"],
+        },
+      },
+      undefined,
+      [
+        { permission: "*", pattern: "*", action: "deny" },
+        { permission: "stable_tool", pattern: "*", action: "allow" },
+      ],
+    )
+    const asked: string[] = []
+    const output = await Effect.runPromise(
+      tool.execute(
+        { code: "return await tools.stable.tool({})" },
+        {
+          ...ctx,
+          ask: (request) =>
+            Effect.sync(() => {
+              asked.push(request.permission)
+            }),
+        },
+      ),
+    )
+    expect(output.output).toBe("ok")
+    expect(asked).toEqual(["stable_tool"])
+  })
+
   test("a denied permission fails the child call with a catchable message, not the whole execute", async () => {
     const denyCtx: Tool.Context = { ...ctx, ask: () => Effect.die(new Error("permission denied by user")) }
     const called: string[] = []

@@ -46,6 +46,8 @@ export const AssertInput = Schema.Struct({
   id: ID.pipe(Schema.optional),
   ...RequestFields,
   agent: AgentV2.ID.pipe(Schema.optional),
+  // Internal tool identities whose deny rules survive a catalog rename.
+  denyAliases: Schema.Array(Schema.String).pipe(Schema.optional),
 }).annotate({ identifier: "PermissionV2.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 
@@ -144,7 +146,8 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
 interface Pending {
   readonly request: Request
   readonly agent?: AgentV2.ID
-  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
+  readonly denyAliases?: readonly string[]
+  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError | BlockedError>
 }
 
 const layer = Layer.effect(
@@ -251,9 +254,7 @@ const layer = Layer.effect(
         (config.getPermissionSource
           ? config.getPermissionSource(source)
           : EffectRuntime.succeed<ClaudePermissionUpdate.Settings>({ permission: {} })
-        ).pipe(
-          EffectRuntime.map((settings) => [source, settings] as const),
-        ),
+        ).pipe(EffectRuntime.map((settings) => [source, settings] as const)),
       )
       const sources = new Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>(loaded)
       sources.set(
@@ -310,32 +311,53 @@ const layer = Layer.effect(
         ...order.flatMap((source) =>
           ClaudePermissionUpdate.settingsRules({ permission: sources.get(source)?.permission ?? {} }, availableTools),
         ),
-      ].map(
-        (rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }),
-      )
+      ].map((rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }))
       sessionPermissionRules.set(sessionID, permissions)
       if (!updates.some((update) => update.destination === "session" && update.type !== "setMode")) return
       const sessionPermissions = ClaudePermissionUpdate.settingsRules(
         { permission: sources.get("session")?.permission ?? {} },
         availableTools,
-      ).map(
-        (rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }),
-      )
+      ).map((rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action }))
       yield* sessions.setPermissions?.(sessionID, sessionPermissions) ?? EffectRuntime.void
     })
 
     function denied(input: AssertInput, rules: Permission.Ruleset) {
-      return input.resources.some((resource) => evaluate(input.action, resource, rules).effect === "deny")
+      return (
+        input.resources.some((resource) => evaluate(input.action, resource, rules).effect === "deny") ||
+        aliasDenied(input, rules)
+      )
+    }
+
+    function aliasDenied(input: AssertInput, rules: Permission.Ruleset) {
+      return (
+        input.denyAliases?.some((action) =>
+          input.resources.some((resource) => {
+            const rule = evaluate(action, resource, rules)
+            // A broad rule shared with the current identity is already evaluated there.
+            return rule.effect === "deny" && !Wildcard.match(input.action, rule.action)
+          }),
+        ) ?? false
+      )
     }
 
     function relevant(input: AssertInput, rules: Permission.Ruleset) {
-      return rules.filter((rule) => Wildcard.match(input.action, rule.action))
+      return rules.filter((rule) =>
+        [input.action, ...(input.denyAliases ?? [])].some((action) => Wildcard.match(action, rule.action)),
+      )
     }
 
+    const deniedAliasRules = EffectRuntime.fnUntraced(function* (input: AssertInput) {
+      if (!input.denyAliases?.length) return
+      const rules = yield* configured(input.sessionID, input.agent)
+      if (aliasDenied(input, rules)) return rules
+    })
+
     const evaluateInput = EffectRuntime.fnUntraced(function* (input: AssertInput) {
+      const aliasRules = input.denyAliases?.length ? yield* configured(input.sessionID, input.agent) : undefined
+      if (aliasRules && aliasDenied(input, aliasRules)) return { effect: "deny" as const, rules: aliasRules }
       if (input.source?.type === "tool" && promptToolGrants.has(toolCallKey(input.sessionID, input.source.callID)))
         return { effect: "allow" as const, rules: [] }
-      const rules = yield* configured(input.sessionID, input.agent)
+      const rules = aliasRules ?? (yield* configured(input.sessionID, input.agent))
       if (denied(input, rules)) return { effect: "deny" as const, rules }
       const hookDecision =
         input.source?.type === "tool"
@@ -388,11 +410,11 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: AgentV2.ID) =>
+    const create = (request: Request, agent?: AgentV2.ID, denyAliases?: readonly string[]) =>
       EffectRuntime.uninterruptible(
         EffectRuntime.gen(function* () {
-          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError | BlockedError>()
+          const item = { request, agent, denyAliases, deferred }
           if (pending.has(request.id)) return yield* EffectRuntime.die(`Duplicate pending permission ID: ${request.id}`)
           pending.set(request.id, item)
           yield* events
@@ -412,9 +434,11 @@ const layer = Layer.effect(
       const decision = hook ? yield* hook.run(value) : undefined
       if (decision?.behavior === "allow" && decision.updatedPermissions)
         yield* applyPermissionUpdates(input.sessionID, decision.updatedPermissions, hook?.availableTools ?? [])
+      if (decision?.behavior === "allow" && (yield* deniedAliasRules(input)))
+        return { id: value.id, effect: "deny" as const }
       if (decision?.behavior === "allow") return { id: value.id, effect: "allow" as const }
       if (decision?.behavior === "deny") return { id: value.id, effect: "deny" as const }
-      if (result.effect === "ask") yield* create(value, input.agent)
+      if (result.effect === "ask") yield* create(value, input.agent, input.denyAliases)
       return { id: value.id, effect: result.effect }
     })
 
@@ -433,10 +457,12 @@ const layer = Layer.effect(
             input.source?.type === "tool"
               ? toolPermissionRequestHooks.get(toolCallKey(input.sessionID, input.source.callID))
               : undefined
-          const decision = hook ? yield* hook.run(value) : undefined
+          const decision = hook ? yield* restore(hook.run(value)) : undefined
           if (decision?.behavior === "allow") {
             if (decision.updatedPermissions)
               yield* applyPermissionUpdates(input.sessionID, decision.updatedPermissions, hook?.availableTools ?? [])
+            const denied = yield* deniedAliasRules(input)
+            if (denied) return yield* new BlockedError({ rules: relevant(input, denied) })
             if (input.source?.type === "tool") promptToolGrants.add(toolCallKey(input.sessionID, input.source.callID))
             if (!decision.updatedInput || input.source?.type !== "tool") return
             return yield* EffectRuntime.die(
@@ -451,7 +477,7 @@ const layer = Layer.effect(
             if (decision.interrupt) return yield* EffectRuntime.interrupt
             return yield* decision.message ? new CorrectedError({ feedback: decision.message }) : new DeclinedError()
           }
-          const item = yield* create(value, input.agent)
+          const item = yield* create(value, input.agent, input.denyAliases)
           return yield* restore(Deferred.await(item.deferred)).pipe(
             EffectRuntime.ensuring(
               EffectRuntime.sync(() => {
@@ -501,6 +527,16 @@ const layer = Layer.effect(
             return
           }
 
+          const aliasRules = yield* deniedAliasRules({
+            ...existing.request,
+            agent: existing.agent,
+            denyAliases: existing.denyAliases,
+          }).pipe(EffectRuntime.catchTag("Session.NotFoundError", () => EffectRuntime.succeed(missingAgentPermissions)))
+          if (aliasRules) {
+            yield* Deferred.fail(existing.deferred, new BlockedError({ rules: aliasRules }))
+            pending.delete(input.requestID)
+            return
+          }
           if (input.reply === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,
@@ -530,7 +566,7 @@ const layer = Layer.effect(
 
           const rememberedRules = yield* savedRules()
           for (const [id, item] of pending) {
-            const input = { ...item.request }
+            const input = { ...item.request, denyAliases: item.denyAliases }
             const rules = yield* configured(item.request.sessionID, item.agent).pipe(
               EffectRuntime.catchTag("Session.NotFoundError", () => EffectRuntime.succeed(undefined)),
             )

@@ -10,6 +10,7 @@ import { ContextProgress } from "../src-ink/context-progress"
 import { Markdown } from "../src-ink/markdown"
 import { SelectList } from "../src-ink/select-list"
 import { StructuredDiff } from "../src-ink/structured-diff"
+import { ColorDiff } from "../src-ink/claude/color-diff"
 import { adaptSessionMessages } from "../src-ink/state"
 import { isToolResultTruncated, ToolMessage } from "../src-ink/tool-message"
 
@@ -113,7 +114,7 @@ test("context progress keeps one dotted glyph while increasing its CCB theme col
   expect(fortyThreePercent).not.toMatch(/[▏▎▍▌▋▊▉█]/)
 })
 
-test("CCB Edit tool renders success color and full red-green word diff", () => {
+test("Edit tool renders success color and muted red-green word diff", () => {
   const previous = process.env.COLORTERM
   const previousLevel = chalk.level
   process.env.COLORTERM = "truecolor"
@@ -160,10 +161,49 @@ test("CCB Edit tool renders success color and full red-green word diff", () => {
   expect(compact).toContain(`Update(${join("src", "demo.ts")})`.replace(/\s/g, ""))
   expect(compact).toContain("Added1line,removed1line")
   expect(raw).toContain("\u001b[38;2;78;186;101m")
-  expect(raw).toContain("\u001b[48;2;2;40;0m")
-  expect(raw).toContain("\u001b[48;2;61;1;0m")
-  expect(raw).toContain("\u001b[48;2;4;71;0m")
-  expect(raw).toContain("\u001b[48;2;92;2;0m")
+  expect(raw).toContain("\u001b[48;2;28;48;34m")
+  expect(raw).toContain("\u001b[48;2;58;30;32m")
+  expect(raw).toContain("\u001b[48;2;40;72;47m")
+  expect(raw).toContain("\u001b[48;2;85;40;43m")
+})
+
+test.each(["todowrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"])("%s hides successful updates but shows failures", (name) => {
+  const failed = render(
+    <ToolMessage
+      part={toolPart(name, { todos: [] }, {}, "error", "Unable to update todos")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  )
+  expect(failed.replace(/\s/g, "")).toContain("Unabletoupdatetodos")
+  expect(render(
+    <ToolMessage
+      part={toolPart(name, { todos: [] }, {}, "completed", "updated")}
+      contentExpanded={false}
+      suppressExpandHint={false}
+    />,
+  )).not.toContain("updated")
+})
+
+test("Windows Terminal diff keeps muted truecolor without COLORTERM", () => {
+  const previous = { colorterm: process.env.COLORTERM, session: process.env.WT_SESSION }
+  delete process.env.COLORTERM
+  process.env.WT_SESSION = "diff-test"
+  try {
+    const diff = new ColorDiff({ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] }, null, "test.txt", null)
+    const raw = diff.render("dark", 40, false)!.join("\n")
+    expect(raw).toContain("\u001b[48;2;28;48;34m")
+    expect(raw).toContain("\u001b[48;2;58;30;32m")
+    expect(raw).not.toContain("\u001b[48;5;22m")
+    const ansi = diff.render("dark-ansi", 40, false)!.join("\n")
+    expect(ansi).not.toContain("\u001b[48;2;")
+    expect(stripAnsi(ansi)).toBe(stripAnsi(raw))
+  } finally {
+    if (previous.colorterm === undefined) delete process.env.COLORTERM
+    else process.env.COLORTERM = previous.colorterm
+    if (previous.session === undefined) delete process.env.WT_SESSION
+    else process.env.WT_SESSION = previous.session
+  }
 })
 
 test("CCB Bash tool uses the Bash header and running response style", () => {
@@ -352,6 +392,19 @@ test("CCB WebFetch and WebSearch render real Stodex result boundaries", () => {
   expect(search).toContain('WebSearch("stodex")')
   expect(search).toContain("Did1searchin1ms")
   expect(search).not.toContain("results")
+})
+
+test.each([
+  { label: "missing duration", metadata: { provider: "exa" }, start: undefined, end: 1000, summary: "Did1search" },
+  { label: "infinite duration", metadata: { provider: "exa", durationSeconds: Infinity }, start: 500, end: 1000, summary: "Did1searchin500ms" },
+  { label: "native groups", metadata: { results: [{ tool_use_id: "a", content: [] }, { tool_use_id: "b", content: [] }], durationSeconds: 2 }, start: 500, end: 1000, summary: "Did2searchesin2s" },
+])("WebSearch fallback shares Claude's summary for $label", (value) => {
+  const part = toolPart("websearch", { query: "stodex" }, value.metadata, "completed", "Search results")
+  const output = render(<ToolMessage part={{ ...part, state: { ...part.state, time: { start: value.start, end: value.end } } } as ToolPart}
+    contentExpanded={false} suppressExpandHint={false} />).replace(/\s/g, "")
+  expect(output).toContain(value.summary)
+  expect(output).not.toMatch(/NaN|Infinity/)
+  if (value.summary === "Did1search") expect(output).not.toContain("Did1searchin")
 })
 
 test("CCB Skill and Question render dedicated completion messages", () => {

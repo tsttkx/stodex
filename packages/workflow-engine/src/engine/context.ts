@@ -11,6 +11,7 @@ export type SharedResources = {
   semaphore: Semaphore
   budget: Budget
   agentCountBox: { value: number }
+  pendingOperations: Set<Promise<unknown>>
   /** Increasing sequence number for agent() calls; stamps agent_started/agent_done for precise progress correlation. Shared across sub-workflows. */
   agentIdSeq: { value: number }
   depth: number
@@ -40,6 +41,7 @@ export function createSharedResources(
     semaphore: new Semaphore(concurrency),
     budget: new Budget(budgetTotal, concurrency),
     agentCountBox: { value: 0 },
+    pendingOperations: new Set(),
     agentIdSeq: { value: 0 },
     depth: 0,
   }

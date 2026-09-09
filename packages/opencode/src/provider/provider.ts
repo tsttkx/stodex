@@ -179,29 +179,6 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           },
         },
       }),
-    opencode: Effect.fnUntraced(function* (input: Info) {
-      const env = yield* dep.env()
-      const hasKey = iife(() => {
-        if (input.env.some((item) => env[item])) return true
-        return false
-      })
-      const ok =
-        hasKey ||
-        Boolean(yield* dep.auth(input.id)) ||
-        Boolean((yield* dep.config()).provider?.[input.id]?.options?.apiKey)
-
-      if (!ok) {
-        for (const [key, value] of Object.entries(input.models)) {
-          if (value.cost.input === 0) continue
-          delete input.models[key]
-        }
-      }
-
-      return {
-        autoload: Object.keys(input.models).length > 0,
-        options: ok ? {} : { apiKey: "public" },
-      }
-    }),
     openai: () =>
       Effect.succeed({
         autoload: false,
@@ -1029,6 +1006,9 @@ export const Model = Schema.Struct({
   name: Schema.String,
   family: optional(Schema.String),
   capabilities: ProviderCapabilities,
+  thinking: optional(ModelV2.Info.fields.thinking),
+  requestModelId: optional(Schema.String),
+  omitMaxOutputTokens: optional(Schema.Boolean),
   cost: ProviderCost,
   limit: ProviderLimit,
   status: ModelStatus,
@@ -1368,7 +1348,7 @@ const layer = Layer.effect(
         }
 
         const configProviders = Object.entries(cfg.provider ?? {})
-        const disabled = new Set(cfg.disabled_providers ?? [])
+        const disabled = new Set([ProviderV2.ID.opencode, ...(cfg.disabled_providers ?? [])])
         const enabled = cfg.enabled_providers ? new Set(cfg.enabled_providers) : null
 
         function isProviderAllowed(providerID: ProviderV2.ID): boolean {
@@ -1427,9 +1407,12 @@ const layer = Layer.effect(
                 },
                 output: {
                   text: model.modalities?.output?.includes("text") ?? existingModel?.capabilities.output.text ?? true,
-                  audio: model.modalities?.output?.includes("audio") ?? existingModel?.capabilities.output.audio ?? false,
-                  image: model.modalities?.output?.includes("image") ?? existingModel?.capabilities.output.image ?? false,
-                  video: model.modalities?.output?.includes("video") ?? existingModel?.capabilities.output.video ?? false,
+                  audio:
+                    model.modalities?.output?.includes("audio") ?? existingModel?.capabilities.output.audio ?? false,
+                  image:
+                    model.modalities?.output?.includes("image") ?? existingModel?.capabilities.output.image ?? false,
+                  video:
+                    model.modalities?.output?.includes("video") ?? existingModel?.capabilities.output.video ?? false,
                   pdf: model.modalities?.output?.includes("pdf") ?? existingModel?.capabilities.output.pdf ?? false,
                 },
                 interleaved:
@@ -1486,10 +1469,13 @@ const layer = Layer.effect(
 
           const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
           if (providerID === ProviderV2.ID.opencode) {
-            yield* Effect.logWarning("Skipping model API because providerName 'opencode' is reserved for OpenCode Zen", {
-              catalogProvider,
-              modelID,
-            })
+            yield* Effect.logWarning(
+              "Skipping model API because OpenCode Zen has been removed from Stodex",
+              {
+                catalogProvider,
+                modelID,
+              },
+            )
             continue
           }
 
@@ -1549,7 +1535,7 @@ const layer = Layer.effect(
           for (const providerID of targets) {
             if (disabled.has(providerID)) continue
             if (modelAPIProviderIDs.has(providerID)) continue
-            if (providerID !== ProviderV2.ID.opencode && !cfg.provider?.[providerID] && !providers[providerID]) continue
+            if (!cfg.provider?.[providerID] && !providers[providerID]) continue
             const data = database[providerID]
             if (!data) continue
             const result = yield* fn(data)

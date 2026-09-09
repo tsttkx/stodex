@@ -31,6 +31,10 @@ import type {
   SessionsCommitOutput,
   SessionsContextInput,
   SessionsContextOutput,
+  SessionsTasksInput,
+  SessionsTasksOutput,
+  SessionsClearCompletedTasksInput,
+  SessionsClearCompletedTasksOutput,
   SessionsContextRequestInput,
   SessionsContextRequestOutput,
   SessionsHistoryInput,
@@ -89,6 +93,8 @@ import type {
   CommandsListOutput,
   SkillsListInput,
   SkillsListOutput,
+  SkillsUpdateModeInput,
+  SkillsUpdateModeOutput,
   EventsSubscribeOutput,
   PtysListInput,
   PtysListOutput,
@@ -461,6 +467,29 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
+      tasks: (input: SessionsTasksInput, requestOptions?: RequestOptions) =>
+        request<SessionsTasksOutput>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/task`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      clearCompletedTasks: (input: SessionsClearCompletedTasksInput, requestOptions?: RequestOptions) =>
+        request<SessionsClearCompletedTasksOutput>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/task/clear-completed`,
+            body: { listID: input["listID"] },
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ),
       contextRequest: (input: SessionsContextRequestInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: SessionsContextRequestOutput }>(
           {
@@ -829,6 +858,19 @@ export function make(options: ClientOptions) {
             query: { location: input?.["location"] },
             successStatus: 200,
             declaredStatuses: [401, 400],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      updateMode: (input: SkillsUpdateModeInput, requestOptions?: RequestOptions) =>
+        request<SkillsUpdateModeOutput>(
+          {
+            method: "PATCH",
+            path: `/api/skill/mode`,
+            query: { location: input["location"] },
+            body: { name: input["name"], mode: input["mode"] },
+            successStatus: 200,
+            declaredStatuses: [400, 500, 401],
             empty: false,
           },
           requestOptions,

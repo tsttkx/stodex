@@ -35,6 +35,10 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 const mcp = Layer.succeed(
   MCP.Service,
   MCP.Service.of({
+    inspect: () => Effect.succeed({}),
+    project: () => Effect.succeed({ pending: [], errors: [] }),
+    approveProject: () => Effect.die("unexpected MCP approval in snapshot tests"),
+    setEnabled: () => Effect.die("unexpected MCP settings update in snapshot tests"),
     status: () => Effect.succeed({}),
     clients: () => Effect.succeed({}),
     instructions: () => Effect.succeed([]),

@@ -9,6 +9,7 @@ import { ConfigHook } from "./config/hook"
 import { FSUtil } from "./fs-util"
 import { AbsolutePath } from "./schema"
 import { SkillDiscovery } from "./skill/discovery"
+import { SkillSettings } from "./skill/settings"
 import { State } from "./state"
 
 export const DirectorySource = Skill.DirectorySource
@@ -30,6 +31,8 @@ const Frontmatter = Schema.Struct({
   name: Schema.String.pipe(Schema.optional),
   description: Schema.String.pipe(Schema.optional),
   slash: Schema.Boolean.pipe(Schema.optional),
+  "disable-model-invocation": Schema.Unknown.pipe(Schema.optional),
+  "user-invocable": Schema.Unknown.pipe(Schema.optional),
   hooks: ConfigHook.Info.pipe(Schema.optional),
 })
 const decodeFrontmatter = Schema.decodeUnknownOption(Frontmatter)
@@ -56,6 +59,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const discovery = yield* SkillDiscovery.Service
     const fs = yield* FSUtil.Service
+    const settings = yield* SkillSettings.Service
 
     const state = State.create<Data, Draft>({
       initial: () => ({ sources: [] }),
@@ -94,6 +98,7 @@ const layer = Layer.effect(
             name,
             description: frontmatter.description,
             slash: frontmatter.slash,
+            ...SkillSettings.invocationSettings(frontmatter),
             hooks: frontmatter.hooks,
             location: AbsolutePath.make(filepath),
             content: markdown.content,
@@ -114,7 +119,7 @@ const layer = Layer.effect(
         cache.set(key, loaded)
         for (const skill of loaded) skills.set(skill.name, skill)
       }
-      return Array.from(skills.values())
+      return yield* settings.apply(Array.from(skills.values()))
     })
     const list = Effect.fn("SkillV2.list")(function* () {
       return yield* listSources(state.get().sources)
@@ -141,4 +146,4 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [SkillDiscovery.node, FSUtil.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [SkillDiscovery.node, FSUtil.node, SkillSettings.node] })

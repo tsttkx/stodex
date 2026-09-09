@@ -2027,6 +2027,30 @@ export type SessionsContextOutput = {
   >
 }["data"]
 
+export type SessionsTasksInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsTasksOutput = {
+  readonly listID: string
+  readonly tasks: ReadonlyArray<{
+    readonly id: string
+    readonly subject: string
+    readonly description: string
+    readonly activeForm?: string
+    readonly owner?: string
+    readonly status: "pending" | "in_progress" | "completed"
+    readonly blocks: ReadonlyArray<string>
+    readonly blockedBy: ReadonlyArray<string>
+    readonly metadata?: { readonly [x: string]: JsonValue }
+  }>
+}
+
+export type SessionsClearCompletedTasksInput = {
+  readonly sessionID: { readonly sessionID: string }["sessionID"]
+  readonly listID: { readonly listID: string }["listID"]
+}
+
+export type SessionsClearCompletedTasksOutput = boolean
+
 export type SessionsContextRequestInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionsContextRequestOutput = {
@@ -3648,9 +3672,24 @@ export type ModelsListOutput = {
         }
     readonly capabilities: {
       readonly tools: boolean
+      readonly reasoning?: boolean
       readonly input: ReadonlyArray<string>
       readonly output: ReadonlyArray<string>
     }
+    readonly thinking?: {
+      readonly mode: "effort" | "budget" | "google-level" | "anthropic-adaptive" | "anthropic-budget-effort"
+      readonly efforts: ReadonlyArray<"minimal" | "low" | "medium" | "high" | "xhigh" | "max">
+      readonly defaultLevel?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+      readonly effortMap?: { readonly [x: string]: string }
+      readonly supportsDisplay?: boolean
+      readonly effortRouting?: { readonly [x: string]: string }
+      readonly effortBudgets?: { readonly [x: string]: number | "Infinity" | "-Infinity" | "NaN" }
+      readonly suppressWhenOff?: boolean
+      readonly requiresEffort?: boolean
+    }
+    readonly compat?: { readonly [x: string]: JsonValue }
+    readonly requestModelId?: string
+    readonly omitMaxOutputTokens?: boolean
     readonly request: {
       readonly headers: { readonly [x: string]: string }
       readonly body: { readonly [x: string]: JsonValue }
@@ -4234,6 +4273,1225 @@ export type SkillsListOutput = {
     readonly name: string
     readonly description?: string
     readonly slash?: boolean
+    readonly mode?: "on" | "name-only" | "user-only" | "off"
+    readonly disableModelInvocation?: boolean
+    readonly userInvocable?: boolean
+    readonly hooks?: {
+      readonly PreToolUse?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PostToolUse?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PostToolUseFailure?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PermissionDenied?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly Notification?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly UserPromptSubmit?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly SessionStart?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly SessionEnd?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly Stop?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly StopFailure?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly SubagentStart?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly SubagentStop?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PreCompact?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PostCompact?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly PermissionRequest?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly Setup?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly TeammateIdle?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly TaskCreated?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly TaskCompleted?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly Elicitation?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly ElicitationResult?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly ConfigChange?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly WorktreeCreate?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly WorktreeRemove?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly InstructionsLoaded?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly CwdChanged?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+      readonly FileChanged?: ReadonlyArray<{
+        readonly matcher?: string | null
+        readonly hooks: ReadonlyArray<
+          | {
+              readonly type: "command"
+              readonly command: string
+              readonly if?: string | null
+              readonly shell?: "bash" | "powershell" | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+              readonly async?: boolean | null
+              readonly asyncRewake?: boolean | null
+            }
+          | {
+              readonly type: "prompt"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "agent"
+              readonly prompt: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly model?: string | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+          | {
+              readonly type: "http"
+              readonly url: string
+              readonly if?: string | null
+              readonly timeout?: number | "Infinity" | "-Infinity" | "NaN" | null
+              readonly headers?: { readonly [x: string]: string } | null
+              readonly allowedEnvVars?: ReadonlyArray<string> | null
+              readonly statusMessage?: string | null
+              readonly once?: boolean | null
+            }
+        >
+      }> | null
+    }
+    readonly location: string
+    readonly content: string
+  }>
+}
+
+export type SkillsUpdateModeInput = {
+  readonly location?: {
+    readonly location?: { readonly directory?: string | undefined; readonly workspace?: string | undefined } | undefined
+  }["location"]
+  readonly name: { readonly name: string; readonly mode: "on" | "name-only" | "user-only" | "off" }["name"]
+  readonly mode: { readonly name: string; readonly mode: "on" | "name-only" | "user-only" | "off" }["mode"]
+}
+
+export type SkillsUpdateModeOutput = {
+  readonly location: {
+    readonly directory: string
+    readonly workspaceID?: string
+    readonly project: { readonly id: string; readonly directory: string }
+  }
+  readonly data: ReadonlyArray<{
+    readonly name: string
+    readonly description?: string
+    readonly slash?: boolean
+    readonly mode?: "on" | "name-only" | "user-only" | "off"
+    readonly disableModelInvocation?: boolean
+    readonly userInvocable?: boolean
     readonly hooks?: {
       readonly PreToolUse?: ReadonlyArray<{
         readonly matcher?: string | null

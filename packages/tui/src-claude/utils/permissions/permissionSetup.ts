@@ -1,3 +1,4 @@
+import { isBypassPermissionsModeDisabled } from './bypassAvailability.js'
 import { feature } from 'bun:bundle'
 import { relative } from 'path'
 import {
@@ -1364,24 +1365,7 @@ export function hasAutoModeOptInAnySource(): boolean {
   return hasAutoModeOptIn()
 }
 
-/**
- * Checks if bypassPermissions mode is currently disabled by Statsig gate or settings.
- * This is a synchronous version that uses cached Statsig values.
- */
-export function isBypassPermissionsModeDisabled(): boolean {
-  const growthBookDisableBypassPermissionsMode =
-    checkStatsigFeatureGate_CACHED_MAY_BE_STALE(
-      'tengu_disable_bypass_permissions_mode',
-    )
-  const settings = getSettings_DEPRECATED() || {}
-  const settingsDisableBypassPermissionsMode =
-    settings.permissions?.disableBypassPermissionsMode === 'disable'
-
-  return (
-    growthBookDisableBypassPermissionsMode ||
-    settingsDisableBypassPermissionsMode
-  )
-}
+export { isBypassPermissionsModeDisabled } from './bypassAvailability.js'
 
 /**
  * Creates an updated context with bypassPermissions disabled

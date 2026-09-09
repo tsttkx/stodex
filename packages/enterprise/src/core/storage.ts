@@ -4,7 +4,9 @@ import { lazy } from "@opencode-ai/core/util/lazy"
 export namespace Storage {
   export interface Adapter {
     read(path: string): Promise<string | undefined>
+    readVersioned(path: string): Promise<{ value: string; etag: string } | undefined>
     write(path: string, value: string): Promise<void>
+    compareAndSwap(path: string, value: string, etag?: string): Promise<boolean>
     remove(path: string): Promise<void>
     list(options?: { prefix?: string; limit?: number; after?: string; before?: string }): Promise<string[]>
   }
@@ -28,6 +30,29 @@ export namespace Storage {
           },
         })
         if (!response.ok) throw new Error(`Failed to write ${path}: ${response.status}`)
+      },
+
+      async readVersioned(path) {
+        const response = await client.fetch(`${base}/${path}`)
+        if (response.status === 404) return undefined
+        if (!response.ok) throw new Error(`Failed to read ${path}: ${response.status}`)
+        const etag = response.headers.get("etag")
+        if (!etag) throw new Error(`Missing ETag for ${path}`)
+        return { value: await response.text(), etag }
+      },
+
+      async compareAndSwap(path, value, etag) {
+        const response = await client.fetch(`${base}/${path}`, {
+          method: "PUT",
+          body: value,
+          headers: {
+            "Content-Type": "application/json",
+            ...(etag ? { "If-Match": etag } : { "If-None-Match": "*" }),
+          },
+        })
+        if (response.status === 412 || response.status === 409) return false
+        if (!response.ok) throw new Error(`Failed to write ${path}: ${response.status}`)
+        return true
       },
 
       async remove(path: string): Promise<void> {
@@ -102,6 +127,18 @@ export namespace Storage {
 
   export function write<T>(key: string[], value: T) {
     return adapter().write(resolve(key), JSON.stringify(value))
+  }
+
+  // Object-store preconditions serialize updates across workers and service instances.
+  // The callback can run again after a conflict and must not perform external writes.
+  export async function mutate<T>(key: string[], fn: (current: T | undefined) => T | Promise<T>) {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const current = await adapter().readVersioned(resolve(key))
+      const next = await fn(current ? (JSON.parse(current.value) as T) : undefined)
+      if (await adapter().compareAndSwap(resolve(key), JSON.stringify(next), current?.etag)) return next
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, 2 ** attempt) * Math.random()))
+    }
+    throw new Error(`Concurrent updates prevented writing ${resolve(key)}`)
   }
 
   export function remove(key: string[]) {

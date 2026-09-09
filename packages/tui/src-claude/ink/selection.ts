@@ -43,9 +43,9 @@ export type SelectionState = {
    *  scroll time since the screen's softWrap bitmap shifts with content.
    *  getSelectedText uses these to join wrapped rows back into logical
    *  lines. */
-  scrolledOffAboveSW: boolean[]
+  scrolledOffAboveSW: Array<boolean | number>
   /** Parallel to scrolledOffBelow. */
-  scrolledOffBelowSW: boolean[]
+  scrolledOffBelowSW: Array<boolean | number>
   /** Pre-clamp anchor row. Set when shiftSelection clamps anchor so a
    *  reverse scroll can restore the true position and pop accumulators.
    *  Without this, PgDn (clamps anchor) → PgUp leaves anchor at the wrong
@@ -750,7 +750,7 @@ function extractRowText(
 function joinRows(
   lines: string[],
   text: string,
-  sw: boolean | undefined,
+  sw: boolean | number | undefined,
 ): void {
   if (sw && lines.length > 0) {
     lines[lines.length - 1] += text

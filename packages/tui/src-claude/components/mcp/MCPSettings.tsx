@@ -139,29 +139,6 @@ export function MCPSettings(t0) {
     t6 = $[9];
   }
   React.useEffect(t5, t6);
-  let t7;
-  let t8;
-  if ($[10] !== agentMcpServers.length || $[11] !== filteredClients.length || $[12] !== onComplete || $[13] !== servers.length) {
-    t7 = () => {
-      if (servers.length === 0 && filteredClients.length > 0) {
-        return;
-      }
-      if (servers.length === 0 && agentMcpServers.length === 0) {
-        onComplete("No MCP servers configured. Please run /doctor if this is unexpected. Otherwise, run `claude mcp --help` or visit https://code.claude.com/docs/en/mcp to learn more.");
-      }
-    };
-    t8 = [servers.length, filteredClients.length, agentMcpServers.length, onComplete];
-    $[10] = agentMcpServers.length;
-    $[11] = filteredClients.length;
-    $[12] = onComplete;
-    $[13] = servers.length;
-    $[14] = t7;
-    $[15] = t8;
-  } else {
-    t7 = $[14];
-    t8 = $[15];
-  }
-  useEffect(t7, t8);
   switch (viewState.type) {
     case "list":
       {

@@ -243,6 +243,53 @@ describe("applyDirectoryEvent", () => {
     expect(store.session_status.ses_1).toBeUndefined()
   })
 
+  test.each([
+    { session: [], parentID: undefined },
+    { session: [rootSession({ id: "a" })], parentID: undefined },
+    { session: [rootSession({ id: "z", archived: 10 })], parentID: undefined },
+    { session: [rootSession({ id: "a" })], parentID: "parent" },
+  ])("archives an unloaded session without reading a missing or neighboring entry", ({ session, parentID }) => {
+    const [store, setStore] = createStore(
+      baseState({
+        session: [...session],
+        sessionTotal: 8,
+        todo: { missing: [] },
+        permission: { missing: [] },
+        question: { missing: [] },
+        session_status: { missing: { type: "busy" } },
+      }),
+    )
+    applyDirectoryEvent({
+      event: { type: "session.updated", properties: { info: rootSession({ id: "missing", parentID, archived: 10 }) } },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.session.map((entry) => entry.id)).toEqual(session.map((entry) => entry.id))
+    expect(store.sessionTotal).toBe(parentID ? 8 : 7)
+    expect(store.todo.missing).toBeUndefined()
+    expect(store.permission.missing).toBeUndefined()
+    expect(store.question.missing).toBeUndefined()
+    expect(store.session_status.missing).toBeUndefined()
+  })
+
+  test("does not recount an already loaded archived session update", () => {
+    const [store, setStore] = createStore(
+      baseState({ session: [rootSession({ id: "a", archived: 10 })], sessionTotal: 3 }),
+    )
+    applyDirectoryEvent({
+      event: { type: "session.updated", properties: { info: rootSession({ id: "a", archived: 10 }) } },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.sessionTotal).toBe(3)
+  })
+
   test("cleans session caches when deleted and decrements only root totals", () => {
     const cases = [
       { info: rootSession({ id: "ses_1" }), expectedTotal: 1 },

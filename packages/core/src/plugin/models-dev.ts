@@ -1,5 +1,7 @@
 import { define } from "./internal"
+import { ModelV2 } from "../model"
 import type { ModelV2Info } from "@opencode-ai/sdk/v2/types"
+import { applyModelPolicy } from "../model-policy"
 import { Effect, Stream } from "effect"
 import { EventV2 } from "../event"
 import { ModelsDev } from "../models-dev"
@@ -84,22 +86,23 @@ function applyModel(
   } = {},
 ) {
   draft.name = input.name ?? model.name
-  draft.family = model.family
+  draft.family = model.family === undefined ? undefined : ModelV2.Family.make(model.family)
   draft.api = model.provider?.npm
     ? {
-        id: model.id,
+        id: ModelV2.ID.make(model.id),
         type: "aisdk",
         package: model.provider.npm,
         url: model.provider.api,
       }
     : {
-        id: model.id,
+        id: ModelV2.ID.make(model.id),
         type: "native",
         url: model.provider?.api,
         settings: {},
       }
   draft.capabilities = {
     tools: model.tool_call,
+    reasoning: model.reasoning,
     input: [...(model.modalities?.input ?? [])],
     output: [...(model.modalities?.output ?? [])],
   }
@@ -109,7 +112,7 @@ function applyModel(
       .flatMap((item) => item.values)
       .filter((id): id is string => id !== null)
       .map((id) => ({
-        id,
+        id: ModelV2.VariantID.make(id),
         headers: {},
         body:
           (model.provider?.npm ?? input.package) === "@ai-sdk/anthropic"
@@ -119,7 +122,7 @@ function applyModel(
   draft.time.released = released(model.release_date)
   draft.cost = input.cost ?? cost(model.cost)
   draft.status = model.status ?? "active"
-  draft.enabled = true
+  draft.enabled = model.status !== "deprecated"
   draft.limit = {
     context: model.limit.context,
     input: model.limit.input,
@@ -138,7 +141,7 @@ export const ModelsDevPlugin = define({
       Effect.fn(function* (integrations) {
         const data = yield* modelsDev.get()
         for (const item of Object.values(data)) {
-          if (item.env.length === 0) continue
+          if (item.id === "opencode" || item.env.length === 0) continue
           const integrationID = item.id
           integrations.update(integrationID, (integration) => (integration.name = item.name))
           integrations.method.update({
@@ -156,6 +159,7 @@ export const ModelsDevPlugin = define({
       Effect.fn(function* (catalog) {
         const data = yield* modelsDev.get()
         for (const item of Object.values(data)) {
+          if (item.id === "opencode") continue
           const providerID = ProviderV2.ID.make(item.id)
           catalog.provider.update(providerID, (provider) => {
             provider.name = item.name
@@ -174,18 +178,20 @@ export const ModelsDevPlugin = define({
 
           for (const model of Object.values(item.models)) {
             const baseCost = cost(model.cost)
-            catalog.model.update(providerID, model.id, (draft) =>
-              applyModel(draft, model, { cost: baseCost, package: item.npm }),
-            )
+            catalog.model.update(providerID, model.id, (draft) => {
+              applyModel(draft, model, { cost: baseCost, package: item.npm })
+              applyModelPolicy(draft, catalog.provider.get(providerID)!.provider)
+            })
             for (const [mode, options] of Object.entries(model.experimental?.modes ?? {})) {
-              catalog.model.update(providerID, `${model.id}-${mode}`, (draft) =>
+              catalog.model.update(providerID, `${model.id}-${mode}`, (draft) => {
                 applyModel(draft, model, {
                   name: modeName(model, mode),
                   cost: mergeCost(baseCost, options.cost),
                   request: options.provider,
                   package: item.npm,
-                }),
-              )
+                })
+                applyModelPolicy(draft, catalog.provider.get(providerID)!.provider)
+              })
             }
           }
         }

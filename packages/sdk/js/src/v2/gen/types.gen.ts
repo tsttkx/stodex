@@ -77,6 +77,7 @@ export type Event =
   | EventCoordinatorUpdated
   | EventDynamicWorkflowUpdated
   | EventTodoUpdated
+  | EventTaskListUpdated
   | EventLspUpdated
   | EventPermissionAsked
   | EventPermissionReplied
@@ -1533,6 +1534,13 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "task.list.updated"
+        properties: {
+          listID: string
+        }
+      }
+    | {
+        id: string
         type: "lsp.updated"
         properties: {
           [key: string]: unknown
@@ -1942,6 +1950,12 @@ export type ProviderConfig = {
       release_date?: string
       attachment?: boolean
       reasoning?: boolean
+      thinking?: ModelThinkingConfig
+      compat?: {
+        [key: string]: unknown
+      }
+      requestModelId?: string
+      omitMaxOutputTokens?: boolean
       temperature?: boolean
       tool_call?: boolean
       interleaved?:
@@ -2080,6 +2094,8 @@ export type Config = {
   $schema?: string
   shell?: string
   logLevel?: LogLevel
+  showTurnDuration?: boolean
+  showRecaps?: boolean
   editorMode?: "normal" | "vim" | "emacs"
   shiftEnterKeyBindingInstalled?: boolean
   server?: ServerConfig
@@ -2270,6 +2286,9 @@ export type Model = {
           field: "reasoning" | "reasoning_content" | "reasoning_details"
         }
   }
+  thinking?: ModelThinkingConfig
+  requestModelId?: string
+  omitMaxOutputTokens?: boolean
   cost: {
     input: number
     output: number
@@ -2717,6 +2736,39 @@ export type FormatterStatus = {
   enabled: boolean
 }
 
+export type McpServerNotFoundError = {
+  _tag: "McpServerNotFoundError"
+  name: string
+  message: string
+}
+
+export type McpServerDetails = {
+  status: string
+  error?: string
+  scope: "project" | "local" | "user" | "dynamic"
+  configPath?: string
+  command?: Array<string>
+  url?: string
+  capabilities: Array<string>
+  tools: Array<{
+    name: string
+    fullName: string
+    description: string
+    inputSchema: {
+      type: "object"
+      properties?: {
+        [key: string]: unknown
+      }
+      required?: Array<string>
+    }
+    annotations?: {
+      readOnlyHint?: boolean
+      destructiveHint?: boolean
+      openWorldHint?: boolean
+    }
+  }>
+}
+
 export type McpStatusConnected = {
   status: "connected"
 }
@@ -2757,12 +2809,6 @@ export type McpToolCallError = {
 
 export type McpUnsupportedOAuthError = {
   error: string
-}
-
-export type McpServerNotFoundError = {
-  _tag: "McpServerNotFoundError"
-  name: string
-  message: string
 }
 
 export type Project = {
@@ -3292,6 +3338,7 @@ export type V2Event =
   | CoordinatorUpdated
   | DynamicWorkflowUpdated
   | TodoUpdated
+  | TaskListUpdated
   | LspUpdated
   | PermissionAsked
   | PermissionReplied
@@ -4359,6 +4406,24 @@ export type ConfigV2ReferenceLocal = {
   hidden?: boolean
 }
 
+export type ModelThinkingConfig = {
+  mode: "effort" | "budget" | "google-level" | "anthropic-adaptive" | "anthropic-budget-effort"
+  efforts: Array<"minimal" | "low" | "medium" | "high" | "xhigh" | "max">
+  defaultLevel?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+  effortMap?: {
+    [key: string]: string
+  }
+  supportsDisplay?: boolean
+  effortRouting?: {
+    [key: string]: string
+  }
+  effortBudgets?: {
+    [key: string]: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+  suppressWhenOff?: boolean
+  requiresEffort?: boolean
+}
+
 export type ConfigModelApi = {
   providerName: string
   catalogProvider: string
@@ -4384,6 +4449,8 @@ export type ConfigOutputStyleInfo = {
   source: "user" | "project" | "built-in"
   keep_coding_instructions?: boolean
 }
+
+export type SkillMode = "on" | "name-only" | "user-only" | "off"
 
 export type ProjectDirectories = Array<{
   directory: string
@@ -4797,6 +4864,27 @@ export type SessionMessage =
   | SessionMessageShell
   | SessionMessageAssistant
   | SessionMessageCompaction
+
+export type TaskListStatus = "pending" | "in_progress" | "completed"
+
+export type TaskListTask = {
+  id: string
+  subject: string
+  description: string
+  activeForm?: string
+  owner?: string
+  status: TaskListStatus
+  blocks: Array<string>
+  blockedBy: Array<string>
+  metadata?: {
+    [key: string]: unknown
+  }
+}
+
+export type TaskListSnapshot = {
+  listID: string
+  tasks: Array<TaskListTask>
+}
 
 export type SessionContextTextPart = {
   type: "text"
@@ -5570,6 +5658,7 @@ export type ModelApi =
 
 export type ModelCapabilities = {
   tools: boolean
+  reasoning?: boolean
   input: Array<string>
   output: Array<string>
 }
@@ -5594,6 +5683,12 @@ export type ModelV2Info = {
   name: string
   api: ModelApi
   capabilities: ModelCapabilities
+  thinking?: ModelThinkingConfig
+  compat?: {
+    [key: string]: unknown
+  }
+  requestModelId?: string
+  omitMaxOutputTokens?: boolean
   request: {
     headers: {
       [key: string]: string
@@ -5795,6 +5890,9 @@ export type SkillV2Info = {
   name: string
   description?: string
   slash?: boolean
+  mode?: SkillMode
+  disableModelInvocation?: boolean
+  userInvocable?: boolean
   hooks?: {
     PreToolUse?: Array<HookMatcher>
     PostToolUse?: Array<HookMatcher>
@@ -6623,6 +6721,23 @@ export type TodoUpdated = {
   data: {
     sessionID: string
     todos: Array<Todo>
+  }
+}
+
+export type TaskListUpdated = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "task.list.updated"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    listID: string
   }
 }
 
@@ -7938,6 +8053,14 @@ export type EventTodoUpdated = {
   properties: {
     sessionID: string
     todos: Array<Todo>
+  }
+}
+
+export type EventTaskListUpdated = {
+  id: string
+  type: "task.list.updated"
+  properties: {
+    listID: string
   }
 }
 
@@ -9887,6 +10010,9 @@ export type AppSkillsResponses = {
     description?: string
     location: string
     content: string
+    mode?: SkillMode
+    disableModelInvocation?: boolean
+    userInvocable?: boolean
   }>
 }
 
@@ -9947,6 +10073,144 @@ export type FormatterStatusResponses = {
 }
 
 export type FormatterStatusResponse = FormatterStatusResponses[keyof FormatterStatusResponses]
+
+export type McpProjectData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/project"
+}
+
+export type McpProjectErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type McpProjectError = McpProjectErrors[keyof McpProjectErrors]
+
+export type McpProjectResponses = {
+  /**
+   * Success
+   */
+  200: {
+    pending: Array<{
+      name: string
+      configPath: string
+    }>
+    errors: Array<{
+      path: string
+      message: string
+    }>
+  }
+}
+
+export type McpProjectResponse = McpProjectResponses[keyof McpProjectResponses]
+
+export type McpApproveProjectData = {
+  body?: {
+    name: string
+    choice: "yes" | "yes_all" | "no"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/project"
+}
+
+export type McpApproveProjectErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpServerNotFoundError
+   */
+  404: McpServerNotFoundError
+}
+
+export type McpApproveProjectError = McpApproveProjectErrors[keyof McpApproveProjectErrors]
+
+export type McpApproveProjectResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type McpApproveProjectResponse = McpApproveProjectResponses[keyof McpApproveProjectResponses]
+
+export type McpInspectData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/inspect"
+}
+
+export type McpInspectErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type McpInspectError = McpInspectErrors[keyof McpInspectErrors]
+
+export type McpInspectResponses = {
+  /**
+   * Success
+   */
+  200: {
+    [key: string]: McpServerDetails
+  }
+}
+
+export type McpInspectResponse = McpInspectResponses[keyof McpInspectResponses]
+
+export type McpSetEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/enabled"
+}
+
+export type McpSetEnabledErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpServerNotFoundError
+   */
+  404: McpServerNotFoundError
+}
+
+export type McpSetEnabledError = McpSetEnabledErrors[keyof McpSetEnabledErrors]
+
+export type McpSetEnabledResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type McpSetEnabledResponse = McpSetEnabledResponses[keyof McpSetEnabledResponses]
 
 export type McpStatusData = {
   body?: never
@@ -11059,6 +11323,110 @@ export type ProviderOauthCallbackResponses = {
 }
 
 export type ProviderOauthCallbackResponse = ProviderOauthCallbackResponses[keyof ProviderOauthCallbackResponses]
+
+export type SessionGoalData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/goal"
+}
+
+export type SessionGoalErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionGoalError = SessionGoalErrors[keyof SessionGoalErrors]
+
+export type SessionGoalResponses = {
+  /**
+   * Success
+   */
+  200: {
+    objective: string
+    status: "active" | "paused" | "blocked" | "budget_limited" | "usage_limited" | "max_turns" | "complete"
+    tokenBudget: number
+    tokensUsed: number
+    startTime: number
+    accumulatedActiveMs: number
+    createdAt: number
+    updatedAt: number
+    turnsExecuted: number
+    blockedAttempts: number
+    lastBlockReason: string
+    lastBlockedTurn: number
+    budgetReported: boolean
+  }
+}
+
+export type SessionGoalResponse = SessionGoalResponses[keyof SessionGoalResponses]
+
+export type SessionGoalCommandData = {
+  body?: {
+    arguments: string
+    replace?: number
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/goal"
+}
+
+export type SessionGoalCommandErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionGoalCommandError = SessionGoalCommandErrors[keyof SessionGoalCommandErrors]
+
+export type SessionGoalCommandResponses = {
+  /**
+   * Success
+   */
+  200: {
+    goal: {
+      objective: string
+      status: "active" | "paused" | "blocked" | "budget_limited" | "usage_limited" | "max_turns" | "complete"
+      tokenBudget: number
+      tokensUsed: number
+      startTime: number
+      accumulatedActiveMs: number
+      createdAt: number
+      updatedAt: number
+      turnsExecuted: number
+      blockedAttempts: number
+      lastBlockReason: string
+      lastBlockedTurn: number
+      budgetReported: boolean
+    }
+    message: string
+    shouldQuery: boolean
+    needsConfirmation: boolean
+  }
+}
+
+export type SessionGoalCommandResponse = SessionGoalCommandResponses[keyof SessionGoalCommandResponses]
 
 export type SessionListData = {
   body?: never
@@ -13614,6 +13982,80 @@ export type V2SessionContextResponses = {
 
 export type V2SessionContextResponse = V2SessionContextResponses[keyof V2SessionContextResponses]
 
+export type V2SessionTasksData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/task"
+}
+
+export type V2SessionTasksErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionTasksError = V2SessionTasksErrors[keyof V2SessionTasksErrors]
+
+export type V2SessionTasksResponses = {
+  /**
+   * TaskList.Snapshot
+   */
+  200: TaskListSnapshot
+}
+
+export type V2SessionTasksResponse = V2SessionTasksResponses[keyof V2SessionTasksResponses]
+
+export type V2SessionClearCompletedTasksData = {
+  body: {
+    listID: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/task/clear-completed"
+}
+
+export type V2SessionClearCompletedTasksErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionClearCompletedTasksError =
+  V2SessionClearCompletedTasksErrors[keyof V2SessionClearCompletedTasksErrors]
+
+export type V2SessionClearCompletedTasksResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type V2SessionClearCompletedTasksResponse =
+  V2SessionClearCompletedTasksResponses[keyof V2SessionClearCompletedTasksResponses]
+
 export type V2SessionContextRequestData = {
   body?: never
   path: {
@@ -14785,6 +15227,50 @@ export type V2SkillListResponses = {
 }
 
 export type V2SkillListResponse = V2SkillListResponses[keyof V2SkillListResponses]
+
+export type V2SkillUpdateModeData = {
+  body: {
+    name: string
+    mode: SkillMode
+  }
+  path?: never
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/skill/mode"
+}
+
+export type V2SkillUpdateModeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * UnknownError
+   */
+  500: UnknownError1
+}
+
+export type V2SkillUpdateModeError = V2SkillUpdateModeErrors[keyof V2SkillUpdateModeErrors]
+
+export type V2SkillUpdateModeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    location: LocationInfo
+    data: Array<SkillV2Info>
+  }
+}
+
+export type V2SkillUpdateModeResponse = V2SkillUpdateModeResponses[keyof V2SkillUpdateModeResponses]
 
 export type V2EventSubscribeData = {
   body?: never

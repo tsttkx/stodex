@@ -318,6 +318,7 @@ function providerInfo(value: ProviderV2.MutableInfo) {
 function modelInfo(value: ModelV2.Info | ModelV2.MutableInfo) {
   return {
     ...value,
+    thinking: value.thinking && { ...value.thinking, efforts: [...value.thinking.efforts] },
     api: { ...value.api, settings: value.api.settings && { ...value.api.settings } },
     capabilities: {
       ...value.capabilities,

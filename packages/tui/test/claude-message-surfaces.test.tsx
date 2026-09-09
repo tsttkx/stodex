@@ -18,6 +18,190 @@ import { createAssistantMessage, createUserMessage } from "../src-claude/utils/m
 import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
 import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
+import { getAutoMemPath } from "../src-claude/memdir/paths"
+import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
+
+test.each([false, true])("Claude memory attachments render native summaries with verbose=%s", async (verbose) => {
+  const recalledPath = join(getStodexConfigDirectory(), "projects", "D--ts4", "memory", "feedback-ui.md")
+  const bundles = adaptSessionMessages([
+    { type: "user", id: "memory-question", text: "Continue the task", time: { created: 1 } },
+    { type: "synthetic", id: "nested-instruction", sessionID: "memory", time: { created: 2 },
+      text: "<system-reminder>\nContents of D:/ts4/sub/STODEX.md:\n\nNESTED_PRIVATE_CONTENT\n</system-reminder>",
+      metadata: { modelVisible: true, nestedMemory: { path: "D:/ts4/sub/STODEX.md", triggerPath: "D:/ts4/sub/file.ts" } },
+    },
+    { type: "synthetic", id: "memory-bookkeeping", sessionID: "memory", time: { created: 3 },
+      text: "INTERNAL_MEMORY_BOOKKEEPING", metadata: { modelVisible: false, nestedMemory: { processedTriggerIDs: ["read"] } },
+    },
+  ], undefined)
+  // Legacy sessions append recalled memories to the actual user message.
+  bundles[0]!.parts.push({
+    type: "text", id: "recalled-memory", messageID: "memory-question", sessionID: "memory", synthetic: true,
+    text: `<system-reminder>\nMemory (saved yesterday): ${recalledPath}:\n\nRECALLED_MEMORY_CONTENT\n</system-reminder>`,
+    metadata: { memoryRelevantPath: recalledPath, memoryMtimeMs: 1000 },
+  })
+  const saved = JSON.stringify(bundles)
+  const adapted = adaptMessageBundles(JSON.parse(saved))
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="native-memory" screen={verbose ? "transcript" : "prompt"}
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain("Continuethetask")
+  expect(output).toContain("Recalled1memory")
+  expect(output).toContain("LoadedD:/ts4/sub/STODEX.md")
+  expect(output).not.toMatch(/NESTED_PRIVATE_CONTENT|INTERNAL_MEMORY_BOOKKEEPING|system-reminder|Memory\(saved/)
+  if (verbose) {
+    expect(output).toContain("feedback-ui.md")
+    expect(output).toContain("RECALLED_MEMORY_CONTENT")
+  } else {
+    expect(output).not.toContain("RECALLED_MEMORY_CONTENT")
+  }
+  expect(adapted.primaryUUIDByMessageID.has("memory-bookkeeping")).toBe(false)
+  expect(JSON.stringify(bundles)).toBe(saved)
+})
+
+test.each([false, true])("Claude memory tool summaries use the Stodex config directory with active=%s", async (active) => {
+  const original = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = getStodexConfigDirectory()
+  getAutoMemPath.cache.clear?.()
+  try {
+    const directory = getAutoMemPath()
+    expect(directory.startsWith(getStodexConfigDirectory())).toBe(true)
+    const adapted = adaptMessageBundles(adaptSessionMessages([{
+      type: "assistant", id: "memory-tools", agent: "general", model: { providerID: "test", id: "model" },
+      time: { created: 1, completed: 2 },
+      content: [
+        { type: "tool", id: "read-memory", name: "read", time: { created: 1, completed: 2 }, state: {
+          status: active ? "running" : "completed", input: { path: join(directory, "feedback.md") },
+          content: [{ type: "text", text: "MEMORY_TOOL_RESULT" }], structured: {},
+        } },
+        { type: "tool", id: "search-memory", name: "grep", time: { created: 1, completed: 2 }, state: {
+          status: "completed", input: { path: directory, pattern: "preferences" },
+          content: [{ type: "text", text: "Found 1 file" }], structured: {},
+        } },
+        { type: "tool", id: "read-ordinary", name: "read", time: { created: 1, completed: 2 }, state: {
+          status: "completed", input: { path: "src/memory/README.md" },
+          content: [{ type: "text", text: "Ordinary application source" }], structured: {},
+        } },
+      ],
+    }], undefined))
+    const output = await renderText(
+      <ClaudeAppStateProvider>
+        <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={false}
+          toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+          isMessageSelectorVisible={false} conversationId="memory-tools" screen="prompt"
+          streamingToolUses={[]} isLoading={active} hideLogo />
+      </ClaudeAppStateProvider>,
+    )
+    expect(output).toContain(active
+      ? "Reading1file,recalling1memory,searchingmemories"
+      : "Read1file,recalled1memory,searchedmemories")
+    expect(output).not.toContain("MEMORY_TOOL_RESULT")
+  } finally {
+    if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = original
+    getAutoMemPath.cache.clear?.()
+  }
+})
+
+test.each([false, true])("Claude recalled memories join the real tool group with verbose=%s", async (verbose) => {
+  const bundles = adaptSessionMessages([{
+    type: "assistant", id: "ordinary-read", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [{ type: "tool", id: "ordinary-file", name: "read",
+      time: { created: 1, completed: 2 }, state: { status: "completed", input: { path: "src/app.ts" },
+        content: [{ type: "text", text: "Application code" }], structured: {} },
+    }],
+  }], undefined)
+  for (const index of [1, 2]) {
+    const path = `D:/memory/feedback-${index}.md`
+    bundles[0]!.parts.push({
+      type: "text", id: `recalled-${index}`, sessionID: "memory", messageID: "ordinary-read", synthetic: true,
+      text: `<system-reminder>\r\nMemory (saved yesterday): ${path}:\r\n\r\nRECALL_DETAIL_${index}\r\n</system-reminder>`,
+      metadata: { memoryRelevantPath: path, memoryMtimeMs: 1000 },
+    })
+  }
+  const adapted = adaptMessageBundles(bundles)
+  expect(adaptMessageBundles(bundles)).toBe(adapted)
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="grouped-memory" screen={verbose ? "transcript" : "prompt"}
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  if (verbose) {
+    expect(output).toContain("feedback-1.md")
+    expect(output).toContain("feedback-2.md")
+    expect(output).toContain("RECALL_DETAIL_1")
+    expect(output).toContain("RECALL_DETAIL_2")
+    expect(output).not.toMatch(/system-reminder|Memory\(saved/)
+  } else {
+    expect(output).toContain("Read1file,recalled2memories")
+    expect(output).not.toContain("RECALL_DETAIL")
+  }
+})
+
+test("memory-only attachments do not add a fake user turn or consume ordinary quoted text", () => {
+  const bundle = {
+    info: { id: "only-memory", role: "user", time: { created: 1 } },
+    parts: [{ id: "recall", type: "text", text: "Memory text", synthetic: true,
+      metadata: { memoryRelevantPath: "D:/memory/topic.md", memoryMtimeMs: 1000 } }],
+  } as never
+  const adapted = adaptMessageBundles([bundle])
+  expect(adapted.messages).toHaveLength(1)
+  expect(adapted.messages[0]?.type).toBe("attachment")
+  const ordinary = adaptMessageBundles([{
+    info: { id: "quote", role: "user", time: { created: 2 } },
+    parts: [{ id: "quote-text", type: "text", text: "Quoted memory content", synthetic: false,
+      metadata: { memoryRelevantPath: "D:/memory/topic.md" } }],
+  } as never])
+  expect(ordinary.messages).toHaveLength(1)
+  expect(ordinary.messages[0]?.type).toBe("user")
+  expect(ordinary.messages[0]?.message.content).toEqual([{ type: "text", text: "Quoted memory content" }])
+})
+
+test.each([
+  { restored: false, verbose: false },
+  { restored: false, verbose: true },
+  { restored: true, verbose: false },
+  { restored: true, verbose: true },
+])("internal memory context stays hidden with restored=$restored, verbose=$verbose", async ({ restored, verbose }) => {
+  const history: SessionMessage[] = [{ type: "user", id: "question", text: "Continue working", time: { created: 1 } }]
+  const before = adaptMessageBundles(adaptSessionMessages(history, undefined))
+  const updated: SessionMessage[] = [...history,
+    { type: "system", id: "memory-context", time: { created: 2 },
+      text: "These instructions replace all previously loaded ambient instructions.\n\nInstructions from: C:\\Users\\PC\\.config\\stodex\\projects\\D--ts4\\memory\\MEMORY.md\n# Memory Index\n- INTERNAL_MEMORY_SENTINEL",
+    },
+    { type: "assistant", id: "reply", time: { created: 3, completed: 4 }, agent: "general",
+      model: { providerID: "test", id: "model" },
+      content: [{ type: "text", text: "Visible reply", id: "reply-text" }],
+    },
+    { type: "synthetic", sessionID: "session", id: "error", time: { created: 5 }, text: "Visible error notification" },
+    { type: "model-switched", id: "model-switch", time: { created: 6 }, model: { providerID: "test", id: "new-model" } },
+  ]
+  const saved = JSON.stringify(updated)
+  const adapted = adaptMessageBundles(adaptSessionMessages(restored ? JSON.parse(saved) as SessionMessage[] : updated, undefined))
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="memory-context" screen={verbose ? "transcript" : "prompt"}
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain("Continueworking")
+  expect(output).toContain("Visiblereply")
+  expect(output).toContain("Visibleerrornotification")
+  expect(output).toContain("Modelswitchedtotest/new-model")
+  expect(output).not.toMatch(/INTERNAL_MEMORY_SENTINEL|MemoryIndex|Instructionsfrom:|previouslyloadedambient/)
+  expect(adapted.primaryUUIDByMessageID.has("memory-context")).toBe(false)
+  expect(adapted.primaryUUIDByMessageID.get("question")).toBe(before.primaryUUIDByMessageID.get("question"))
+  expect(JSON.stringify(updated)).toBe(saved)
+})
 
 test("Claude teammate messages render the CCB handle and summary", async () => {
   const output = await renderText(
@@ -54,6 +238,127 @@ test("Claude channel messages render the source and user", async () => {
   expect(output).toContain("engineering")
   expect(output).toContain("alice")
   expect(output).toContain("Buildisready")
+})
+
+test.each(["todowrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"])("Claude message surface hides successful %s tool chatter", async (name) => {
+  const adapted = adaptMessageBundles([{
+    info: { id: "task-ui-message", role: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls" } as never,
+    parts: [
+      { id: "text", type: "text", text: "Visible reply" },
+      { id: "task-ui-part", type: "tool", tool: name, callID: "task-ui-call", state: {
+        status: "completed", input: { subject: "Hidden task payload", todos: [] },
+        output: "Hidden task result", time: { start: 1, end: 2 },
+      } },
+    ] as never,
+  }])
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={false}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="task-ui" screen="prompt"
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain("Visiblereply")
+  expect(output).not.toContain(name)
+  expect(output).not.toContain("Hiddentask")
+})
+
+test.each([
+  { label: "Exa", metadata: { provider: "exa", text: "Search results" }, output: "Search results", start: 1000, end: 3830, summary: "Did1searchin3s" },
+  { label: "Parallel", metadata: { provider: "parallel", text: "Search results" }, output: "Search results", start: 1000, end: 1250, summary: "Did1searchin250ms" },
+  { label: "legacy", metadata: { provider: "exa" }, output: "Search results", start: 1000, end: 1250, summary: "Did1searchin250ms" },
+  { label: "no hits", metadata: { provider: "exa", text: "No search results found." }, output: "No search results found.", start: 1000, end: 1000, summary: "Did1searchin0ms" },
+  { label: "Claude groups", metadata: { query: "test", results: [{ tool_use_id: "a", content: [] }, "Commentary", { tool_use_id: "b", content: [] }], durationSeconds: 7.3 }, output: "Search results", start: 1000, end: 1250, summary: "Did2searchesin7s" },
+  { label: "serialized Claude result", metadata: {}, output: JSON.stringify({ query: "test", results: [{ tool_use_id: "a", content: [] }], durationSeconds: 0.5 }), start: 1000, end: 1250, summary: "Did1searchin500ms" },
+  { label: "invalid duration", metadata: { results: [{ tool_use_id: "a", content: [] }], durationSeconds: NaN }, output: "Search results", start: 1000, end: 1250, summary: "Did1searchin250ms" },
+  { label: "missing start", metadata: { provider: "exa" }, output: "Search results", start: undefined, end: 1250, summary: "Did1search" },
+  { label: "reversed clock", metadata: { provider: "exa" }, output: "Search results", start: 1500, end: 1250, summary: "Did1search" },
+])("WebSearch renders the real message boundary for $label", async (value) => {
+  const adapted = adaptMessageBundles([{
+    info: { id: "search-message", role: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls" } as never,
+    parts: [{ id: "search-part", type: "tool", tool: "websearch", callID: "search-call", state: {
+      status: "completed", input: { query: "brainStorm skill AI agent stodex claude" }, output: value.output,
+      metadata: value.metadata, time: { start: value.start, end: value.end },
+    } }] as never,
+  }])
+  const result = adapted.messages.find((message) => message.type === "user")
+  expect(result?.message.content[0]).toMatchObject({ type: "tool_result", content: value.output })
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={false}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="search-ui" screen="prompt"
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain(value.summary)
+  expect(output).not.toMatch(/NaN|Infinity|Did0searches/)
+  if (value.summary === "Did1search") expect(output).not.toContain("Did1searchin")
+})
+
+test.each([false, true])("restored WebSearch and WebFetch history uses current rendering with verbose=%s", async (verbose) => {
+  const saved = [{
+    type: "assistant", id: "historical-web-tools", time: { created: 1000, completed: 4000 },
+    agent: "general", model: { providerID: "test", id: "test-model" },
+    content: [
+      { type: "tool", id: "old-search", name: "websearch", time: { created: 1000, completed: 2543 }, state: {
+        status: "completed", input: { query: "知乎热搜" }, content: [{ type: "text", text: "Search results" }],
+        structured: { provider: "exa", text: "Search results" },
+      } },
+      { type: "tool", id: "old-fetch", name: "webfetch", time: { created: 2600, completed: 3000 }, state: {
+        status: "completed", input: { url: "https://www.zhihu.com/topsearch" }, content: [{ type: "text", text: "知乎热搜" }],
+        structured: { url: "https://www.zhihu.com/topsearch", contentType: "text/html", format: "markdown", output: "知乎热搜" },
+      } },
+      { type: "tool", id: "old-failed-fetch", name: "webfetch", time: { created: 3000, completed: 4000 }, state: {
+        status: "error", input: { url: "https://www.zhihu.com/hot" }, error: { message: "Unable to fetch https://www.zhihu.com/hot" },
+      } },
+    ],
+  }]
+  const adapted = adaptMessageBundles(adaptSessionMessages(JSON.parse(JSON.stringify(saved)) as SessionMessage[], undefined))
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="restored-web-ui" screen={verbose ? "transcript" : "prompt"}
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain("Did1searchin2s")
+  expect(output).toContain("Received12bytes")
+  expect(output).toContain("Unabletofetchhttps://www.zhihu.com/hot")
+  expect(output).not.toMatch(/NaN|Infinity|Did0searches|\(\)|\(200/)
+  if (verbose) expect(output).toContain("知乎热搜")
+})
+
+test.each([
+  { label: "current HTTP metadata", metadata: { bytes: 2048, code: 206, output: "你好" }, output: "你好", summary: "Received2KB(206)" },
+  { label: "Claude output", metadata: { bytes: 4096, code: 200, codeText: "OK", result: "你好" }, output: "你好", summary: "Received4KB(200OK)" },
+  { label: "invalid metadata", metadata: { bytes: NaN, code: NaN }, output: "你好", summary: "Received6bytes" },
+  { label: "infinite bytes", metadata: { bytes: Infinity, code: 200, codeText: "" }, output: "你好", summary: "Received6bytes(200)" },
+  { label: "empty legacy content", metadata: {}, output: "", summary: "Received0bytes" },
+  { label: "serialized Claude output", metadata: {}, output: JSON.stringify({ bytes: 42, code: 201, codeText: "Created", result: "Saved text" }), summary: "Received42bytes(201Created)" },
+])("WebFetch renders $label without fabricated sizes or statuses", async (value) => {
+  const adapted = adaptMessageBundles([{
+    info: { id: "fetch-message", role: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls" } as never,
+    parts: [{ id: "fetch-part", type: "tool", tool: "webfetch", callID: "fetch-call", state: {
+      status: "completed", input: { url: "https://example.com" }, output: value.output,
+      metadata: value.metadata, time: { start: 1000, end: 2000 },
+    } }] as never,
+  }])
+  const result = adapted.messages.find((message) => message.type === "user")
+  expect(result?.message.content[0]).toMatchObject({ type: "tool_result", content: value.output || "(No output)" })
+  const output = await renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={false}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} conversationId="fetch-ui" screen="prompt"
+        streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>,
+  )
+  expect(output).toContain(value.summary)
+  expect(output).not.toMatch(/NaN|Infinity|\(\)/)
+  if (!value.summary.includes("(")) expect(output).not.toMatch(/Received[^\n]*\(/)
 })
 
 test("adapted Stodex Edit renders CCB Update UI and structured diff", async () => {

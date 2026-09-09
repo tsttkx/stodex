@@ -612,9 +612,7 @@ describe("Anthropic Messages route", () => {
               result: [
                 {
                   type: "file",
-                  uri:
-                    "data:image/png;base64," +
-                    "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 1024 * 1024),
+                  uri: "data:image/png;base64," + "A".repeat(AnthropicMessages.API_IMAGE_MAX_BASE64_SIZE + 1024 * 1024),
                   mime: "image/png",
                 },
               ],
@@ -1249,3 +1247,16 @@ describe("Anthropic Messages route", () => {
     }),
   )
 })
+
+it.effect("preserves an explicit output allowance when an embedding route has no model limit", () =>
+  Effect.gen(function* () {
+    const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+      LLM.request({
+        model,
+        prompt: "hello",
+        generation: { maxTokens: 10000 },
+      }),
+    )
+    expect(prepared.body.max_tokens).toBe(10000)
+  }),
+)

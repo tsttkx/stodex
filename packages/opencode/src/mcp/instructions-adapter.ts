@@ -59,7 +59,11 @@ export const node = (input: AdapterInput) =>
             const project = yield* projectService.get(location.project.id)
             if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
             return yield* effect.pipe(
-              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(InstanceRef, {
+                directory: location.directory,
+                worktree: project.worktree,
+                project,
+              }),
               Effect.provideService(WorkspaceRef, location.workspaceID),
             )
           })
@@ -95,7 +99,11 @@ export const resourceNode = (input: AdapterInput) =>
             const project = yield* projectService.get(location.project.id)
             if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
             return yield* effect.pipe(
-              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(InstanceRef, {
+                directory: location.directory,
+                worktree: project.worktree,
+                project,
+              }),
               Effect.provideService(WorkspaceRef, location.workspaceID),
             )
           })
@@ -135,7 +143,11 @@ export const toolsNode = (input: AdapterInput) =>
             const project = yield* projectService.get(location.project.id)
             if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
             return yield* effect.pipe(
-              Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),
+              Effect.provideService(InstanceRef, {
+                directory: location.directory,
+                worktree: project.worktree,
+                project,
+              }),
               Effect.provideService(WorkspaceRef, location.workspaceID),
             )
           })
@@ -200,8 +212,10 @@ export const toolsNode = (input: AdapterInput) =>
                       }),
                     execute: (args, toolContext) =>
                       Effect.gen(function* () {
+                        // Renaming an ambiguous catalog key cannot discard its existing restrictions.
                         yield* permission.assert({
                           action: name,
+                          denyAliases: source.permissionAliases,
                           resources: ["*"],
                           save: ["*"],
                           metadata: { args },
@@ -219,7 +233,9 @@ export const toolsNode = (input: AdapterInput) =>
                             const context = {
                               sessionID: toolContext.sessionID,
                               ask: (questions: Parameters<MCP.ElicitationContext["ask"]>[0], signal?: AbortSignal) =>
-                                Effect.runPromise(question.ask({ sessionID: toolContext.sessionID, questions }), { signal }),
+                                Effect.runPromise(question.ask({ sessionID: toolContext.sessionID, questions }), {
+                                  signal,
+                                }),
                               onRequest: async (input: {
                                 readonly serverName: string
                                 readonly params: ElicitRequestParams
@@ -232,8 +248,10 @@ export const toolsNode = (input: AdapterInput) =>
                                     message: input.params.message,
                                     mode: input.params.mode === "url" ? "url" : "form",
                                     url: "url" in input.params ? input.params.url : undefined,
-                                    elicitationID: "elicitationId" in input.params ? input.params.elicitationId : undefined,
-                                    requestedSchema: "requestedSchema" in input.params ? input.params.requestedSchema : undefined,
+                                    elicitationID:
+                                      "elicitationId" in input.params ? input.params.elicitationId : undefined,
+                                    requestedSchema:
+                                      "requestedSchema" in input.params ? input.params.requestedSchema : undefined,
                                     signal: input.signal,
                                   }).pipe(Effect.catch(() => Effect.succeed(undefined))),
                                 )
@@ -255,7 +273,8 @@ export const toolsNode = (input: AdapterInput) =>
                                   hooks.elicitationResult!({
                                     sessionID: toolContext.sessionID,
                                     serverName: input.serverName,
-                                    elicitationID: "elicitationId" in input.params ? input.params.elicitationId : undefined,
+                                    elicitationID:
+                                      "elicitationId" in input.params ? input.params.elicitationId : undefined,
                                     mode: input.params.mode === "url" ? "url" : "form",
                                     action: input.result.action,
                                     content: input.result.content,
@@ -289,24 +308,19 @@ export const toolsNode = (input: AdapterInput) =>
                                 )
                               },
                             } satisfies MCP.ElicitationContext
-                            if (input.mcp.setElicitationContext) {
-                              await Effect.runPromise(input.mcp.setElicitationContext(serverName, context))
+                            const options = {
+                              resetTimeoutOnProgress: true,
+                              signal,
+                              timeout: source.timeout,
+                              onprogress: () => {},
                             }
-                            try {
-                              return await source.client.callTool(
-                                { name: source.def.name, arguments: (args || {}) as Record<string, unknown> },
-                                CallToolResultSchema,
-                                {
-                                  resetTimeoutOnProgress: true,
-                                  signal,
-                                  timeout: source.timeout,
-                                  onprogress: () => {},
-                                },
-                              )
-                            } finally {
-                              if (input.mcp.clearElicitationContext)
-                                await Effect.runPromise(input.mcp.clearElicitationContext(serverName, context))
-                            }
+                            if (source.invoke)
+                              return await source.invoke((args || {}) as Record<string, unknown>, context, options)
+                            return await source.client.callTool(
+                              { name: source.def.name, arguments: (args || {}) as Record<string, unknown> },
+                              CallToolResultSchema,
+                              options,
+                            )
                           },
                           catch: (error) =>
                             new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
@@ -368,7 +382,11 @@ export const build = (input: {
       FileMutationLsp.node,
       ConfigV2Tool.node,
       WorktreeV2Tools.node({ worktree: input.worktree }),
-      CoordinatorV2Tools.node({ project: input.project, background: input.background, staticWorkflow: input.staticWorkflow }),
+      CoordinatorV2Tools.node({
+        project: input.project,
+        background: input.background,
+        staticWorkflow: input.staticWorkflow,
+      }),
     ],
   )
 

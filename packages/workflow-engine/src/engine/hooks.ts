@@ -113,6 +113,9 @@ export function makeHooks(
         return null
       }
 
+      if (r.agentCountBox.value >= MAX_TOTAL_AGENTS) {
+        throw new WorkflowError(`workflow exceeds total agent cap (${MAX_TOTAL_AGENTS})`)
+      }
       reservation = r.budget.reserve(params.maxTokens)
       ctx.resources.agentCountBox.value++
       emit({ type: 'agent_started', agentId, label, phase, agentType })
@@ -308,7 +311,17 @@ export function makeHooks(
     return runSubWorkflow({ ...sub, args }, depth + 1)
   }
 
-  return { agent, parallel, pipeline, phase, log, workflow }
+  const track = <Args extends unknown[]>(operation: (...args: Args) => Promise<unknown>) =>
+    (...args: Args) => {
+      const pending = operation(...args)
+      ctx.resources.pendingOperations.add(pending)
+      void pending.then(
+        () => ctx.resources.pendingOperations.delete(pending),
+        () => ctx.resources.pendingOperations.delete(pending),
+      )
+      return pending
+    }
+  return { agent: track(agent), parallel, pipeline, phase, log, workflow: track(workflow) }
 }
 
 function resultToOutput(result: AgentRunResult, label: string): unknown {

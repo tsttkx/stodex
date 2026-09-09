@@ -37,6 +37,8 @@ export const Input = Schema.Struct({
 
 const Output = Schema.Struct({
   url: Schema.String,
+  bytes: Schema.Number,
+  code: Schema.Number,
   contentType: Schema.String,
   format: Input.fields.format,
   output: Schema.String,
@@ -169,7 +171,7 @@ const layer = Layer.effectDiscard(
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               })
 
-              const { body, contentType } = yield* Effect.gen(function* () {
+              const { body, contentType, code } = yield* Effect.gen(function* () {
                 const response = yield* execute(http, input.url, input.format).pipe(
                   Effect.catchIf(isCloudflareChallenge, () => execute(http, input.url, input.format, "opencode")),
                 )
@@ -179,7 +181,7 @@ const layer = Layer.effectDiscard(
                   return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
                 if (!isTextualMime(mime))
                   return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
-                return { body: yield* collectBody(response), contentType }
+                return { body: yield* collectBody(response), contentType, code: response.status }
               }).pipe(
                 Effect.timeoutOrElse({
                   duration: Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS),
@@ -193,6 +195,8 @@ const layer = Layer.effectDiscard(
               })
               return {
                 url: input.url,
+                bytes: body.byteLength,
+                code,
                 contentType,
                 format: input.format,
                 output,

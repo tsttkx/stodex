@@ -11,7 +11,6 @@ import {
 } from './format.js'
 import { getStoredChangelogFromMemory, parseChangelog } from './releaseNotes.js'
 import { gt } from './semver.js'
-import { loadMessageLogs } from './sessionStorage.js'
 import { getInitialSettings } from './settings/settings.js'
 
 // Layout constants
@@ -193,7 +192,10 @@ export async function getRecentActivity(): Promise<LogOption[]> {
   }
 
   const currentSessionId = getSessionId()
-  cachePromise = loadMessageLogs(10)
+  cachePromise = (async () => {
+    const { loadMessageLogs } = await import('./sessionStorage.js')
+    return loadMessageLogs(10)
+  })()
     .then(logs => {
       cachedActivity = logs
         .filter(log => {

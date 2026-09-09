@@ -136,6 +136,29 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
     })
 
     return handlers
+      .handle("project", () => Effect.gen(function* () {
+        const project = yield* mcp.project()
+        // The TUI requests project metadata at startup. Approved connections warm
+        // in the background; approvals never wait for another server's timeout.
+        yield* mcp.status().pipe(
+          Effect.catchCause((cause) => Effect.logWarning("MCP startup failed", { cause })),
+          Effect.forkDetach,
+        )
+        return project
+      }))
+      .handle("approveProject", (ctx) => mcp.approveProject(ctx.payload.name, ctx.payload.choice).pipe(
+        Effect.as(true),
+        Effect.catchTag("MCP.NotFoundError", (error) => Effect.fail(new McpServerNotFoundError({
+          name: error.name, message: `MCP server not found: ${error.name}`,
+        }))),
+      ))
+      .handle("inspect", () => mcp.inspect())
+      .handle("setEnabled", (ctx) => mcp.setEnabled(ctx.params.name, ctx.payload.enabled).pipe(
+        Effect.as(true),
+        Effect.catchTag("MCP.NotFoundError", (error) => Effect.fail(new McpServerNotFoundError({
+          name: error.name, message: `MCP server not found: ${error.name}`,
+        }))),
+      ))
       .handle("status", status)
       .handle("add", add)
       .handle("sessionConfigure", sessionConfigure)

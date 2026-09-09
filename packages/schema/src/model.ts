@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { optional } from "./schema"
 import { Provider } from "./provider"
 import { statics } from "./schema"
+import { ModelThinking } from "./model-thinking"
 
 export const ID = Schema.String.pipe(Schema.brand("ModelV2.ID"))
 export type ID = typeof ID.Type
@@ -24,6 +25,7 @@ export type Family = typeof Family.Type
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
 export const Capabilities = Schema.Struct({
   tools: Schema.Boolean,
+  reasoning: Schema.Boolean.pipe(optional),
   input: Schema.Array(Schema.String),
   output: Schema.Array(Schema.String),
 }).annotate({ identifier: "Model.Capabilities" })
@@ -64,6 +66,10 @@ export const Info = Schema.Struct({
   name: Schema.String,
   api: Api,
   capabilities: Capabilities,
+  thinking: ModelThinking.Config.pipe(optional),
+  compat: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
+  requestModelId: Schema.String.pipe(optional),
+  omitMaxOutputTokens: Schema.Boolean.pipe(optional),
   request: Schema.Struct({
     ...Provider.Request.fields,
     variant: Schema.String.pipe(optional),

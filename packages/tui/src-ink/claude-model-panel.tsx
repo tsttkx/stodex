@@ -3,28 +3,32 @@ import capitalize from "lodash-es/capitalize.js"
 import React, { useMemo, useState } from "react"
 import type { ModelChoice } from "./state"
 import { Select } from "./claude/CustomSelect"
+import { displayedEffort, modelEffortLevels, switchedEffort } from "./effort-display"
 
-type EffortLevel = "low" | "medium" | "high" | "max"
+type EffortLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
 
 export function ClaudeModelPanel({
   models,
   current,
   variant,
+  providers,
   onSelect,
   onCancel,
 }: {
   models: readonly ModelChoice[]
   current?: ModelChoice
   variant?: string
+  providers?: readonly { id: string; options?: Record<string, unknown> }[]
   onSelect: (model: ModelChoice, variant?: string) => void
   onCancel: () => void
 }) {
   const options = useMemo(
-    () => models.map((model) => ({
-      value: `${model.providerID}/${model.modelID}`,
-      label: model.model.name,
-      description: model.providerName,
-    })),
+    () =>
+      models.map((model) => ({
+        value: `${model.providerID}/${model.modelID}`,
+        label: model.model.name,
+        description: model.providerName,
+      })),
     [models],
   )
   const initialValue = current ? `${current.providerID}/${current.modelID}` : options[0]?.value
@@ -32,11 +36,32 @@ export function ClaudeModelPanel({
   const [effort, setEffort] = useState<EffortLevel | undefined>(isEffortLevel(variant) ? variant : undefined)
   const [hasToggledEffort, setHasToggledEffort] = useState(false)
   const focusedModel = models.find((model) => `${model.providerID}/${model.modelID}` === focusedValue)
-  const effortLevels = modelEffortLevels(focusedModel)
-  const focusedDefaultEffort = effortLevels.includes("high") ? "high" : effortLevels[0]
-  const displayEffort = effortLevels.includes(effort ?? focusedDefaultEffort ?? "low")
-    ? effort ?? focusedDefaultEffort
-    : focusedDefaultEffort
+  const supportedEfforts = modelEffortLevels(focusedModel)
+  const effortLevels = (["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter((level) =>
+    supportedEfforts.includes(level),
+  )
+  const providerOptions = providers?.find((provider) => provider.id === focusedModel?.providerID)?.options
+  const modelDefaultEffort = displayedEffort(focusedModel, undefined, providerOptions)
+  const focusedDefaultEffort =
+    isEffortLevel(modelDefaultEffort) && effortLevels.includes(modelDefaultEffort)
+      ? modelDefaultEffort
+      : effortLevels.includes("high")
+        ? "high"
+        : effortLevels[0]
+  const currentEffort =
+    focusedModel && focusedValue !== initialValue
+      ? switchedEffort(
+          focusedModel,
+          displayedEffort(
+            current,
+            variant,
+            providers?.find((provider) => provider.id === current?.providerID)?.options,
+          ),
+        )
+      : displayedEffort(focusedModel, variant, providerOptions)
+  const selectedEffort = effort ?? (isEffortLevel(currentEffort) ? currentEffort : focusedDefaultEffort)
+  const displayEffort = effortLevels.includes(selectedEffort ?? "low") ? selectedEffort : focusedDefaultEffort
+  const effortLabel = hasToggledEffort ? displayEffort : currentEffort
   const visibleCount = Math.min(10, options.length)
   const hiddenCount = Math.max(0, options.length - visibleCount)
 
@@ -51,9 +76,12 @@ export function ClaudeModelPanel({
   const content = (
     <Box flexDirection="column">
       <Box marginBottom={1} flexDirection="column">
-        <Text color="remember" bold>Select model</Text>
+        <Text color="remember" bold>
+          Select model
+        </Text>
         <Text dimColor>
-          Switch between Claude models. Applies to this session and future Claude Code sessions. For other/previous model names, specify with --model.
+          Switch between Claude models. Applies to this session and future Claude Code sessions. For other/previous
+          model names, specify with --model.
         </Text>
       </Box>
 
@@ -64,11 +92,12 @@ export function ClaudeModelPanel({
           options={options}
           onChange={(value) => {
             const model = models.find((candidate) => `${candidate.providerID}/${candidate.modelID}` === value)
-            if (model) onSelect(model, hasToggledEffort ? effort : undefined)
+            if (model) onSelect(model, hasToggledEffort ? displayEffort : currentEffort)
           }}
           onFocus={(value) => {
             setFocusedValue(value)
-            if (!hasToggledEffort) setEffort(undefined)
+            setEffort(undefined)
+            setHasToggledEffort(false)
           }}
           onCancel={onCancel}
           visibleOptionCount={visibleCount}
@@ -81,11 +110,11 @@ export function ClaudeModelPanel({
       </Box>
 
       <Box marginBottom={1} flexDirection="column">
-        {effortLevels.length > 0 && displayEffort ? (
+        {effortLevels.length > 0 && effortLabel ? (
           <Text dimColor>
-            <Text color="claude">{effortSymbol(displayEffort)}</Text> {capitalize(displayEffort)} effort
-            {displayEffort === focusedDefaultEffort ? " (default)" : ""}{" "}
-            <Text color="subtle">← → to adjust</Text>
+            <Text color="claude">{isEffortLevel(effortLabel) ? effortSymbol(effortLabel) : "○"}</Text>{" "}
+            {capitalize(effortLabel)} effort
+            {effortLabel === modelDefaultEffort ? " (default)" : ""} <Text color="subtle">← → to adjust</Text>
           </Text>
         ) : (
           <Text color="subtle">
@@ -107,17 +136,8 @@ export function ClaudeModelPanel({
   return <Pane color="permission">{content}</Pane>
 }
 
-function modelEffortLevels(model?: ModelChoice): EffortLevel[] {
-  if (!model) return []
-  const variants = model.model.variants ?? {}
-  return (["low", "medium", "high", "max"] as const).filter((level) => {
-    const options = variants[level]
-    return options !== undefined && (!("disabled" in options) || options.disabled !== true)
-  })
-}
-
 function isEffortLevel(value?: string): value is EffortLevel {
-  return value === "low" || value === "medium" || value === "high" || value === "max"
+  return value !== undefined && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value)
 }
 
 function effortSymbol(level: EffortLevel) {

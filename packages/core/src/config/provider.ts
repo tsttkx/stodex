@@ -3,6 +3,7 @@ export * as ConfigProvider from "./provider"
 import { Schema } from "effect"
 import { ProviderV2 } from "../provider"
 import { ModelV2 } from "../model"
+import { ModelThinking } from "@opencode-ai/schema/model-thinking"
 
 export class Request extends Schema.Class<Request>("ConfigV2.Provider.Request")({
   headers: Schema.Record(Schema.String, Schema.String).pipe(Schema.optional),
@@ -48,13 +49,23 @@ class Model extends Schema.Class<Model>("ConfigV2.Model")({
   family: ModelV2.Family.pipe(Schema.optional),
   name: Schema.String.pipe(Schema.optional),
   api: ModelApi.pipe(Schema.optional),
-  capabilities: ModelV2.Capabilities.pipe(Schema.optional),
+  capabilities: Schema.Struct({
+    tools: ModelV2.Capabilities.fields.tools.pipe(Schema.optional),
+    reasoning: ModelV2.Capabilities.fields.reasoning,
+    input: ModelV2.Capabilities.fields.input.pipe(Schema.optional),
+    output: ModelV2.Capabilities.fields.output.pipe(Schema.optional),
+  }).pipe(Schema.optional),
+  thinking: ModelThinking.Config.pipe(Schema.optional),
+  compat: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.optional),
+  requestModelId: Schema.String.pipe(Schema.optional),
+  omitMaxOutputTokens: Schema.Boolean.pipe(Schema.optional),
   request: Schema.Struct({
     ...Request.fields,
     variant: Schema.String.pipe(Schema.optional),
   }).pipe(Schema.optional),
   variants: Schema.Struct({
     id: ModelV2.VariantID,
+    disabled: Schema.Boolean.pipe(Schema.optional),
     ...Request.fields,
   }).pipe(Schema.Array, Schema.optional),
   cost: Schema.Union([Cost, Cost.pipe(Schema.Array)]).pipe(Schema.optional),

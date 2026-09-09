@@ -3,6 +3,7 @@ export type { FileSystemEntry as LocationFileSystemEntry } from "./gen/types.gen
 
 import { createClient } from "./gen/client/client.gen.js"
 import { type Config } from "./gen/client/types.gen.js"
+import { mergeHeaders } from "./gen/client/utils.gen.js"
 import { OpencodeClient } from "./gen/sdk.gen.js"
 import { wrapClientError } from "../error-interceptor.js"
 export { type Config as OpencodeClientConfig, OpencodeClient }
@@ -48,6 +49,9 @@ function rewrite(request: Request, values: { directory?: string; workspace?: str
 }
 
 export function createOpencodeClient(config?: Config & { directory?: string; experimental_workspaceID?: string }) {
+  if (Array.isArray(config?.headers)) {
+    config = { ...config, headers: new Headers(config.headers) }
+  }
   if (!config?.fetch) {
     const customFetch: any = (req: any) => {
       // @ts-ignore
@@ -61,16 +65,20 @@ export function createOpencodeClient(config?: Config & { directory?: string; exp
   }
 
   if (config?.directory) {
-    config.headers = {
-      ...config.headers,
-      "x-opencode-directory": encodeURIComponent(config.directory),
+    config = {
+      ...config,
+      headers: mergeHeaders(config.headers, {
+        "x-opencode-directory": encodeURIComponent(config.directory),
+      }),
     }
   }
 
   if (config?.experimental_workspaceID) {
-    config.headers = {
-      ...config.headers,
-      "x-opencode-workspace": config.experimental_workspaceID,
+    config = {
+      ...config,
+      headers: mergeHeaders(config.headers, {
+        "x-opencode-workspace": config.experimental_workspaceID,
+      }),
     }
   }
 

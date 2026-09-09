@@ -19,8 +19,6 @@ import { getErrnoCode } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { logError } from '../../utils/log.js'
-import { getPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
-import { loadAllPluginsCacheOnly } from '../../utils/plugins/pluginLoader.js'
 import { isSettingSourceEnabled } from '../../utils/settings/constants.js'
 import { getManagedFilePath } from '../../utils/settings/managedPath.js'
 import { isRestrictedToPluginOnly } from '../../utils/settings/pluginOnlyPolicy.js'
@@ -1118,6 +1116,8 @@ export async function getClaudeCodeMcpConfigs(
   // Load plugin MCP servers
   const pluginMcpServers: Record<string, ScopedMcpServerConfig> = {}
 
+  const { getPluginMcpServers } = await import('../../utils/plugins/mcpPluginIntegration.js')
+  const { loadAllPluginsCacheOnly } = await import('../../utils/plugins/pluginLoader.js')
   const pluginResult = await loadAllPluginsCacheOnly()
 
   // Collect MCP-specific errors during server loading

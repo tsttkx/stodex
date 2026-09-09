@@ -93,14 +93,27 @@ describe("TodoWriteTool", () => {
 
       expect((yield* toolDefinitions(registry)).map((tool) => tool.name)).toEqual([TodoWriteTool.name])
       expect(yield* settleTool(registry, call(todoList))).toEqual({
-        result: { type: "text", value: JSON.stringify(todoList, null, 2) },
+        result: { type: "text", value: "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress. Please proceed with the current tasks if applicable" },
         output: {
           structured: { todos: todoList },
-          content: [{ type: "text", text: JSON.stringify(todoList, null, 2) }],
+          content: [{ type: "text", text: "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress. Please proceed with the current tasks if applicable" }],
         },
       })
       expect(assertions).toMatchObject([{ sessionID, action: "todowrite", resources: ["*"], save: ["*"] }])
       expect(yield* service.get(sessionID)).toEqual(todoList)
+    }),
+  )
+
+  it.effect("clears the completed list immediately while preserving the submitted tool result", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      const service = yield* SessionTodo.Service
+      const todos = [{ content: "Finish work", status: "completed" as const, priority: "high" as const }]
+      yield* service.update({ sessionID, todos: [{ ...todos[0], status: "in_progress" }] })
+      const result = yield* settleTool(registry, call(todos))
+      expect(result.output?.structured).toEqual({ todos })
+      expect(yield* service.get(sessionID)).toEqual([])
     }),
   )
 

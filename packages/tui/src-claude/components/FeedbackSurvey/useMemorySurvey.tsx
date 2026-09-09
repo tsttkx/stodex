@@ -9,7 +9,7 @@ import type { Message } from '../../types/message.js';
 import { getGlobalConfig, saveGlobalConfig } from '../../utils/config.js';
 import { isEnvTruthy } from '../../utils/envUtils.js';
 import { isAutoManagedMemoryFile } from '../../utils/memoryFileDetection.js';
-import { extractTextContent, getLastAssistantMessage } from '../../utils/messages.js';
+import { extractTextContent, getLastAssistantMessage } from '../../utils/uiMessages.js';
 import { logOTelEvent } from '../../utils/telemetry/events.js';
 import { submitTranscriptShare } from './submitTranscriptShare.js';
 import type { TranscriptShareResponse } from './TranscriptSharePrompt.js';

@@ -4,9 +4,11 @@ import {
   ListToolsResultSchema,
   ToolSchema,
   type Tool as MCPToolDef,
+  type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js"
 import { dynamicTool, jsonSchema, type JSONSchema7, type Tool } from "ai"
 import { Effect } from "effect"
+import { createHash } from "node:crypto"
 
 const DEFAULT_TIMEOUT = 30_000
 const MAX_LIST_PAGES = 1_000
@@ -39,7 +41,12 @@ export function defs(client: Client, timeout?: number) {
   return listTools(client, timeout ?? DEFAULT_TIMEOUT).pipe(Effect.catch(() => Effect.void))
 }
 
-export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: number): Tool {
+export function convertTool(
+  mcpTool: MCPToolDef,
+  client: Client,
+  timeout?: number,
+  invoke?: (args: Record<string, unknown>, options: Parameters<Client["callTool"]>[2]) => Promise<CallToolResult>,
+): Tool {
   const inputSchema: JSONSchema7 = {
     ...(mcpTool.inputSchema as JSONSchema7),
     type: "object",
@@ -51,20 +58,19 @@ export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: numbe
     description: mcpTool.description ?? "",
     inputSchema: jsonSchema(inputSchema),
     execute: async (args: unknown, options) => {
-      const result = await client.callTool(
-        {
-          name: mcpTool.name,
-          arguments: (args || {}) as Record<string, unknown>,
-        },
-        CallToolResultSchema,
-        {
-          resetTimeoutOnProgress: true,
-          signal: options.abortSignal,
-          timeout,
-          // The MCP SDK only sends a progress token when this hook is present, enabling timeout resets.
-          onprogress: () => {},
-        },
-      )
+      const requestOptions = {
+        resetTimeoutOnProgress: true,
+        signal: options.abortSignal,
+        timeout,
+        onprogress: () => {},
+      }
+      const result = invoke
+        ? await invoke((args || {}) as Record<string, unknown>, requestOptions)
+        : await client.callTool(
+            { name: mcpTool.name, arguments: (args || {}) as Record<string, unknown> },
+            CallToolResultSchema,
+            requestOptions,
+          )
       if (result.isError)
         throw new Error(
           result.content
@@ -118,10 +124,36 @@ export const sanitize = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "_")
 
 export const toolName = (clientName: string, name: string) => sanitize(clientName) + "_" + sanitize(name)
 
+export const disambiguatedToolName = (server: string, name: string, attempt = 0) =>
+  `mcp__${createHash("sha256")
+    .update(`${JSON.stringify([server, name])}:${attempt}`)
+    .digest("hex")
+    .slice(0, 48)}`
+
+export function toolNames(entries: ReadonlyArray<{ server: string; name: string }>) {
+  const legacy = entries.map((entry) => toolName(entry.server, entry.name))
+  const counts = new Map<string, number>()
+  for (const name of legacy) counts.set(name, (counts.get(name) ?? 0) + 1)
+  // Keep generated identities out of the legacy namespace, including crafted server/tool names.
+  const generated = /^mcp__[a-f0-9]{48}$/
+  const reserved = new Set(legacy.filter((name) => !generated.test(name)))
+  return entries.map((entry, index) => {
+    if (counts.get(legacy[index]!) === 1 && !generated.test(legacy[index]!)) return legacy[index]!
+    let attempt = 0
+    let name = ""
+    do {
+      name = disambiguatedToolName(entry.server, entry.name, attempt++)
+    } while (reserved.has(name))
+    reserved.add(name)
+    return name
+  })
+}
+
 export function prompts(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.prompts) return Promise.resolve([])
   return paginate(
-    (cursor) => client.listPrompts(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
+    (cursor) =>
+      client.listPrompts(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
     (result) => result.prompts,
   )
 }
@@ -129,7 +161,8 @@ export function prompts(client: Client, timeout?: number) {
 export function resources(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.resources) return Promise.resolve([])
   return paginate(
-    (cursor) => client.listResources(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
+    (cursor) =>
+      client.listResources(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
     (result) => result.resources,
   )
 }
@@ -138,7 +171,9 @@ export function resourceTemplates(client: Client, timeout?: number) {
   if (!client.getServerCapabilities()?.resources) return Promise.resolve([])
   return paginate(
     (cursor) =>
-      client.listResourceTemplates(cursor === undefined ? undefined : { cursor }, { timeout: timeout ?? DEFAULT_TIMEOUT }),
+      client.listResourceTemplates(cursor === undefined ? undefined : { cursor }, {
+        timeout: timeout ?? DEFAULT_TIMEOUT,
+      }),
     (result) => result.resourceTemplates,
   )
 }

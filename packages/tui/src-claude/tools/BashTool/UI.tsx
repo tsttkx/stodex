@@ -10,7 +10,6 @@ import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
 import { useAppStateStore, useSetAppState } from '../../state/AppState.js';
 import type { Tool } from '../../Tool.js';
-import { backgroundAll } from '../../tasks/LocalShellTask/LocalShellTask.js';
 import type { ProgressMessage } from '../../types/message.js';
 import { env } from '../../utils/env.js';
 import { isEnvTruthy } from '../../utils/envUtils.js';
@@ -46,6 +45,7 @@ export function BackgroundHint(t0) {
   let t2;
   if ($[2] !== onBackground || $[3] !== setAppState || $[4] !== store) {
     t2 = () => {
+      const { backgroundAll } = require('../../tasks/LocalShellTask/LocalShellTask.js') as typeof import('../../tasks/LocalShellTask/LocalShellTask.js');
       backgroundAll(() => store.getState(), setAppState);
       onBackground?.();
     };

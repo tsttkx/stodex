@@ -240,6 +240,7 @@ export default class App extends PureComponent<Props, State> {
           <StdinContext.Provider
             value={{
               stdin: this.props.stdin,
+              internal_stdout: this.props.stdout,
               setRawMode: this.handleSetRawMode,
               isRawModeSupported: this.isRawModeSupported(),
 

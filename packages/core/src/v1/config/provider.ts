@@ -2,6 +2,7 @@ export * as ConfigProviderV1 from "./provider"
 
 import { Schema } from "effect"
 import { PositiveInt } from "../../schema"
+import { ModelThinking } from "@opencode-ai/schema/model-thinking"
 
 export const ModelStatus = Schema.Literals(["alpha", "beta", "deprecated", "active"])
 
@@ -12,6 +13,10 @@ export const Model = Schema.Struct({
   release_date: Schema.optional(Schema.String),
   attachment: Schema.optional(Schema.Boolean),
   reasoning: Schema.optional(Schema.Boolean),
+  thinking: Schema.optional(ModelThinking.Config),
+  compat: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  requestModelId: Schema.optional(Schema.String),
+  omitMaxOutputTokens: Schema.optional(Schema.Boolean),
   temperature: Schema.optional(Schema.Boolean),
   tool_call: Schema.optional(Schema.Boolean),
   interleaved: Schema.optional(

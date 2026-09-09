@@ -11,7 +11,7 @@ import fsNode from "fs/promises"
 import { Flag, truthy } from "@opencode-ai/core/flag/flag"
 import { Auth } from "../auth"
 import { Env } from "../env"
-import { applyEdits, modify } from "jsonc-parser"
+import { applyEdits, createScanner, modify, parseTree } from "jsonc-parser"
 import { InstallationLocal, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { existsSync } from "fs"
 import { Account } from "@/account/account"
@@ -35,6 +35,7 @@ import { ConfigParse } from "./parse"
 import { ConfigPaths } from "./paths"
 import { ConfigPlugin } from "./plugin"
 import { ConfigVariable } from "./variable"
+import { ConfigMcpProject } from "./mcp-project"
 import { Npm } from "@opencode-ai/core/npm"
 import { withTransientReadRetry } from "@/util/effect-http-client"
 
@@ -46,6 +47,11 @@ function mergeConfig(target: Info, source: Info): Info {
 
 function mergeConfigConcatArrays(target: Info, source: Info): Info {
   const merged = mergeConfig(target, source)
+  // A higher-priority Stodex definition replaces an imported Claude server.
+  // Enabled-only overrides still inherit its command, transport and origin.
+  Object.entries(source.mcp ?? {}).forEach(([name, config]) => {
+    if ("type" in config && target.mcp_origins?.[name]?.endsWith(".mcp.json")) merged.mcp![name] = config
+  })
   if (target.instructions && source.instructions) {
     merged.instructions = Array.from(new Set([...target.instructions, ...source.instructions]))
   }
@@ -149,6 +155,8 @@ type Info = ConfigV1.Info & {
   // plugin_origins is derived state, not a persisted config field. It keeps each winning plugin spec together
   // with the file and scope it came from so later runtime code can make location-sensitive decisions.
   plugin_origins?: ConfigPlugin.Origin[]
+  mcp_origins?: Record<string, string>
+  mcp_errors?: Array<{ path: string; message: string }>
 }
 
 type State = {
@@ -215,7 +223,7 @@ function patchJsonc(input: string, patch: unknown, path: string[] = []): string 
 }
 
 function writable(info: Info) {
-  const { plugin_origins: _plugin_origins, ...next } = info
+  const { plugin_origins: _plugin_origins, mcp_origins: _mcp_origins, mcp_errors: _mcp_errors, ...next } = info
   return next
 }
 
@@ -291,15 +299,41 @@ const layer = Layer.effect(
       )
       const parsed = ConfigParse.jsonc(expanded, source)
       const data = ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(parsed), source)
-      if (!("path" in options)) return data
+      // Stodex previously inserted the upstream schema while reading config files.
+      // Remove that stale hint without expanding secrets or changing custom schemas.
+      if (data.$schema === "https://opencode.ai/config.json") {
+        delete data.$schema
+        if ("path" in options) {
+          // jsonc-parser's property deletion also removes preceding comments.
+          // Delete only the property and its separator, leaving surrounding trivia intact.
+          const properties = parseTree(text)?.children ?? []
+          const index = properties.findIndex((property) => property.children?.[0]?.value === "$schema")
+          const property = properties[index]
+          if (property) {
+            const edits = [{ offset: property.offset, length: property.length, content: "" }]
+            const scanner = createScanner(text, true)
+            scanner.setPosition(property.offset + property.length)
+            scanner.scan()
+            const followingComma = text[scanner.getTokenOffset()] === ","
+            if (followingComma) {
+              edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
+            }
+            if (!followingComma && index > 0) {
+              const previous = properties[index - 1]!
+              scanner.setPosition(previous.offset + previous.length)
+              scanner.scan()
+              if (text[scanner.getTokenOffset()] === ",") edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
+            }
+            yield* fs.writeFileString(options.path, applyEdits(text, edits)).pipe(Effect.catch(() => Effect.void))
+          }
+        }
+      }
+      const origins = Object.entries(data.mcp ?? {}).filter(([, entry]) => "type" in entry)
+      const info: Info = origins.length ? { ...data, mcp_origins: Object.fromEntries(origins.map(([name]) => [name, source])) } : data
+      if (!("path" in options)) return info
 
       yield* Effect.promise(() => resolveLoadedPlugins(data, options.path))
-      if (!data.$schema) {
-        data.$schema = "https://opencode.ai/config.json"
-        const updated = text.replace(/^\s*\{/, '{\n  "$schema": "https://opencode.ai/config.json",')
-        yield* fs.writeFileString(options.path, updated).pipe(Effect.catch(() => Effect.void))
-      }
-      return data
+      return { ...info, ...data }
     })
 
     const loadFile = Effect.fnUntraced(function* (filepath: string, env?: Record<string, string>) {
@@ -375,18 +409,19 @@ const layer = Layer.effect(
 
     const loadGlobal = Effect.fnUntraced(function* (env?: Record<string, string>) {
       let result: Info = {}
-      // Seed the default global config with the schema for editor completion, but avoid writing when the user
-      // explicitly routes config through env-provided paths or content.
+      // Avoid creating a default file when configuration is explicitly routed elsewhere.
       if (
+        !Flag.STODEX_CONFIG &&
         !Flag.OPENCODE_CONFIG &&
         !Flag.STODEX_CONFIG_DIR &&
         !Flag.OPENCODE_CONFIG_DIR &&
-        !Flag.OPENCODE_CONFIG_CONTENT
+        !Flag.OPENCODE_CONFIG_CONTENT &&
+        !Flag.STODEX_CONFIG_CONTENT
       ) {
         const file = globalConfigFile()
         if (!existsSync(file)) {
           yield* fs
-            .writeWithDirs(file, JSON.stringify({ $schema: "https://opencode.ai/config.json" }, null, 2))
+            .writeWithDirs(file, JSON.stringify({}, null, 2))
             .pipe(Effect.catch(() => Effect.void))
         }
       }
@@ -400,7 +435,6 @@ const layer = Layer.effect(
             .then(async (mod) => {
               const { provider, model, ...rest } = mod.default
               if (provider && model) result.model = `${provider}/${model}`
-              result["$schema"] = "https://opencode.ai/config.json"
               result = mergeConfig(result, rest)
               await fsNode.writeFile(path.join(Global.make().config, "stodex.json"), JSON.stringify(result, null, 2))
               await fsNode.unlink(legacy)
@@ -464,7 +498,7 @@ const layer = Layer.effect(
 
         const pluginScopeForSource = Effect.fnUntraced(function* (source: string) {
           if (source.startsWith("http://") || source.startsWith("https://")) return "global"
-          if (source === "OPENCODE_CONFIG_CONTENT") return "local"
+          if (source === "STODEX_CONFIG_CONTENT" || source === "OPENCODE_CONFIG_CONTENT") return "local"
           if (containsPath(source, ctx)) return "local"
           return "global"
         })
@@ -522,7 +556,6 @@ const layer = Layer.effect(
                 })
               : {}
             const remoteConfig = mergeConfig(isRecord(wellknown.config) ? wellknown.config : {}, fetchedConfig)
-            if (!remoteConfig.$schema) remoteConfig.$schema = "https://opencode.ai/config.json"
             const source = wellknownURL
             const next = yield* loadConfig(
               JSON.stringify(remoteConfig),
@@ -542,12 +575,17 @@ const layer = Layer.effect(
           yield* merge(Global.make().config, global, "global")
         }
 
-        if (Flag.OPENCODE_CONFIG) {
-          yield* merge(Flag.OPENCODE_CONFIG, yield* loadFile(Flag.OPENCODE_CONFIG, authEnv))
-          yield* Effect.logDebug("loaded custom config", { path: Flag.OPENCODE_CONFIG })
+        const configFile = Flag.STODEX_CONFIG ?? Flag.OPENCODE_CONFIG
+        if (configFile) {
+          yield* merge(configFile, yield* loadFile(configFile, authEnv))
+          yield* Effect.logDebug("loaded custom config", { path: configFile })
         }
 
         if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG && sourceEnabled("projectSettings")) {
+          const projectMcp = yield* ConfigMcpProject.load(ctx.directory).pipe(Effect.provideService(FSUtil.Service, fs))
+          result.mcp = { ...result.mcp, ...projectMcp.mcp }
+          result.mcp_origins = { ...result.mcp_origins, ...projectMcp.origins }
+          result.mcp_errors = projectMcp.errors
           for (const file of yield* ConfigPaths.files("stodex", ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
             yield* merge(file, yield* loadFile(file, authEnv), "local")
           }
@@ -666,14 +704,15 @@ const layer = Layer.effect(
         }
 
 
-        if (process.env.OPENCODE_CONFIG_CONTENT) {
-          const source = "OPENCODE_CONFIG_CONTENT"
-          const next = yield* loadConfig(process.env.OPENCODE_CONFIG_CONTENT, {
+        const configContent = Flag.STODEX_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT
+        if (configContent) {
+          const source = Flag.STODEX_CONFIG_CONTENT === undefined ? "OPENCODE_CONFIG_CONTENT" : "STODEX_CONFIG_CONTENT"
+          const next = yield* loadConfig(configContent, {
             dir: ctx.directory,
             source,
           })
           yield* merge(source, next, "local")
-          yield* Effect.logDebug("loaded custom config from OPENCODE_CONFIG_CONTENT")
+          yield* Effect.logDebug(`loaded custom config from ${source}`)
         }
 
         const activeAccount = Option.getOrUndefined(

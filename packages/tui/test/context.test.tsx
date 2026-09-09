@@ -11,6 +11,32 @@ import { ContextVisualization } from "../src-ink/context/ContextVisualization"
 import { analyzeContext } from "../src-ink/context/data"
 import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
+import { adaptSessionMessages } from "../src-ink/state"
+
+test("Grok context uses OMP headroom rather than reserving its entire output limit", async () => {
+  const data = await analyzeContext({
+    messages: [userMessage("session", "hello")],
+    model: { ...model(500_000), limit: { context: 500_000, output: 500_000 } },
+    modelName: "Grok 4.6", agents: [], memoryFiles: [], skills: [], tools: [],
+  })
+  expect(data.autoCompactThreshold).toBe(425_000)
+  expect(data.categories.find((item) => item.name === "Autocompact buffer")?.tokens).toBe(75_000)
+  expect(data.categories.find((item) => item.name === "Free space")?.tokens).toBeGreaterThan(420_000)
+})
+
+test("projected compaction counts its summary and discards historical provider usage", async () => {
+  const projected = adaptSessionMessages([{
+    id: "compact", type: "compaction", summary: "Preserve this compacted task",
+    reason: "manual", time: { created: 3 },
+  }], undefined)
+  const data = await analyzeContext({
+    messages: [assistantMessage("session", 400_000, 0), ...projected],
+    model: model(500_000), modelName: "Grok 4.6", agents: [], memoryFiles: [], skills: [], tools: [],
+  })
+  expect(data.apiUsage).toBeNull()
+  expect(data.totalTokens).toBeGreaterThan(0)
+  expect(data.totalTokens).toBeLessThan(100)
+})
 
 test("context analysis uses the status-line provider total and counts tool inputs and results", async () => {
   const data = await analyzeContext({
@@ -218,7 +244,7 @@ test("context analysis excludes messages before the completed compaction boundar
   ]
 
   const data = await analyzeContext({
-    messages: [old, tail, compaction, summary, userMessage("session", "continue", "continue")],
+    messages: [old, assistantMessage("session", 90_000, 0), tail, compaction, summary, userMessage("session", "continue", "continue")],
     model: model(128_000),
     modelName: "Test model",
     agents: [],

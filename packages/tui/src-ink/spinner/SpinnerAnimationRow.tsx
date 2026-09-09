@@ -1,4 +1,4 @@
-import { Box, Byline, getTheme, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
+import { Box, Byline, getTheme, ProgressBar, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
 import type { RGBColor } from "@anthropic/ink"
 import figures from "figures"
 import React, { useMemo, useRef } from "react"
@@ -33,6 +33,9 @@ export function SpinnerAnimationRow({
   leaderIsIdle,
   thinkingStatus,
   reducedMotion = false,
+  overrideColor,
+  overrideShimmerColor,
+  compactProgressActive = false,
 }: {
   mode: SpinnerMode
   hasActiveTools: boolean
@@ -48,6 +51,9 @@ export function SpinnerAnimationRow({
   leaderIsIdle: boolean
   thinkingStatus: "thinking" | number | null
   reducedMotion?: boolean
+  overrideColor?: keyof Theme
+  overrideShimmerColor?: keyof Theme
+  compactProgressActive?: boolean
 }) {
   const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50)
   const now = Date.now()
@@ -78,7 +84,11 @@ export function SpinnerAnimationRow({
     : (Math.sin((time / 1_000) * Math.PI) + 1) / 2
 
   const tokenCounterRef = useRef(currentResponseLength)
-  if (reducedMotion) tokenCounterRef.current = currentResponseLength
+  const previousResponseRef = useRef(responseLengthRef)
+  if (reducedMotion || previousResponseRef.current !== responseLengthRef || currentResponseLength < tokenCounterRef.current) {
+    tokenCounterRef.current = currentResponseLength
+  }
+  previousResponseRef.current = responseLengthRef
   if (!reducedMotion && tokenCounterRef.current < currentResponseLength) {
     const gap = currentResponseLength - tokenCounterRef.current
     const increment = gap < 70 ? 3 : gap < 200 ? Math.max(8, Math.ceil(gap * 0.15)) : 50
@@ -143,25 +153,43 @@ export function SpinnerAnimationRow({
       : <><Text dimColor>(</Text><Byline>{parts}</Byline><Text dimColor>)</Text></>
   ) : null
 
-  return (
+  // CCB's compact spinner estimates progress from streamed summary tokens.
+  // Keep the estimate below completion even when the rounded curve would reach 100%.
+  const compactRatio = compactProgressActive
+    ? Math.min(0.99, 1 - Math.exp(-Math.round(tokenCounterRef.current / 4) / 1200))
+    : 0
+  const compactBarWidth = Math.max(1, Math.min(30, Math.max(10, columns - 20), columns - 7))
+  const spinnerRow = (
     <Box ref={viewportRef} flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
       <SpinnerGlyph
         frame={frame}
-        messageColor={"claude" as keyof Theme}
-        stalledIntensity={stalledIntensity}
+        messageColor={overrideColor ?? "claude"}
+        stalledIntensity={overrideColor ? 0 : stalledIntensity}
         reducedMotion={reducedMotion}
         time={time}
       />
       <GlimmerMessage
         message={message}
         mode={mode}
-        messageColor={"claude" as keyof Theme}
-        shimmerColor={"claudeShimmer" as keyof Theme}
+        messageColor={overrideColor ?? "claude"}
+        shimmerColor={overrideShimmerColor ?? "claudeShimmer"}
         glimmerIndex={glimmerIndex}
         flashOpacity={flashOpacity}
-        stalledIntensity={stalledIntensity}
+        stalledIntensity={overrideColor ? 0 : stalledIntensity}
       />
       {status}
+    </Box>
+  )
+
+  if (!compactProgressActive) return spinnerRow
+
+  return (
+    <Box flexDirection="column" width="100%">
+      {spinnerRow}
+      <Box flexDirection="row" marginLeft={2}>
+        <ProgressBar ratio={compactRatio} width={compactBarWidth} fillColor={overrideColor ?? "claude"} />
+        <Text dimColor> {Math.round(compactRatio * 100)}%</Text>
+      </Box>
     </Box>
   )
 }

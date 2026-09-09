@@ -108,6 +108,114 @@ function waitForRequest() {
 }
 
 describe("PermissionV2", () => {
+  it.effect("uses aliases only for denies, before tool hook and prompt grants", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "old_tool", resource: "*", effect: "allow" }])
+      const service = yield* PermissionV2.Service
+      const input = assertion({ action: "current_tool", resources: ["*"], denyAliases: ["old_tool"] })
+      expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+      expect(yield* service.get(input.id)).not.toHaveProperty("denyAliases")
+      yield* service.reply({ requestID: input.id, reply: "once" })
+      yield* setRules([
+        { action: "current_tool", resource: "*", effect: "allow" },
+        { action: "old_tool", resource: "*", effect: "ask" },
+      ])
+      yield* service.assert(input)
+      expect(yield* service.list()).toEqual([])
+      yield* setRules([
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "current_tool", resource: "*", effect: "allow" },
+      ])
+      yield* service.assert(input)
+      expect(yield* service.ask(input)).toMatchObject({ effect: "allow" })
+      const source = { type: "tool" as const, messageID: SessionMessage.ID.make("msg_alias"), callID: "call_alias" }
+      yield* setRules([])
+      yield* service.setToolPermissionRequestHook!({
+        sessionID: input.sessionID,
+        callID: source.callID,
+        run: () => Effect.succeed({ behavior: "allow" as const }),
+      })
+      yield* service.assert({ ...input, source })
+      yield* setRules([{ action: "old_tool", resource: "*", effect: "deny" }])
+      const result = yield* service.assert({ ...input, source }).pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(yield* service.ask({ ...input, source })).toMatchObject({ effect: "deny" })
+    }),
+  )
+
+  it.effect("rechecks alias denies added by PermissionRequest hooks", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* PermissionV2.Service
+      for (const operation of ["ask", "assert"] as const) {
+        const alias = `mcp__alias_${operation}`
+        const input = assertion({
+          action: `mcp__current_${operation}`,
+          resources: ["*"],
+          denyAliases: [alias],
+          source: { type: "tool", messageID: SessionMessage.ID.make("msg_alias"), callID: operation },
+        })
+        yield* service.setToolPermissionRequestHook!({
+          sessionID: input.sessionID,
+          callID: operation,
+          availableTools: [alias, input.action],
+          run: () =>
+            Effect.succeed({
+              behavior: "allow" as const,
+              updatedPermissions: [
+                {
+                  type: "addRules" as const,
+                  destination: "session" as const,
+                  behavior: "deny" as const,
+                  rules: [{ toolName: alias }],
+                },
+              ],
+            }),
+        })
+        if (operation === "ask") expect(yield* service.ask(input)).toMatchObject({ effect: "deny" })
+        if (operation === "assert") expect(Exit.isFailure(yield* service.assert(input).pipe(Effect.exit))).toBe(true)
+      }
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("retains alias restrictions while pending and during always replies", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* PermissionV2.Service
+      const first = assertion({
+        id: PermissionV2.ID.create("per_alias_first"),
+        action: "current_tool",
+        resources: ["*"],
+        save: ["*"],
+      })
+      const second = { ...first, id: PermissionV2.ID.create("per_alias_second"), denyAliases: ["old_tool"] }
+      yield* service.ask(first)
+      yield* service.ask(second)
+      yield* setRules([{ action: "old_tool", resource: "*", effect: "deny" }])
+      yield* service.reply({ requestID: first.id, reply: "always" })
+      expect((yield* service.list()).map((item) => item.id)).toEqual([second.id])
+      yield* service.reply({ requestID: second.id, reply: "once" })
+      expect(yield* service.list()).toEqual([])
+      const events = yield* EventV2.Service
+      const ready = yield* Deferred.make<PermissionV2.Request>()
+      const unsubscribe = yield* events.listen((event) =>
+        event.type === PermissionV2.Event.Asked.type
+          ? Deferred.succeed(ready, event.data as PermissionV2.Request).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      yield* setRules([{ action: "other_tool", resource: "*", effect: "ask" }])
+      const fiber = yield* service
+        .assert({ ...second, id: PermissionV2.ID.create("per_alias_direct"), action: "other_tool" })
+        .pipe(Effect.forkScoped)
+      const request = yield* Deferred.await(ready)
+      yield* setRules([{ action: "old_tool", resource: "*", effect: "deny" }])
+      yield* service.reply({ requestID: request.id, reply: "always", updatedInput: { value: "changed" } })
+      expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true)
+    }),
+  )
+
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])
@@ -739,3 +847,16 @@ describe("PermissionV2", () => {
     }),
   )
 })
+
+
+it.effect("interrupts an in-flight auto classifier before creating a permission prompt", () => Effect.gen(function* () {
+  yield* setup([{ action: "bash", resource: "*", effect: "ask" }])
+  const permission = yield* PermissionV2.Service
+  const started = yield* Deferred.make<void>()
+  const id = SessionV2.ID.make("ses_test")
+  yield* permission.setToolPermissionRequestHook!({ sessionID: id, callID: "auto-classify", run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)) })
+  const running = yield* permission.assert({ sessionID: id, action: "bash", resources: ["bun test"], source: { type: "tool", messageID: SessionMessage.ID.make("msg_auto"), callID: "auto-classify" } }).pipe(Effect.forkChild)
+  yield* Deferred.await(started)
+  yield* Fiber.interrupt(running)
+  expect(yield* permission.list()).toEqual([])
+}))

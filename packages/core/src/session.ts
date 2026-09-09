@@ -1,3 +1,4 @@
+import { SessionGoal } from "./session/goal"
 export * as SessionV2 from "./session"
 export * from "./session/schema"
 
@@ -13,6 +14,8 @@ import { WorkspaceV2 } from "./workspace"
 import { ModelV2 } from "./model"
 import { Location } from "./location"
 import { SessionMessage } from "./session/message"
+import { TaskStore } from "./task-store"
+import { TaskList } from "@opencode-ai/schema/task-list"
 import { Prompt } from "./session/prompt"
 import { PromptInput } from "@opencode-ai/schema/prompt-input"
 import { EventV2 } from "./event"
@@ -225,6 +228,8 @@ export interface Interface {
   }) => Effect.Effect<void, OperationUnavailableError>
   readonly compact: (input: CompactInput) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  readonly tasks: (sessionID: SessionSchema.ID) => Effect.Effect<TaskList.Snapshot, NotFoundError>
+  readonly clearCompletedTasks: (sessionID: SessionSchema.ID, listID: string) => Effect.Effect<boolean, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
@@ -248,8 +253,10 @@ const layer = Layer.effect(
     const db = database.db
     const events = yield* EventV2.Service
     const projects = yield* ProjectV2.Service
+    const goals = yield* SessionGoal.Service
     const execution = yield* SessionExecution.Service
     const background = yield* BackgroundJob.Service
+    const tasks = yield* TaskStore.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
     const sessionPlugin = yield* SessionPlugin.Service
@@ -439,6 +446,7 @@ ${input.question}`,
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
+        if ("subpath" in input && input.subpath !== undefined) conditions.push(eq(SessionTable.path, input.subpath))
         if (input.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
         if (input.anchor) {
           conditions.push(
@@ -465,6 +473,16 @@ ${input.question}`,
           Effect.orDie,
         )
         return (direction === "previous" ? rows.toReversed() : rows).map((row) => fromRow(row))
+      }),
+      tasks: Effect.fn("V2Session.tasks")(function* (sessionID) {
+        yield* result.get(sessionID)
+        const listID = TaskStore.listID(sessionID)
+        return { listID, tasks: yield* tasks.list(listID) }
+      }),
+      clearCompletedTasks: Effect.fn("V2Session.clearCompletedTasks")(function* (sessionID, listID) {
+        yield* result.get(sessionID)
+        if (TaskStore.listID(sessionID) !== listID) return false
+        return yield* tasks.clearCompleted(listID)
       }),
       messages: Effect.fn("V2Session.messages")(function* (input) {
         yield* result.get(input.sessionID)
@@ -658,8 +676,9 @@ ${input.question}`,
         yield* result.get(sessionID)
         yield* execution.resume(sessionID)
       }),
-      interrupt: Effect.fn("V2Session.interrupt")((sessionID) =>
-        Effect.uninterruptible(
+      interrupt: Effect.fn("V2Session.interrupt")(function* (sessionID) {
+        if ((yield* execution.active).has(sessionID)) yield* goals.command(sessionID, { arguments: "pause" })
+        yield* Effect.uninterruptible(
           Effect.gen(function* () {
             yield* execution.interrupt(sessionID)
             const jobs = yield* background.list()
@@ -675,8 +694,8 @@ ${input.question}`,
               { concurrency: "unbounded", discard: true },
             )
           }),
-        ),
-      ),
+        )
+      }),
       revert: {
         stage: Effect.fn("V2Session.revert.stage")(function* (input) {
           const session = yield* result.get(input.sessionID)
@@ -714,7 +733,9 @@ export const node = makeGlobalNode({
     SessionExecution.node,
     SessionPlugin.node,
     BackgroundJob.node,
+    TaskStore.node,
     SessionStore.node,
+    SessionGoal.node,
     LocationServiceMap.node,
     SessionProjector.node,
     FSUtil.node,

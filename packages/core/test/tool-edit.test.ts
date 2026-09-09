@@ -147,19 +147,9 @@ describe("EditTool", () => {
 
             const empty = path.join(tmp.path, "empty.txt")
             yield* Effect.promise(() => fs.writeFile(empty, ""))
-            expect(
-              yield* executeTool(
-                registry,
-                call({ path: empty, oldString: "", newString: "filled" }, "call-empty-unread"),
-              ),
-            ).toEqual({
-              type: "error",
-              value: "File has not been read yet. Read it first before editing it.",
-            })
-            yield* primeRead(empty, "")
             const replacement = yield* executeTool(
               registry,
-              call({ path: empty, oldString: "", newString: "filled" }, "call-empty"),
+              call({ path: empty, oldString: "", newString: "filled" }, "call-empty-unread"),
             )
             expect(replacement.type).toBe("text")
             expect(yield* Effect.promise(() => fs.readFile(empty, "utf8"))).toBe("filled")
@@ -168,6 +158,66 @@ describe("EditTool", () => {
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
   )
+
+  for (const view of ["unread", "partial", "stale"] as const) {
+    it.live(`edits current exact text with ${view} read state and preserves other changes`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) =>
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              reset()
+              const target = path.join(tmp.path, "resume.txt")
+              yield* Effect.promise(() => fs.writeFile(target, "before\nuser-added line\n"))
+              if (view !== "unread") {
+                const state = yield* ReadState.Service
+                yield* state.set({
+                  sessionID,
+                  agent: toolIdentity.agent,
+                  path: target,
+                  content: "before\n",
+                  timestamp: 0,
+                  isPartialView: view === "partial",
+                })
+              }
+              expect(
+                (yield* executeTool(registry, call({ path: target, oldString: "before", newString: "after" }))).type,
+              ).toBe("text")
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\nuser-added line\n")
+              expect(writes).toHaveLength(1)
+              const state = yield* ReadState.Service
+              expect(yield* state.get({ sessionID, agent: toolIdentity.agent, path: target })).toMatchObject({
+                content: "after\nuser-added line\n",
+                isPartialView: false,
+              })
+            }),
+          ),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
+
+  for (const content of ["changed by user", "before before"]) {
+    it.live(`rejects missing or ambiguous text without a prior read: ${content}`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) =>
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              reset()
+              const target = path.join(tmp.path, "conflict.txt")
+              yield* Effect.promise(() => fs.writeFile(target, content))
+              expect(
+                (yield* executeTool(registry, call({ path: target, oldString: "before", newString: "after" }))).type,
+              ).toBe("error")
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(content)
+              expect(writes).toEqual([])
+            }),
+          ),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
 
   it.live("registers and replaces relative exact text through FileMutation once", () =>
     Effect.acquireUseRelease(

@@ -14,6 +14,20 @@ import type {
   ProgressEvent,
 } from '../types.js'
 
+test('queued calls cannot exceed the shared total agent cap', async () => {
+  const calls: string[] = []
+  const { hooks, ctx } = buildCtx({ maxConcurrency: 1, runner: async (params) => {
+    calls.push(params.prompt)
+    return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
+  } })
+  const results = await Promise.allSettled(Array.from({ length: 140 }, (_, index) => hooks.agent(String(index))))
+  expect(calls).toHaveLength(128)
+  expect(ctx.resources.agentCountBox.value).toBe(128)
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(128)
+  expect(results.filter((result) => result.status === 'rejected')).toHaveLength(12)
+  expect(ctx.resources.pendingOperations.size).toBe(0)
+})
+
 type CtxOverrides = Partial<{
   agentResults: Map<string, AgentRunResult>
   runner: (params: AgentRunParams) => Promise<AgentRunResult>

@@ -4,7 +4,7 @@ import React, { useContext } from 'react';
 import { ERROR_MESSAGE_USER_ABORT, isRateLimitErrorMessage } from '../../stodex/ui-boundary.js';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { Box, NoSelect, Text } from '../../ink.js';
-import { API_ERROR_MESSAGE_PREFIX, API_TIMEOUT_ERROR_MESSAGE, CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE, CUSTOM_OFF_SWITCH_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY_WITH_OAUTH, PROMPT_TOO_LONG_ERROR_MESSAGE, startsWithApiErrorPrefix, TOKEN_REVOKED_ERROR_MESSAGE } from '../../services/api/errors.js';
+import { API_ERROR_MESSAGE_PREFIX, API_TIMEOUT_ERROR_MESSAGE, CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE, CUSTOM_OFF_SWITCH_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY_WITH_OAUTH, PROMPT_TOO_LONG_ERROR_MESSAGE, startsWithApiErrorPrefix, TOKEN_REVOKED_ERROR_MESSAGE } from '../../stodex/ui-boundary.js';
 import { isEmptyMessageText, NO_RESPONSE_REQUESTED } from '../../utils/uiMessages.js';
 import { getUpgradeMessage, getDefaultSonnetModel, renderModelName, isMacOsKeychainLocked } from '../../stodex/ui-boundary.js';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
@@ -12,7 +12,6 @@ import { InterruptedByUser } from '../InterruptedByUser.js';
 import { Markdown } from '../Markdown.js';
 import { MessageResponse } from '../MessageResponse.js';
 import { MessageActionsSelectedContext } from '../messageActions.js';
-import { RateLimitMessage } from './RateLimitMessage.js';
 import { renderTruncatedContent } from '../../utils/terminal.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 const MAX_API_ERROR_CHARS = 1000;
@@ -63,6 +62,7 @@ export function AssistantTextMessage(t0) {
     return null;
   }
   if (isRateLimitErrorMessage(text)) {
+    const { RateLimitMessage } = require('./RateLimitMessage.js') as typeof import('./RateLimitMessage.js');
     let t2;
     if ($[0] !== onOpenRateLimitOptions || $[1] !== text) {
       t2 = <RateLimitMessage text={text} onOpenRateLimitOptions={onOpenRateLimitOptions} />;

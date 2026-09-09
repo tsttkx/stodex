@@ -132,25 +132,5 @@ export function findTeammateTaskByAgentId(
   return fallback
 }
 
-/**
- * Get all in-process teammate tasks from AppState.
- */
-export function getAllInProcessTeammateTasks(
-  tasks: Record<string, TaskStateBase>,
-): InProcessTeammateTaskState[] {
-  return Object.values(tasks).filter(isInProcessTeammateTask)
-}
-
-/**
- * Get running in-process teammates sorted alphabetically by agentName.
- * Shared between TeammateSpinnerTree display, PromptInput footer selector,
- * and useBackgroundTaskNavigation — selectedIPAgentIndex maps into this
- * array, so all three must agree on sort order.
- */
-export function getRunningTeammatesSorted(
-  tasks: Record<string, TaskStateBase>,
-): InProcessTeammateTaskState[] {
-  return getAllInProcessTeammateTasks(tasks)
-    .filter(t => t.status === 'running')
-    .sort((a, b) => a.identity.agentName.localeCompare(b.identity.agentName))
-}
+import { getAllInProcessTeammateTasks, getRunningTeammatesSorted } from './types.js'
+export { getAllInProcessTeammateTasks, getRunningTeammatesSorted } from './types.js'

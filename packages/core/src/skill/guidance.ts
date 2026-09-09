@@ -5,12 +5,13 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { AgentV2 } from "../agent"
 import { PermissionV2 } from "../permission"
 import { SkillV2 } from "../skill"
+import { SkillSettings } from "./settings"
 import { SystemContext } from "../system-context/index"
 import { ToolRegistry } from "../tool/registry"
 
 const Summary = Schema.Struct({
   name: Schema.String,
-  description: Schema.String,
+  description: Schema.optional(Schema.String),
 })
 type Summary = typeof Summary.Type
 
@@ -25,23 +26,24 @@ const render = (skills: ReadonlyArray<Summary>) =>
           ...skills.flatMap((skill) => [
             "  <skill>",
             `    <name>${skill.name}</name>`,
-            `    <description>${skill.description}</description>`,
+            ...(skill.description === undefined ? [] : [`    <description>${skill.description}</description>`]),
             "  </skill>",
           ]),
           "</available_skills>",
         ]),
   ].join("\n")
 
-export const renderAvailable = (skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description">>) =>
-  render(
-    skills
-      .flatMap((skill) =>
-        skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
-      )
-      .toSorted((a, b) => a.name.localeCompare(b.name)),
-  )
+function summaries(skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description" | "mode" | "disableModelInvocation" | "userInvocable">>) {
+  return skills.filter(SkillSettings.modelInvocable).flatMap((skill) =>
+    SkillSettings.mode(skill) === "name-only"
+      ? [{ name: skill.name }]
+      : skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
+  ).toSorted((a, b) => a.name.localeCompare(b.name))
+}
 
-export const renderOverride = (skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description">>) =>
+export const renderAvailable = (skills: Parameters<typeof summaries>[0]) => render(summaries(skills))
+
+export const renderOverride = (skills: Parameters<typeof summaries>[0]) =>
   [
     "The available skills have changed. This list supersedes the previous available skills list.",
     renderAvailable(skills),
@@ -64,11 +66,7 @@ const layer = Layer.effect(
     return Service.of({
       load: Effect.fn("SkillGuidance.load")(function* (selection, permissions) {
         if (!selection.info || !ToolRegistry.isVisible("skill", permissions)) return SystemContext.empty
-        const available = (yield* skills.list())
-          .flatMap((skill) =>
-            skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
-          )
-          .toSorted((a, b) => a.name.localeCompare(b.name))
+        const available = summaries(yield* skills.list())
         return SystemContext.make({
           key: SystemContext.Key.make("core/skill-guidance"),
           codec: Schema.toCodecJson(Schema.Array(Summary)),

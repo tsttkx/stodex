@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+import { Goal } from "@opencode-ai/schema/goal"
 import { createHash, type UUID } from 'node:crypto'
 import type {
   ContentBlockParam,
@@ -16,6 +18,7 @@ import type {
 } from '../types/message.js'
 import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
 import { presentationToolName } from './presentation-tools.js'
+import { normalizeWebSearchResult } from './web-search-result.js'
 
 export type ClaudeMessageAdapterResult = {
   messages: Message[]
@@ -131,25 +134,121 @@ function isFinalizedClaudeMessage(bundle: MessageBundle): boolean {
   })
 }
 
-function adaptBundle(bundle: MessageBundle): AdaptedBundle {
+function adaptBundle(source: MessageBundle): AdaptedBundle {
+  const memory = adaptMemoryAttachments(source)
+  const bundle = memory.parts.size > 0
+    ? { ...source, parts: source.parts.filter(part => !memory.parts.has(part)) }
+    : source
   if (bundle.info.role === 'user') {
-    const message = adaptUserBundle(bundle)
-    return { messages: [message], primary: message, toolNames: [], inProgressToolUseIDs: [] }
+    const messages = bundle.parts.length > 0 ? [adaptUserBundle(bundle)] : []
+    return {
+      messages: [...messages, ...memory.messages],
+      primary: messages[0] ?? memory.messages[0],
+      toolNames: [],
+      inProgressToolUseIDs: [],
+    }
   }
   if (bundle.info.role !== 'assistant') {
     return { messages: [], toolNames: [], inProgressToolUseIDs: [] }
   }
   const inProgressToolUseIDs = new Set<string>()
   const toolNames = new Set<string>()
-  const assistant = adaptAssistantBundle(bundle, inProgressToolUseIDs, toolNames)
-  const messages = splitAssistantMessage(assistant.message)
-  const primary = messages[0]
+  const completions = bundle.parts.flatMap(part => {
+    if (part.type !== 'tool' || part.tool !== 'GoalTool' || part.state.status !== 'completed' || part.state.input.status !== 'complete') return []
+    const goal = part.state.metadata?.goal
+    if (!Schema.is(Goal.State)(goal) || goal.status !== 'complete') return []
+    const tokens = bundle.info.role === 'assistant' ? bundle.info.tokens : undefined
+    return [{ part, message: {
+      type: 'system' as const,
+      subtype: 'goal_completed',
+      uuid: stableUUID(`goal-completed:${bundle.info.id}:${part.id}`),
+      timestamp: new Date(part.state.time.end).toISOString(),
+      goalCompletion: {
+        objective: goal.objective,
+        reason: typeof part.state.input.reason === 'string' ? part.state.input.reason : '',
+        elapsed: Goal.elapsed(goal),
+        turns: goal.turnsExecuted,
+        // The final provider turn settles its usage after GoalTool completes.
+        tokens: goal.tokensUsed + (tokens ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write : 0),
+      },
+    } }]
+  })
+  const assistant = adaptAssistantBundle(completions.length ? { ...bundle, parts: bundle.parts.filter(part => !completions.some(item => item.part === part)) } : bundle, inProgressToolUseIDs, toolNames)
+  const messages = memory.parts.size > 0 && assistant.message.message.content.length === 0
+    ? []
+    : splitAssistantMessage(assistant.message)
+  const primary = messages[0] ?? memory.messages[0]
   return {
-    messages: [...messages, ...assistant.results, ...assistant.progress],
+    messages: [...messages, ...assistant.results, ...assistant.progress, ...memory.messages, ...completions.map(item => item.message)],
     primary,
     toolNames: [...toolNames],
     inProgressToolUseIDs: [...inProgressToolUseIDs],
   }
+}
+
+/** Map Stodex's durable memory metadata to Claude's native attachment UI. */
+function adaptMemoryAttachments(bundle: MessageBundle) {
+  const parts = new Set<Part>()
+  const messages: Message[] = []
+  const memories: Array<{ path: string; content: string; mtimeMs: number }> = []
+  for (const part of bundle.parts) {
+    if (part.type !== 'text' || !part.synthetic) continue
+    const nested = part.metadata?.nestedMemory
+    const memoryPath = part.metadata?.memoryRelevantPath
+    if (typeof memoryPath === 'string' && memoryPath.length > 0) {
+      parts.add(part)
+      // Legacy recall text includes the model-only wrapper and a saved-age
+      // header. Claude renders the filename separately in its detail view.
+      const text = part.text.replace(/^\s*<system-reminder>\r?\n/, '').replace(/\r?\n<\/system-reminder>\s*$/, '')
+      const marker = `${memoryPath}:`
+      const start = text.indexOf(marker)
+      memories.push({
+        path: memoryPath,
+        content: start < 0 ? text : text.slice(start + marker.length).trimStart(),
+        mtimeMs: typeof part.metadata?.memoryMtimeMs === 'number' && Number.isFinite(part.metadata.memoryMtimeMs)
+          ? part.metadata.memoryMtimeMs
+          : 0,
+      })
+      continue
+    }
+    if (!isRecord(nested)) continue
+    if (typeof nested.path !== 'string' || nested.path.length === 0) {
+      if (Array.isArray(nested.processedTriggerIDs)) parts.add(part)
+      continue
+    }
+    parts.add(part)
+    messages.push({
+      type: 'attachment',
+      uuid: stableUUID(`nested-memory:${bundle.info.id}:${part.id}`),
+      timestamp: new Date(bundle.info.time.created).toISOString(),
+      attachment: {
+        type: 'nested_memory',
+        // Stodex's shared attachment contract reserves these delta fields,
+        // including on non-delta attachments (as with hook_success above).
+        addedNames: [],
+        addedLines: [],
+        removedNames: [],
+        path: nested.path,
+        displayPath: nested.path,
+        content: { path: nested.path, type: 'Project', content: part.text },
+      },
+    })
+  }
+  if (memories.length > 0) {
+    messages.push({
+      type: 'attachment',
+      uuid: stableUUID(`relevant-memories:${bundle.info.id}`),
+      timestamp: new Date(bundle.info.time.created).toISOString(),
+      attachment: {
+        type: 'relevant_memories',
+        addedNames: [],
+        addedLines: [],
+        removedNames: [],
+        memories,
+      },
+    })
+  }
+  return { parts, messages }
 }
 
 /**
@@ -175,7 +274,7 @@ function splitAssistantMessage(message: AssistantMessage): AssistantMessage[] {
 
 function adaptUserBundle(bundle: MessageBundle): UserMessage {
   const content: ContentBlockParam[] = bundle.parts.flatMap(part => {
-    if (part.type === 'text') return [{ type: 'text' as const, text: part.text }]
+    if (part.type === 'text') return [{ type: 'text' as const, text: part.text.startsWith('# /loop — schedule a recurring prompt\n') ? `/loop ${part.text.slice(part.text.lastIndexOf('\n## Input\n\n') + 11)}` : part.text }]
     if (part.type === 'file') return fileContent(part)
     if (part.type === 'subtask') {
       return [{ type: 'text' as const, text: part.prompt || `${part.agent} · ${part.description}` }]
@@ -191,7 +290,7 @@ function adaptUserBundle(bundle: MessageBundle): UserMessage {
     type: 'user',
     uuid: stableUUID(`user:${bundle.info.id}`),
     timestamp: new Date(bundle.info.time.created).toISOString(),
-    isMeta: bundle.parts.length > 0 && bundle.parts.every(part => part.type === 'text' && Boolean(part.synthetic)),
+    isMeta: bundle.parts.length > 0 && bundle.parts.every(part => part.type === 'text' && (Boolean(part.synthetic) || part.text.startsWith('<goal-steering '))),
     message: {
       role: 'user',
       content: content.length > 0 ? content : [{ type: 'text', text: '' }],
@@ -515,10 +614,36 @@ function normalizeToolResult(part: PartTool, output: string): unknown {
   if (name === 'edit' && part.state.status === 'completed') return normalizeEditResult(part, metadata)
   if (name === 'write' && part.state.status === 'completed') return normalizeWriteResult(part, metadata, output)
   if (name === 'askuserquestion' && part.state.status === 'completed') return normalizeQuestionResult(part, metadata)
+  if (name === 'websearch' && part.state.status === 'completed') return normalizeWebSearchResult(part, parseJson(output))
+  if (name === 'webfetch' && part.state.status === 'completed') return normalizeWebFetchResult(part, metadata, output)
   if (metadata && Object.keys(metadata).length > 0) return metadata
   const parsed = parseJson(output)
   if (parsed !== output) return parsed
   return output
+}
+
+/** Claude's WebFetch output contract, including historical Stodex text results. */
+function normalizeWebFetchResult(part: PartTool, metadata: Record<string, unknown> | undefined, output: string) {
+  const parsed = parseJson(output)
+  const data = typeof metadata?.result === 'string' || typeof metadata?.output === 'string'
+    ? metadata
+    : isRecord(parsed) ? parsed : metadata
+  const result = stringValue(data?.result) ?? stringValue(data?.output) ?? output
+  const elapsed = part.state.status === 'completed' ? part.state.time.end - part.state.time.start : undefined
+  const duration = typeof data?.durationMs === 'number' ? data.durationMs : elapsed
+  return {
+    url: stringValue(data?.url) ?? stringValue(part.state.input.url) ?? '',
+    // Older records retained the processed text but not the HTTP body size.
+    bytes: typeof data?.bytes === 'number' && Number.isFinite(data.bytes) && data.bytes >= 0
+      ? data.bytes
+      : Buffer.byteLength(result, 'utf8'),
+    code: typeof data?.code === 'number' && Number.isInteger(data.code) && data.code >= 100 && data.code <= 599
+      ? data.code
+      : undefined,
+    codeText: stringValue(data?.codeText),
+    result,
+    durationMs: typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined,
+  }
 }
 
 function presentationToolNameForPart(part: PartTool) {

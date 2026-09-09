@@ -8,6 +8,34 @@ import { Effect } from "effect"
 
 const options = { toolCallId: "call_mcp", abortSignal: new AbortController().signal } as any
 
+test("collision names are stable across catalog order and keep unrelated legacy names", () => {
+  const entries = [
+    { server: "a_b", name: "c" },
+    { server: "a", name: "b_c" },
+    { server: "ordinary", name: "read" },
+    { server: "foo.bar", name: "read" },
+    { server: "foo_bar", name: "read" },
+  ]
+  const names = McpCatalog.toolNames(entries)
+  expect(new Set(names).size).toBe(entries.length)
+  expect(names[2]).toBe("ordinary_read")
+  expect(names).toEqual(McpCatalog.toolNames(entries.toReversed()).toReversed())
+  expect(names.every((name) => /^[a-zA-Z0-9_-]{1,64}$/.test(name))).toBe(true)
+})
+
+test("crafted legacy names cannot displace a stable disambiguated identity", () => {
+  const entries = [
+    { server: "a_b", name: "c" },
+    { server: "a", name: "b_c" },
+  ]
+  const names = McpCatalog.toolNames(entries)
+  const crafted = { server: "mcp_", name: names[0]!.slice(5) }
+  const combined = McpCatalog.toolNames([...entries, crafted])
+  expect(combined.slice(0, 2)).toEqual(names)
+  expect(new Set(combined).size).toBe(3)
+  expect(McpCatalog.toolNames([crafted, ...entries]).slice(1)).toEqual(names)
+})
+
 function clientReturning(result: unknown) {
   return {
     callTool: async () => result,
@@ -124,11 +152,7 @@ test("applies a default timeout to MCP catalog requests", async () => {
     },
   } as unknown as Client
 
-  await Promise.all([
-    McpCatalog.prompts(client),
-    McpCatalog.resources(client),
-    McpCatalog.resourceTemplates(client),
-  ])
+  await Promise.all([McpCatalog.prompts(client), McpCatalog.resources(client), McpCatalog.resourceTemplates(client)])
 
   expect(timeouts).toEqual([30_000, 30_000, 30_000])
 })

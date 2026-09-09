@@ -226,7 +226,7 @@ const layer = Layer.effectDiscard(
         [name]: Tool.withPermission(
           Tool.make({
             description:
-              "Replace exact text in one file. Relative paths resolve within the active Location. Absolute paths inside the Location are accepted. Explicit external absolute paths require external_directory approval before edit approval.",
+              "Replace exact text in one file. The tool reads the current file and checks oldString before applying changes; no prior read-tool call is required. oldString must uniquely identify the text to replace, unless replaceAll is true. Concurrent changes before writing are rejected. Relative paths resolve within the active Location. Absolute paths inside the Location are accepted. Explicit external absolute paths require external_directory approval before edit approval.",
             input: Input,
             output: Output,
             toModelOutput: ({ input, output }) => [
@@ -333,24 +333,8 @@ const layer = Layer.effectDiscard(
                     message: "Cannot create new file - file already exists.",
                   })
                 }
-                const read = yield* readState.get({
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  path: target.canonical,
-                })
-                if (!read || read.isPartialView) {
-                  return yield* new ToolFailure({
-                    message: "File has not been read yet. Read it first before editing it.",
-                  })
-                }
-                const info = yield* unableToEdit(fs.stat(target.canonical))
-                const timestamp = Option.getOrElse(info.mtime, () => new Date(0)).getTime()
-                const fullRead = read.offset === undefined && read.limit === undefined
-                if (timestamp > read.timestamp && (!fullRead || source.text !== read.content)) {
-                  return yield* new ToolFailure({
-                    message: "File has been modified since read. Read it again before editing it.",
-                  })
-                }
+                // Match against current bytes, then compare those same bytes at commit.
+                // ReadState is only an in-memory view and may be absent after /resume.
                 const ending = detectLineEnding(source.text)
                 const requestedOldString = convertToLineEnding(input.oldString, ending)
                 const replacementText = /\.(md|mdx)$/i.test(input.path)

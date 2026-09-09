@@ -1,0 +1,108 @@
+{
+  "repository": "oh-my-pi",
+  "sources": {
+    "packages/catalog/src/build.ts": {
+      "sha256": "2ac7b338610213c5c408ad7365daa385225ab195e5b7de4045a3e4849d6b77ae"
+    },
+    "packages/catalog/src/compat/resolve.ts": {
+      "sha256": "8a3541b52635dac522b18b67021a3a6b949746601ff8d8926631541092898781"
+    },
+    "packages/catalog/src/effort.ts": {
+      "sha256": "78858ce4b34cc03759dd49bcbdb6243821deaae2624afc8ee833f890b8a2dcb3"
+    },
+    "packages/catalog/src/fireworks-model-id.ts": {
+      "sha256": "32005ca71656dfcb00107f1d63a81dc457ed0663138e473b20da6b21fa895557"
+    },
+    "packages/catalog/src/hosts.ts": {
+      "sha256": "5d404265744877b04aa82b7edd1596d9c20f9faacf7018227939c594d3b9c262"
+    },
+    "packages/catalog/src/types.ts": {
+      "sha256": "36f0964bf45ec35d5d892f05280e4b7a864ccbd98a369013255a2061d23ac5d1",
+      "adaptation": "Host fetch and provider ID types only."
+    },
+    "packages/catalog/src/compat/types.ts": {
+      "sha256": "7df4a1e69d53314096868c23d1a8bfc558fbfd8aa228111847d1941d3d99381a"
+    },
+    "packages/catalog/src/compat/revision.ts": {
+      "sha256": "d0fd0df1f57d2de3eb9bb8eb363080b417a4faec14853d62efd8baa6785a7379"
+    },
+    "packages/catalog/src/compat/anthropic.ts": {
+      "sha256": "22ee917952829cba3faa152808e449b0394825403168a197c79dd9bb6d6cd346"
+    },
+    "packages/catalog/src/compat/apply.ts": {
+      "sha256": "4566e7931cfa85efc633ca898c613d592a6087952f3b087dfe1e3729ae883f7f"
+    },
+    "packages/catalog/src/compat/axes.ts": {
+      "sha256": "d4f788cb0d2d1a765a7150add2382f9000efaf7d556ef86d19a81a59706df370"
+    },
+    "packages/catalog/src/compat/cascade.ts": {
+      "sha256": "3ab04509e907582be1fca68c7d87e86b17591270c5d0324d025b1f30437ada86",
+      "adaptation": "Typed JSON import shim for Stodex's TypeScript configuration."
+    },
+    "packages/catalog/src/compat/rules.json": {
+      "sha256": "2a2dcbf3bcaf27bb218175dfbf352bdc130ae5eab24ab88986bfcb25da649e27"
+    },
+    "packages/catalog/src/compat/taxonomy.ts": {
+      "sha256": "c01857b939a2606a83dde928841c29d54070ae212d485c33193ae075a582454c",
+      "adaptation": "Typed JSON import shim for Stodex's TypeScript configuration."
+    },
+    "packages/catalog/src/model-tokenizer.ts": {
+      "sha256": "65f1cb21b2a5f3eeb212d268d0f72b7281ce1fb44feda962b89b1f648ee24c34"
+    },
+    "packages/catalog/src/identity/id.ts": {
+      "sha256": "f69847d29fc56ebaf65df1a92f05b821846575841b0298c0930b0202f0010b9c"
+    },
+    "packages/catalog/src/utils.ts": {
+      "sha256": "69b1283c8adec45eb16e97911d47b0f97f3bfec50b0a015956462f872ad88050",
+      "adaptation": "Pure cleanModelName declarations only; network utilities excluded."
+    },
+    "packages/catalog/src/model-thinking.ts": {
+      "sha256": "16c0829f8dddf7ce96691a03acd53215b7efc58469af123614c8cdd0eec96206"
+    },
+    "packages/agent/src/compaction/compaction.ts": {
+      "sha256": "71ffa2bb48fb22fc82ce100b8f52aa31287281d01d7e4e52ce4dbfcb0fab22d5",
+      "adaptation": "Unmodified budget helpers and summary-window fold/overflow loop; serialized messages, tokenizer and provider callback adapt Stodex session execution."
+    },
+    "packages/agent/src/compaction/utils.ts": {
+      "sha256": "ada5778dbec386e45730d58ecbd2fefe086f4a04b17a6f66dc42427fa733c6a0",
+      "adaptation": "Unmodified summary boundary escaping declarations."
+    },
+    "packages/agent/src/compaction/prompts/summarization-system.md": {
+      "sha256": "d2a88c609e36bc6052060ec69c4357983569763a2b84d4cbb0c60b7afdea0e5b"
+    },
+    "packages/agent/src/compaction/prompts/compaction-summary.md": {
+      "sha256": "36f4e78445b7103273455546325a50e6ffcd23277ab0a79a9c3d1bfef2a7ec4d"
+    },
+    "packages/agent/src/compaction/prompts/compaction-update-summary.md": {
+      "sha256": "b9af80bf3db41c116a046535d366711161add9282dc36ebc7c9a20bf665c41e7"
+    },
+    "packages/agent/src/tokenizer.ts": {
+      "sha256": "d2fbe3b6ecffd562b87092d1b95b712820904d92b2cdefc3f5b908ec6fef9244",
+      "adaptation": "Unmodified portable byte estimate and byte-length upper bound. Stodex lazily loads the gpt-tokenizer o200k fallback used by OMP benchmarks; native family tokenizers are outside this port."
+    },
+    "packages/ai/src/stream.ts": {
+      "sha256": "ac00e10e9a2ab3ea326e6aa05453f145ef08e7382154fe3f3b35d94a01bc8854",
+      "adaptation": "Unmodified Anthropic thinking budget ladder and output fallback constant."
+    },
+    "packages/ai/src/providers/claude-code-fingerprint.ts": {
+      "sha256": "b98cbfad98f3e07fbc711004358e1289bf0c629efcefe0a06462a1c045806f8a",
+      "adaptation": "Only the output fallback constant; fingerprint/auth services excluded."
+    },
+    "packages/ai/src/providers/anthropic.ts": {
+      "sha256": "7234f606f7fc074e0cb6110068714d3dc519be645641329aab7dbae0531e659c",
+      "adaptation": "ensureMaxTokensForThinking: structural request type and RangeError at the host error boundary."
+    },
+    "packages/ai/src/providers/openai-shared.ts": {
+      "sha256": "de024aa05bb83f7edcce314c370cb320c4fc8c398c1b40d06726b113d4c2bd73",
+      "adaptation": "Pure effort and output-cap declarations; host request/error types adapted."
+    },
+    "packages/ai/src/types.ts": {
+      "sha256": "bf163888d2a9e823d9f080ef60d4595261768c56b31176d330ebdb88687292d4",
+      "adaptation": "Pure effort and output-cap declarations; host request/error types adapted."
+    },
+    "packages/ai/src/utils/tool-choice.ts": {
+      "sha256": "1c3b04df3f09050c62cd3a35ff5da66a66663e0da11abf21c9aa57193c39f503",
+      "adaptation": "Pure effort and output-cap declarations; host request/error types adapted."
+    }
+  }
+}

@@ -5,6 +5,9 @@ import { optional } from "./schema"
 import { AbsolutePath } from "./schema"
 import { Hook } from "./hook"
 
+export const Mode = Schema.Literals(["on", "name-only", "user-only", "off"]).annotate({ identifier: "Skill.Mode" })
+export type Mode = typeof Mode.Type
+
 export interface DirectorySource extends Schema.Schema.Type<typeof DirectorySource> {}
 export const DirectorySource = Schema.Struct({
   type: Schema.Literal("directory"),
@@ -22,6 +25,9 @@ export const Info = Schema.Struct({
   name: Schema.String,
   description: Schema.String.pipe(optional),
   slash: Schema.Boolean.pipe(optional),
+  mode: Mode.pipe(optional),
+  disableModelInvocation: Schema.Boolean.pipe(optional),
+  userInvocable: Schema.Boolean.pipe(optional),
   hooks: Hook.Info.pipe(optional),
   location: AbsolutePath,
   content: Schema.String,

@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { JsonSchema, ModelID, ProviderID } from "./ids"
 import type { AnyRoute } from "../route/client"
 import { isRecord } from "../utils/record"
+import { ModelThinking } from "@opencode-ai/schema/model-thinking"
 
 export const QUERY_SOURCES = [
   // Claude Code's extracted source imports constants/querySource.js, but that
@@ -48,7 +49,10 @@ export const QUERY_SOURCES = [
   "web_search_tool",
 ] as const
 
-export type QuerySource = (typeof QUERY_SOURCES)[number] | `agent:builtin:${string}` | `repl_main_thread:outputStyle:${string}`
+export type QuerySource =
+  | (typeof QUERY_SOURCES)[number]
+  | `agent:builtin:${string}`
+  | `repl_main_thread:outputStyle:${string}`
 const querySources = new Set<string>(QUERY_SOURCES)
 export const QuerySource = Schema.declare(
   (value): value is QuerySource =>
@@ -192,6 +196,7 @@ export const mergeGenerationOptions = (...items: ReadonlyArray<GenerationOptions
 
 export class ModelLimits extends Schema.Class<ModelLimits>("LLM.ModelLimits")({
   context: Schema.optional(Schema.Number),
+  input: Schema.optional(Schema.Number),
   output: Schema.optional(Schema.Number),
 }) {}
 
@@ -237,6 +242,11 @@ export type ModelToolSchemaCompatibility = Schema.Schema.Type<typeof ModelToolSc
 
 export class ModelCompatibility extends Schema.Class<ModelCompatibility>("LLM.ModelCompatibility")({
   toolSchema: Schema.optional(ModelToolSchemaCompatibility),
+  reasoning: Schema.optional(Schema.Boolean),
+  thinking: Schema.optional(ModelThinking.Config),
+  omp: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  requestModelId: Schema.optional(Schema.String),
+  omitMaxOutputTokens: Schema.optional(Schema.Boolean),
 }) {}
 
 export namespace ModelCompatibility {

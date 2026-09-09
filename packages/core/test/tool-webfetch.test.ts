@@ -86,7 +86,7 @@ describe("WebFetchTool registration", () => {
       expect(yield* settleTool(registry, call({ url, format: "text", timeout: 4 }))).toEqual({
         result: { type: "text", value: "hello" },
         output: {
-          structured: { url, contentType: "text/plain", format: "text", output: "hello" },
+          structured: { url, bytes: 5, code: 200, contentType: "text/plain", format: "text", output: "hello" },
           content: [{ type: "text", text: "hello" }],
         },
       })
@@ -94,6 +94,18 @@ describe("WebFetchTool registration", () => {
         { sessionID, action: "webfetch", resources: [url], save: ["*"], metadata: { url, format: "text", timeout: 4 } },
       ])
       expect(requests).toMatchObject([{ url, headers: { accept: expect.stringContaining("text/plain;q=1.0") } }])
+    }),
+  )
+
+  it.effect("retains the actual response bytes and status before converting HTML", () =>
+    Effect.gen(function* () {
+      reset()
+      const html = "<h1>知乎</h1>"
+      respond = () => Effect.succeed(new Response(html, { status: 206, headers: { "content-type": "text/html" } }))
+      const registry = yield* ToolRegistry.Service
+      const result = yield* settleTool(registry, call({ url: "https://example.com/partial", format: "markdown" }))
+      expect(result.output?.structured).toMatchObject({ bytes: Buffer.byteLength(html), code: 206, output: "# 知乎" })
+      expect(result.result).toEqual({ type: "text", value: "# 知乎" })
     }),
   )
 

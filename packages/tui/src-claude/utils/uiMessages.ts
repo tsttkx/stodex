@@ -1,5 +1,6 @@
+import type { BetaContentBlock, BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import { COMMAND_NAME_TAG, COMMAND_MESSAGE_TAG, COMMAND_ARGS_TAG } from '../constants/xml.js'
 import type {
-  ContentBlock,
   ContentBlockParam,
   ToolResultBlockParam,
   ToolUseBlockParam,
@@ -15,6 +16,7 @@ import type {
   NormalizedUserMessage,
   ProgressMessage,
   SystemCompactBoundaryMessage,
+  SystemLocalCommandMessage,
   SystemMessage,
   UserMessage,
 } from '../types/message.js'
@@ -80,7 +82,7 @@ export function createAssistantMessage({
   content,
   isVirtual,
 }: {
-  content: string | ContentBlock[]
+  content: string | BetaContentBlock[]
   usage?: unknown
   isVirtual?: true
 }): AssistantMessage {
@@ -619,7 +621,8 @@ export function getUserMessageText(
 
 export function getMessagesAfterCompactBoundary<
   T extends Message | NormalizedMessage,
->(messages: T[]): T[] {
+>(messages: T[], _options?: { includeSnipped: true }): T[] {
+  // Display callers retain snipped messages, as in Claude's includeSnipped UI branch.
   const index = messages.findLastIndex(
     message => message.type === 'system' && message.subtype === 'compact_boundary',
   )
@@ -645,7 +648,7 @@ export function shouldShowUserMessage(
 
 export type StreamingToolUse = {
   index: number
-  contentBlock: ToolUseBlockParam
+  contentBlock: BetaToolUseBlock
   unparsedToolInput: string
 }
 
@@ -653,4 +656,29 @@ export type StreamingThinking = {
   thinking: string
   isStreaming: boolean
   streamingEndedAt?: number
+}
+
+// Claude messages.ts: local command presentation, without the execution registry.
+export function formatCommandInputTags(
+  commandName: string,
+  args: string,
+): string {
+  return `<${COMMAND_NAME_TAG}>/${commandName}</${COMMAND_NAME_TAG}>
+            <${COMMAND_MESSAGE_TAG}>${commandName}</${COMMAND_MESSAGE_TAG}>
+            <${COMMAND_ARGS_TAG}>${args}</${COMMAND_ARGS_TAG}>`
+}
+
+// Claude messages.ts: local command presentation, without the execution registry.
+export function createCommandInputMessage(
+  content: string,
+): SystemLocalCommandMessage {
+  return {
+    type: 'system',
+    subtype: 'local_command',
+    content,
+    level: 'info',
+    timestamp: new Date().toISOString(),
+    uuid: randomUUID(),
+    isMeta: false,
+  }
 }

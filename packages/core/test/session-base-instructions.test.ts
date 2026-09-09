@@ -10,6 +10,13 @@ import PROMPT_KIMI from "../src/session/prompt/kimi.txt"
 import PROMPT_TRINITY from "../src/session/prompt/trinity.txt"
 
 describe("Session base instructions", () => {
+  test("identifies every supported model family as Stodex without upstream help redirects", () => {
+    for (const model of ["gpt-4o", "gpt-5.6-sol", "gpt-5-codex", "gemini-2.5-pro", "claude-sonnet-4-6", "trinity", "kimi", "grok-4.6"]) {
+      const prompt = BaseInstructions.select(model).join("\n")
+      expect(prompt).toStartWith("You are Stodex")
+      expect(prompt).not.toMatch(/opencode\.ai|anomalyco\/opencode|you are opencode/i)
+    }
+  })
   test("selects the exact provider/model prompt using the legacy provider precedence", () => {
     expect(BaseInstructions.select("gpt-4o")).toEqual([PROMPT_BEAST])
     expect(BaseInstructions.select("o1-preview")).toEqual([PROMPT_BEAST])

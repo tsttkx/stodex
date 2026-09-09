@@ -8,7 +8,6 @@ import * as os from 'os'
 import { basename, join, sep as pathSeparator, resolve } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { getIsScrollDraining, getOriginalCwd } from '../bootstrap/state.js'
-import { callIdeRpc } from '../services/mcp/client.js'
 import type {
   ConnectedMCPServer,
   MCPServerConnection,
@@ -1241,7 +1240,10 @@ export function toIDEDisplayName(terminal: string | null): string {
   return capitalize(terminal)
 }
 
-export { callIdeRpc }
+export async function callIdeRpc(...args: Parameters<typeof import('../services/mcp/client.js').callIdeRpc>) {
+  const client = await import('../services/mcp/client.js')
+  return client.callIdeRpc(...args)
+}
 
 /**
  * Gets the connected IDE client from a list of MCP clients

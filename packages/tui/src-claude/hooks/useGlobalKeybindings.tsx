@@ -16,6 +16,7 @@ import {
 } from '../services/analytics/index.js'
 import { useAppState, useSetAppState } from '../state/AppState.js'
 import { count } from '../utils/array.js'
+import { isInProcessTeammateTask } from '../tasks/InProcessTeammateTask/types.js'
 import { getTerminalPanel } from '../utils/terminalPanel.js'
 
 type Props = {
@@ -57,12 +58,11 @@ export function GlobalKeybindingHandlers({
       is_expanded: expandedView === 'tasks',
     })
     setAppState(prev => {
-      const { getAllInProcessTeammateTasks } =
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        require('../tasks/InProcessTeammateTask/InProcessTeammateTask.js') as typeof import('../tasks/InProcessTeammateTask/InProcessTeammateTask.js')
+      // Same UI task filter as getAllInProcessTeammateTasks, without loading
+      // Claude's agent execution/swarm runtime in the Stodex key handler.
       const hasTeammates =
         count(
-          getAllInProcessTeammateTasks(prev.tasks),
+          Object.values(prev.tasks).filter(isInProcessTeammateTask),
           t => t.status === 'running',
         ) > 0
 

@@ -22,6 +22,7 @@ import { Model } from "@opencode-ai/schema/model"
 import { Location } from "@opencode-ai/schema/location"
 import { Revert } from "@opencode-ai/schema/revert"
 import { SessionEvent } from "@opencode-ai/schema/session-event"
+import { TaskList } from "@opencode-ai/schema/task-list"
 
 const SessionsQueryFields = {
   workspace: Workspace.ID.pipe(Schema.optional),
@@ -318,6 +319,27 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             description: "Retrieve the active context messages for a session (all messages after the last compaction).",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.tasks", "/api/session/:sessionID/task", {
+        params: { sessionID: Session.ID },
+        success: TaskList.Snapshot,
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({ identifier: "v2.session.tasks", summary: "Get the session task list" }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.clearCompletedTasks", "/api/session/:sessionID/task/clear-completed", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ listID: Schema.String }),
+        success: Schema.Boolean,
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.clearCompletedTasks", summary: "Clear the task list only when every task is completed" })),
     )
     .add(
       HttpApiEndpoint.get("session.contextRequest", "/api/session/:sessionID/context/request", {

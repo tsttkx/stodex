@@ -88,6 +88,28 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.tasks",
+        Effect.fn(function* (ctx) {
+          return yield* session.tasks(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", (error) => new SessionNotFoundError({
+              sessionID: error.sessionID,
+              message: `Session not found: ${error.sessionID}`,
+            })),
+          )
+        }),
+      )
+      .handle(
+        "session.clearCompletedTasks",
+        Effect.fn(function* (ctx) {
+          return yield* session.clearCompletedTasks(ctx.params.sessionID, ctx.payload.listID).pipe(
+            Effect.catchTag("Session.NotFoundError", (error) => new SessionNotFoundError({
+              sessionID: error.sessionID,
+              message: `Session not found: ${error.sessionID}`,
+            })),
+          )
+        }),
+      )
+      .handle(
         "session.get",
         Effect.fn(function* (ctx) {
           return {

@@ -119,6 +119,8 @@ import type {
   LspStatusResponses,
   McpAddErrors,
   McpAddResponses,
+  McpApproveProjectErrors,
+  McpApproveProjectResponses,
   McpAuthAuthenticateErrors,
   McpAuthAuthenticateResponses,
   McpAuthCallbackErrors,
@@ -131,7 +133,11 @@ import type {
   McpConnectResponses,
   McpDisconnectErrors,
   McpDisconnectResponses,
+  McpInspectErrors,
+  McpInspectResponses,
   McpLocalConfig,
+  McpProjectErrors,
+  McpProjectResponses,
   McpRemoteConfig,
   McpSessionConfigureErrors,
   McpSessionConfigureResponses,
@@ -139,6 +145,8 @@ import type {
   McpSessionReleaseResponses,
   McpSessionToolCallErrors,
   McpSessionToolCallResponses,
+  McpSetEnabledErrors,
+  McpSetEnabledResponses,
   McpStatusErrors,
   McpStatusResponses,
   McpWebSocketConfig,
@@ -225,6 +233,10 @@ import type {
   SessionForkResponses,
   SessionGetErrors,
   SessionGetResponses,
+  SessionGoalCommandErrors,
+  SessionGoalCommandResponses,
+  SessionGoalErrors,
+  SessionGoalResponses,
   SessionInitErrors,
   SessionInitResponses,
   SessionListErrors,
@@ -259,6 +271,7 @@ import type {
   SessionUpdateResponses,
   SessionUsageErrors,
   SessionUsageResponses,
+  SkillMode,
   SubtaskPartInput,
   SyncHistoryListErrors,
   SyncHistoryListResponses,
@@ -373,6 +386,8 @@ import type {
   V2ReferenceListResponses,
   V2SessionActiveErrors,
   V2SessionActiveResponses,
+  V2SessionClearCompletedTasksErrors,
+  V2SessionClearCompletedTasksResponses,
   V2SessionCompactErrors,
   V2SessionCompactResponses,
   V2SessionContextErrors,
@@ -423,10 +438,14 @@ import type {
   V2SessionSwitchAgentResponses,
   V2SessionSwitchModelErrors,
   V2SessionSwitchModelResponses,
+  V2SessionTasksErrors,
+  V2SessionTasksResponses,
   V2SessionWaitErrors,
   V2SessionWaitResponses,
   V2SkillListErrors,
   V2SkillListResponses,
+  V2SkillUpdateModeErrors,
+  V2SkillUpdateModeResponses,
   VcsApplyErrors,
   VcsApplyResponses,
   VcsDiffErrors,
@@ -2987,6 +3006,136 @@ export class Auth2 extends HeyApiClient {
 
 export class Mcp extends HeyApiClient {
   /**
+   * Inspect project MCP approvals and configuration errors
+   */
+  public project<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpProjectResponses, McpProjectErrors, ThrowOnError>({
+      url: "/mcp/project",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save a project MCP approval and connect approved servers
+   */
+  public approveProject<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      name?: string
+      choice?: "yes" | "yes_all" | "no"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "name" },
+            { in: "body", key: "choice" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<McpApproveProjectResponses, McpApproveProjectErrors, ThrowOnError>({
+      url: "/mcp/project",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Inspect MCP servers and cached tool definitions
+   */
+  public inspect<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpInspectResponses, McpInspectErrors, ThrowOnError>({
+      url: "/mcp/inspect",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Persist MCP enabled state and update its connection
+   */
+  public setEnabled<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<McpSetEnabledResponses, McpSetEnabledErrors, ThrowOnError>({
+      url: "/mcp/{name}/enabled",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Get MCP status
    *
    * Get the status of all Model Context Protocol (MCP) servers.
@@ -3959,6 +4108,75 @@ export class Provider extends HeyApiClient {
 }
 
 export class Session3 extends HeyApiClient {
+  /**
+   * Get the persistent session goal
+   */
+  public goal<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionGoalResponses, SessionGoalErrors, ThrowOnError>({
+      url: "/session/{sessionID}/goal",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Set, view, or control the session goal
+   */
+  public goalCommand<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      arguments?: string
+      replace?: number
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "arguments" },
+            { in: "body", key: "replace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionGoalCommandResponses, SessionGoalCommandErrors, ThrowOnError>({
+      url: "/session/{sessionID}/goal",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
   /**
    * List sessions
    *
@@ -6449,6 +6667,60 @@ export class Session4 extends HeyApiClient {
   }
 
   /**
+   * Get the session task list
+   */
+  public tasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2SessionTasksResponses, V2SessionTasksErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/task",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Clear the task list only when every task is completed
+   */
+  public clearCompletedTasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      listID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "listID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionClearCompletedTasksResponses,
+      V2SessionClearCompletedTasksErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/task/clear-completed",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Get provider context request
    *
    * Retrieve the latest exact request sent to the model by this server process.
@@ -7301,6 +7573,46 @@ export class Skill extends HeyApiClient {
       url: "/api/skill",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Change skill mode
+   *
+   * Persist a skill's invocation mode for the requested project without restarting its sessions.
+   */
+  public updateMode<ThrowOnError extends boolean = false>(
+    parameters?: {
+      location?: {
+        directory?: string
+        workspace?: string
+      }
+      name?: string
+      mode?: SkillMode
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "location" },
+            { in: "body", key: "name" },
+            { in: "body", key: "mode" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<V2SkillUpdateModeResponses, V2SkillUpdateModeErrors, ThrowOnError>({
+      url: "/api/skill/mode",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }

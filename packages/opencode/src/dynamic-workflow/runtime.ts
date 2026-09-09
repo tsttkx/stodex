@@ -116,6 +116,8 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
   const finish = (runId: string) => {
     const binding = bindings.get(runId)
     if (!binding) return
+    binding.controller.abort()
+    binding.agentControllers.forEach((controller) => controller.abort())
     binding.agentControllers.clear()
     bindings.delete(runId)
   }

@@ -1,4 +1,5 @@
 import { MCP } from "@/mcp"
+import { ConfigMcpProject } from "@/config/mcp-project"
 import { ConfigMCPV1 } from "@opencode-ai/core/v1/config/mcp"
 import { SessionID } from "@/session/schema"
 import { Schema } from "effect"
@@ -48,6 +49,9 @@ export class McpToolCallError extends Schema.ErrorClass<McpToolCallError>("McpTo
 
 export const McpPaths = {
   status: "/mcp",
+  inspect: "/mcp/inspect",
+  project: "/mcp/project",
+  enabled: "/mcp/:name/enabled",
   auth: "/mcp/:name/auth",
   authCallback: "/mcp/:name/auth/callback",
   authAuthenticate: "/mcp/:name/auth/authenticate",
@@ -61,6 +65,33 @@ export const McpApi = HttpApi.make("mcp")
   .add(
     HttpApiGroup.make("mcp")
       .add(
+        HttpApiEndpoint.get("project", McpPaths.project, {
+          query: WorkspaceRoutingQuery,
+          success: ConfigMcpProject.ProjectInfo,
+        }).annotateMerge(OpenApi.annotations({ identifier: "mcp.project", summary: "Inspect project MCP approvals and configuration errors" })),
+        HttpApiEndpoint.put("approveProject", McpPaths.project, {
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ name: Schema.String, choice: Schema.Literals(["yes", "yes_all", "no"]) }),
+          success: Schema.Boolean,
+          error: McpServerNotFoundError,
+        }).annotateMerge(OpenApi.annotations({ identifier: "mcp.approveProject", summary: "Save a project MCP approval and connect approved servers" })),
+        HttpApiEndpoint.get("inspect", McpPaths.inspect, {
+          query: WorkspaceRoutingQuery,
+          success: Schema.Record(Schema.String, MCP.ServerDetails),
+        }).annotateMerge(OpenApi.annotations({
+          identifier: "mcp.inspect",
+          summary: "Inspect MCP servers and cached tool definitions",
+        })),
+        HttpApiEndpoint.put("setEnabled", McpPaths.enabled, {
+          params: { name: Schema.String },
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ enabled: Schema.Boolean }),
+          success: Schema.Boolean,
+          error: McpServerNotFoundError,
+        }).annotateMerge(OpenApi.annotations({
+          identifier: "mcp.setEnabled",
+          summary: "Persist MCP enabled state and update its connection",
+        })),
         HttpApiEndpoint.get("status", McpPaths.status, {
           query: WorkspaceRoutingQuery,
           success: described(Schema.Record(Schema.String, MCP.Status), "MCP server status"),

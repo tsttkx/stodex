@@ -6,21 +6,13 @@ import { Global } from "./global"
 import { FSUtil } from "./fs-util"
 import { makeGlobalNode } from "./effect/app-node"
 import { EffectFlock } from "./util/effect-flock"
+import { TaskList } from "@opencode-ai/schema/task-list"
+import { EventV2 } from "./event"
 
-export const Status = Schema.Literals(["pending", "in_progress", "completed"])
+export const Status = TaskList.Status
 export type Status = typeof Status.Type
 
-export const Info = Schema.Struct({
-  id: Schema.String,
-  subject: Schema.String,
-  description: Schema.String,
-  activeForm: Schema.String.pipe(Schema.optional),
-  owner: Schema.String.pipe(Schema.optional),
-  status: Status,
-  blocks: Schema.Array(Schema.String),
-  blockedBy: Schema.Array(Schema.String),
-  metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.optional),
-})
+export const Info = TaskList.Task
 export type Info = typeof Info.Type
 
 export function listID(sessionID: string) {
@@ -38,6 +30,7 @@ export interface Interface {
   }) => Effect.Effect<Info | undefined>
   readonly remove: (input: { readonly listID: string; readonly taskID: string }) => Effect.Effect<boolean>
   readonly removeList: (listID: string) => Effect.Effect<boolean>
+  readonly clearCompleted: (listID: string) => Effect.Effect<boolean>
   readonly block: (input: { readonly listID: string; readonly from: string; readonly to: string }) => Effect.Effect<boolean>
 }
 
@@ -54,6 +47,7 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const flock = yield* EffectFlock.Service
+    const events = yield* EventV2.Service
     const withListLock = <A>(listID: string, effect: Effect.Effect<A>) =>
       flock.withLock(effect, `task-list:${sanitize(listID)}`).pipe(Effect.orDie)
 
@@ -90,6 +84,7 @@ const layer = Layer.effect(
           const task: Info = { ...input, id: String(highest + 1) }
           yield* fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify(task, null, 2)).pipe(Effect.orDie)
           yield* fs.writeWithDirs(highWaterPath(global.data, input.listID), JSON.stringify(highest + 1)).pipe(Effect.orDie)
+          yield* events.publish(TaskList.Updated, { listID: input.listID })
           return task
         }),
       )
@@ -102,6 +97,7 @@ const layer = Layer.effect(
           if (!current) return
           const next = { ...current, ...input.updates, id: current.id }
           yield* fs.writeWithDirs(taskPath(global.data, input.listID, input.taskID), JSON.stringify(next, null, 2)).pipe(Effect.orDie)
+          yield* events.publish(TaskList.Updated, { listID: input.listID })
           return next
         }),
       )
@@ -123,6 +119,7 @@ const layer = Layer.effect(
             if (next.blocks.length === task.blocks.length && next.blockedBy.length === task.blockedBy.length) return Effect.void
             return fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify(next, null, 2)).pipe(Effect.orDie)
           }, { discard: true })
+          yield* events.publish(TaskList.Updated, { listID: input.listID })
           return true
         }),
       )
@@ -133,10 +130,25 @@ const layer = Layer.effect(
         listID,
         fs.remove(taskDirectory(global.data, listID), { recursive: true }).pipe(
           Effect.as(true),
+          Effect.tap(() => events.publish(TaskList.Updated, { listID })),
           Effect.catch(() => Effect.succeed(false)),
         ),
       )
     })
+
+    // Claude's resetTaskList preserves the high-water mark. Recheck completion
+    // under the same lock so a task created during the UI's delay is never lost.
+    const clearCompleted: Interface["clearCompleted"] = (listID) => withListLock(listID,
+      Effect.gen(function* () {
+        const current = yield* list(listID)
+        if (current.length === 0 || current.some((task) => task.status !== "completed")) return false
+        const highest = current.reduce((value, task) => Math.max(value, Number(task.id) || 0), yield* readHighWater(listID))
+        yield* fs.writeWithDirs(highWaterPath(global.data, listID), JSON.stringify(highest)).pipe(Effect.orDie)
+        yield* Effect.forEach(current, (task) => fs.remove(taskPath(global.data, listID, task.id)).pipe(Effect.orDie), { discard: true })
+        yield* events.publish(TaskList.Updated, { listID })
+        return true
+      }),
+    )
 
     const block: Interface["block"] = Effect.fn("TaskStore.block")(function* (input) {
       const from = yield* readRaw(input.listID, input.from)
@@ -148,8 +160,8 @@ const layer = Layer.effect(
     })
 
     const get: Interface["get"] = (input) => readRaw(input.listID, input.taskID)
-    return Service.of({ create, get, list, update, remove, removeList, block })
+    return Service.of({ create, get, list, update, remove, removeList, clearCompleted, block })
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node, EventV2.node] })

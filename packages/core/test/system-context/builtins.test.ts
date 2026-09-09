@@ -1,3 +1,4 @@
+import path from "node:path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -55,6 +56,26 @@ const itWithInstructions = testEffect(
 )
 
 describe("SystemContextBuiltIns", () => {
+  it.effect("updates resumed environment snapshots with Stodex identity and current config paths once", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(timestamp)
+      const registry = yield* SystemContextRegistry.Service
+      const context = yield* registry.load()
+      const initialized = yield* SystemContext.initialize(context)
+      const previous = {
+        ...initialized.snapshot,
+        "core/environment": { ...initialized.snapshot["core/environment"]!, value: "<env>Working directory: /old-project</env>" },
+      }
+      const refreshed = yield* SystemContext.reconcile(context, previous)
+      expect(refreshed._tag).toBe("Updated")
+      if (refreshed._tag !== "Updated") throw new Error("Stodex environment was not refreshed")
+      expect(refreshed.text).toContain("Application: Stodex")
+      expect(refreshed.text).toContain("Stodex global config directory: /global")
+      expect(refreshed.text).toContain("stodex.json or stodex.jsonc")
+      expect(refreshed.text).toContain(".mcp.json")
+      expect(yield* SystemContext.reconcile(context, refreshed.snapshot)).toEqual({ _tag: "Unchanged" })
+    }),
+  )
   it.effect("loads location-scoped environment and host-local date context", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(timestamp)
@@ -65,10 +86,18 @@ describe("SystemContextBuiltIns", () => {
         [
           "Here is some useful information about the environment you are running in:",
           "<env>",
+          "  Application: Stodex",
           `  Working directory: ${directory}`,
           `  Workspace root folder: ${projectDirectory}`,
           "  Is directory a git repo: yes",
           `  Platform: ${process.platform}`,
+          "  Stodex global config directory: /global",
+          `  Stodex project config directory: ${path.join(directory, ".stodex")}`,
+          "  Stodex config filenames: stodex.json or stodex.jsonc (also supported at the project root)",
+          "  Stodex config file override: none",
+          "  Project MCP configuration: .mcp.json in the working directory and its parent directories",
+          "  Stodex settings and permissions: settings.json and settings.local.json in the Stodex configuration directories",
+          "  Use these Stodex configuration locations when giving configuration advice. Other applications' config files are not Stodex defaults.",
           "</env>",
           "",
           `Today's date: ${localDate(timestamp)}`,
@@ -113,10 +142,18 @@ describe("SystemContextBuiltIns", () => {
         [
           "Here is some useful information about the environment you are running in:",
           "<env>",
+          "  Application: Stodex",
           `  Working directory: ${directory}`,
           `  Workspace root folder: ${projectDirectory}`,
           "  Is directory a git repo: yes",
           `  Platform: ${process.platform}`,
+          "  Stodex global config directory: /global",
+          `  Stodex project config directory: ${path.join(directory, ".stodex")}`,
+          "  Stodex config filenames: stodex.json or stodex.jsonc (also supported at the project root)",
+          "  Stodex config file override: none",
+          "  Project MCP configuration: .mcp.json in the working directory and its parent directories",
+          "  Stodex settings and permissions: settings.json and settings.local.json in the Stodex configuration directories",
+          "  Use these Stodex configuration locations when giving configuration advice. Other applications' config files are not Stodex defaults.",
           "</env>",
           "",
           `Today's date: ${localDate(timestamp)}`,

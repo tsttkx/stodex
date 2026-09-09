@@ -14,7 +14,7 @@ import { SessionRunner } from "@opencode-ai/core/session/runner"
 import { SessionShell } from "@opencode-ai/core/session/shell"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionStore } from "@opencode-ai/core/session/store"
-import { DateTime, Deferred, Effect, Fiber, Layer, LayerMap } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, LayerMap } from "effect"
 import { testEffect } from "./lib/effect"
 
 const sessionID = SessionV2.ID.make("ses_async_rewake")
@@ -487,3 +487,99 @@ function localLayer(
     [LocationServiceMap.node, map],
   ])
 }
+
+for (const operation of ["compact", "shell"] as const) {
+  it(
+    `settles ${operation} callers when Location initialization fails`,
+    () =>
+      Effect.gen(function* () {
+        const booted = yield* Deferred.make<void>()
+        const failure = new Error("location initialization failed")
+        const runner = Layer.effect(
+          SessionRunner.Service,
+          Deferred.succeed(booted, undefined).pipe(Effect.andThen(Effect.die(failure))),
+        )
+        const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.void }))
+        yield* Effect.gen(function* () {
+          const execution = yield* SessionExecution.Service
+          const caller = yield* (
+            operation === "compact"
+              ? execution.compact({ sessionID })
+              : execution.shell({
+                  sessionID,
+                  messageID: SessionMessage.ID.create(),
+                  callID: "boot-failure",
+                  command: "echo hello",
+                  resume: false,
+                })
+          ).pipe(Effect.exit, Effect.forkChild)
+          yield* Deferred.await(booted)
+          yield* execution.wait(sessionID).pipe(Effect.exit)
+          expect((yield* execution.active).size).toBe(0)
+          const result = yield* Fiber.join(caller)
+          expect(Exit.isFailure(result)).toBeTrue()
+          if (Exit.isFailure(result)) expect(Cause.squash(result.cause)).toBe(failure)
+        }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+      }),
+    5_000,
+  )
+}
+
+it(
+  "fails remaining queued operations when compaction fails, then accepts fresh work",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const failure = new SessionRunner.CompactionFailedError({ sessionID })
+      const calls: string[] = []
+      const runner = Layer.succeed(
+        SessionRunner.Service,
+        SessionRunner.Service.of({
+          cacheSafeParams: () => Effect.die("unused"),
+          contextRequest: () => Effect.succeed(undefined),
+          drainMemoryExtraction: () => Effect.void,
+          compact: () => Effect.sync(() => calls.push("compact")).pipe(Effect.andThen(Effect.fail(failure))),
+          releaseCacheSafeParams: () => Effect.void,
+          query: () => Effect.die("unused"),
+          run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate))),
+        }),
+      )
+      const shell = Layer.succeed(
+        SessionShell.Service,
+        SessionShell.Service.of({
+          run: (input) =>
+            Effect.sync(() => {
+              calls.push(input.command)
+            }),
+        }),
+      )
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        yield* execution.resume(sessionID).pipe(Effect.exit, Effect.forkChild)
+        yield* Deferred.await(started)
+        const pending = yield* Effect.forEach([1, 2, 3], () =>
+          execution.compact({ sessionID }).pipe(Effect.exit, Effect.forkChild),
+        )
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(gate, undefined)
+        yield* execution.wait(sessionID)
+        for (const caller of pending) {
+          const result = yield* Fiber.join(caller)
+          expect(Exit.isFailure(result)).toBeTrue()
+          if (Exit.isFailure(result)) expect(Cause.squash(result.cause)).toBe(failure)
+        }
+        expect(calls).toEqual(["compact"])
+        expect((yield* execution.active).size).toBe(0)
+        yield* execution.shell({
+          sessionID,
+          messageID: SessionMessage.ID.create(),
+          callID: "fresh",
+          command: "fresh",
+          resume: false,
+        })
+        expect(calls).toEqual(["compact", "fresh"])
+      }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+    }),
+  5_000,
+)

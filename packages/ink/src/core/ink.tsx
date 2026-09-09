@@ -80,7 +80,7 @@ import {
   selectWordAt,
   shiftAnchor,
   shiftSelection,
-  shiftSelectionForFollow,
+  scrollSelection,
   startSelection,
   updateSelection,
 } from './selection.js'
@@ -551,88 +551,11 @@ export default class Ink {
     })
     const rendererMs = performance.now() - renderStart
 
-    // Sticky/auto-follow scrolled the ScrollBox this frame. Translate the
-    // selection by the same delta so the highlight stays anchored to the
-    // TEXT (native terminal behavior — the selection walks up the screen
-    // as content scrolls, eventually clipping at the top). frontFrame
-    // still holds the PREVIOUS frame's screen (swap is at ~500 below), so
-    // captureScrolledRows reads the rows that are about to scroll out
-    // before they're overwritten — the text stays copyable until the
-    // selection scrolls entirely off. During drag, focus tracks the mouse
-    // (screen-local) so only anchor shifts — selection grows toward the
-    // mouse as the anchor walks up. After release, both ends are text-
-    // anchored and move as a block.
-    const follow = consumeFollowScroll()
-    if (
-      follow &&
-      this.selection.anchor &&
-      // Only translate if the selection is ON scrollbox content. Selections
-      // in the footer/prompt/StickyPromptHeader are on static text — the
-      // scroll doesn't move what's under them. Without this guard, a
-      // footer selection would be shifted by -delta then clamped to
-      // viewportBottom, teleporting it into the scrollbox. Mirror the
-      // bounds check the deleted check() in ScrollKeybindingHandler had.
-      this.selection.anchor.row >= follow.viewportTop &&
-      this.selection.anchor.row <= follow.viewportBottom
-    ) {
-      const { delta, viewportTop, viewportBottom } = follow
-      // captureScrolledRows and shift* are a pair: capture grabs rows about
-      // to scroll off, shift moves the selection endpoint so the same rows
-      // won't intersect again next frame. Capturing without shifting leaves
-      // the endpoint in place, so the SAME viewport rows re-intersect every
-      // frame and scrolledOffAbove grows without bound — getSelectedText
-      // then returns ever-growing text on each re-copy. Keep capture inside
-      // each shift branch so the pairing can't be broken by a new guard.
-      if (this.selection.isDragging) {
-        if (hasSelection(this.selection)) {
-          captureScrolledRows(
-            this.selection,
-            this.frontFrame.screen,
-            viewportTop,
-            viewportTop + delta - 1,
-            'above',
-          )
-        }
-        shiftAnchor(this.selection, -delta, viewportTop, viewportBottom)
-      } else if (
-        // Flag-3 guard: the anchor check above only proves ONE endpoint is
-        // on scrollbox content. A drag from row 3 (scrollbox) into the
-        // footer at row 6, then release, leaves focus outside the viewport
-        // — shiftSelectionForFollow would clamp it to viewportBottom,
-        // teleporting the highlight from static footer into the scrollbox.
-        // Symmetric check: require BOTH ends inside to translate. A
-        // straddling selection falls through to NEITHER shift NOR capture:
-        // the footer endpoint pins the selection, text scrolls away under
-        // the highlight, and getSelectedText reads the CURRENT screen
-        // contents — no accumulation. Dragging branch doesn't need this:
-        // shiftAnchor ignores focus, and the anchor DOES shift (so capture
-        // is correct there even when focus is in the footer).
-        !this.selection.focus ||
-        (this.selection.focus.row >= viewportTop &&
-          this.selection.focus.row <= viewportBottom)
-      ) {
-        if (hasSelection(this.selection)) {
-          captureScrolledRows(
-            this.selection,
-            this.frontFrame.screen,
-            viewportTop,
-            viewportTop + delta - 1,
-            'above',
-          )
-        }
-        const cleared = shiftSelectionForFollow(
-          this.selection,
-          -delta,
-          viewportTop,
-          viewportBottom,
-        )
-        // Auto-clear (both ends overshot minRow) must notify React-land
-        // so useHasSelection re-renders and the footer copy/escape hint
-        // disappears. notifySelectionChange() would recurse into onRender;
-        // fire the listeners directly — they schedule a React update for
-        // LATER, they don't re-enter this frame.
-        if (cleared) for (const cb of this.selectionListeners) cb()
-      }
+    // Reuse the follow-scroll handoff for wheel/page/drag scrolling. Only
+    // painted movement counts: pending deltas and virtual clamps may differ
+    // from requested movement. Never notify React or re-enter render here.
+    for (const scroll of consumeFollowScroll() ?? []) {
+      scrollSelection(this.selection, this.frontFrame.screen, scroll.delta, scroll.viewport)
     }
 
     // Selection overlay: invert cell styles in the screen buffer itself,
@@ -657,10 +580,7 @@ export default class Ink {
     let selActive = false
     let hlActive = false
     if (this.altScreenActive) {
-      selActive = hasSelection(this.selection)
-      if (selActive) {
-        applySelectionOverlay(frame.screen, this.selection, this.stylePool)
-      }
+      selActive = applySelectionOverlay(frame.screen, this.selection, this.stylePool)
       // Scan-highlight: inverse on ALL visible matches (less/vim style).
       // Position-highlight (below) overlays CURRENT (yellow) on top.
       hlActive = applySearchHighlight(

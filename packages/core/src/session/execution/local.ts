@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Schema } from "effect"
 import { EventV2 } from "../../event"
 import { LocationServiceMap } from "../../location-service-map"
 import { makeGlobalNode } from "../../effect/app-node"
@@ -93,7 +93,19 @@ const layer = Layer.effect(
             publishStatus(sessionID, { type: "idle" }, session.location).pipe(Effect.asVoid),
           ),
         )
-      }),
+      }, (effect, sessionID) => effect.pipe(
+        Effect.onExit((exit) => {
+          // Initialization can fail before an operation is shifted from the queue.
+          // Settle all waiters on failure; interruption still preserves queued work.
+          if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+          return Effect.sync(() => {
+            const queued = operations.get(sessionID) ?? []
+            operations.delete(sessionID)
+            operationWakeups.delete(sessionID)
+            for (const operation of queued) Deferred.doneUnsafe(operation.done, exit)
+          })
+        }),
+      )),
     })
     const wake = (sessionID: SessionSchema.ID) =>
       Effect.sync(() => advisoryWakeups.add(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID)))
