@@ -25,6 +25,7 @@ import type { SessionTranscript } from "../transcript"
 import { SessionV1 } from "../../v1/session"
 import type { CacheSafeParams, QueryParams, RunError } from "./index"
 import { AutoDreamPrompt } from "./auto-dream-prompt"
+import { MemoryWrites } from "./memory-writes"
 
 const SESSION_SCAN_INTERVAL_MS = 10 * 60 * 1_000
 const HOLDER_STALE_MS = 60 * 60 * 1_000
@@ -189,7 +190,7 @@ export function make(input: {
       Effect.tap((result) =>
         Effect.gen(function* () {
           yield* publishState("completed")
-          const paths = writtenPaths(result.messages).filter((file) => basename(file) !== "MEMORY.md")
+          const paths = MemoryWrites.paths(result.messages, memoryRoot, input.location.directory).filter((file) => basename(file) !== "MEMORY.md")
           if (paths.length === 0) return
           yield* input.events.publish(SessionEvent.Synthetic, {
             sessionID: current.parent.id,
@@ -252,22 +253,6 @@ function toolPath(input: unknown) {
   if (typeof input !== "object" || input === null) return
   if ("path" in input && typeof input.path === "string") return input.path
   if ("file_path" in input && typeof input.file_path === "string") return input.file_path
-}
-
-function writtenPaths(messages: ReadonlyArray<SessionMessage.Message>) {
-  return Array.from(
-    new Set(
-      messages.flatMap((message) =>
-        message.type === "assistant"
-          ? message.content.flatMap((part) => {
-              if (part.type !== "tool" || (part.name !== "write" && part.name !== "edit")) return []
-              const file = toolPath(part.state.input)
-              return file ? [file] : []
-            })
-          : [],
-      ),
-    ),
-  )
 }
 
 function processRunning(pid: number) {

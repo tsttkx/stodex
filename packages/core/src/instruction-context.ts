@@ -11,6 +11,7 @@ import { FSUtil } from "./fs-util"
 import { Flag } from "./flag/flag"
 import { Global } from "./global"
 import { Location } from "./location"
+import { MemoryPaths } from "./memory/paths"
 import { AbsolutePath } from "./schema"
 import { SystemContext } from "./system-context/index"
 import { SystemContextRegistry } from "./system-context/registry"
@@ -69,12 +70,7 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
       normalize(relative(input.global.config, entry.path)) !== ".." &&
       !normalize(relative(input.global.config, entry.path)).startsWith(`..${sep}`),
   )
-  const autoMemoryEnabled = (() => {
-    const disabled = process.env.STODEX_DISABLE_AUTO_MEMORY
-    if (disabled === "1" || disabled?.toLowerCase() === "true") return false
-    if (disabled === "0" || disabled?.toLowerCase() === "false") return true
-    return Config.latest(entries, "autoMemoryEnabled") ?? true
-  })()
+  const autoMemoryEnabled = MemoryPaths.enabled(Config.latest(entries, "autoMemoryEnabled"))
   const autoMemoryPath = autoMemoryEnabled
     ? join(
         validateMemoryPath(process.env.STODEX_MEMORY_PATH_OVERRIDE, input.global.home, false) ??
@@ -85,7 +81,7 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
               Flag.OPENCODE_CONFIG_DIR ??
               input.global.config,
             "projects",
-            sanitize(input.location.project.directory),
+            MemoryPaths.projectKey(input.location.project.directory),
             "memory",
           ),
         "MEMORY.md",
@@ -350,12 +346,6 @@ function validateMemoryPath(raw: string | undefined, home: string, expandTilde: 
   )
     return
   return (normalized + sep).normalize("NFC")
-}
-
-function sanitize(value: string) {
-  const sanitized = value.replace(/[^a-zA-Z0-9]/g, "-")
-  if (sanitized.length <= 200) return sanitized
-  return `${sanitized.slice(0, 200)}-${Bun.hash(value).toString(36)}`
 }
 
 function truncateEntrypointContent(raw: string) {

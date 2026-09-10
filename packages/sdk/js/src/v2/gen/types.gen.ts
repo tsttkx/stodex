@@ -4569,6 +4569,7 @@ export type AgentV2Info = {
   hidden: boolean
   color?: AgentColor
   steps?: number
+  memory?: "user" | "project" | "local"
   permissions: PermissionV2Ruleset
   hooks?: {
     PreToolUse?: Array<HookMatcher>

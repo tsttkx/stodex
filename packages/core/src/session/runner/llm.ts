@@ -30,6 +30,7 @@ import { FSUtil } from "../../fs-util"
 import { Global } from "../../global"
 import { InstructionContext } from "../../instruction-context"
 import { Location } from "../../location"
+import { AgentMemory } from "../../memory/agent"
 import { MCPInstructions } from "../../mcp-instructions"
 import { ModelV2 } from "../../model"
 import { PermissionV2 } from "../../permission"
@@ -797,9 +798,12 @@ const layer = Layer.effect(
         forkTranscript?.systemContext ?? (system.baseline.length > 0 ? { baseline: system.baseline } : {})
       const additionalSystemContext = Object.fromEntries(
         Object.entries(inheritedSystemContext).filter(
-          ([key]) => key !== "core/claude-add-dir-instructions" && key !== "core/claude-add-dir-skills",
+          ([key]) => key !== "core/claude-add-dir-instructions" && key !== "core/claude-add-dir-skills" && key !== "core/agent-memory",
         ),
       )
+      // Agent forks inherit the parent request cache, but scoped memory belongs to the selected agent.
+      const agentMemory = yield* SystemContext.initialize(yield* AgentMemory.load({ agent, config, fs, global, location }))
+      if (agentMemory.baseline) additionalSystemContext["core/agent-memory"] = agentMemory.baseline
       if (Array.isArray(discoveredAdditionalInstructions) && discoveredAdditionalInstructions.length > 0)
         additionalSystemContext["core/claude-add-dir-instructions"] = ClaudeInstructions.render(
           discoveredAdditionalInstructions,
@@ -812,7 +816,7 @@ const layer = Layer.effect(
         )
       }
       const cacheSafeParams: CacheSafeParams = {
-        systemPrompt: forkTranscript?.systemPrompt ?? [
+        systemPrompt: forkTranscript?.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)) ?? [
           ...(agent.info?.system
             ? [SystemPart.make(agent.info.system)]
             : models.baseInstructions(model).map(SystemPart.make)),
@@ -1004,6 +1008,11 @@ const layer = Layer.effect(
       const cacheSafeParams = inheritedCacheSafeParams?.useExactTools === false
         ? {
             ...inheritedCacheSafeParams,
+            systemPrompt: inheritedCacheSafeParams.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)),
+            systemContext: Object.fromEntries([
+              ...Object.entries(inheritedCacheSafeParams.systemContext).filter(([key]) => key !== "core/agent-memory"),
+              ...Object.entries(prepared.cacheSafeParams.systemContext).filter(([key]) => key === "core/agent-memory"),
+            ]),
             toolUseContext: {
               ...inheritedCacheSafeParams.toolUseContext,
               toolMaterialization: prepared.cacheSafeParams.toolUseContext.toolMaterialization,
@@ -1512,6 +1521,8 @@ const layer = Layer.effect(
       const toolGuidance = agent.info?.system
         ? undefined
         : ToolGuidance.render(toolMaterialization?.definitions ?? [], deferred.enabled)
+      // Memory sidechains reuse the exact parent prefix, including the position of tool guidance.
+      const preserveToolGuidance = inheritedCacheSafeParams !== undefined && inheritedCacheSafeParams.useExactTools !== false
       const request = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
         agent: agent.id,
@@ -1539,9 +1550,9 @@ const layer = Layer.effect(
             ...cacheSafeParams.systemPrompt.filter(
               (part) =>
                 !/^You are powered by the model [^/\s]+\/[^\s]+\.$/.test(part.text) &&
-                !part.text.startsWith(ToolGuidance.heading + "\n"),
+                (preserveToolGuidance || !part.text.startsWith(ToolGuidance.heading + "\n")),
             ),
-            ...(toolGuidance ? [SystemPart.make(toolGuidance)] : []),
+            ...(toolGuidance && !preserveToolGuidance ? [SystemPart.make(toolGuidance)] : []),
             ...(lastUser?.type === "user" && lastUser.system ? [SystemPart.make(lastUser.system)] : []),
             ...Object.values(cacheSafeParams.systemContext)
               .filter((part) => part.length > 0)

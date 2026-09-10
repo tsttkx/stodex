@@ -45,7 +45,7 @@ import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
 import type { Store } from "./store"
 import type { TuiInput } from "./types"
-import { buildMemoryPanelData } from "./memory/data"
+import { buildMemoryPanelData, resolveAutoMemoryEnabled } from "./memory/data"
 import type { MemoryPanelData } from "./memory/types"
 import { analyzeContext } from "./context/data"
 import type { ContextData } from "./context/types"
@@ -326,7 +326,7 @@ type AppActions = {
     saved: PermissionSavedInfo[]
   }>
   removeSavedPermission: (id: string) => Promise<void>
-  updateMemorySettings: (config: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean }) => Promise<void>
+  updateMemorySettings: (config: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean }) => Promise<MemoryPanelData>
 }
 
 export type AppStateStore = Store<AppState>
@@ -1095,16 +1095,29 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const updateMemorySettings = useCallback(
     async (config: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean }) => {
+      if (
+        config.autoMemoryEnabled !== undefined &&
+        resolveAutoMemoryEnabled(config.autoMemoryEnabled, process.env.STODEX_DISABLE_AUTO_MEMORY) !== config.autoMemoryEnabled
+      )
+        throw new Error("Auto-memory is controlled by STODEX_DISABLE_AUTO_MEMORY.")
       await client.global.config.update({ config }, { throwOnError: true })
+      const effective = await client.config.get({}, { throwOnError: true })
+      const overrides = Object.fromEntries(
+        Object.entries(config).filter(
+          ([key, value]) => effective.data[key as keyof typeof config] !== undefined && effective.data[key as keyof typeof config] !== value,
+        ),
+      )
+      if (Object.keys(overrides).length > 0) await client.config.update({ config: overrides }, { throwOnError: true })
       const cached = memoryPanelData.current
       memoryPanelData.current = undefined
       const refreshed = getMemoryPanelData()
       if (cached) memoryPanelData.current = cached
-      await refreshed.then(
+      return refreshed.then(
         (data) => {
           if (memoryPanelData.current === cached || memoryPanelData.current === refreshed) {
             memoryPanelData.current = Promise.resolve(data)
           }
+          return data
         },
         (error) => {
           if (memoryPanelData.current === cached || memoryPanelData.current === refreshed) {

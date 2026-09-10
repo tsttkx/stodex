@@ -1,5 +1,6 @@
 import { access, stat } from "node:fs/promises"
 import path from "node:path"
+import { MemoryPaths } from "@opencode-ai/core/memory/paths"
 import type { MemoryFileInfo, MemoryPanelData, MemoryPanelSource } from "./types"
 
 const ENTRYPOINT = "MEMORY.md"
@@ -17,10 +18,10 @@ export async function buildMemoryPanelData(input: MemoryPanelSource): Promise<Me
       .then((value) => value.mtimeMs)
       .catch(() => 0),
     autoMemoryEnabled: resolveAutoMemoryEnabled(
-      input.globalConfig.autoMemoryEnabled,
+      input.projectConfig.autoMemoryEnabled ?? input.globalConfig.autoMemoryEnabled,
       process.env.STODEX_DISABLE_AUTO_MEMORY,
     ),
-    autoDreamEnabled: input.globalConfig.autoDreamEnabled ?? true,
+    autoDreamEnabled: input.projectConfig.autoDreamEnabled ?? input.globalConfig.autoDreamEnabled ?? true,
   }
 }
 
@@ -37,7 +38,7 @@ export function agentMemoryPath(input: {
     return path.join(
       process.env.STODEX_REMOTE_MEMORY_DIR,
       "projects",
-      sanitize(input.canonicalProjectRoot),
+      MemoryPaths.projectKey(input.canonicalProjectRoot),
       "agent-memory-local",
       name,
     )
@@ -67,7 +68,9 @@ async function memoryFiles(input: MemoryPanelSource, autoMemoryPath: string) {
   const add = async (file: Omit<MemoryFileInfo, "content" | "exists">, includeMissing = false) => {
     const normalized = path.resolve(file.path)
     if (seen.has(normalized)) return
-    const exists = await access(normalized).then(() => true).catch(() => false)
+    const exists = await access(normalized)
+      .then(() => true)
+      .catch(() => false)
     if (!exists && !includeMissing) return
     seen.add(normalized)
     const rawContent = exists
@@ -92,9 +95,10 @@ async function memoryFiles(input: MemoryPanelSource, autoMemoryPath: string) {
       path: path.join(directory, "STODEX.md"),
       type: "Project",
       isNested: directory !== input.paths.directory && directory !== input.paths.worktree,
-      description: directory === input.paths.directory
-        ? `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./STODEX.md`
-        : "dynamically loaded",
+      description:
+        directory === input.paths.directory
+          ? `${(await inGit(input.paths.worktree)) ? "Checked in at" : "Saved in"} ./STODEX.md`
+          : "dynamically loaded",
     })
     await add({
       path: path.join(directory, "STODEX.local.md"),
@@ -105,18 +109,22 @@ async function memoryFiles(input: MemoryPanelSource, autoMemoryPath: string) {
   }
 
   const projectMemoryPath = path.join(input.paths.directory, "STODEX.md")
-  await add({
-    path: projectMemoryPath,
-    type: "Project",
-    description: `${await inGit(input.paths.worktree) ? "Checked in at" : "Saved in"} ./STODEX.md`,
-  }, true)
+  await add(
+    {
+      path: projectMemoryPath,
+      type: "Project",
+      description: `${(await inGit(input.paths.worktree)) ? "Checked in at" : "Saved in"} ./STODEX.md`,
+    },
+    true,
+  )
 
   const instructions = input.projectConfig.instructions ?? []
   for (const instruction of instructions) {
     if (instruction.startsWith("http://") || instruction.startsWith("https://")) continue
-    const expanded = instruction.startsWith("~/") || instruction.startsWith("~\\")
-      ? path.join(input.paths.home, instruction.slice(2))
-      : instruction
+    const expanded =
+      instruction.startsWith("~/") || instruction.startsWith("~\\")
+        ? path.join(input.paths.home, instruction.slice(2))
+        : instruction
     if (!hasGlob(expanded)) {
       await add({
         path: path.isAbsolute(expanded) ? expanded : path.join(input.paths.directory, expanded),
@@ -126,18 +134,25 @@ async function memoryFiles(input: MemoryPanelSource, autoMemoryPath: string) {
       continue
     }
     const pattern = path.isAbsolute(expanded) ? path.relative(input.paths.directory, expanded) : expanded
-    const matches = Array.fromAsync(new Bun.Glob(pattern.replaceAll("\\", "/")).scan({
-      cwd: input.paths.directory,
-      absolute: true,
-      onlyFiles: true,
-      followSymlinks: false,
-    }))
+    const matches = Array.fromAsync(
+      new Bun.Glob(pattern.replaceAll("\\", "/")).scan({
+        cwd: input.paths.directory,
+        absolute: true,
+        onlyFiles: true,
+        followSymlinks: false,
+      }),
+    )
     for (const match of await matches) {
       await add({ path: match, type: "Project", description: "configured instruction" })
     }
   }
 
-  if (resolveAutoMemoryEnabled(input.globalConfig.autoMemoryEnabled, process.env.STODEX_DISABLE_AUTO_MEMORY)) {
+  if (
+    resolveAutoMemoryEnabled(
+      input.projectConfig.autoMemoryEnabled ?? input.globalConfig.autoMemoryEnabled,
+      process.env.STODEX_DISABLE_AUTO_MEMORY,
+    )
+  ) {
     await add({
       path: path.join(autoMemoryPath, ENTRYPOINT),
       type: "AutoMem",
@@ -153,17 +168,16 @@ function autoPath(input: MemoryPanelSource) {
   if (override) return override
   const configured = validate(input.globalConfig.autoMemoryDirectory, input.paths.home, true)
   if (configured) return configured
-  return path.join(memoryBase(input.paths.config), "projects", sanitize(input.canonicalProjectRoot), "memory")
+  return path.join(
+    memoryBase(input.paths.config),
+    "projects",
+    MemoryPaths.projectKey(input.canonicalProjectRoot),
+    "memory",
+  )
 }
 
 function memoryBase(config: string) {
   return process.env.STODEX_REMOTE_MEMORY_DIR ?? config
-}
-
-function sanitize(value: string) {
-  const sanitized = value.replace(/[^a-zA-Z0-9]/g, "-")
-  if (sanitized.length <= 200) return sanitized
-  return `${sanitized.slice(0, 200)}-${Bun.hash(value).toString(36)}`
 }
 
 function validate(raw: string | undefined, home: string, expandTilde: boolean) {
@@ -184,7 +198,8 @@ function validate(raw: string | undefined, home: string, expandTilde: boolean) {
     normalized.startsWith("\\\\") ||
     normalized.startsWith("//") ||
     normalized.includes("\0")
-  ) return
+  )
+    return
   return normalized.normalize("NFC")
 }
 
@@ -193,7 +208,11 @@ function directories(worktree: string, directory: string) {
   const target = path.resolve(directory)
   if (target !== root && !target.startsWith(root + path.sep)) return [target]
   const result = [target]
-  for (let current = path.dirname(target); current !== root && current.startsWith(root + path.sep); current = path.dirname(current)) {
+  for (
+    let current = path.dirname(target);
+    current !== root && current.startsWith(root + path.sep);
+    current = path.dirname(current)
+  ) {
     result.push(current)
   }
   if (!result.includes(root)) result.push(root)
@@ -205,15 +224,15 @@ function hasGlob(value: string) {
 }
 
 async function inGit(worktree: string) {
-  return access(path.join(worktree, ".git")).then(() => true).catch(() => false)
+  return access(path.join(worktree, ".git"))
+    .then(() => true)
+    .catch(() => false)
 }
 
 export const memoryEntrypointName = ENTRYPOINT
 
 export function resolveAutoMemoryEnabled(configured: boolean | undefined, disabled: string | undefined) {
-  if (disabled === "1" || disabled?.toLowerCase() === "true") return false
-  if (disabled === "0" || disabled?.toLowerCase() === "false") return true
-  return configured ?? true
+  return MemoryPaths.enabled(configured, disabled)
 }
 
 function truncateEntrypointContent(raw: string) {

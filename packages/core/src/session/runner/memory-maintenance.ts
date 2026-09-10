@@ -21,6 +21,7 @@ import type { CacheSafeParams, QueryParams, RunError } from "./index"
 import type { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
 import { MemoryExtractionPrompt } from "./memory-extraction-prompt"
+import { MemoryWrites } from "./memory-writes"
 import { isReadOnlyBashCommand } from "../../tool/bash-read-only"
 
 type Runner = {
@@ -66,7 +67,7 @@ export function make(input: {
     })
     if (!resolved.resolvedAutoMemoryPath) return
     const memoryDirectory = dirname(resolved.resolvedAutoMemoryPath)
-    if (hasDirectWrite(messages, memoryDirectory, input.location.directory)) {
+    if (MemoryWrites.paths(messages, memoryDirectory, input.location.directory).length > 0) {
       const cursor = current.messages.at(-1)?.id
       if (state && cursor) state.cursor = cursor
       return
@@ -110,7 +111,7 @@ export function make(input: {
       Effect.provideService(Location.Service, input.location),
       Effect.provideService(SessionStore.Service, input.store),
     )
-    const paths = writtenPaths(result.messages).filter((file) => basename(file) !== "MEMORY.md")
+    const paths = MemoryWrites.paths(result.messages, memoryDirectory, input.location.directory).filter((file) => basename(file) !== "MEMORY.md")
     if (paths.length > 0)
       yield* input.events.publish(SessionEvent.Synthetic, {
         sessionID: current.parent.id,
@@ -158,35 +159,6 @@ export function make(input: {
 
 function modelVisibleCount(messages: ReadonlyArray<SessionMessage.Message>) {
   return messages.filter((message) => message.type === "user" || message.type === "assistant").length
-}
-
-function hasDirectWrite(messages: ReadonlyArray<SessionMessage.Message>, memoryDirectory: string, cwd: string) {
-  return messages.some(
-    (message) =>
-      message.type === "assistant" &&
-      message.content.some(
-        (part) =>
-          part.type === "tool" &&
-          (part.name === "write" || part.name === "edit") &&
-          inside(memoryDirectory, toolPath(part.state.input), cwd),
-      ),
-  )
-}
-
-function writtenPaths(messages: ReadonlyArray<SessionMessage.Message>) {
-  return Array.from(
-    new Set(
-      messages.flatMap((message) =>
-        message.type === "assistant"
-          ? message.content.flatMap((part) => {
-              if (part.type !== "tool" || (part.name !== "write" && part.name !== "edit")) return []
-              const value = toolPath(part.state.input)
-              return value ? [value] : []
-            })
-          : [],
-      ),
-    ),
-  )
 }
 
 function canUseMemoryTool(name: string, value: unknown, memoryDirectory: string, cwd: string) {

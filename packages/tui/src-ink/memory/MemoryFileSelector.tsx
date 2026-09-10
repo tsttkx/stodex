@@ -19,22 +19,27 @@ type Props = {
 export function MemoryFileSelector({ onSelect, onCancel }: Props) {
   const actions = useAppActions()
   const data = use(actions.getMemoryPanelData())
-  const memoryOptions = data.files.filter((file) => file.type !== "AutoMem").map((file) => {
-    const displayPath = display(file.path, data.paths.home, data.paths.directory)
-    const existsLabel = file.exists ? "" : " (new)"
-    const label = file.type === "User" && file.path === path.join(data.paths.config, "STODEX.md")
-      ? "User memory"
-      : file.type === "Project" && file.path === path.join(data.paths.directory, "STODEX.md")
-        ? "Project memory"
-        : file.isNested
-          ? `L ${displayPath}${existsLabel}`
-          : displayPath
-    return { label, value: file.path, description: file.description ?? "" }
-  })
+  const memoryOptions = data.files
+    .filter((file) => file.type !== "AutoMem")
+    .map((file) => {
+      const displayPath = display(file.path, data.paths.home, data.paths.directory)
+      const existsLabel = file.exists ? "" : " (new)"
+      const label =
+        file.type === "User" && file.path === path.join(data.paths.config, "STODEX.md")
+          ? "User memory"
+          : file.type === "Project" && file.path === path.join(data.paths.directory, "STODEX.md")
+            ? "Project memory"
+            : file.isNested
+              ? `L ${displayPath}${existsLabel}`
+              : displayPath
+      return { label, value: file.path, description: file.description ?? "" }
+    })
 
   const [autoMemoryOn, setAutoMemoryOn] = useState(data.autoMemoryEnabled)
   const [autoDreamOn, setAutoDreamOn] = useState(data.autoDreamEnabled)
   const [showDreamRow] = useState(data.autoMemoryEnabled)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
   const isDreamRunning = useAppState((state) =>
     state.dreamSessions.some((session) => {
       const metadata = session.metadata?.memoryDream
@@ -70,9 +75,10 @@ export function MemoryFileSelector({ onSelect, onCancel }: Props) {
     }
   }
 
-  const initialPath = lastSelectedPath && memoryOptions.some((option) => option.value === lastSelectedPath)
-    ? lastSelectedPath
-    : memoryOptions[0]?.value ?? ""
+  const initialPath =
+    lastSelectedPath && memoryOptions.some((option) => option.value === lastSelectedPath)
+      ? lastSelectedPath
+      : (memoryOptions[0]?.value ?? "")
   const dreamStatus = isDreamRunning
     ? "running"
     : lastDreamAt === 0
@@ -82,36 +88,43 @@ export function MemoryFileSelector({ onSelect, onCancel }: Props) {
   const toggleFocused = focusedToggle !== null
   const lastToggleIndex = showDreamRow ? 1 : 0
 
-  useInput((_input, key, event) => {
-    if (!toggleFocused) return
-    if (key.escape) {
-      event.stopImmediatePropagation()
-      onCancel()
-      return
-    }
-    if (key.return) {
-      event.stopImmediatePropagation()
-      if (focusedToggle === 0) {
-        const enabled = !autoMemoryOn
-        void actions.updateMemorySettings({ autoMemoryEnabled: enabled })
-        setAutoMemoryOn(enabled)
+  useInput(
+    (_input, key, event) => {
+      if (!toggleFocused) return
+      if (key.escape) {
+        event.stopImmediatePropagation()
+        onCancel()
         return
       }
-      const enabled = !autoDreamOn
-      void actions.updateMemorySettings({ autoDreamEnabled: enabled })
-      setAutoDreamOn(enabled)
-      return
-    }
-    if (key.downArrow) {
-      event.stopImmediatePropagation()
-      setFocusedToggle((value) => value !== null && value < lastToggleIndex ? value + 1 : null)
-      return
-    }
-    if (key.upArrow) {
-      event.stopImmediatePropagation()
-      setFocusedToggle((value) => value !== null && value > 0 ? value - 1 : value)
-    }
-  }, { isActive: toggleFocused })
+      if (key.return) {
+        event.stopImmediatePropagation()
+        if (saving) return
+        setSaving(true)
+        setSaveError(undefined)
+        void actions
+          .updateMemorySettings(
+            focusedToggle === 0 ? { autoMemoryEnabled: !autoMemoryOn } : { autoDreamEnabled: !autoDreamOn },
+          )
+          .then((updated) => {
+            setAutoMemoryOn(updated.autoMemoryEnabled)
+            setAutoDreamOn(updated.autoDreamEnabled)
+          })
+          .catch((error: unknown) => setSaveError(error instanceof Error ? error.message : String(error)))
+          .finally(() => setSaving(false))
+        return
+      }
+      if (key.downArrow) {
+        event.stopImmediatePropagation()
+        setFocusedToggle((value) => (value !== null && value < lastToggleIndex ? value + 1 : null))
+        return
+      }
+      if (key.upArrow) {
+        event.stopImmediatePropagation()
+        setFocusedToggle((value) => (value !== null && value > 0 ? value - 1 : value))
+      }
+    },
+    { isActive: toggleFocused },
+  )
 
   return (
     <Box flexDirection="column" width="100%">
@@ -129,7 +142,7 @@ export function MemoryFileSelector({ onSelect, onCancel }: Props) {
           </ListItem>
         ) : null}
       </Box>
-
+      {saveError ? <Text color="error">{saveError}</Text> : null}
       <Select
         defaultFocusValue={initialPath}
         options={memoryOptions}
@@ -137,7 +150,9 @@ export function MemoryFileSelector({ onSelect, onCancel }: Props) {
         onChange={(value) => {
           if (value.startsWith(OPEN_FOLDER_PREFIX)) {
             const folderPath = value.slice(OPEN_FOLDER_PREFIX.length)
-            void mkdir(folderPath, { recursive: true }).catch(() => undefined).then(() => openPath(folderPath))
+            void mkdir(folderPath, { recursive: true })
+              .catch(() => undefined)
+              .then(() => openPath(folderPath))
             return
           }
           lastSelectedPath = value

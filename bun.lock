@@ -985,6 +985,7 @@
       "dependencies": {
         "@alcalzone/ansi-tokenize": "^0.3.0",
         "@anthropic/ink": "workspace:*",
+        "@opencode-ai/core": "workspace:*",
         "@opencode-ai/omp": "workspace:*",
         "@opencode-ai/schema": "workspace:*",
         "@opencode-ai/sdk": "workspace:*",

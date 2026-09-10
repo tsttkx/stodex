@@ -77,13 +77,9 @@ describe("ConfigAgentPlugin.Plugin", () => {
                     ],
                     hooks: {
                       Stop: [{ hooks: [{ type: "command", command: "review-complete" }] }],
-                      PreCompact: [
-                        { matcher: "manual", hooks: [{ type: "command", command: "prepare-summary" }] },
-                      ],
+                      PreCompact: [{ matcher: "manual", hooks: [{ type: "command", command: "prepare-summary" }] }],
                       PostCompact: [{ hooks: [{ type: "command", command: "record-summary" }] }],
-                      SessionStart: [
-                        { matcher: "compact", hooks: [{ type: "command", command: "restore-context" }] },
-                      ],
+                      SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: "restore-context" }] }],
                     },
                   },
                   removed: { description: "Removed later" },
@@ -369,3 +365,26 @@ function loadHomePermissions(home: string) {
     return agent.permissions
   })
 }
+
+it.effect("preserves each configured agent memory scope in V2", () =>
+  Effect.gen(function* () {
+    const agents = yield* AgentV2.Service
+    const info = decode({
+      agents: {
+        userMemory: { memory: "user" },
+        projectMemory: { memory: "project" },
+        localMemory: { memory: "local" },
+        noMemory: {},
+      },
+    })
+    const config = Config.Service.of({
+      entries: () => Effect.succeed([new Config.Document({ type: "document", info })]),
+    })
+    yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+      Effect.provideService(Config.Service, config),
+    )
+    for (const scope of ["user", "project", "local"] as const)
+      expect((yield* agents.get(AgentV2.ID.make(scope + "Memory")))?.memory).toBe(scope)
+    expect((yield* agents.get(AgentV2.ID.make("noMemory")))?.memory).toBeUndefined()
+  }),
+)

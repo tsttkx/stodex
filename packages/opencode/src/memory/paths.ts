@@ -4,6 +4,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import type { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import type { InstanceContext } from "@/project/instance-context"
+import { projectKey } from "@opencode-ai/core/memory/paths"
 
 export const ENTRYPOINT_NAME = "MEMORY.md"
 export const MAX_SANITIZED_LENGTH = 200
@@ -42,7 +43,7 @@ export function projectRoot(instance: InstanceContext) {
 }
 
 export function project(instance: InstanceContext) {
-  return path.join(base(), "projects", sanitize(projectRoot(instance)))
+  return path.join(base(), "projects", projectKey(projectRoot(instance)))
 }
 
 function currentProject(instance: InstanceContext) {
@@ -128,7 +129,7 @@ export function agent(input: { instance: InstanceContext; name: string; scope: "
     return path.join(
       process.env.STODEX_REMOTE_MEMORY_DIR,
       "projects",
-      sanitize(projectRoot(input.instance)),
+      projectKey(projectRoot(input.instance)),
       "agent-memory-local",
       agentName(input.name),
     )

@@ -22,6 +22,30 @@ describe("resolveAutoMemoryEnabled", () => {
   })
 })
 
+test.each([
+  [false, true],
+  [true, false],
+] as const)("memory panel reflects global=%s with project=%s", async (globalEnabled, projectEnabled) => {
+  const root = await mkdtemp(path.join(tmpdir(), "stodex-memory-precedence-"))
+  const memory = path.join(root, "memory")
+  await mkdir(memory)
+  await writeFile(path.join(memory, "MEMORY.md"), "PROJECT_MEMORY")
+  try {
+    const data = await buildMemoryPanelData({
+      paths: { home: root, config: root, state: root, data: root, plans: root, worktree: root, directory: root },
+      canonicalProjectRoot: root,
+      globalConfig: { autoMemoryEnabled: globalEnabled, autoDreamEnabled: globalEnabled, autoMemoryDirectory: memory },
+      projectConfig: { autoMemoryEnabled: projectEnabled, autoDreamEnabled: projectEnabled },
+      agents: [],
+    })
+    expect(data.autoMemoryEnabled).toBe(projectEnabled)
+    expect(data.autoDreamEnabled).toBe(projectEnabled)
+    expect(data.files.some((file) => file.type === "AutoMem")).toBe(projectEnabled)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("memory data reuses CCB discovery for STODEX.md and MEMORY.md", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "stodex-memory-"))
   const config = path.join(root, "config")

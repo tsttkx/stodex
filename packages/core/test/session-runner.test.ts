@@ -57,6 +57,7 @@ import { Hook } from "@opencode-ai/core/hook"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { InstructionContext } from "@opencode-ai/core/instruction-context"
+import { MemoryPaths } from "@opencode-ai/core/memory/paths"
 import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
 import { Tool } from "@opencode-ai/core/tool/tool"
 import { TaskTool } from "@opencode-ai/core/tool/task"
@@ -703,6 +704,20 @@ const insertSession = (id: SessionV2.ID) =>
       .run()
       .pipe(Effect.orDie)
   })
+
+const registerMemoryWrite = Effect.gen(function* () {
+  const registry = yield* ToolRegistry.Service
+  const filesystem = yield* FSUtil.Service
+  yield* registry.register({
+    write: Tool.make({
+      description: "Write the isolated memory fixture",
+      input: Schema.Struct({ path: Schema.String, content: Schema.String }),
+      output: Schema.Struct({ path: Schema.String }),
+      execute: (input) =>
+        filesystem.writeWithDirs(input.path, input.content).pipe(Effect.orDie, Effect.as({ path: input.path })),
+    }),
+  })
+})
 
 const setup = Effect.gen(function* () {
   const { db } = yield* Database.Service
@@ -2985,6 +3000,79 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("loads a child agent's own memory on first execution and restored continuation", () =>
+    Effect.gen(function* () {
+      yield* setup
+      autoMemoryEnabled = true
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const filesystem = yield* FSUtil.Service
+      const global = yield* Global.Service
+      const childAgent = AgentV2.ID.make("memory-child")
+      const parent = yield* session.get(sessionID)
+      const parentAgent = parent.agent ?? AgentV2.defaultID
+      const parentAgents = yield* AgentV2.Service
+      yield* parentAgents.transform((draft) => {
+        draft.update(parentAgent, (agent) => {
+          agent.memory = "user"
+        })
+        draft.update(childAgent, (agent) => {
+          agent.mode = "subagent"
+          agent.memory = "user"
+          agent.permissions.push({ action: "echo", resource: "*", effect: "deny" })
+        })
+      })
+      const memory = (name: string) =>
+        path.join(
+          MemoryPaths.agent({
+            config: global.config,
+            directory: parent.location.directory,
+            project: parent.location.directory,
+            name,
+            scope: "user",
+          }),
+          "MEMORY.md",
+        )
+      yield* filesystem.writeWithDirs(memory(parentAgent), "PARENT_ONLY_MEMORY").pipe(Effect.orDie)
+      yield* filesystem.writeWithDirs(memory(childAgent), "CHILD_ONLY_MEMORY").pipe(Effect.orDie)
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Prepare delegation" }), resume: false })
+      response = fragmentFixture("text", "memory-parent", ["Ready"]).completeEvents
+      yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread" })
+      yield* runner.drainMemoryExtraction()
+      expect(
+        requests
+          .find((request) => request.querySource === "repl_main_thread")
+          ?.system.map((part) => part.text)
+          .join("\n"),
+      ).toContain("PARENT_ONLY_MEMORY")
+      const cached = yield* runner.cacheSafeParams(sessionID)
+      requests.length = 0
+      response = fragmentFixture("text", "memory-child-answer", ["Reviewed"]).completeEvents
+      const forked = yield* SessionFork.run(
+        {
+          parent,
+          prompt: Prompt.make({ text: "Review" }),
+          cacheSafeParams: cached,
+          querySource: "agent:builtin:memory-child",
+          forkLabel: "memory child",
+          agent: childAgent,
+          useExactTools: false,
+        },
+        runner,
+      )
+      expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("CHILD_ONLY_MEMORY")
+      expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
+      expect(requests[0]?.tools.map((tool) => tool.name)).not.toContain("echo")
+      yield* filesystem.writeWithDirs(memory(childAgent), "RESTORED_CHILD_MEMORY").pipe(Effect.orDie)
+      yield* session.prompt({ sessionID: forked.session.id, prompt: Prompt.make({ text: "Continue" }), resume: false })
+      requests.length = 0
+      yield* runner.releaseCacheSafeParams(forked.session.id)
+      yield* runner.query({ sessionID: forked.session.id, force: true, querySource: "agent:builtin:memory-child" })
+      expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("RESTORED_CHILD_MEMORY")
+      expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
+    }),
+  )
+
   it.effect("reruns a teammate through the real Runner after Claude TeammateIdle feedback", () =>
     Effect.gen(function* () {
       yield* setup
@@ -3560,6 +3648,7 @@ describe("SessionRunnerLLM", () => {
   it.effect("skips Claude memory extraction when the main turn already writes an auto-memory file", () =>
     Effect.gen(function* () {
       yield* setup
+      yield* registerMemoryWrite
       autoMemoryEnabled = true
       const session = yield* SessionV2.Service
       const resolved = yield* InstructionContext.resolvePaths({
@@ -3656,6 +3745,7 @@ describe("SessionRunnerLLM", () => {
   it.effect("projects Claude memory-saved paths durably from the extraction sidechain", () =>
     Effect.gen(function* () {
       yield* setup
+      yield* registerMemoryWrite
       autoMemoryEnabled = true
       const session = yield* SessionV2.Service
       const resolved = yield* InstructionContext.resolvePaths({
@@ -3705,12 +3795,69 @@ describe("SessionRunnerLLM", () => {
       expect(saved.text).toBe("Saved 1 memory")
       expect(saved.metadata?.["memorySavedPaths"]).toEqual([target])
       expect(saved.metadata?.["modelVisible"]).toBe(false)
+      const filesystem = yield* FSUtil.Service
+      expect(yield* filesystem.readFileString(target)).toBe("Prefer implementation-backed tests.")
+    }),
+  )
+
+  it.effect("does not report saved memory when extraction writes are denied", () =>
+    Effect.gen(function* () {
+      yield* setup
+      yield* registerMemoryWrite
+      autoMemoryEnabled = true
+      const registry = yield* ToolRegistry.Service
+      yield* registry.register({
+        write: Tool.make({
+          description: "Review write boundary",
+          input: Schema.Struct({ path: Schema.String, content: Schema.String }),
+          output: Schema.Struct({}),
+          execute: () => Effect.die("Denied writes must not execute"),
+        }),
+      })
+      const session = yield* SessionV2.Service
+      const resolved = yield* InstructionContext.resolvePaths({
+        fs: yield* FSUtil.Service,
+        config: yield* Config.Service,
+        global: yield* Global.Service,
+        location: yield* Location.Service,
+      })
+      const target = path.join(path.dirname(resolved.resolvedAutoMemoryPath!), "..", "review-outside.md")
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Testing feedback worth remembering" }),
+        resume: false,
+      })
+      responses = [
+        fragmentFixture("text", "saved-path-parent", ["Acknowledged"]).completeEvents,
+        [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.toolCall({
+            id: "saved-path-write",
+            name: "write",
+            input: { path: target, content: "Prefer implementation-backed tests." },
+          }),
+          LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+          LLMEvent.finish({ reason: "tool-calls" }),
+        ],
+        fragmentFixture("text", "saved-path-child-final", ["Saved"]).completeEvents,
+      ]
+
+      yield* session.resume(sessionID)
+      yield* waitForRequestCount(3)
+      const runner = yield* SessionRunner.Service
+      yield* runner.drainMemoryExtraction()
+      const messages = yield* session.context(sessionID)
+      const saved = messages.find((message) => message.type === "synthetic" && message.metadata?.memorySavedPaths)
+      expect(saved).toBeUndefined()
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain("are allowed")
+      expect(yield* Effect.promise(() => Bun.file(target).exists())).toBe(false)
     }),
   )
 
   it.effect("runs Claude auto-dream after the local time and session gates", () =>
     Effect.gen(function* () {
       yield* setup
+      yield* registerMemoryWrite
       autoMemoryEnabled = true
       autoDreamEnabled = true
       const events = yield* EventV2.Service

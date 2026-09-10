@@ -23,6 +23,10 @@ test("memory panel cache follows CCB refresh, settings, and compaction invalidat
   let loading = true
   let subscribed = false
   let emit: (event: GlobalEvent) => void = () => {}
+  let globalMemoryEnabled = true
+  let projectMemoryEnabled: boolean | undefined
+  let rejectUpdate = false
+  const settingUpdates: string[] = []
 
   function Probe() {
     actions = useAppActions()
@@ -65,8 +69,18 @@ test("memory panel cache follows CCB refresh, settings, and compaction invalidat
       if (url.pathname === "/project/current") {
         return Response.json({ id: "project", worktree: project, vcs: "git", time: { created: 1, updated: 1 } })
       }
-      if (url.pathname === "/global/config") return Response.json({ autoMemoryDirectory: autoMemory })
-      if (url.pathname === "/config") return Response.json({})
+      if (url.pathname === "/global/config" || url.pathname === "/config") {
+        if (value.method === "PATCH") {
+          if (rejectUpdate) return Response.json({ message: "Memory settings are read-only" }, { status: 403 })
+          const body = await value.json()
+          settingUpdates.push(url.pathname)
+          if (typeof body.autoMemoryEnabled === "boolean") {
+            if (url.pathname === "/global/config") globalMemoryEnabled = body.autoMemoryEnabled
+            if (url.pathname === "/config") projectMemoryEnabled = body.autoMemoryEnabled
+          }
+        }
+        return Response.json({ autoMemoryDirectory: autoMemory, autoMemoryEnabled: url.pathname === "/global/config" ? globalMemoryEnabled : projectMemoryEnabled ?? globalMemoryEnabled })
+      }
       return Response.json({})
     },
   }
@@ -121,6 +135,14 @@ test("memory panel cache follows CCB refresh, settings, and compaction invalidat
     const context = await current.getContextData({})
     expect(context.memoryFiles.find((file) => file.path === userMemory)?.tokens).toBe(0)
     expect((await current.getMemoryPanelData()).files.find((file) => file.path === userMemory)?.exists).toBe(true)
+    projectMemoryEnabled = true
+    await current.refreshMemoryPanelData()
+    expect((await current.updateMemorySettings({ autoMemoryEnabled: false })).autoMemoryEnabled).toBe(false)
+    expect(settingUpdates.slice(-2)).toEqual(["/global/config", "/config"])
+    expect((await current.getMemoryPanelData()).autoMemoryEnabled).toBe(false)
+    rejectUpdate = true
+    await expect(current.updateMemorySettings({ autoMemoryEnabled: true })).rejects.toBeDefined()
+    expect((await current.getMemoryPanelData()).autoMemoryEnabled).toBe(false)
   } finally {
     instance.unmount()
     instance.cleanup()
