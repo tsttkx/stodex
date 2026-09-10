@@ -105,6 +105,7 @@ function registeredSessionAgents(
       id: session.id,
       isBackgrounded: false,
       name: session.agent ?? querySource.slice("agent:builtin:".length),
+      model: agentModel(messages, session),
       description: session.title || "Agent",
       status,
       startTime: session.time.created,
@@ -292,6 +293,7 @@ function localAgent(
         id,
         isBackgrounded,
         name: stringValue(part.state.input.subagent_type) ?? session?.agent ?? roleFromTitle(session?.title ?? ""),
+        model: agentModel(messages, session),
         description:
           stringValue(metadata.description) ??
           stringValue(part.state.input.description) ??
@@ -521,6 +523,13 @@ function workflowID(session: Session, key: "dynamicWorkflow" | "staticWorkflow")
 function staticWorkflowExecutionID(session: Session) {
   const metadata = session.metadata?.staticWorkflow
   return isRecord(metadata) && typeof metadata.executionID === "string" ? metadata.executionID : undefined
+}
+
+function agentModel(messages: MessageBundle[], session?: Session) {
+  const latest = messages.findLast((message) =>
+    message.info.role === "assistant" && message.info.modelID && message.info.modelID !== "unknown",
+  )?.info
+  return latest?.role === "assistant" ? latest.modelID : session?.model?.id
 }
 
 function tokenCount(messages: MessageBundle[]) {

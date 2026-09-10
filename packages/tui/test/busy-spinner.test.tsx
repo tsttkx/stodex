@@ -9,6 +9,7 @@ import { TeammateSpinnerTree } from "../src-ink/spinner/TeammateSpinnerTree"
 import { AppStoreContext, useAppState } from "../src-ink/state"
 import type { AppState, MessageBundle } from "../src-ink/state"
 import { createStore } from "../src-ink/store"
+import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 
 test("busy progress uses the CCB TaskUpdate line and todo checklist", async () => {
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
@@ -50,7 +51,9 @@ test("busy progress uses the CCB TaskUpdate line and todo checklist", async () =
   const instance = renderSync(
     <ThemeProvider initialState="dark">
       <AppStoreContext.Provider value={store}>
-        <BusySpinner mode="tool-use" showTodos loadingStartTimeRef={{ current: Date.now() }} />
+        <ClaudeAppStateProvider>
+          <BusySpinner mode="tool-use" showTodos loadingStartTimeRef={{ current: Date.now() }} />
+        </ClaudeAppStateProvider>
       </AppStoreContext.Provider>
     </ThemeProvider>,
     { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false },
@@ -324,7 +327,7 @@ test("leader spinner stays visible with running Agents and never renders invalid
   try {
     await Bun.sleep(120)
     const output = stripAnsi(chunks.join(""))
-    expect(output.replace(/\s/g, "")).toContain("Idle·teammatesrunning")
+    expect(output.replace(/\s/g, "")).toContain("Waitingfor1backgroundagenttofinish")
     expect(output.replace(/\s/g, "")).toContain("team-lead")
     expect(output.replace(/\s/g, "")).toContain("@general")
     expect(output.replace(/\s/g, "")).toContain("1.2ktokens")

@@ -1057,6 +1057,13 @@ const layer = Layer.effect(
             Effect.provideService(Hook.Service, hooks),
             Effect.provideService(Location.Service, location),
             Effect.provideService(SessionStore.Service, store),
+            Effect.onInterrupt(() => backgroundJobs.list().pipe(
+              Effect.flatMap((jobs) => Effect.forEach(
+                jobs.filter((job) => job.type === "monitor" && job.status === "running" && job.metadata?.sessionID === childID),
+                (job) => backgroundJobs.cancel(job.id),
+                { discard: true },
+              )),
+            )),
             Effect.map((result) => {
               const content = agentResultContent(result.messages)
               const totalToolUseCount = result.messages.reduce(
@@ -1958,6 +1965,36 @@ const layer = Layer.effect(
                         ),
                       spawnAgent,
                       interruptSession,
+                      onMonitorEvent: (notification) => SessionInput.admit(database.db, events, {
+                        id: SessionMessage.ID.make(`msg_monitor_${notification.taskID}_${notification.sequence}`),
+                        sessionID: session.id,
+                        prompt: Prompt.make({ text: TaskNotification.render({
+                          taskID: notification.taskID,
+                          toolUseID: event.id,
+                          outputFile: `task:${notification.taskID}`,
+                          summary: `Monitor event: "${notification.description}"`,
+                          event: notification.text,
+                        }) }),
+                        delivery: "steer",
+                        metadata: { origin: { kind: "task-notification" }, taskNotification: true },
+                      }).pipe(Effect.asVoid),
+                      onBackgroundTask: (info) => SessionInput.admit(database.db, events, {
+                        id: SessionMessage.ID.make(`msg_task_notification_${info.id}`),
+                        sessionID: session.id,
+                        prompt: Prompt.make({ text: TaskNotification.render({
+                          taskID: info.id,
+                          toolUseID: event.id,
+                          outputFile: typeof info.metadata?.outputFile === "string" ? info.metadata.outputFile : `task:${info.id}`,
+                          status: info.status === "completed" ? "completed" : info.status === "cancelled" ? "killed" : "failed",
+                          summary: info.type === "monitor"
+                            ? `Monitor "${info.title ?? info.id}" ${info.status === "completed" ? "stream ended" : info.status === "cancelled" ? "stopped" : `script failed${info.exitCode === undefined ? "" : ` (exit ${info.exitCode})`}`}`
+                            : `Background task "${info.title ?? info.id}" ${info.status === "error" ? "failed" : info.status}${info.exitCode === undefined ? "" : ` (exit code ${info.exitCode})`}`,
+                          result: info.error,
+                        }) }),
+                        delivery: "steer",
+                        metadata: { origin: { kind: "task-notification" }, taskNotification: true },
+                      }).pipe(Effect.asVoid, Effect.catch((error) => Effect.logError("Failed to admit background task notification", error))),
+                      isMainConversation: !observedSession.parentID && querySource === "repl_main_thread",
                     })
                     .pipe(Effect.ensuring(permissionService.clearToolCall?.(session.id, event.id) ?? Effect.void)),
                 ).pipe(

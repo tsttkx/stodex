@@ -2027,6 +2027,48 @@ export type SessionsContextOutput = {
   >
 }["data"]
 
+export type SessionsShellsInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsShellsOutput = {
+  readonly data: ReadonlyArray<{
+    readonly id: string
+    readonly sessionID: string
+    readonly command: string
+    readonly description: string
+    readonly kind: "bash" | "monitor"
+    readonly status: "running" | "completed" | "failed" | "killed"
+    readonly startTime: number
+    readonly endTime?: number
+    readonly exitCode?: number
+  }>
+}["data"]
+
+export type SessionsShellOutputInput = {
+  readonly sessionID: { readonly sessionID: string; readonly taskID: string }["sessionID"]
+  readonly taskID: { readonly sessionID: string; readonly taskID: string }["taskID"]
+}
+
+export type SessionsShellOutputOutput = { readonly content: string; readonly bytesTotal: number }
+
+export type SessionsStopShellInput = {
+  readonly sessionID: { readonly sessionID: string; readonly taskID: string }["sessionID"]
+  readonly taskID: { readonly sessionID: string; readonly taskID: string }["taskID"]
+}
+
+export type SessionsStopShellOutput = {
+  readonly data: {
+    readonly id: string
+    readonly sessionID: string
+    readonly command: string
+    readonly description: string
+    readonly kind: "bash" | "monitor"
+    readonly status: "running" | "completed" | "failed" | "killed"
+    readonly startTime: number
+    readonly endTime?: number
+    readonly exitCode?: number
+  }
+}["data"]
+
 export type SessionsTasksInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionsTasksOutput = {

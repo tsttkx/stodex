@@ -59,6 +59,7 @@ import type { Notification } from "./notifications"
 import { hasCursorUpViewportYankBug } from "../src-claude/ink/terminal"
 import { claudeFirstPromptTitle } from "./claude-resume"
 import type { ResumeSessionMetadata } from "./claude-resume"
+import type { LocalShellTask, ShellOutput } from "./tasks/types"
 
 export type ModelChoice = {
   providerID: string
@@ -215,6 +216,9 @@ export type AppState = {
 }
 
 type AppActions = {
+  listShells: (sessionID: string, signal?: AbortSignal) => Promise<LocalShellTask[]>
+  readShellOutput: (task: LocalShellTask, signal?: AbortSignal) => Promise<ShellOutput>
+  stopShell: (task: LocalShellTask) => Promise<LocalShellTask>
   setModel: (model: ModelChoice) => void
   setAgentModel: (name: string, model?: ModelChoice) => Promise<void>
   createAgent: (input: {
@@ -2654,6 +2658,18 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const actions = useMemo<AppActions>(
     () => ({
+      listShells: async (sessionID, signal) => {
+        const result = await client.v2.session.shells({ sessionID }, { throwOnError: true, signal })
+        return result.data.data.map((task) => ({ ...task, type: "local_bash" as const }))
+      },
+      readShellOutput: async (task, signal) => {
+        const result = await client.v2.session.shellOutput({ sessionID: task.sessionID, taskID: task.id }, { throwOnError: true, signal })
+        return result.data
+      },
+      stopShell: async (task) => {
+        const result = await client.v2.session.stopShell({ sessionID: task.sessionID, taskID: task.id }, { throwOnError: true })
+        return { ...result.data.data, type: "local_bash" as const }
+      },
       clearCompletedTasks,
       setModel: (model) =>
         store.setState((current) => ({

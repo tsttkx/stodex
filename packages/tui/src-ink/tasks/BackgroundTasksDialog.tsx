@@ -13,7 +13,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react"
 import { AsyncAgentDetailDialog } from "./AsyncAgentDetailDialog"
 import { BackgroundTaskLine, TaskStatusText } from "./BackgroundTask"
 import { DreamDetailDialog } from "./DreamDetailDialog"
-import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask } from "./types"
+import { ShellDetailDialog } from "./ShellDetailDialog"
+import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask, LocalShellTask, ShellOutput } from "./types"
 
 type ViewState = { mode: "list" } | { mode: "detail"; itemID: string }
 
@@ -21,20 +22,28 @@ export function BackgroundTasksDialog({
   tasks,
   onDone,
   onLoadAgent,
+  onForegroundAgent,
   onStopAgent,
   onStopWorkflow,
   onStopDream,
   onOpenWorkflow,
   initialDetailTaskID,
+  shells = [],
+  onStopShell,
+  readShellOutput,
 }: {
   tasks: BackgroundTask[]
   onDone: () => void
   onLoadAgent: (sessionID: string) => void
+  onForegroundAgent?: (sessionID: string) => void
   onStopAgent: (task: LocalAgentTask) => void
   onStopWorkflow: (task: LocalWorkflowTask) => void
   onStopDream: (task: LocalDreamTask) => void
   onOpenWorkflow: (task: LocalWorkflowTask) => void
   initialDetailTaskID?: string
+  shells?: LocalShellTask[]
+  onStopShell?: (task: LocalShellTask) => void
+  readShellOutput?: (task: LocalShellTask, signal?: AbortSignal) => Promise<ShellOutput>
 }) {
   const skippedListOnMount = useRef(false)
   const sorted = useMemo(
@@ -45,24 +54,28 @@ export function BackgroundTasksDialog({
     }),
     [tasks],
   )
-  const agents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent")
+  const activeAgents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent" && task.status !== "completed")
+  const completedAgents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent" && task.status === "completed")
+  const agents = [...activeAgents, ...completedAgents]
+  const bashTasks = sorted.filter((task): task is LocalShellTask => task.type === "local_bash")
   const workflows = sorted.filter((task): task is LocalWorkflowTask => task.type === "local_workflow")
   const dreams = sorted.filter((task): task is LocalDreamTask => task.type === "dream")
-  const selectableTasks = [...agents, ...workflows, ...dreams]
+  const selectableTasks = [...bashTasks, ...agents, ...workflows, ...dreams]
   const [viewState, setViewState] = useState<ViewState>(() => {
     if (initialDetailTaskID) {
       skippedListOnMount.current = true
       return { mode: "detail", itemID: initialDetailTaskID }
     }
-    if (tasks.length === 1 && tasks[0]?.type !== "local_workflow") {
+    if (tasks.length === 1 && tasks[0]?.type !== "local_workflow" && tasks[0]?.status === "running") {
       skippedListOnMount.current = true
       return { mode: "detail", itemID: tasks[0]!.id }
     }
     return { mode: "list" }
   })
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selectedID, setSelectedID] = useState<string | undefined>(() => selectableTasks[0]?.id)
+  const selectedIndex = Math.max(0, selectableTasks.findIndex((task) => task.id === selectedID))
   const currentSelection = selectableTasks[selectedIndex]
-  const selectedTask = viewState.mode === "detail" ? tasks.find((task) => task.id === viewState.itemID) : undefined
+  const selectedTask = viewState.mode === "detail" ? [...tasks, ...shells].find((task) => task.id === viewState.itemID) : undefined
 
   const goBackToList = () => {
     if (skippedListOnMount.current && selectableTasks.length <= 1) {
@@ -74,17 +87,19 @@ export function BackgroundTasksDialog({
   }
 
   useEffect(() => {
-    if (selectedIndex >= selectableTasks.length && selectableTasks.length > 0) {
-      setSelectedIndex(selectableTasks.length - 1)
-    }
     if (viewState.mode !== "detail") return
-    if (tasks.some((task) => task.id === viewState.itemID)) return
+    if (tasks.some((task) => task.id === viewState.itemID) || shells.some((task) => task.id === viewState.itemID)) return
     if (skippedListOnMount.current) {
       onDone()
       return
     }
     setViewState({ mode: "list" })
-  }, [onDone, selectableTasks.length, selectedIndex, tasks, viewState])
+  }, [onDone, tasks, shells, viewState])
+
+  const moveSelection = (direction: number) => setSelectedID((id) => {
+    const index = Math.max(0, selectableTasks.findIndex((task) => task.id === id))
+    return selectableTasks[Math.max(0, Math.min(selectableTasks.length - 1, index + direction))]?.id
+  })
 
   useEffect(() => {
     if (selectedTask?.type === "local_agent") onLoadAgent(selectedTask.id)
@@ -92,8 +107,8 @@ export function BackgroundTasksDialog({
 
   useKeybindings(
     {
-      "confirm:previous": () => setSelectedIndex((value) => Math.max(0, value - 1)),
-      "confirm:next": () => setSelectedIndex((value) => Math.min(selectableTasks.length - 1, value + 1)),
+      "confirm:previous": () => moveSelection(-1),
+      "confirm:next": () => moveSelection(1),
       "confirm:yes": () => {
         if (!currentSelection) return
         if (currentSelection.type === "local_workflow") {
@@ -115,10 +130,13 @@ export function BackgroundTasksDialog({
     }
     if (event.key === "x" && currentSelection && canStop(currentSelection)) {
       event.preventDefault()
-      stopTask(currentSelection, onStopAgent, onStopWorkflow, onStopDream)
+      stopTask(currentSelection, onStopAgent, onStopWorkflow, onStopDream, onStopShell)
     }
   }
 
+  if (selectedTask?.type === "local_bash" && readShellOutput) {
+    return <ShellDetailDialog key={selectedTask.id} shell={selectedTask} readOutput={readShellOutput} onDone={onDone} onBack={goBackToList} onKillShell={onStopShell && selectedTask.status === "running" ? () => onStopShell(selectedTask) : undefined} />
+  }
   if (selectedTask?.type === "local_agent") {
     return (
       <AsyncAgentDetailDialog
@@ -126,6 +144,7 @@ export function BackgroundTasksDialog({
         onDone={onDone}
         onBack={goBackToList}
         onKillAgent={canStop(selectedTask) ? () => onStopAgent(selectedTask) : undefined}
+        onForeground={onForegroundAgent ? () => onForegroundAgent(selectedTask.id) : undefined}
       />
     )
   }
@@ -156,10 +175,11 @@ export function BackgroundTasksDialog({
   return (
     <Box flexDirection="column" tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
       <Dialog
-        title="Background tasks"
+        title="Background"
         subtitle={
           <Text dimColor>
             {[
+              bashTasks.length > 0 ? `${bashTasks.length} active ${bashTasks.length === 1 ? "shell" : "shells"}` : "",
               runningAgents > 0 ? `${runningAgents} active ${runningAgents === 1 ? "agent" : "agents"}` : "",
               runningWorkflows > 0 ? `${runningWorkflows} active ${runningWorkflows === 1 ? "workflow" : "workflows"}` : "",
               pausedWorkflows > 0 ? `${pausedWorkflows} paused ${pausedWorkflows === 1 ? "workflow" : "workflows"}` : "",
@@ -174,7 +194,7 @@ export function BackgroundTasksDialog({
             <KeyboardShortcutHint key="select" shortcut="↑/↓" action="select" />
             <KeyboardShortcutHint key="view" shortcut="Enter" action="view" />
             {currentSelection && canStop(currentSelection) ? <KeyboardShortcutHint key="stop" shortcut="x" action="stop" /> : null}
-            <KeyboardShortcutHint key="close" shortcut="←/Esc" action="close" />
+            <KeyboardShortcutHint key="close" shortcut="Esc" action="close" />
           </Byline>
         )}
       >
@@ -182,16 +202,25 @@ export function BackgroundTasksDialog({
           <Text dimColor>No tasks currently running</Text>
         ) : (
           <Box flexDirection="column">
-            {agents.length > 0 ? (
-              <TaskGroup title="Local agents" tasks={agents} selectedID={currentSelection?.id} />
+            {bashTasks.length > 0 ? (
+              <Box flexDirection="column">
+                {agents.length > 0 ? <Text dimColor><Text bold>{"  "}Shells</Text> ({bashTasks.length})</Text> : null}
+                {bashTasks.map((task) => <TaskItem key={task.id} task={task} selected={task.id === currentSelection?.id} />)}
+              </Box>
+            ) : null}
+            {activeAgents.length > 0 ? (
+              <Box marginTop={bashTasks.length > 0 ? 1 : 0}><TaskGroup title="Local agents" tasks={activeAgents} selectedID={currentSelection?.id} /></Box>
+            ) : null}
+            {completedAgents.length > 0 ? (
+              <Box marginTop={bashTasks.length > 0 || activeAgents.length > 0 ? 1 : 0}><TaskGroup title="Completed" tasks={completedAgents} selectedID={currentSelection?.id} /></Box>
             ) : null}
             {workflows.length > 0 ? (
-              <Box marginTop={agents.length > 0 ? 1 : 0}>
+              <Box marginTop={bashTasks.length > 0 || agents.length > 0 ? 1 : 0}>
                 <WorkflowTaskGroups tasks={workflows} selectedID={currentSelection?.id} />
               </Box>
             ) : null}
             {dreams.length > 0 ? (
-              <Box marginTop={agents.length > 0 || workflows.length > 0 ? 1 : 0} flexDirection="column">
+              <Box marginTop={bashTasks.length > 0 || agents.length > 0 || workflows.length > 0 ? 1 : 0} flexDirection="column">
                 {dreams.map((task) => <TaskItem key={task.id} task={task} selected={task.id === currentSelection?.id} />)}
               </Box>
             ) : null}
@@ -285,7 +314,12 @@ function stopTask(
   onStopAgent: (task: LocalAgentTask) => void,
   onStopWorkflow: (task: LocalWorkflowTask) => void,
   onStopDream: (task: LocalDreamTask) => void,
+  onStopShell?: (task: LocalShellTask) => void,
 ) {
+  if (task.type === "local_bash") {
+    onStopShell?.(task)
+    return
+  }
   if (task.type === "local_agent") {
     onStopAgent(task)
     return

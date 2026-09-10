@@ -1,10 +1,14 @@
 import { Text, wrapText } from "@anthropic/ink"
 import React from "react"
+import { truncate } from "../../src-claude/utils/truncate"
 import type { BackgroundTask, TaskStatus } from "./types"
 
 export function BackgroundTaskLine({ task, maxActivityWidth = 40 }: { task: BackgroundTask; maxActivityWidth?: number }) {
+  if (task.type === "local_bash") {
+    return <Text>{truncate(task.kind === "monitor" ? task.description : task.command, maxActivityWidth, true)} <TaskStatusText status={task.status} label={task.status === "completed" ? "done" : task.status === "failed" ? "error" : task.status === "killed" ? "stopped" : undefined} /></Text>
+  }
   if (task.type === "local_agent") {
-    return <Text>{wrapText(task.description, maxActivityWidth, "truncate-end")} <TaskStatusText status={task.status} label={task.status === "completed" ? "done" : undefined} /></Text>
+    return <Text>{wrapText(task.description, maxActivityWidth, "truncate-end")} <TaskStatusText status={task.status} label={task.status === "completed" ? "done" : undefined} />{task.model ? <Text dimColor> · {task.model}</Text> : null}</Text>
   }
   if (task.type === "dream") {
     const count = task.filesTouched.length

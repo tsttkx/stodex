@@ -403,7 +403,7 @@ const layer = Layer.effect(
               ...input.metadata,
               toolName: call.name,
               toolInput: call.input,
-              hookPermissionDecisionReason: hookDecision?.reason,
+              ...(hookDecision?.reason === undefined ? {} : { hookPermissionDecisionReason: hookDecision.reason }),
             }
           : input.metadata,
         source: input.source,

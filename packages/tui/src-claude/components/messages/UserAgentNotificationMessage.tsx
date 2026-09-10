@@ -4,6 +4,7 @@ import * as React from 'react';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { Box, Text, type TextProps } from '../../ink.js';
 import { extractTag } from '../../utils/uiMessages.js';
+import { taskNotificationSummary } from '../../stodex/message-text.js';
 type Props = {
   addMargin: boolean;
   param: TextBlockParam;
@@ -31,7 +32,7 @@ export function UserAgentNotificationMessage(t0) {
   } = t1;
   let t2;
   if ($[0] !== text) {
-    t2 = extractTag(text, "summary");
+    t2 = taskNotificationSummary(text);
     $[0] = text;
     $[1] = t2;
   } else {

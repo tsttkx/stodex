@@ -14,6 +14,7 @@ export type Info = {
   started_at: number
   completed_at?: number
   output?: string
+  exitCode?: number
   error?: string
   metadata?: Record<string, unknown>
 }
@@ -25,11 +26,12 @@ type Active = {
   token: object
   pending: number
   next: number
-  output?: { sequence: number; text: string }
+  output?: { sequence: number; text: string; exitCode?: number; failed?: boolean; outputFile?: string }
   tail: Deferred.Deferred<void>
   promoted: Deferred.Deferred<Info>
   onPromote?: Effect.Effect<void>
   onCancel?: Effect.Effect<void>
+  onComplete?: (info: Info) => Effect.Effect<void>
 }
 
 type State = {
@@ -42,6 +44,7 @@ type FinishResult = {
   done?: Deferred.Deferred<Info>
   scope?: Scope.Closeable
   onCancel?: Effect.Effect<void>
+  onComplete?: (info: Info) => Effect.Effect<void>
 }
 
 type PromoteResult = {
@@ -70,12 +73,16 @@ export type StartInput = {
   metadata?: Record<string, unknown>
   onPromote?: Effect.Effect<void>
   onCancel?: Effect.Effect<void>
-  run: Effect.Effect<string, unknown>
+  onComplete?: (info: Info) => Effect.Effect<void>
+  run: Effect.Effect<Result, unknown>
 }
+
+/** Process completion retains its exit status independently of successful output collection. */
+export type Result = string | { output: string; exitCode?: number; failed?: boolean; outputFile?: string }
 
 export type ExtendInput = {
   id: string
-  run: Effect.Effect<string, unknown>
+  run: Effect.Effect<Result, unknown>
 }
 
 export type WaitInput = {
@@ -98,6 +105,7 @@ export interface Interface {
   readonly waitForPromotion: (id: string) => Effect.Effect<Info>
   readonly promote: (id: string) => Effect.Effect<Info | undefined>
   readonly cancel: (id: string) => Effect.Effect<Info | undefined>
+  readonly forget: (id: string) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/BackgroundJob") {}
@@ -131,7 +139,7 @@ export const make = Effect.gen(function* () {
     id: string,
     token: object,
     sequence: number,
-    exit: Exit.Exit<string, unknown>,
+    exit: Exit.Exit<Result, unknown>,
   ) {
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
@@ -142,20 +150,27 @@ export const make = Effect.gen(function* () {
       const pending = job.pending - 1
       const output =
         Exit.isSuccess(exit) && (!job.output || sequence > job.output.sequence)
-          ? { sequence, text: exit.value }
+          ? {
+              sequence,
+              ...(typeof exit.value === "string" ? { text: exit.value } : { ...exit.value, text: exit.value.output }),
+            }
           : job.output
-      if (Exit.isSuccess(exit) && pending > 0) {
+      if (Exit.isSuccess(exit) && output?.failed !== true && pending > 0) {
         return [{}, new Map(jobs).set(id, { ...job, pending, output })]
       }
-      const status: Exclude<Status, "running"> = Exit.isSuccess(exit)
-        ? "completed"
-        : Cause.hasInterruptsOnly(exit.cause)
-          ? "cancelled"
-          : "error"
+      const status: Exclude<Status, "running"> =
+        output?.failed === true
+          ? "error"
+          : Exit.isSuccess(exit)
+            ? "completed"
+            : Cause.hasInterruptsOnly(exit.cause)
+              ? "cancelled"
+              : "error"
       const next = {
         ...job,
         onPromote: undefined,
         onCancel: undefined,
+        onComplete: undefined,
         pending: 0,
         output,
         info: {
@@ -163,12 +178,27 @@ export const make = Effect.gen(function* () {
           status,
           completed_at,
           ...(output ? { output: output.text } : {}),
+          ...(output?.exitCode === undefined ? {} : { exitCode: output.exitCode }),
+          ...(output?.outputFile ? { metadata: { ...job.info.metadata, outputFile: output.outputFile } } : {}),
+          ...(output?.failed
+            ? {
+                error:
+                  output.exitCode === undefined
+                    ? "Task returned an error"
+                    : `Command failed with exit code ${output.exitCode}`,
+              }
+            : {}),
           ...(Exit.isFailure(exit) ? { error: errorText(Cause.squash(exit.cause)) } : {}),
         },
       }
-      return [{ info: snapshot(next), done: job.done, scope: job.scope }, new Map(jobs).set(id, next)]
+      return [
+        { info: snapshot(next), done: job.done, scope: job.scope, onComplete: job.onComplete },
+        new Map(jobs).set(id, next),
+      ]
     })
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
+    if (result.info && result.onComplete)
+      yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
     if (result.scope) {
       yield* Scope.close(result.scope, Exit.void).pipe(Effect.forkIn(state.scope, { startImmediately: true }))
     }
@@ -180,7 +210,7 @@ export const make = Effect.gen(function* () {
     id: string,
     token: object,
     sequence: number,
-    run: Effect.Effect<string, unknown>,
+    run: Effect.Effect<Result, unknown>,
   ) {
     return yield* run.pipe(
       Effect.matchCauseEffect({
@@ -204,23 +234,22 @@ export const make = Effect.gen(function* () {
     return snapshot(job)
   })
 
-  const updateMetadata: Interface["updateMetadata"] = Effect.fn("BackgroundJob.updateMetadata")(function* (
-    id,
-    metadata,
-  ) {
-    return yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [Info | undefined, Map<string, Active>] => {
-      const job = jobs.get(id)
-      if (!job) return [undefined, jobs]
-      const next = {
-        ...job,
-        info: {
-          ...job.info,
-          metadata: { ...job.info.metadata, ...metadata },
-        },
-      }
-      return [snapshot(next), new Map(jobs).set(id, next)]
-    })
-  })
+  const updateMetadata: Interface["updateMetadata"] = Effect.fn("BackgroundJob.updateMetadata")(
+    function* (id, metadata) {
+      return yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [Info | undefined, Map<string, Active>] => {
+        const job = jobs.get(id)
+        if (!job) return [undefined, jobs]
+        const next = {
+          ...job,
+          info: {
+            ...job.info,
+            metadata: { ...job.info.metadata, ...metadata },
+          },
+        }
+        return [snapshot(next), new Map(jobs).set(id, next)]
+      })
+    },
+  )
 
   const start: Interface["start"] = Effect.fn("BackgroundJob.start")(function* (input) {
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -257,6 +286,7 @@ export const make = Effect.gen(function* () {
               promoted,
               onPromote: input.onPromote,
               onCancel: input.onCancel,
+              onComplete: input.onComplete,
             }
             return [{ info: snapshot(job), scope, token }, new Map(jobs).set(id, job)] as readonly [
               StartResult,
@@ -321,7 +351,7 @@ export const make = Effect.gen(function* () {
     if (input.timeout <= 0) return { info: snapshot(job), timedOut: true }
     const info = yield* Deferred.await(job.done).pipe(Effect.timeoutOption(input.timeout))
     if (info._tag === "Some") return { info: info.value, timedOut: false }
-    return { info: snapshot(job), timedOut: true }
+    return { info: yield* get(input.id), timedOut: true }
   })
 
   const waitForPromotion: Interface["waitForPromotion"] = Effect.fn("BackgroundJob.waitForPromotion")(function* (id) {
@@ -375,18 +405,28 @@ export const make = Effect.gen(function* () {
           completed_at,
         },
       }
+      next.onComplete = undefined
       return [
-        { info: snapshot(next), done: job.done, scope: job.scope, onCancel: job.onCancel },
+        { info: snapshot(next), done: job.done, scope: job.scope, onCancel: job.onCancel, onComplete: job.onComplete },
         new Map(jobs).set(id, next),
       ]
     })
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
     if (result.onCancel) yield* result.onCancel
+    if (result.info && result.onComplete)
+      yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
     return result.info
   })
 
-  return Service.of({ list, get, updateMetadata, start, extend, wait, waitForPromotion, promote, cancel })
+  const forget: Interface["forget"] = (id) =>
+    SynchronizedRef.update(state.jobs, (jobs) => {
+      if (!jobs.has(id) || jobs.get(id)?.info.status === "running") return jobs
+      const next = new Map(jobs)
+      next.delete(id)
+      return next
+    })
+  return Service.of({ list, get, updateMetadata, start, extend, wait, waitForPromotion, promote, cancel, forget })
 })
 
 const layer = Layer.effect(Service, make)

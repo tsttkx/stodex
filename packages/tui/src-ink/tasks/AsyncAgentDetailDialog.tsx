@@ -11,11 +11,13 @@ export function AsyncAgentDetailDialog({
   onDone,
   onKillAgent,
   onBack,
+  onForeground,
 }: {
   agent: LocalAgentTask
   onDone: () => void
   onKillAgent?: () => void
   onBack?: () => void
+  onForeground?: () => void
 }) {
   const elapsedTime = useElapsedTime(agent.startTime, agent.status === "running", 1000, 0, agent.endTime)
   useKeybindings(
@@ -38,6 +40,11 @@ export function AsyncAgentDetailDialog({
     if (event.key === "x" && agent.status === "running" && onKillAgent) {
       event.preventDefault()
       onKillAgent()
+      return
+    }
+    if (event.key === "f" && onForeground) {
+      event.preventDefault()
+      onForeground()
     }
   }
   const planContent = extractTag(agent.prompt ?? "", "plan")
@@ -60,6 +67,7 @@ export function AsyncAgentDetailDialog({
             <Text dimColor>
               {elapsedTime}
               {agent.tokenCount ? <> · {formatNumber(agent.tokenCount)} tokens</> : null}
+              {agent.model ? <> · {agent.model}</> : null}
               {agent.toolUseCount > 0
                 ? <> · {agent.toolUseCount} {agent.toolUseCount === 1 ? "tool" : "tools"}</>
                 : null}
@@ -78,6 +86,7 @@ export function AsyncAgentDetailDialog({
               {agent.status === "running" && onKillAgent
                 ? <KeyboardShortcutHint shortcut="x" action="stop" />
                 : null}
+              {onForeground ? <KeyboardShortcutHint shortcut="f" action="foreground" /> : null}
             </Byline>
           )
         }

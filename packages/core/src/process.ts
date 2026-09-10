@@ -25,8 +25,8 @@ export interface RunOptions {
   readonly maxOutputBytes?: number
   readonly maxErrorBytes?: number
   readonly onStart?: () => void
-  readonly onStdout?: (chunk: Uint8Array) => void
-  readonly onStderr?: (chunk: Uint8Array) => void
+  readonly onStdout?: (chunk: Uint8Array) => void | Promise<void>
+  readonly onStderr?: (chunk: Uint8Array) => void | Promise<void>
   readonly signal?: AbortSignal
   readonly timeout?: Duration.Input
   readonly stdin?: string | Uint8Array | Stream.Stream<Uint8Array, PlatformError>
@@ -125,13 +125,22 @@ const normalizeStdin = (
 export const collectStream = (
   stream: Stream.Stream<Uint8Array, PlatformError>,
   maxOutputBytes: number | undefined,
-  onChunk?: (chunk: Uint8Array) => void,
+  onChunk?: (chunk: Uint8Array) => void | Promise<void>,
 ) =>
   Stream.runFold(
-    stream,
+    onChunk
+      ? stream.pipe(
+          Stream.tap((chunk) =>
+            Effect.try({ try: () => onChunk(chunk), catch: (error) => error }).pipe(
+              Effect.flatMap((pending) =>
+                pending ? Effect.tryPromise({ try: () => pending, catch: (error) => error }) : Effect.void,
+              ),
+            ),
+          ),
+        )
+      : stream,
     () => ({ chunks: [] as Uint8Array[], bytes: 0, truncated: false }),
     (acc, chunk) => {
-      onChunk?.(chunk)
       if (maxOutputBytes === undefined) {
         acc.chunks.push(chunk)
         acc.bytes += chunk.length

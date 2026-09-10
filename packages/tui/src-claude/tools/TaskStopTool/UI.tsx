@@ -9,6 +9,8 @@ export function renderToolUseMessage(): React.ReactNode {
   return ''
 }
 
+export function userFacingName() { return 'Stop Task' }
+
 const MAX_COMMAND_DISPLAY_LINES = 2
 const MAX_COMMAND_DISPLAY_CHARS = 160
 
@@ -28,13 +30,14 @@ function truncateCommand(command: string): string {
 }
 
 export function renderToolResultMessage(
-  output: Output,
+  output: Output & { stopped?: boolean },
   _progressMessagesForMessage: unknown[],
   { verbose }: { verbose: boolean },
 ): React.ReactNode {
   if ("external" === 'ant') {
     return null
   }
+  if (output.stopped === false) return <MessageResponse><Text>Task is not running or is unavailable.</Text></MessageResponse>
 
   const rawCommand = output.command ?? ''
   const command = verbose ? rawCommand : truncateCommand(rawCommand)

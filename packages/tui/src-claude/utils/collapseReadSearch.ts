@@ -8,6 +8,7 @@ import { FILE_EDIT_TOOL_NAME } from '../tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
 import { REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
 import { replPresentationTools } from '../stodex/presentation-tools.js'
+import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from '../stodex/message-text.js'
 import {
   type BranchAction,
   type CommitKind,
@@ -770,6 +771,11 @@ export function collapseReadSearchGroups(
   includeThinking = false,
 ): RenderableMessage[] {
   const result: RenderableMessage[] = []
+  const interruptedToolIDs = new Set(messages.flatMap(msg => msg.type === 'user'
+    ? msg.message.content.flatMap(content => content.type === 'tool_result' && content.is_error &&
+        typeof content.content === 'string' && content.content.includes(INTERRUPT_MESSAGE_FOR_TOOL_USE)
+      ? [content.tool_use_id] : [])
+    : []))
   let currentGroup = createEmptyGroup()
   let deferredSkippable: RenderableMessage[] = []
 
@@ -796,7 +802,7 @@ export function collapseReadSearchGroups(
         (typeof duration === 'number' && Number.isFinite(duration) ? Math.max(0, duration) : 0)
       continue
     }
-    if (isCollapsibleToolUse(msg, tools)) {
+    if (isCollapsibleToolUse(msg, tools) && !getToolUseIdsFromMessage(msg).some(id => interruptedToolIDs.has(id))) {
       // This is a collapsible tool use - type predicate narrows to CollapsibleMessage
       const toolInfo = getCollapsibleToolInfo(msg, tools)!
 

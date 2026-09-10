@@ -2,7 +2,8 @@ import fs from "fs/promises"
 import { realpathSync } from "node:fs"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
+import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { ChildProcess } from "effect/unstable/process"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Config } from "@opencode-ai/core/config"
@@ -17,6 +18,7 @@ import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionEnvironment } from "@opencode-ai/core/session/environment"
 import { BashTool } from "@opencode-ai/core/tool/bash"
+import { MonitorTool } from "@opencode-ai/core/tool/monitor"
 import { Tool } from "@opencode-ai/core/tool/tool"
 import { interpretBashCommandResult, reusableCommandPrefix } from "@opencode-ai/core/tool/bash-command-semantics"
 import { parseImageDataUri } from "@opencode-ai/core/tool/bash-output"
@@ -136,7 +138,7 @@ const withTool = <A, E, R>(
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(
-        LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, LocationMutation.node, BashTool.node]),
+        LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, LocationMutation.node, BashTool.node, BackgroundJob.node]),
         [
           [Location.node, activeLocation],
           [PermissionV2.node, permission],
@@ -158,7 +160,199 @@ const call = (input: typeof BashTool.Input.Type, id = "call-bash") => ({
 
 const it = testEffect(Layer.empty)
 
+describe("Monitor shared shell runtime", () => {
+  it.live("Monitor never reports started when cancelled before process launch", () =>
+    Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.gen(function* () {
+      reset()
+      const launching = yield* Deferred.make<void>()
+      const processLayer = Layer.effect(AppProcess.Service, Effect.gen(function* () {
+        const service = yield* AppProcess.Service
+        return { ...service, run: (...args: Parameters<AppProcess.Interface["run"]>) =>
+          Deferred.succeed(launching, undefined).pipe(Effect.andThen(Effect.never), Effect.andThen(service.run(...args))) }
+      })).pipe(Layer.provide(LayerNode.compile(AppProcess.node)))
+      yield* withTool(tmp.path, (registry) => Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const fiber = yield* settleTool(registry, { sessionID, ...toolIdentity,
+          call: { type: "tool-call", id: "cancel-starting-monitor", name: MonitorTool.name,
+            input: { command: "printf unexpected", description: "cancel before launch", persistent: true } } }).pipe(Effect.forkScoped)
+        yield* Deferred.await(launching).pipe(Effect.timeout("5 seconds"))
+        const job = (yield* jobs.list()).find((item) => item.type === "monitor")!
+        yield* jobs.cancel(job.id)
+        const settled = yield* Fiber.join(fiber).pipe(Effect.timeout("5 seconds"))
+        expect(settled.result.type).toBe("error")
+        expect(settled.result).not.toMatchObject({ value: expect.stringContaining("Monitor started") })
+      }), processLayer)
+    }), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())), 15_000)
+
+  it.live("Monitor retains distinct output files when a provider reuses a tool call ID", () =>
+    Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => {
+      reset()
+      return withTool(tmp.path, (registry) => Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const completed: BackgroundJob.Info[] = []
+        for (const label of ["FIRST", "SECOND"]) {
+          const settled = yield* settleTool(registry, { sessionID, ...toolIdentity,
+            call: { type: "tool-call", id: "reused-monitor-id", name: MonitorTool.name,
+              input: { command: `printf '${label}\\n'`, description: label } } })
+          expect(settled.result.type).toBe("text")
+          const output = settled.output!.structured as typeof MonitorTool.Output.Type
+          const result = yield* jobs.wait({ id: output.taskId, timeout: 5000 })
+          expect(result.info?.status).toBe("completed")
+          completed.push(result.info!)
+        }
+        expect(completed[0]!.metadata!.outputFile).not.toBe(completed[1]!.metadata!.outputFile)
+        expect(yield* Effect.promise(() => Bun.file(completed[0]!.metadata!.outputFile as string).text())).toBe("FIRST\n")
+        expect(yield* Effect.promise(() => Bun.file(completed[1]!.metadata!.outputFile as string).text())).toBe("SECOND\n")
+      }), LayerNode.compile(AppProcess.node))
+    }, (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())), 15_000)
+
+  for (const [label, command, expected] of [
+    ["completion", "printf 'MONITOR_UI_TEST started\\n'; sleep 0.3; printf 'heartbeat\\n'", "completed"],
+    ["failure", "printf 'MONITOR_UI_TEST started\\n'; sleep 0.3; printf 'intentional failure\\n' >&2; exit 2", "error"],
+    ["timeout", "printf 'MONITOR_UI_TEST started\\n'; sleep 30", "cancelled"],
+    ["manual stop", "printf 'MONITOR_UI_TEST started\\n'; while true; do sleep 0.3; printf 'heartbeat\\n'; done", "cancelled"],
+  ] as const) {
+    it.live(`Monitor ${label}: actual process, stdout notifications and terminal state`, () =>
+      Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => {
+        reset()
+        return withTool(tmp.path, (registry) => Effect.gen(function* () {
+          const jobs = yield* BackgroundJob.Service
+          const first = yield* Deferred.make<void>()
+          const completed = yield* Deferred.make<BackgroundJob.Info>()
+          const notifications: Tool.MonitorEvent[] = []
+          const settled = yield* settleTool(registry, {
+            sessionID, ...toolIdentity,
+            call: { type: "tool-call", id: `monitor-${label}`, name: MonitorTool.name,
+              input: { command, description: `MONITOR_UI_TEST ${label}`, timeout_ms: label === "timeout" ? 1000 : 10_000, persistent: label === "manual stop" } },
+            onMonitorEvent: (event) => Effect.sync(() => { notifications.push(event) }).pipe(Effect.andThen(Deferred.succeed(first, undefined)), Effect.asVoid),
+            onBackgroundTask: (info) => Deferred.succeed(completed, info).pipe(Effect.asVoid),
+          })
+          expect(settled.result.type).toBe("text")
+          const output = settled.output?.structured as typeof MonitorTool.Output.Type
+          expect(output.taskId).toBeString()
+          expect(output.timeoutMs).toBe(label === "manual stop" ? 0 : label === "timeout" ? 1000 : 10_000)
+          yield* Deferred.await(first).pipe(Effect.timeout("10 seconds"))
+          if (label === "manual stop") {
+            expect((yield* jobs.get(output.taskId))?.status).toBe("running")
+            yield* jobs.cancel(output.taskId)
+          }
+          const final = yield* Deferred.await(completed).pipe(Effect.timeout("15 seconds"))
+          expect(final.status).toBe(expected)
+          expect(final.type).toBe("monitor")
+          expect(final.metadata).toMatchObject({ sessionID, command, background: true })
+          expect(notifications[0]?.text).toContain("MONITOR_UI_TEST started")
+          expect(notifications.every((event) => event.taskID === output.taskId)).toBe(true)
+          expect(notifications.map((event) => event.sequence)).toEqual(notifications.map((_, index) => index))
+          const text = yield* Effect.promise(() => Bun.file(final.metadata!.outputFile as string).text())
+          if (label === "failure") {
+            expect(final.exitCode).toBe(2)
+            expect(final.output).toContain("intentional failure")
+            expect(text).toContain("intentional failure")
+            expect(notifications.some((event) => event.text.includes("intentional failure"))).toBe(false)
+          }
+          if (label === "timeout") expect(notifications.at(-1)?.text).toContain("Monitor timed out")
+          const count = notifications.length
+          yield* Effect.sleep("500 millis")
+          expect(notifications).toHaveLength(count)
+          expect(yield* Effect.promise(() => Bun.file(final.metadata!.outputFile as string).text())).toBe(text)
+          expect(assertions[0]?.action).toBe("bash")
+        }), LayerNode.compile(AppProcess.node))
+      }, (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())), 30_000)
+  }
+
+  it.live("Monitor denial runs no process and uses the Bash permission boundary", () =>
+    Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => {
+      reset()
+      denyAction = "bash"
+      return withTool(tmp.path, (registry) => Effect.gen(function* () {
+        const settled = yield* settleTool(registry, { sessionID, ...toolIdentity,
+          call: { type: "tool-call", id: "denied-monitor", name: MonitorTool.name, input: { command: "printf denied", description: "denied" } } })
+        expect(settled.result.type).toBe("error")
+        expect(runs).toHaveLength(0)
+        expect(assertions[0]?.metadata).toMatchObject({ monitor: true, description: "denied" })
+        expect(assertions[0]?.denyAliases).toContain("Monitor")
+      }))
+    }, (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())) )
+})
+
 describe("BashTool", () => {
+  test("does not auto-background sleep, git or Bash commands it cannot fully parse", async () => {
+    expect(await BashTool.isAutobackgroundingAllowed("sleep 10; echo ready")).toBe(false)
+    expect(await BashTool.isAutobackgroundingAllowed("echo ready && git fetch")).toBe(false)
+    expect(await BashTool.isAutobackgroundingAllowed("echo ${VALUE}")).toBe(false)
+    expect(await BashTool.isAutobackgroundingAllowed("printf ready; node build.js")).toBe(true)
+    expect(await BashTool.isAutobackgroundingAllowed("Write-Output $value", true)).toBe(true)
+  })
+
+  it.live("auto-backgrounds the same process and reports a real nonzero exit once", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => {
+        reset()
+        const script = path.join(tmp.path, "background.mjs")
+        return Effect.promise(() => Bun.write(script, "console.log('before-wait'); await Bun.sleep(300); console.error('stderr-kept'); process.exit(7)")).pipe(
+          Effect.andThen(withTool(tmp.path, (registry) => Effect.gen(function* () {
+            const jobs = yield* BackgroundJob.Service
+            const notified = yield* Deferred.make<BackgroundJob.Info>()
+            const command = process.platform === "win32"
+              ? `& '${process.execPath.replaceAll("'", "''")}' '${script.replaceAll("'", "''")}'`
+              : `'${process.execPath}' '${script}'`
+            const settled = yield* settleTool(registry, {
+              ...call({ command, timeout: 50 }, "call-auto-background"),
+              onBackgroundTask: (info) => Deferred.succeed(notified, info).pipe(Effect.asVoid),
+            })
+            const task = settled.output?.structured as { task_id: string; outputFile: string }
+            expect(task.task_id).toEqual(expect.any(String))
+            const result = yield* jobs.wait({ id: task.task_id, timeout: 10_000 })
+            expect(result.info).toMatchObject({ status: "error", exitCode: 7 })
+            expect(result.info?.output).toContain("before-wait")
+            expect(result.info?.output).toContain("stderr-kept")
+            expect(yield* Deferred.await(notified)).toMatchObject({ id: task.task_id, status: "error", exitCode: 7 })
+            const output = yield* Effect.promise(() => Bun.file(task.outputFile).text())
+            expect(output).toContain("before-wait")
+            expect(output).toContain("stderr-kept")
+          }), LayerNode.compile(AppProcess.node))),
+        )
+      },
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+    15000,
+  )
+
+  it.live("publishes background output before the real shell exits", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => {
+        reset()
+        return withTool(tmp.path, (registry) => Effect.gen(function* () {
+          const jobs = yield* BackgroundJob.Service
+          const command = process.platform === "win32"
+            ? "[Console]::WriteLine('shell-ready'); while ($true) { Start-Sleep -Seconds 1 }"
+            : "printf 'shell-ready\\n'; while true; do sleep 1; done"
+          const settled = yield* settleTool(registry, {
+            ...call({ command, run_in_background: true }, "call-live-output"),
+            onProgress: () => Effect.void,
+          })
+          const task = settled.output?.structured as { task_id: string; outputFile: string }
+          yield* Effect.gen(function* () {
+            while (true) {
+              const output = yield* Effect.promise(async () => {
+                const file = Bun.file(task.outputFile)
+                return await file.exists() ? file.text() : ""
+              })
+              if (output.includes("shell-ready")) return
+              yield* Effect.sleep("25 millis")
+            }
+          }).pipe(Effect.timeout("15 seconds"))
+          expect((yield* jobs.get(task.task_id))?.status).toBe("running")
+          expect((yield* jobs.cancel(task.task_id))?.status).toBe("cancelled")
+        }), LayerNode.compile(AppProcess.node))
+      },
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+    30_000,
+  )
+
   test("uses Claude command exit semantics for ordinary non-error results", () => {
     expect(interpretBashCommandResult("rg missing src", 1, "", "")).toEqual({
       isError: false,
@@ -199,7 +393,7 @@ describe("BashTool", () => {
         return withTool(tmp.path, (registry) =>
           Effect.gen(function* () {
             const definitions = yield* toolDefinitions(registry)
-            expect(definitions.map((tool) => tool.name)).toEqual(["bash"])
+            expect(definitions.map((tool) => tool.name)).toEqual(["bash", "Monitor"])
             expect(definitions[0]?.inputSchema).toHaveProperty("properties.description")
             expect(definitions[0]?.inputSchema).toHaveProperty("properties.run_in_background")
             expect(definitions[0]?.outputSchema).not.toHaveProperty("properties.output")

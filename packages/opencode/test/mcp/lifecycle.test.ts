@@ -25,13 +25,14 @@ import { QuestionV2 } from "@opencode-ai/core/question"
 import { MCPInstructions } from "@opencode-ai/core/mcp-instructions"
 import { MCPResource } from "@opencode-ai/core/mcp-resource"
 import { MCPTools } from "@opencode-ai/core/mcp-tools"
+import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { Project } from "@opencode-ai/core/project"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Tool as CoreTool } from "@opencode-ai/core/tool/tool"
-import { Cause, Deferred, Effect, Exit, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import type { MCP as MCPNS } from "../../src/mcp/index"
 import { MCP } from "../../src/mcp/index"
 import { MCPInstructionsAdapter } from "../../src/mcp/instructions-adapter"
@@ -1102,6 +1103,74 @@ it.instance("runs Claude ElicitationResult and notification hooks when the user 
   }),
 )
 
+it.instance("keeps an open elicitation in the foreground and cancels it with the tool", () =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous = process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
+      process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS = "1000"
+      return previous
+    }),
+    () => Effect.gen(function* () {
+      const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+      server.state.elicitation = { mode: "form", message: "Enter a code", requestedSchema: { type: "object", properties: { code: { type: "string" } } } }
+      const mcp = yield* MCP.Service
+      const instances = yield* InstanceStore.Service
+      const test = yield* TestInstance
+      yield* mcp.add("pending-elicit", remote(server.url))
+      const opened = yield* Deferred.make<void>()
+      const closed = yield* Deferred.make<void>()
+      const layer = AppNodeBuilder.build(LayerNode.group([MCPInstructionsAdapter.toolsNode({ mcp, instances }), BackgroundJob.node]), [
+        [Location.node, Layer.succeed(Location.Service, Location.Service.of({ directory: AbsolutePath.make(test.directory), project: { id: Project.ID.global, directory: AbsolutePath.make(test.directory) } }))],
+        [PermissionV2.node, Layer.mock(PermissionV2.Service, { assert: () => Effect.void })],
+        [QuestionV2.node, Layer.mock(QuestionV2.Service, { ask: () => Deferred.succeed(opened, undefined).pipe(Effect.andThen(Effect.never), Effect.ensuring(Deferred.succeed(closed, undefined))) })],
+        [Hook.node, Layer.mock(Hook.Service, {
+          hasStop: false,
+          elicitation: () => Effect.succeed({ executions: [], blockingErrors: [] }),
+          elicitationResult: () => Effect.succeed({ executions: [], blockingErrors: [] }),
+          notification: () => Effect.succeed({ executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [] }),
+        })],
+      ])
+      yield* Effect.gen(function* () {
+        const service = yield* MCPTools.Service
+        const jobs = yield* BackgroundJob.Service
+        const sessionID = SessionV2.ID.make("ses_mcp_pending_elicit")
+        const tool = (yield* service.list(sessionID)).get("pending-elicit_test_tool")!
+        const fiber = yield* CoreTool.settle(tool, { type: "tool-call", id: "call-pending", name: "pending-elicit_test_tool", input: {} }, {
+          sessionID, agent: AgentV2.ID.make("build"), assistantMessageID: SessionMessage.ID.make("msg_mcp_pending_elicit"), toolCallID: "call-pending",
+          isMainConversation: true, onBackgroundTask: () => Effect.void,
+        }).pipe(Effect.forkScoped)
+        yield* Deferred.await(opened)
+        yield* Effect.sleep(1100)
+        expect(yield* jobs.list()).toMatchObject([{ status: "running", metadata: { background: false } }])
+        yield* Fiber.interrupt(fiber)
+        yield* Deferred.await(closed)
+        expect(yield* jobs.list()).toHaveLength(0)
+        yield* pollWithTimeout(Effect.sync(() => server.state.elicitationResult?.action === "cancel" ? true : undefined), "MCP server did not receive the cancelled elicitation")
+        server.state.elicitation = undefined
+        server.state.toolCallDelay = 1500
+        const notified = yield* Deferred.make<BackgroundJob.Info>()
+        const result = yield* CoreTool.settle(tool, { type: "tool-call", id: "call-background-result", name: "pending-elicit_test_tool", input: {} }, {
+          sessionID, agent: AgentV2.ID.make("build"), assistantMessageID: SessionMessage.ID.make("msg_mcp_pending_elicit"), toolCallID: "call-background-result",
+          isMainConversation: true, onBackgroundTask: (info) => Deferred.succeed(notified, info).pipe(Effect.asVoid),
+        })
+        const id = (result.structured as { task_id: string }).task_id
+        expect(id).toEqual(expect.any(String))
+        const completed = yield* jobs.wait({ id, timeout: 10_000 })
+        expect(completed.info?.status).toBe("completed")
+        const notification = yield* Deferred.await(notified)
+        const outputFile = notification.metadata?.outputFile
+        expect(outputFile).toEqual(expect.any(String))
+        expect(completed.info?.metadata?.outputFile).toBe(outputFile)
+        expect(yield* Effect.promise(() => Bun.file(String(outputFile)).json())).toMatchObject({ content: [{ type: "text", text: "called:{}" }] })
+      }).pipe(Effect.provide(layer))
+    }),
+    (previous) => Effect.sync(() => {
+      if (previous === undefined) delete process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
+      else process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS = previous
+    }),
+  ),
+)
+
 it.instance("returns cancel when an MCP elicitation request is aborted", () =>
   Effect.gen(function* () {
     const mcp = yield* MCP.Service
@@ -1328,6 +1397,24 @@ it.instance("accepts empty cursors and rejects repeated cursors", () =>
 
     expect(Object.keys(yield* mcp.prompts())).toEqual(["empty-cursor:prompt-one", "empty-cursor:prompt-two"])
     expect(statusName(result.status, "looping-cursor")).toBe("failed")
+  }),
+)
+
+it.instance("recovers a dropped remote connection but leaves an explicitly disabled server stopped", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const mcp = yield* MCP.Service
+    yield* mcp.add("auto-reconnect", remote(server.url))
+    const client = (yield* mcp.clients())["auto-reconnect"]!
+    yield* Effect.promise(server.restart)
+    yield* Effect.promise(() => client.close())
+    yield* pollWithTimeout(mcp.status().pipe(Effect.map((status) => status["auto-reconnect"]?.status === "connected" ? true : undefined)), "remote connection was not restored")
+    expect((yield* mcp.clients())["auto-reconnect"]).not.toBe(client)
+    expect(Object.keys(yield* mcp.tools())).toContain("auto-reconnect_test_tool")
+    yield* mcp.disconnect("auto-reconnect")
+    yield* Effect.sleep(1100)
+    expect((yield* mcp.status())["auto-reconnect"]?.status).toBe("disabled")
+    expect((yield* mcp.clients())["auto-reconnect"]).toBeUndefined()
   }),
 )
 

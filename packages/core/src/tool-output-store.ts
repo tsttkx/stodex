@@ -3,7 +3,7 @@ export * as ToolOutputStore from "./tool-output-store"
 import path from "path"
 import { constants } from "node:fs"
 import { mkdir, open, unlink } from "node:fs/promises"
-import { Context, Duration, Effect, Layer, Option, Schedule, Schema } from "effect"
+import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Semaphore } from "effect"
 import { Config } from "./config"
 import { FSUtil } from "./fs-util"
 import { Global } from "./global"
@@ -49,13 +49,15 @@ export interface PersistedResult {
 }
 
 export interface StreamCapture {
-  readonly append: (chunk: Uint8Array) => void
+  readonly filepath: string
+  readonly append: (chunk: Uint8Array) => void | Promise<void>
+  readonly spill: () => Effect.Effect<void, Error>
   readonly flush: () => Effect.Effect<void, Error>
   readonly finalize: (input: { readonly persist: boolean }) => Effect.Effect<PersistedResult | undefined, Error>
 }
 
 export class StorageError extends Schema.TaggedErrorClass<StorageError>()("ToolOutputStore.StorageError", {
-  operation: Schema.Literals(["encode", "write"]),
+  operation: Schema.Literals(["encode", "write", "read"]),
   cause: Schema.Defect(),
 }) {
   override get message() {
@@ -69,6 +71,7 @@ export type Error = StorageError
 export interface Interface {
   readonly limits: () => Effect.Effect<{ readonly maxLines: number; readonly maxBytes: number }>
   readonly persist: (input: PersistInput) => Effect.Effect<PersistedResult, Error>
+  readonly read?: (filepath: string) => Effect.Effect<string, Error>
   /** Captures producer output without removing AppProcess's bounded in-memory preview. */
   readonly capture?: (input: { readonly sessionID: SessionSchema.ID; readonly toolCallID: string }) => StreamCapture
   readonly bound: (input: BoundInput) => Effect.Effect<BoundResult, Error>
@@ -152,6 +155,9 @@ const layer = Layer.effect(
       let spilled = false
       let draining: Promise<void> | undefined
       let failure: unknown
+      const lifecycle = Semaphore.makeUnsafe(1)
+      let finished = false
+      let finalized: PersistedResult | undefined
 
       const writeAll = async () => {
         if (!fileHandle) {
@@ -180,6 +186,7 @@ const layer = Layer.effect(
       }
 
       const append = (chunk: Uint8Array) => {
+        if (finished) return
         const copy = new Uint8Array(chunk)
         totalBytes += copy.byteLength
         if (memoryBytes + copy.byteLength <= maxMemory && !spilled) {
@@ -194,6 +201,10 @@ const layer = Layer.effect(
           memoryBytes = 0
         } else queue.push(copy)
         if (!draining) draining = drain()
+        // Waiting here applies pipe backpressure instead of queuing unbounded output in JS.
+        return draining.then(() => {
+          if (failure) throw new StorageError({ operation: "write", cause: failure })
+        })
       }
 
       const flush = Effect.fn("ToolOutputStore.capture.flush")(function* () {
@@ -202,41 +213,83 @@ const layer = Layer.effect(
         if (failure) return yield* Effect.fail(new StorageError({ operation: "write", cause: failure }))
       })
 
-      const finalize = Effect.fn("ToolOutputStore.capture.finalize")(function* (result: { readonly persist: boolean }) {
+      const spill = Effect.fn("ToolOutputStore.capture.spill")(function* () {
+        if (finished) return
+        if (!spilled) {
+          spilled = true
+          queue.push(...memory)
+          memory = []
+          memoryBytes = 0
+          if (!draining) draining = drain()
+        }
         yield* flush()
-        if (result.persist && totalBytes === 0) return undefined
-        if (!result.persist) {
-          if (fileHandle) {
-            yield* Effect.promise(() => fileHandle!.close())
-            fileHandle = undefined
-            yield* Effect.promise(() => unlink(filepath).catch(() => undefined))
-          }
-          return undefined
-        }
-        const content = fileHandle
-          ? yield* Effect.promise(() => Bun.file(filepath).text())
-          : decodeProcessOutput(Buffer.concat(memory.map((chunk) => Buffer.from(chunk))))
-        if (!fileHandle) {
-          return yield* persist({
-            sessionID: input.sessionID,
-            toolCallID: input.toolCallID,
-            content,
-          }).pipe(Effect.map((value) => value))
-        }
-        yield* Effect.promise(() => fileHandle!.close())
-        fileHandle = undefined
-        const preview = content.slice(0, PREVIEW_SIZE_BYTES)
-        const lastNewline = preview.lastIndexOf("\n")
-        const cutPoint = lastNewline > PREVIEW_SIZE_BYTES * 0.5 ? lastNewline : PREVIEW_SIZE_BYTES
-        return {
-          filepath,
-          originalSize: totalBytes,
-          preview: content.length <= PREVIEW_SIZE_BYTES ? content : content.slice(0, cutPoint),
-          hasMore: content.length > PREVIEW_SIZE_BYTES,
-        }
-      })
+      }, lifecycle.withPermit)
 
-      return { append, flush, finalize }
+      const finalize = Effect.fn("ToolOutputStore.capture.finalize")(
+        function* (result: { readonly persist: boolean }) {
+          if (finished) return finalized
+          yield* flush()
+          if (result.persist && totalBytes === 0) {
+            if (fileHandle) {
+              yield* Effect.promise(() => fileHandle!.close())
+              fileHandle = undefined
+            }
+            return undefined
+          }
+          if (!result.persist) {
+            if (fileHandle) {
+              yield* Effect.promise(() => fileHandle!.close())
+              fileHandle = undefined
+              yield* Effect.promise(() => unlink(filepath).catch(() => undefined))
+            }
+            return undefined
+          }
+          const content = fileHandle
+            ? yield* Effect.promise(async () =>
+                decodeProcessOutput(Buffer.from(await Bun.file(filepath).slice(0, PREVIEW_SIZE_BYTES).arrayBuffer())),
+              )
+            : decodeProcessOutput(Buffer.concat(memory.map((chunk) => Buffer.from(chunk))))
+          if (!fileHandle) {
+            return yield* persist({
+              sessionID: input.sessionID,
+              toolCallID: input.toolCallID,
+              content,
+            }).pipe(Effect.map((value) => value))
+          }
+          yield* Effect.promise(() => fileHandle!.close())
+          fileHandle = undefined
+          const preview = content.slice(0, PREVIEW_SIZE_BYTES)
+          const lastNewline = preview.lastIndexOf("\n")
+          const cutPoint = lastNewline > PREVIEW_SIZE_BYTES * 0.5 ? lastNewline : PREVIEW_SIZE_BYTES
+          return {
+            filepath,
+            originalSize: totalBytes,
+            preview: content.length <= PREVIEW_SIZE_BYTES ? content : content.slice(0, cutPoint),
+            hasMore: totalBytes > PREVIEW_SIZE_BYTES,
+          }
+        },
+        (effect) =>
+          effect.pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                finalized = result
+              }),
+            ),
+            Effect.ensuring(
+              Effect.promise(async () => {
+                finished = true
+                if (fileHandle) {
+                  const handle = fileHandle
+                  fileHandle = undefined
+                  await handle.close()
+                }
+              }),
+            ),
+            lifecycle.withPermit,
+          ),
+      )
+
+      return { filepath, append, spill, flush, finalize }
     }
 
     const bound = Effect.fn("ToolOutputStore.bound")(function* (input: BoundInput) {
@@ -299,7 +352,22 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ limits, persist, capture, bound, cleanup })
+    const read = (filepath: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (
+            path.dirname(path.resolve(filepath)) !== path.resolve(directory) ||
+            !path.basename(filepath).startsWith("tool_")
+          )
+            throw new Error("Output file is outside managed tool storage")
+          const file = Bun.file(filepath)
+          if (!(await file.exists())) return ""
+          const content = decodeProcessOutput(Buffer.from(await file.slice(0, MAX_BYTES).arrayBuffer()))
+          return file.size > MAX_BYTES ? `${content}\n[Output truncated. Full output: ${filepath}]` : content
+        },
+        catch: (cause) => new StorageError({ operation: "read", cause }),
+      })
+    return Service.of({ limits, persist, capture, read, bound, cleanup })
   }),
 )
 

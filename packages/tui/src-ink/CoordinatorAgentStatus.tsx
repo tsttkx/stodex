@@ -7,7 +7,7 @@
  */
 
 import figures from 'figures';
-import * as React from 'react';
+import React from 'react';
 import { Box, Text, stringWidth, useTerminalSize, wrapText } from '@anthropic/ink';
 import { formatDuration, formatNumber } from '../src-claude/utils/format';
 import type { LocalAgentTask } from './tasks/types';
@@ -15,8 +15,6 @@ import type { LocalAgentTask } from './tasks/types';
 // Direct CCB figure values. Importing its environment-aware constants module
 // crosses into non-UI service aliases that are unavailable in the Stodex TUI.
 const BLACK_CIRCLE = process.platform === 'darwin' ? '⏺' : '●';
-const PLAY_ICON = '▶';
-const PAUSE_ICON = '⏸';
 
 export function CoordinatorTaskPanel({
   tasks,
@@ -111,7 +109,7 @@ function AgentLine({ task, name, isSelected, isViewed, onClick }: AgentLineProps
 
   // Derive direction arrow from activity state, same logic as Spinner
   const lastActivity = task.lastActivity;
-  const arrow = lastActivity ? figures.arrowDown : figures.arrowUp;
+  const arrow = isRunning && lastActivity ? figures.arrowDown : figures.arrowUp;
 
   const tokenText = tokenCount !== undefined && tokenCount > 0 ? ` · ${arrow} ${formatNumber(tokenCount)} tokens` : '';
 
@@ -126,34 +124,29 @@ function AgentLine({ task, name, isSelected, isViewed, onClick }: AgentLineProps
   const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
   const dim = !highlighted && !isViewed;
 
-  const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
-  // Name is the steering handle — kept out of truncation and undimmed so it
-  // stays readable even when the row is inactive. Short by convention (the
-  // Agent tool prompt asks for "one or two words, lowercase").
-  const namePart = name ? `${name}: ` : '';
+  // Keep the description on the left and reserve the right edge for usage.
+  const namePart = name ? `${name}  ` : '';
   const hintPart = isSelected && !isViewed ? ` · x to ${isRunning ? 'stop' : 'clear'}` : '';
-  const suffixPart = ` ${sep} ${elapsed}${tokenText}${queuedText}${hintPart}`;
+  const suffixPart = `${elapsed}${tokenText}${queuedText}${hintPart}`;
   const availableForDesc =
-    columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(namePart) - stringWidth(suffixPart);
-  const truncated = wrapText(displayDescription, Math.max(0, availableForDesc), 'truncate-end');
+    columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(suffixPart) - 2;
+  const truncated = wrapText(namePart + displayDescription, Math.max(0, availableForDesc), 'truncate-end');
 
   const line = (
-    <Text dimColor={dim} bold={isViewed}>
-      {prefix}
-      {bullet}{' '}
-      {name && (
-        <>
-          <Text dimColor={false} bold>
-            {name}
-          </Text>
-          {': '}
-        </>
-      )}
-      {truncated} {sep} {elapsed}
-      {tokenText}
-      {queuedCount > 0 && <Text color="warning">{queuedText}</Text>}
-      {hintPart && <Text dimColor>{hintPart}</Text>}
-    </Text>
+    <Box width="100%" flexDirection="row" paddingRight={2}>
+      <Box flexGrow={1} flexShrink={1}>
+        <Text dimColor={dim} bold={isViewed} wrap="truncate-end">
+          {prefix}{bullet}{' '}{truncated}
+        </Text>
+      </Box>
+      <Box flexShrink={0}>
+        <Text dimColor={dim} bold={isViewed}>
+          {elapsed}{tokenText}
+          {queuedCount > 0 && <Text color="warning">{queuedText}</Text>}
+          {hintPart && <Text dimColor>{hintPart}</Text>}
+        </Text>
+      </Box>
+    </Box>
   );
 
   if (!onClick) return line;

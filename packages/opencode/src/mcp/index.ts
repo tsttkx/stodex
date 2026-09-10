@@ -38,12 +38,13 @@ import { McpOAuthCallback } from "./oauth-callback"
 import { McpAuth } from "./auth"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { TuiEvent } from "@/server/tui-event"
-import { Cause, Deferred, Effect, Exit, Layer, Context, Option, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Option, Schedule, Schema, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { McpCatalog } from "./catalog"
+import { McpRuntime } from "./runtime"
 import { McpEvent } from "@opencode-ai/schema/mcp-event"
 import { McpBrowser } from "./browser"
 import { WebSocketTransport } from "./websocket-transport"
@@ -266,6 +267,7 @@ export interface McpTool {
   readonly def: MCPToolDef
   readonly client: MCPClient
   readonly server?: string
+  readonly transport?: "local" | "remote" | "websocket"
   readonly timeout?: number
   readonly permissionAliases?: readonly string[]
   readonly invoke?: (
@@ -675,6 +677,8 @@ const layer = Layer.effect(
     })
 
     const DISABLED_RESULT: CreateResult = { status: { status: "disabled" } }
+    const connectionConfigs = new WeakMap<MCPClient, ConfigMCPV1.Info>()
+    const recoveries = new WeakMap<SessionState, Map<string, AbortController>>()
 
     const connectRemote = Effect.fn("MCP.connectRemote")(function* (
       key: string,
@@ -712,18 +716,20 @@ const layer = Layer.effect(
 
       const headers = yield* getMcpServerHeaders(key, mcp)
 
-      const transports: Array<{ name: string; transport: TransportWithAuth }> = [
+      const transports: Array<{ name: string; make: () => TransportWithAuth }> = [
         {
           name: "StreamableHTTP",
-          transport: new StreamableHTTPClientTransport(url, {
+          make: () => new StreamableHTTPClientTransport(url, {
             authProvider,
+            fetch: McpRuntime.fetchWithTimeout(McpRuntime.timeouts(mcp.timeout).network),
             requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
           }),
         },
         {
           name: "SSE",
-          transport: new SSEClientTransport(url, {
+          make: () => new SSEClientTransport(url, {
             authProvider,
+            fetch: McpRuntime.fetchWithTimeout(McpRuntime.timeouts(mcp.timeout).network),
             requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
           }),
         },
@@ -731,11 +737,16 @@ const layer = Layer.effect(
         ({ name }) => mcp.transport === undefined || name === (mcp.transport === "http" ? "StreamableHTTP" : "SSE"),
       )
 
-      const connectTimeout = mcp.timeout ?? DEFAULT_TIMEOUT
+      const connectTimeout = mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT)
       let lastStatus: Status | undefined
 
-      for (const { name, transport } of transports) {
-        const result = yield* connectTransport(key, transport, connectTimeout).pipe(
+      for (const { name, make } of transports) {
+        let transport = make()
+        const result = yield* Effect.suspend(() => {
+          transport = make()
+          return connectTransport(key, transport, connectTimeout)
+        }).pipe(
+          Effect.retry({ times: 2, while: McpRuntime.transient, schedule: Schedule.exponential(1000) }),
           Effect.map((client) => ({ client, transportName: name })),
           Effect.catch((error) => {
             const lastError = error instanceof Error ? error : new Error(String(error))
@@ -804,7 +815,7 @@ const layer = Layer.effect(
         },
       })
 
-      const connectTimeout = mcp.timeout ?? DEFAULT_TIMEOUT
+      const connectTimeout = mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT)
       return yield* connectTransport(key, transport, connectTimeout).pipe(
         Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
           client,
@@ -835,7 +846,7 @@ const layer = Layer.effect(
           ...headers,
         },
       } as unknown as string[])
-      return yield* connectTransport(key, new WebSocketTransport(socket), mcp.timeout ?? DEFAULT_TIMEOUT).pipe(
+      return yield* connectTransport(key, new WebSocketTransport(socket), mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT)).pipe(
         Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
           client,
           status: { status: "connected" },
@@ -869,6 +880,7 @@ const layer = Layer.effect(
           }
           return { status } satisfies CreateResult
         }
+        connectionConfigs.set(mcpClient, mcp)
 
         return yield* Effect.gen(function* () {
           const listed = mcpClient.getServerCapabilities()?.tools ? yield* McpCatalog.defs(mcpClient, mcp.timeout) : []
@@ -929,6 +941,41 @@ const layer = Layer.effect(
         delete s.defs[name]
         delete s.instructions[name]
         s.status[name] = { status: "failed", error: "Connection closed" }
+        const disconnected = s.status[name]
+        const config = connectionConfigs.get(client)
+        if (config && (config.type === "remote" || config.type === "websocket")) {
+          stopRecovery(s, name)
+          const controller = new AbortController()
+          const pending = recoveries.get(s) ?? new Map<string, AbortController>()
+          pending.set(name, controller)
+          recoveries.set(s, pending)
+          bridge.fork(Effect.gen(function* () {
+            for (let attempt = 0; attempt < 5; attempt++) {
+              yield* Effect.sleep(Math.min(30_000, 1000 * 2 ** attempt))
+              if (s.status[name] !== disconnected || s.clients[name]) return
+              const result = yield* create(name, config)
+              if (s.status[name] !== disconnected || s.clients[name]) {
+                if (result.mcpClient) yield* closeOwnedClients(result.mcpClient)
+                return
+              }
+              if (result.mcpClient) {
+                yield* storeClient(s, name, result.mcpClient, result.defs!, result.instructions, config.timeout)
+                yield* events.publish(ToolsChanged, { server: name })
+                return
+              }
+              if (result.status.status === "needs_auth" || result.status.status === "needs_client_registration" || attempt === 4) {
+                s.status[name] = result.status
+                yield* events.publish(ToolsChanged, { server: name })
+                return
+              }
+            }
+          }).pipe(
+            Effect.raceFirst(AppProcess.waitForAbort(controller.signal).pipe(Effect.catch(() => Effect.interrupt))),
+            Effect.ensuring(Effect.sync(() => {
+              if (pending.get(name) === controller) pending.delete(name)
+            })),
+          ))
+        }
         bridge.fork(
           Effect.logWarning("MCP connection closed", { server: name }).pipe(
             Effect.andThen(events.publish(ToolsChanged, { server: name })),
@@ -952,6 +999,18 @@ const layer = Layer.effect(
         s.defs[name] = listed
         await bridge.promise(events.publish(ToolsChanged, { server: name }).pipe(Effect.ignore))
       })
+    }
+
+    function stopRecovery(s: SessionState, name?: string) {
+      const pending = recoveries.get(s)
+      if (!pending) return
+      if (name !== undefined) {
+        pending.get(name)?.abort()
+        pending.delete(name)
+        return
+      }
+      for (const controller of pending.values()) controller.abort()
+      pending.clear()
     }
 
     function serverLog(name: string, params: LoggingMessageNotification["params"]) {
@@ -1025,6 +1084,8 @@ const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            stopRecovery(s)
+            for (const session of s.sessions.values()) stopRecovery(session.state)
             const clients = [
               ...Object.values(s.clients),
               ...Array.from(s.sessions.values()).flatMap((session) => Object.values(session.state.clients)),
@@ -1059,6 +1120,7 @@ const layer = Layer.effect(
     )
 
     function closeClient(s: SessionState, name: string) {
+      stopRecovery(s, name)
       const client = s.clients[name]
       delete s.clients[name]
       delete s.defs[name]
@@ -1213,6 +1275,7 @@ const layer = Layer.effect(
       const s = yield* InstanceState.get(state)
       const session = s.sessions.get(sessionID)
       if (!session) return
+      stopRecovery(session.state)
       s.sessions.delete(sessionID)
       yield* Effect.forEach(Object.keys(session.state.clients), (name) => closeClient(session.state, name), {
         discard: true,
@@ -1251,6 +1314,7 @@ const layer = Layer.effect(
 
     const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
       const s = yield* InstanceState.get(state)
+      stopRecovery(s, name)
       const result = yield* create(name, mcp)
 
       s.status[name] = result.status
@@ -1380,7 +1444,7 @@ const layer = Layer.effect(
           entries.push({
             server: clientName,
             name: def.name,
-            tool: { def, client, server: clientName, timeout, invoke },
+            tool: { def, client, server: clientName, transport: mcpConfig && isMcpConfigured(mcpConfig) ? mcpConfig.type : undefined, timeout, invoke },
           })
         }
       }
@@ -1424,7 +1488,8 @@ const layer = Layer.effect(
         try: (signal) =>
           tool.invoke!(input, elicitationContext, {
             signal,
-            timeout: tool.timeout,
+            timeout: McpRuntime.timeouts(tool.timeout, tool.transport).idle,
+            maxTotalTimeout: McpRuntime.timeouts(tool.timeout, tool.transport).overall,
             resetTimeoutOnProgress: true,
             onprogress: () => {},
           }),

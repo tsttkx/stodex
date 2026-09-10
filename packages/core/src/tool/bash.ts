@@ -3,8 +3,7 @@ export * as BashTool from "./bash"
 import path from "path"
 import { randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
-import { ToolFailure } from "@opencode-ai/llm"
-import { Duration, Effect, Layer, Schedule, Schema } from "effect"
+import { Deferred, Duration, Effect, Layer, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { Config } from "../config"
 import { makeLocationNode } from "../effect/app-node"
@@ -15,6 +14,8 @@ import { PermissionV2 } from "../permission"
 import { PositiveInt } from "../schema"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
+import { MonitorTool } from "./monitor"
+import { Identifier } from "../id/id"
 import { Tools } from "./tools"
 import { decodeProcessOutput } from "../util/process-output"
 import { interpretBashCommandResult, reusableCommandPrefix } from "./bash-command-semantics"
@@ -31,10 +32,11 @@ import { bashSecurityIssueAsync } from "./bash-security"
 import { Watcher } from "../filesystem/watcher"
 import { Location } from "../location"
 import { Shell } from "../shell"
+import { getDefaultBashTimeoutMs, getMaxBashTimeoutMs } from "../util/shell-timeouts"
 
 export const name = "bash"
-export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
-export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
+export const DEFAULT_TIMEOUT_MS = getDefaultBashTimeoutMs()
+export const MAX_TIMEOUT_MS = getMaxBashTimeoutMs()
 export const MAX_CAPTURE_BYTES = 1024 * 1024
 
 export const Input = Schema.Struct({
@@ -60,6 +62,7 @@ const ResultStatus = Schema.Struct({
   truncated: Schema.Boolean,
   timeout: Schema.Boolean.pipe(Schema.optional),
   task_id: Schema.String.pipe(Schema.optional),
+  outputFile: Schema.String.pipe(Schema.optional),
 })
 
 const StructuredOutput = Schema.Struct({
@@ -188,6 +191,345 @@ const layer = Layer.effectDiscard(
     const location = yield* Location.Service
     const runtimeContext = yield* Effect.context()
     const runFork = Effect.runForkWith(runtimeContext)
+    const runPromise = Effect.runPromiseWith(runtimeContext)
+
+    const execute = (input: typeof Input.Type, context: Tool.Context, monitor?: typeof MonitorTool.Input.Type) =>
+      Effect.gen(function* () {
+        const source = {
+          type: "tool" as const,
+          messageID: context.assistantMessageID,
+          callID: context.toolCallID,
+        }
+        const activeCwd =
+          input.workdir === undefined
+            ? yield* sessionCwd.recover(context.sessionID, location.directory)
+            : undefined
+        const target = yield* mutation.resolve({ path: input.workdir ?? activeCwd ?? ".", kind: "directory" })
+        const external = target.externalDirectory
+        if (external)
+          yield* permission.assert({
+            ...LocationMutation.externalDirectoryPermission(external),
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source,
+          })
+        const warnings = (yield* externalCommandDirectories(fs, input.command, target.canonical)).map(
+          (directory) =>
+            `Command argument references external directory ${path.join(directory, "*").replaceAll("\\", "/")}. Bash runs with host-user filesystem, process, and network authority; this scan is advisory only.`,
+        )
+        const reusablePrefix = reusableCommandPrefix(input.command)
+        const security = yield* Effect.promise(() => bashSecurityIssueAsync(input.command))
+        if (security)
+          yield* permission.assert({
+            action: name,
+            ...(monitor ? { denyAliases: [MonitorTool.name, MonitorTool.name.toLowerCase()] } : {}),
+            resources: [input.command],
+            save: [],
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source,
+            metadata: {
+              securityCheck: true,
+              check: security.check,
+              reason: security.message,
+              ...(monitor ? { monitor: true, command: input.command, description: monitor.description } : {}),
+            },
+          })
+        else
+          yield* permission.assert({
+            action: name,
+            ...(monitor ? { denyAliases: [MonitorTool.name, MonitorTool.name.toLowerCase()] } : {}),
+            resources: permissionResources(input.command),
+            save: [input.command, ...(reusablePrefix ? [`${reusablePrefix} *`] : [])],
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source,
+            ...(monitor ? { metadata: { monitor: true, command: input.command, description: monitor.description } } : {}),
+          })
+
+        if ((yield* fs.stat(target.canonical)).type !== "Directory")
+          return yield* Effect.fail(new Error(`Working directory is not a directory: ${target.canonical}`))
+
+        const entries = yield* config.entries()
+        const preferred = Shell.preferred(Config.latest(entries, "shell")) ?? defaultShell()
+        const shell = monitor ? (Shell.posix(preferred) ? preferred : Shell.gitbash()) : preferred
+        if (!shell) return yield* Effect.fail(new Error("Monitor requires Bash. Install Git for Windows or configure a POSIX shell."))
+        const powershell = Shell.ps(shell)
+        const sessionEnvScript = yield* sessionEnvironment.script(context.sessionID)
+        const cwdFile =
+          input.workdir === undefined && input.run_in_background !== true
+            ? path.join(tmpdir(), `stodex-${randomUUID()}-cwd`)
+            : undefined
+        const commandText = sessionEnvScript ? `${sessionEnvScript} && ${input.command}` : input.command
+        const prepared = cwdFile
+          ? trackedCommand(shell, input.command, cwdFile, sessionEnvScript ?? undefined)
+          : commandText
+        const command = ChildProcess.make(shell, monitor ? ["-c", prepared] : Shell.args(shell, prepared, target.canonical), {
+          cwd: target.canonical,
+          extendEnv: true,
+          env: {
+            TERM: "dumb",
+            GIT_EDITOR: "true",
+            SHELL: powershell ? undefined : shell,
+          },
+          stdin: "ignore",
+          detached: process.platform !== "win32",
+          forceKillAfter: Duration.seconds(3),
+        })
+        const runProcess = (
+          timeout?: number,
+          onOutput?: (chunk: Uint8Array) => void | Promise<void>,
+          onStart?: () => void,
+          onErrorOutput?: (chunk: Uint8Array) => void | Promise<void>,
+        ) =>
+          appProcess.run(command, {
+            combineOutput: !powershell && !monitor,
+            ...(timeout === undefined ? {} : { timeout: Duration.millis(timeout) }),
+            maxOutputBytes: MAX_CAPTURE_BYTES,
+            maxErrorBytes: MAX_CAPTURE_BYTES,
+            ...(onOutput ? { onStdout: onOutput } : {}),
+            ...(onOutput && powershell ? { onStderr: onOutput } : {}),
+            ...(onErrorOutput ? { onStderr: onErrorOutput } : {}),
+            ...(onStart ? { onStart } : {}),
+          })
+        const timeout = input.timeout ?? DEFAULT_TIMEOUT_MS
+        const taskID = Identifier.ascending("job")
+        const capture = outputStore.capture?.({
+          sessionID: context.sessionID,
+          // Provider call IDs can repeat across turns; each monitor owns its live output.
+          toolCallID: monitor ? `${context.toolCallID}_${taskID}` : context.toolCallID,
+        })
+        const backgroundDisabled = ["1", "true"].includes(
+          process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS?.toLowerCase() ?? "",
+        )
+        if (monitor && backgroundDisabled)
+          return yield* Effect.fail(new Error("Monitor is unavailable while background tasks are disabled."))
+        const canBackground =
+          !backgroundDisabled &&
+          (input.run_in_background === true ||
+            (yield* Effect.promise(() => isAutobackgroundingAllowed(input.command, powershell))))
+        let background = !backgroundDisabled && input.run_in_background === true
+        let automaticallyBackgrounded = false
+        if (background && capture) yield* capture.spill()
+        const progress = bashProgress()
+        const started = Promise.withResolvers<void>()
+        let processStarted = false
+        let startedAt = Date.now()
+        let progressCounter = 0
+        let outputBytes = 0
+        let sequence = 0
+        const notifyMonitor = (text: string) => context.onMonitorEvent?.({
+          taskID, description: monitor!.description, sequence: sequence++, text,
+        }) ?? Effect.void
+        const monitorStream = monitor ? MonitorTool.stream({
+          notify: (text) => runPromise(notifyMonitor(text)),
+          stop: () => { runFork(backgroundJobs.cancel(taskID)) },
+        }) : undefined
+        const appendOutput = async (chunk: Uint8Array) => {
+          outputBytes += chunk.byteLength
+          if (background && outputBytes > 5 * 1024 * 1024 * 1024)
+            throw new Error("Background command killed: output file exceeded 5GB")
+          progress.append(chunk)
+          await capture?.append(chunk)
+        }
+        const processRun = runProcess(
+          canBackground ? undefined : timeout,
+          async (chunk) => {
+            await appendOutput(chunk)
+            await monitorStream?.push(chunk)
+          },
+          () => {
+            processStarted = true
+            startedAt = Date.now()
+            started.resolve()
+          },
+          monitor ? appendOutput : undefined,
+        )
+        const processWithEvents = monitorStream
+          ? processRun.pipe(Effect.tap(() => Effect.tryPromise(() => monitorStream.finish())))
+          : processRun
+        const running = context.onProgress && !monitor
+          ? processWithEvents.pipe(
+              Effect.raceFirst(
+                Effect.promise(() => started.promise).pipe(
+                  Effect.andThen(Effect.sleep("2 seconds")),
+                  Effect.andThen(
+                    Effect.suspend(() => {
+                      const snapshot = progress.snapshot(Math.floor((Date.now() - startedAt) / 1_000))
+                      return background
+                        ? Effect.void
+                        : context.onProgress!({
+                            structured: {
+                              toolUseID: `bash-progress-${progressCounter++}`,
+                              type: powershell ? "powershell_progress" : "bash_progress",
+                              ...snapshot,
+                              ...(input.timeout ? { timeoutMs: timeout } : {}),
+                            },
+                            content: [],
+                          })
+                    }).pipe(Effect.repeat(Schedule.spaced("1 second"))),
+                  ),
+                  Effect.andThen(Effect.never),
+                ),
+              ),
+            )
+          : processWithEvents
+        const perform = Effect.gen(function* () {
+          const result = yield* (monitor && !monitor.persistent
+            ? running.pipe(Effect.timeoutOrElse({ duration: Duration.millis(monitor.timeout_ms ?? MonitorTool.DEFAULT_TIMEOUT_MS),
+                orElse: () => notifyMonitor("[Monitor timed out — re-arm if needed.]").pipe(Effect.andThen(Effect.interrupt)),
+              }))
+            : running).pipe(
+            Effect.ensuring(Effect.sync(() => monitorStream?.close())),
+            Effect.ensuring(capture ? capture.flush().pipe(Effect.catch(() => Effect.void)) : Effect.void),
+            Effect.onError(() =>
+              cwdFile ? fs.remove(cwdFile, { force: true }).pipe(Effect.ignore) : Effect.void,
+            ),
+            Effect.catchTag("AppProcessError", (error) =>
+              isTimeout(error) ? Effect.succeed(undefined) : Effect.fail(error),
+            ),
+          )
+          if (cwdFile) {
+            const newCwd = yield* fs.readFileString(cwdFile).pipe(
+              Effect.map((value) => FSUtil.windowsPath(value.trim())),
+              Effect.catch(() => Effect.succeed(undefined)),
+              Effect.ensuring(fs.remove(cwdFile, { force: true }).pipe(Effect.ignore)),
+            )
+            if (!background && newCwd && newCwd.normalize("NFC") !== target.canonical.normalize("NFC")) {
+              const physical = yield* sessionCwd.set({
+                sessionID: context.sessionID,
+                path: newCwd,
+                relativeTo: target.canonical,
+              })
+              yield* sessionEnvironment.invalidate(context.sessionID)
+              yield* Effect.sync(() =>
+                runFork(
+                  watcher.cwdChanged({
+                    sessionID: context.sessionID,
+                    oldCwd: target.canonical,
+                    newCwd: physical,
+                  }),
+                ),
+              )
+            }
+          }
+          if (!result) {
+            const partial = capture ? yield* capture.finalize({ persist: true }) : undefined
+            return {
+              output: [
+                partial ? buildPersistedOutput(partial) : undefined,
+                `Command exceeded timeout of ${timeout} ms. Retry with a larger timeout if the command is expected to take longer.`,
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+              truncated: false,
+              timeout: true,
+              powershell,
+              ...(warnings.length ? { warnings } : {}),
+            }
+          }
+
+          const stdout = powershell
+            ? decodeProcessOutput(result.stdout).trimEnd()
+            : decodeProcessOutput(result.output ?? result.stdout)
+          const stderr = powershell || monitor ? decodeProcessOutput(result.stderr) : ""
+          const truncated = result.outputTruncated === true || result.stdoutTruncated || result.stderrTruncated
+          const output = stdout || (stderr ? "" : "(no output)")
+          const persisted = capture ? yield* capture.finalize({ persist: background || truncated }) : undefined
+          const notice = truncated ? "[output capture truncated at the in-memory safety limit]" : undefined
+          return {
+            exit: result.exitCode,
+            output:
+              persisted && truncated
+                ? buildPersistedOutput(persisted)
+                : notice
+                  ? `${output}\n\n${notice}`
+                  : output,
+            stderr: stderr || undefined,
+            powershell,
+            truncated,
+            ...(warnings.length ? { warnings } : {}),
+          }
+        })
+        const captured = perform.pipe(
+          Effect.tapError(() =>
+            capture ? capture.finalize({ persist: true }).pipe(Effect.ignore) : Effect.void,
+          ),
+          Effect.onInterrupt(() =>
+            capture ? capture.finalize({ persist: true }).pipe(Effect.ignore) : Effect.void,
+          ),
+        )
+        if (!canBackground) return yield* captured
+        const completed = yield* Deferred.make<Output, unknown>()
+        const job = yield* backgroundJobs.start({
+          id: taskID,
+          type: monitor ? "monitor" : "bash",
+          title: input.description ?? input.command,
+          metadata: {
+            sessionID: context.sessionID,
+            command: input.command,
+            background,
+            outputFile: capture?.filepath,
+          },
+          onPromote: Effect.sync(() => {
+            background = true
+          }).pipe(Effect.andThen(capture ? capture.spill().pipe(Effect.orDie) : Effect.void)),
+          onComplete: (info) =>
+            info.metadata?.background === true && context.onBackgroundTask
+              ? context.onBackgroundTask(info)
+              : Effect.void,
+          run: captured.pipe(
+            Effect.onExit((exit) => Deferred.done(completed, exit)),
+            Effect.map((output: Output) => ({
+              output: [output.output, output.stderr].filter(Boolean).join("\n"),
+              exitCode: output.exit,
+              failed:
+                output.timeout === true ||
+                (monitor ? output.exit !== 0 : (powershell ? interpretPowerShellCommandResult : interpretBashCommandResult)(
+                  input.command,
+                  output.exit ?? 0,
+                  output.output,
+                  output.stderr ?? "",
+                ).isError),
+            })),
+          ),
+        })
+        if (monitor) yield* Effect.promise(() => started.promise).pipe(
+          Effect.raceFirst(backgroundJobs.wait({ id: job.id }).pipe(Effect.flatMap(({ info }) =>
+            !processStarted
+              ? Effect.fail(new Tool.Failure({ message: info?.error ?? "Monitor was stopped before its process started" }))
+              : Effect.void))),
+          Effect.onInterrupt(() => backgroundJobs.cancel(job.id).pipe(Effect.asVoid)),
+        )
+        if (!background) {
+          const observed = yield* backgroundJobs.wait({ id: job.id, timeout }).pipe(
+            Effect.raceFirst(
+              backgroundJobs.waitForPromotion(job.id).pipe(Effect.map((info) => ({ info, timedOut: true }))),
+            ),
+            Effect.onInterrupt(() =>
+              backgroundJobs.cancel(job.id).pipe(Effect.andThen(backgroundJobs.forget(job.id))),
+            ),
+          )
+          if (!observed.timedOut)
+            return yield* Deferred.await(completed).pipe(Effect.ensuring(backgroundJobs.forget(job.id)))
+          automaticallyBackgrounded = observed.info?.metadata?.background !== true
+          const promoted = yield* backgroundJobs.promote(job.id)
+          if (!promoted)
+            return yield* Deferred.await(completed).pipe(Effect.ensuring(backgroundJobs.forget(job.id)))
+        }
+        return {
+          output: automaticallyBackgrounded
+            ? `Command did not complete within its ${timeout / 1000}s timeout and was moved to the background.\nSession cwd remains ${target.canonical}; directory changes made by the backgrounded command do not apply to subsequent commands.`
+            : "",
+          truncated: false,
+          task_id: job.id,
+          outputFile: capture?.filepath,
+          powershell,
+          ...(warnings.length ? { warnings } : {}),
+        }
+      }).pipe(
+        Effect.mapError((error) => Tool.executionFailure(error, `Unable to execute command: ${input.command}`)),
+      )
 
     yield* tools
       .register({
@@ -204,6 +546,7 @@ const layer = Layer.effectDiscard(
             ...(output.exit === undefined ? {} : { exit: output.exit }),
             ...(output.timeout === undefined ? {} : { timeout: output.timeout }),
             ...(output.task_id === undefined ? {} : { task_id: output.task_id }),
+            ...(output.outputFile === undefined ? {} : { outputFile: output.outputFile }),
             ...(output.powershell === undefined ? {} : { powershell: output.powershell }),
           }),
           toModelOutput: ({ input, output }) => {
@@ -211,7 +554,7 @@ const layer = Layer.effectDiscard(
               return [
                 {
                   type: "text" as const,
-                  text: `Command running in background with ID: ${output.task_id}\nUse TaskOutput with task_id '${output.task_id}' to check progress.`,
+                  text: `${output.output ? `${output.output}\n` : ""}Command running in background with ID: ${output.task_id}${output.outputFile ? `. Output is being written to: ${output.outputFile}` : ""}\nYou will be notified when it completes. Use TaskOutput with task_id '${output.task_id}' to check progress.`,
                 },
               ]
             }
@@ -222,235 +565,21 @@ const layer = Layer.effectDiscard(
               { type: "text" as const, text: modelOutput(input.command, output) },
             ]
           },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              const source = {
-                type: "tool" as const,
-                messageID: context.assistantMessageID,
-                callID: context.toolCallID,
-              }
-              const activeCwd =
-                input.workdir === undefined
-                  ? yield* sessionCwd.recover(context.sessionID, location.directory)
-                  : undefined
-              const target = yield* mutation.resolve({ path: input.workdir ?? activeCwd ?? ".", kind: "directory" })
-              const external = target.externalDirectory
-              if (external)
-                yield* permission.assert({
-                  ...LocationMutation.externalDirectoryPermission(external),
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source,
-                })
-              const warnings = (yield* externalCommandDirectories(fs, input.command, target.canonical)).map(
-                (directory) =>
-                  `Command argument references external directory ${path.join(directory, "*").replaceAll("\\", "/")}. Bash runs with host-user filesystem, process, and network authority; this scan is advisory only.`,
-              )
-              const reusablePrefix = reusableCommandPrefix(input.command)
-              const security = yield* Effect.promise(() => bashSecurityIssueAsync(input.command))
-              if (security)
-                yield* permission.assert({
-                  action: name,
-                  resources: [input.command],
-                  save: [],
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source,
-                  metadata: { securityCheck: true, check: security.check, reason: security.message },
-                })
-              else
-                yield* permission.assert({
-                  action: name,
-                  resources: permissionResources(input.command),
-                  save: [input.command, ...(reusablePrefix ? [`${reusablePrefix} *`] : [])],
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source,
-                })
-
-              if ((yield* fs.stat(target.canonical)).type !== "Directory")
-                return yield* Effect.fail(new Error(`Working directory is not a directory: ${target.canonical}`))
-
-              const entries = yield* config.entries()
-              const shell = Shell.preferred(Config.latest(entries, "shell")) ?? defaultShell()
-              const powershell = Shell.ps(shell)
-              const sessionEnvScript = yield* sessionEnvironment.script(context.sessionID)
-              const cwdFile =
-                input.workdir === undefined && input.run_in_background !== true
-                  ? path.join(tmpdir(), `stodex-${randomUUID()}-cwd`)
-                  : undefined
-              const commandText = sessionEnvScript ? `${sessionEnvScript} && ${input.command}` : input.command
-              const prepared = cwdFile
-                ? trackedCommand(shell, input.command, cwdFile, sessionEnvScript ?? undefined)
-                : commandText
-              const command = ChildProcess.make(shell, Shell.args(shell, prepared, target.canonical), {
-                cwd: target.canonical,
-                extendEnv: true,
-                env: {
-                  TERM: "dumb",
-                  GIT_EDITOR: "true",
-                  SHELL: powershell ? undefined : shell,
-                },
-                stdin: "ignore",
-                detached: process.platform !== "win32",
-                forceKillAfter: Duration.seconds(3),
-              })
-              const runProcess = (
-                timeout?: number,
-                onOutput?: (chunk: Uint8Array) => void,
-                onStart?: () => void,
-              ) =>
-                appProcess.run(command, {
-                  combineOutput: !powershell,
-                  ...(timeout === undefined ? {} : { timeout: Duration.millis(timeout) }),
-                  maxOutputBytes: MAX_CAPTURE_BYTES,
-                  maxErrorBytes: MAX_CAPTURE_BYTES,
-                  ...(onOutput ? { onStdout: onOutput } : {}),
-                  ...(onStart ? { onStart } : {}),
-                })
-              const persistBackgroundOutput = (result: AppProcess.RunResult) =>
-                Effect.gen(function* () {
-                  const stdout = powershell
-                    ? decodeProcessOutput(result.stdout).trimEnd()
-                    : decodeProcessOutput(result.output ?? result.stdout)
-                  const stderr = powershell ? decodeProcessOutput(result.stderr) : ""
-                  const output = [stdout, stderr].filter(Boolean).join("\n") || "(no output)"
-                  const truncated = result.outputTruncated === true || result.stdoutTruncated || result.stderrTruncated
-                  const limits = yield* outputStore.limits()
-                  const exceedsLimits =
-                    truncated ||
-                    Buffer.byteLength(output, "utf8") > limits.maxBytes ||
-                    output.split("\n").length > limits.maxLines
-                  if (!exceedsLimits) return output
-                  return buildPersistedOutput(
-                    yield* outputStore.persist({
-                      sessionID: context.sessionID,
-                      toolCallID: context.toolCallID,
-                      content: output,
-                    }),
-                  )
-                })
-              if (input.run_in_background === true) {
-                const job = yield* backgroundJobs.start({
-                  type: "bash",
-                  title: input.description ?? input.command,
-                  metadata: { sessionID: context.sessionID, command: input.command },
-                  run: runProcess().pipe(Effect.flatMap(persistBackgroundOutput)),
-                })
-                return {
-                  output: "",
-                  truncated: false,
-                  task_id: job.id,
-                  powershell,
-                  ...(warnings.length ? { warnings } : {}),
-                }
-              }
-              const timeout = input.timeout ?? DEFAULT_TIMEOUT_MS
-              const capture = outputStore.capture?.({ sessionID: context.sessionID, toolCallID: context.toolCallID })
-              const progress = bashProgress()
-              const started = Promise.withResolvers<void>()
-              let startedAt = Date.now()
-              let progressCounter = 0
-              const execute = runProcess(
-                timeout,
-                (chunk) => {
-                  capture?.append(chunk)
-                  progress.append(chunk)
-                },
-                () => {
-                  startedAt = Date.now()
-                  started.resolve()
-                },
-              )
-              const running = context.onProgress
-                ? execute.pipe(
-                    Effect.raceFirst(
-                      Effect.promise(() => started.promise).pipe(
-                        Effect.andThen(Effect.sleep("2 seconds")),
-                        Effect.andThen(
-                          Effect.suspend(() => {
-                            const snapshot = progress.snapshot(Math.floor((Date.now() - startedAt) / 1_000))
-                            return context.onProgress!({
-                              structured: {
-                                toolUseID: `bash-progress-${progressCounter++}`,
-                                type: powershell ? "powershell_progress" : "bash_progress",
-                                ...snapshot,
-                                ...(input.timeout ? { timeoutMs: timeout } : {}),
-                              },
-                              content: [],
-                            })
-                          }).pipe(Effect.repeat(Schedule.spaced("1 second"))),
-                        ),
-                        Effect.andThen(Effect.never),
-                      ),
-                    ),
-                  )
-                : execute
-              const result = yield* running
-                .pipe(
-                  Effect.ensuring(capture ? capture.flush().pipe(Effect.catch(() => Effect.void)) : Effect.void),
-                  Effect.onError(() =>
-                    cwdFile ? fs.remove(cwdFile, { force: true }).pipe(Effect.ignore) : Effect.void,
-                  ),
-                  Effect.catchTag("AppProcessError", (error) =>
-                    isTimeout(error) ? Effect.succeed(undefined) : Effect.fail(error),
-                  ),
-                )
-              if (cwdFile) {
-                const newCwd = yield* fs
-                  .readFileString(cwdFile)
-                  .pipe(
-                    Effect.map((value) => FSUtil.windowsPath(value.trim())),
-                    Effect.catch(() => Effect.succeed(undefined)),
-                    Effect.ensuring(fs.remove(cwdFile, { force: true }).pipe(Effect.ignore)),
-                  )
-                if (newCwd && newCwd.normalize("NFC") !== target.canonical.normalize("NFC")) {
-                  const physical = yield* sessionCwd.set({
-                    sessionID: context.sessionID,
-                    path: newCwd,
-                    relativeTo: target.canonical,
-                  })
-                  yield* sessionEnvironment.invalidate(context.sessionID)
-                  yield* Effect.sync(() =>
-                    runFork(
-                      watcher.cwdChanged({ sessionID: context.sessionID, oldCwd: target.canonical, newCwd: physical }),
-                    ),
-                  )
-                }
-              }
-              if (!result) {
-                if (capture) yield* capture.finalize({ persist: false })
-                return {
-                  output: `Command exceeded timeout of ${timeout} ms. Retry with a larger timeout if the command is expected to take longer.`,
-                  truncated: false,
-                  timeout: true,
-                  powershell,
-                  ...(warnings.length ? { warnings } : {}),
-                }
-              }
-
-              const stdout = powershell
-                ? decodeProcessOutput(result.stdout).trimEnd()
-                : decodeProcessOutput(result.output ?? result.stdout)
-              const stderr = powershell ? decodeProcessOutput(result.stderr) : ""
-              const truncated = result.outputTruncated === true || result.stdoutTruncated || result.stderrTruncated
-              const output = stdout || (stderr ? "" : "(no output)")
-              const persisted = capture
-                ? yield* capture.finalize({ persist: truncated })
-                : undefined
-              const notice = truncated
-                ? "[output capture truncated at the in-memory safety limit]"
-                : undefined
-              return {
-                exit: result.exitCode,
-                output: persisted ? buildPersistedOutput(persisted) : notice ? `${output}\n\n${notice}` : output,
-                stderr: stderr || undefined,
-                powershell,
-                truncated,
-                ...(warnings.length ? { warnings } : {}),
-              }
-            }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to execute command: ${input.command}` }))),
+          execute: (input, context) => execute(input, context),
         }),
+        [MonitorTool.name]: Tool.withPermission(Tool.make({
+          description: "Run a Bash script as a background Monitor. Each stdout line is an event; exiting ends the stream, not proof that the watched condition succeeded. Filter for both success and failure. Events are delivered to this session automatically; keep working, do not poll or sleep waiting for them. An event is not the user's reply. Use TaskStop to stop the returned task ID.",
+          searchHint: "monitor watch tail logs stream events background process",
+          shouldDefer: true,
+          input: MonitorTool.Input,
+          output: MonitorTool.Output,
+          execute: (input, context) => execute({ command: input.command, description: input.description, run_in_background: true }, context, input).pipe(
+            Effect.flatMap((result) => "task_id" in result && result.task_id
+              ? Effect.succeed({ taskId: result.task_id, timeoutMs: input.persistent ? 0 : input.timeout_ms ?? MonitorTool.DEFAULT_TIMEOUT_MS, persistent: input.persistent ?? false })
+              : Effect.fail(new Tool.Failure({ message: "Monitor did not start a background task" }))),
+          ),
+          toModelOutput: ({ output }) => [{ type: "text", text: `Monitor started (task ${output.taskId}, ${output.persistent ? "persistent — runs until TaskStop or session end" : `timeout ${output.timeoutMs}ms`}). You will be notified on each event. Keep working — do not poll or sleep. Events may arrive while you are waiting for the user — an event is not their reply.` }],
+        }), name),
       })
       .pipe(Effect.orDie)
   }),
@@ -474,6 +603,25 @@ export const node = makeLocationNode({
     Location.node,
   ],
 })
+
+/** BashTool auto-background exclusions from the official tools reference. */
+export async function isAutobackgroundingAllowed(command: string, powershell = false) {
+  if (/^sleep(?:\s|$)/.test(command.trim())) return false
+  // PowerShell has its own parser; do not interpret it as Bash syntax.
+  if (powershell) return true
+  const { parseForSecurity } = await import("./bash-ast/ast")
+  const parsed = await parseForSecurity(command)
+  return (
+    parsed.kind === "simple" &&
+    !parsed.commands.some(
+      (item) =>
+        path
+          .basename(item.argv[0] ?? "")
+          .replace(/\.exe$/i, "")
+          .toLowerCase() === "git",
+    )
+  )
+}
 
 function bashProgress() {
   const maxTailBytes = 4_096

@@ -124,7 +124,7 @@ export function BusySpinner({
     return (
       <Box flexDirection="column" width="100%" alignItems="flex-start">
         <Box flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
-          <Text dimColor>✻ Idle · teammates running</Text>
+          <Text dimColor>✻ Waiting for {runningTeammates.length} background {runningTeammates.length === 1 ? "agent" : "agents"} to finish</Text>
         </Box>
         {showTeammateTree ? (
           <TeammateSpinnerTree

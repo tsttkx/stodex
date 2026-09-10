@@ -16,6 +16,7 @@ import { BackgroundTaskLine } from "../src-ink/tasks/BackgroundTask"
 import { buildTaskViewModel, PANEL_GRACE_MS } from "../src-ink/tasks/model"
 import type { LocalAgentTask } from "../src-ink/tasks/types"
 import { ToolMessage } from "../src-ink/tool-message"
+import { UserAgentNotificationMessage } from "../src-claude/components/messages/UserAgentNotificationMessage"
 import type { TuiInput } from "../src-ink/types"
 
 test("task model admits running foreground and background Agents while excluding workflow sessions", () => {
@@ -53,6 +54,16 @@ test("completed foreground Agents leave the CCB coordinator panel immediately", 
   )
 
   expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+})
+
+test("background Agent model comes from its own latest response or session, not the host selection", () => {
+  const now = Date.now()
+  const child = { ...session("agent-model", "Model test", "root", now), model: { providerID: "test", id: "grok-4.6" } }
+  const state = taskState(now, [taskCall("model", true, child.id, now)], [child])
+  expect(buildTaskViewModel(state, now).agents[0]?.model).toBe("grok-4.6")
+  state.messages[child.id] = [{ info: { role: "assistant", modelID: "response-model", time: { created: now },
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [] } as unknown as MessageBundle]
+  expect(buildTaskViewModel(state, now).agents[0]?.model).toBe("response-model")
 })
 
 test("running child session remains visible across transient idle until explicit completion", () => {
@@ -399,8 +410,7 @@ test("real V2 TaskOutput timeout and not_ready states keep all Agents running wi
     <CoordinatorTaskPanel tasks={tasks} onViewMain={() => {}} onViewAgent={() => {}} />,
   )
   expect(output).toContain("审查项目结构与文件组织")
-  expect(output).toContain("▶")
-  expect(output).not.toContain("⏸0s")
+  expect(output).not.toMatch(/▶|⏸/)
 })
 
 test("task model uses the CCB latest-input plus cumulative-output token count", () => {
@@ -575,6 +585,7 @@ test("CCB async Agent detail shortcuts close, go back, and stop from the focused
     { key: " ", expected: "done" },
     { key: "\u001b[D", expected: "back" },
     { key: "x", expected: "stop" },
+    { key: "f", expected: "foreground" },
     { key: "\u001b", expected: "done" },
   ] as const
 
@@ -586,6 +597,7 @@ test("CCB async Agent detail shortcuts close, go back, and stop from the focused
         onDone={() => calls.push("done")}
         onBack={() => calls.push("back")}
         onKillAgent={() => calls.push("stop")}
+        onForeground={() => calls.push("foreground")}
       />,
     )
     try {
@@ -638,6 +650,79 @@ test("CCB background task list navigation opens the selected Agent and left retu
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
+  }
+})
+
+test("official completed Agent group opens its detail and foreground action", async () => {
+  const task: LocalAgentTask = { type: "local_agent", id: "completed-ui", name: "general-purpose", model: "grok-4.6",
+    isBackgrounded: true, description: "AGENT_STALL_UI_TEST", status: "completed", startTime: Date.now() - 107_000,
+    endTime: Date.now(), tokenCount: 3900, toolUseCount: 0, queuedCount: 0, prompt: "Calculate 100!", result: "4" }
+  const calls: string[] = []
+  const node = <BackgroundTasksDialog tasks={[task]} onDone={() => calls.push("done")}
+    onLoadAgent={(id) => calls.push(`load:${id}`)} onForegroundAgent={(id) => calls.push(`foreground:${id}`)}
+    onStopAgent={() => calls.push("stop")} onStopWorkflow={() => {}} onStopDream={() => {}} onOpenWorkflow={() => {}} />
+  const output = await renderText(node)
+  expect(output).toContain("Background")
+  expect(output).toContain("Completed(1)")
+  expect(output).toContain("AGENT_STALL_UI_TEST(done)·grok-4.6")
+  expect(output).not.toContain("Prompt")
+  const detail = await renderText(<AsyncAgentDetailDialog agent={task} onDone={() => {}} onForeground={() => {}} />)
+  expect(detail).toContain("3.9ktokens·grok-4.6")
+  expect(detail).toContain("ftoforeground")
+  const harness = renderInteractive(node)
+  try {
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    await waitFor(() => calls.includes(`load:${task.id}`))
+    harness.stdin.write("f")
+    await waitFor(() => calls.includes(`foreground:${task.id}`))
+    expect(calls).toEqual([`load:${task.id}`, `foreground:${task.id}`])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent completion regrouping preserves the selected task", async () => {
+  const tasks = ["first", "second"].map((id): LocalAgentTask => ({ type: "local_agent", id, name: "general",
+    isBackgrounded: true, description: id, status: "running", startTime: id === "first" ? 2 : 1,
+    toolUseCount: 0, queuedCount: 0 }))
+  const calls: string[] = []
+  const panel = (items: LocalAgentTask[]) => <BackgroundTasksDialog tasks={items} onDone={() => {}}
+    onLoadAgent={(id) => calls.push(id)} onStopAgent={() => {}} onStopWorkflow={() => {}}
+    onStopDream={() => {}} onOpenWorkflow={() => {}} />
+  const harness = renderInteractive(panel(tasks))
+  try {
+    await Bun.sleep(30)
+    harness.instance.rerender(
+      <KeybindingSetup loadBindings={loadTaskBindings} subscribeToChanges={subscribeToTaskBindings}>
+        <ThemeProvider initialState="dark">{panel([{ ...tasks[0]!, status: "completed" }, tasks[1]!])}</ThemeProvider>
+      </KeybindingSetup>,
+    )
+    await Bun.sleep(30)
+    harness.stdin.write("\r")
+    await waitFor(() => calls.length > 0)
+    expect(calls).toEqual(["first"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("official Agent completion notification shows finished and measured duration, including history", async () => {
+  for (const [status, summary, duration, expected] of [
+    ["completed", 'Agent "AGENT_STALL_UI_TEST" completed', "107000", 'Agent"AGENT_STALL_UI_TEST"finished·1m47s'],
+    ["completed", 'Agent "short" completed', "999", 'Agent"short"finished·0s'],
+    ["completed", 'Agent "unknown" completed', "NaN", 'Agent"unknown"finished'],
+    ["completed", 'Agent "missing" completed', "", 'Agent"missing"finished'],
+    ["failed", 'Agent "failed" failed: request error', "107000", 'Agent"failed"failed:requesterror'],
+    ["completed", 'Monitor "watch" stream ended', "107000", 'Monitor"watch"streamended'],
+  ]) {
+    const output = await renderText(<UserAgentNotificationMessage addMargin={false} param={{ type: "text",
+      text: `<task-notification><status>${status}</status><summary>${summary}</summary><usage><duration_ms>${duration}</duration_ms></usage></task-notification>` }} />)
+    expect(output).toContain(expected!)
+    expect(output).not.toContain("NaN")
+    if (status !== "completed" || summary!.startsWith("Monitor")) expect(output).not.toContain("finished")
   }
 })
 
@@ -710,12 +795,12 @@ test("CCB coordinator rows and background pill preserve labels and selection hin
 
   expect(output).toContain("1localagent")
   expect(output).toContain("main")
-  expect(output).toContain("explore:Inspectthetaskboundary")
+  expect(output).toContain("exploreInspectthetaskboundary")
   expect(output).toContain("2queued")
   expect(output).toContain("xtostop")
 })
 
-test("completed CCB coordinator rows use Claude's terminal pause separator", async () => {
+test("completed coordinator rows show the official elapsed and usage format", async () => {
   const output = await renderText(
     <CoordinatorTaskPanel
       tasks={[
@@ -739,7 +824,9 @@ test("completed CCB coordinator rows use Claude's terminal pause separator", asy
     />,
   )
 
-  expect(output).toContain("general:Task⏸")
+  expect(output).toContain("generalTask")
+  expect(output).toContain("2s·↑11.8ktokens")
+  expect(output).not.toMatch(/▶|⏸/)
 })
 
 test("TaskOutput renders Claude waiting and expanded result states instead of empty arrays", async () => {

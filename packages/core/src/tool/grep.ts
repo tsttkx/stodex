@@ -1,6 +1,5 @@
 export * as GrepTool from "./grep"
 
-import { ToolFailure } from "@opencode-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import path from "path"
 import { makeLocationNode } from "../effect/app-node"
@@ -27,7 +26,7 @@ export const Input = Schema.Struct({
     description: 'File glob to include in the search (for example, "*.js" or "*.{ts,tsx}")',
   }),
   limit: FileSystem.GrepInput.fields.limit.annotate({
-    description: "Maximum matches to return",
+    description: "Maximum matches to return. Defaults to 250; narrow the search or raise the limit for more results.",
   }),
 })
 
@@ -65,15 +64,29 @@ const layer = Layer.effectDiscard(
             "Search file contents by regular expression within the active Location or an absolute managed tool-output file. Use a path to narrow the search, include to filter files by glob, and limit to bound the match count. Returns concise file resources, line numbers, and bounded line previews.",
           input: Input,
           output: Output,
-          toModelOutput: ({ output }) => [
+          structured: Output,
+          toStructuredOutput: ({ input, output }) =>
+            output
+              .slice(0, input.limit ?? 250)
+              .map((match) =>
+                FileSystem.Match.make({
+                  ...match,
+                  entry: FileSystem.Entry.make({ ...match.entry, path: RelativePath.make(match.entry.path) }),
+                }),
+              ),
+          toModelOutput: ({ input, output }) => [
             {
               type: "text",
-              text: toModelOutput(
-                output.map((match) => ({
-                  ...match,
-                  entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
-                })),
-              ),
+              text:
+                toModelOutput(
+                  output.slice(0, input.limit ?? 250).map((match) => ({
+                    ...match,
+                    entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                  })),
+                ) +
+                (output.length > (input.limit ?? 250)
+                  ? `\n\n(Results are truncated. Showing the first ${input.limit ?? 250} matches. Consider using a more specific path or pattern.)`
+                  : ""),
             },
           ],
           execute: (input, context) =>
@@ -100,7 +113,7 @@ const layer = Layer.effectDiscard(
                   pattern: input.pattern,
                   file: info?.type === "File" ? path.basename(target) : undefined,
                   include: input.include,
-                  limit: input.limit ?? Number.MAX_SAFE_INTEGER,
+                  limit: (input.limit ?? 250) + 1,
                 })
                 .pipe(
                   Effect.map((result) =>
@@ -123,7 +136,7 @@ const layer = Layer.effectDiscard(
                     ),
                   ),
                 )
-            }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to grep for ${input.pattern}` }))),
+            }).pipe(Effect.mapError((error) => Tool.executionFailure(error, `Unable to grep for ${input.pattern}`))),
         }),
       })
       .pipe(Effect.orDie)

@@ -1,6 +1,5 @@
 export * as TodoWriteTool from "./todowrite"
 
-import { ToolFailure } from "@opencode-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
 import { PermissionV2 } from "../permission"
@@ -56,7 +55,7 @@ Use this tool to update the user's progress display, rather than only writing a 
               // items are completed, while retaining the submitted tool result.
               yield* todos.update({ sessionID: context.sessionID, todos: input.todos.every((todo) => todo.status === "completed") ? [] : input.todos })
               return { todos: input.todos }
-            }).pipe(Effect.mapError(() => new ToolFailure({ message: "Unable to update todos" }))),
+            }).pipe(Effect.mapError((error) => Tool.executionFailure(error, "Unable to update todos"))),
         }),
       })
       .pipe(Effect.orDie)

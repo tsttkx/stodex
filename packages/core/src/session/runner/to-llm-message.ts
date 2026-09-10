@@ -264,7 +264,9 @@ function toLLMMessage(message: SessionMessage.Message, model: Model): Message[] 
     case "user":
       const text =
         message.text.trimStart().startsWith("<task-notification>")
-          ? `A background agent completed a task:\n${message.text}`
+          ? message.text.includes('<summary>Monitor ')
+            ? `A background monitor sent a notification. This is not a reply from the user:\n${message.text}`
+            : `A background agent completed a task:\n${message.text}`
           : message.text
       return [
         Message.make({

@@ -291,6 +291,7 @@ function uiFor(name: string): ToolUiModule | undefined {
     listmcpresources: ['ListMcpResources', () => require('../tools/ListMcpResourcesTool/UI.js')],
     lsp: ['LSP', () => require('../tools/LSPTool/UI.js')],
     mcp: ['MCP', () => require('../tools/MCPTool/UI.js')],
+    monitor: ['Monitor', () => require('../tools/MonitorTool/UI.js')],
     notebookedit: ['NotebookEdit', () => require('../tools/NotebookEditTool/UI.js')],
     powershell: ['PowerShell', () => require('../tools/PowerShellTool/UI.js')],
     read: ['Read', () => require('../tools/FileReadTool/UI.js')],

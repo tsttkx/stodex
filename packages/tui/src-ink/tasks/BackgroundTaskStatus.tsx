@@ -63,6 +63,10 @@ function SummaryPill({ selected, onClick, children }: { selected: boolean; onCli
 }
 
 export function pillLabel(tasks: BackgroundTask[]) {
+  if (tasks.length === 0) return ""
+  if (tasks.every((task) => task.type === "local_bash")) {
+    return tasks.length === 1 ? "1 shell" : `${tasks.length} shells`
+  }
   if (tasks.every((task) => task.type === "dream")) return "dreaming"
   if (tasks.every((task) => task.type === "local_workflow")) return tasks.length === 1 ? "1 background workflow" : `${tasks.length} background workflows`
   if (tasks.every((task) => task.type === "local_agent")) return tasks.length === 1 ? "1 local agent" : `${tasks.length} local agents`

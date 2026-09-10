@@ -9289,25 +9289,35 @@ test("retry countdown rejects malformed timing and resumes after a valid retry e
 test("a single escape interrupts the busy session", async () => {
   const current = session("busy", "Busy session")
   const requested: string[] = []
+  const fallback = agentsFetch()
+  let stopped = false
   const harness = renderTestApp({
     args: { sessionID: current.id },
-    fetch: (request) => {
-      const url = new URL(request instanceof Request ? request.url : request.toString())
+    fetch: (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const url = new URL(value.url)
       requested.push(url.pathname)
-      if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
-      if (url.pathname === "/session/status") return Promise.resolve(Response.json({ [current.id]: { type: "busy" } }))
-      if (url.pathname === "/experimental/coordinator/state")
-        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      return Promise.resolve(Response.json([]))
+      if (url.pathname === "/session/status") return Promise.resolve(Response.json({ [current.id]: { type: stopped ? "idle" : "busy" } }))
+      if (url.pathname.endsWith("/shell")) return Promise.resolve(Response.json({ data: [] }))
+      if (url.pathname === `/api/session/${current.id}/interrupt`) {
+        stopped = true
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      return fallback(value)
     },
   })
   try {
     await waitFor(() => text(harness.chunks).includes("esctointerrupt"))
-    const before = requested.filter((path) => path === `/session/${current.id}/abort`).length
-
+    harness.stdin.write("?")
+    await waitForFrame(harness, frame => frame.includes("ctrl+oforverboseoutput"))
     harness.stdin.write("\u001b")
-    await waitFor(() => requested.filter((path) => path === `/session/${current.id}/abort`).length === before + 1)
+    await waitForFrame(harness, frame => !frame.includes("ctrl+oforverboseoutput"))
+    expect(requested).not.toContain(`/api/session/${current.id}/interrupt`)
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => !frame.includes("esctointerrupt"))
+    expect(requested.filter(path => path === `/api/session/${current.id}/interrupt`)).toHaveLength(1)
+    expect(requested).not.toContain(`/session/${current.id}/abort`)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -11074,6 +11084,141 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
   }
 }, 30000)
+
+for (const fullscreen of ["0", "1"]) {
+  for (const count of [1, 2]) {
+    for (const busy of [false, true]) {
+      test(`child Agent footer and Escape ownership survive menus and transcript toggles: fullscreen=${fullscreen}, agents=${count}, busy=${busy}`, async () => {
+        const previous = process.env.CLAUDE_CODE_NO_FLICKER
+        process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+        const harness = renderChildAgentApp(count, busy, !busy)
+        try {
+          await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
+          instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+          await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+          await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+          const footer = await currentFrame(harness)
+          expect(footer).toContain(`←${count}agent${count === 1 ? "" : "s"}`)
+          expect(footer).toContain("↓tomanage")
+          expect(harness.appState()?.sessionID).toBe(harness.root.id)
+
+          harness.stdin.write("\u001b[1;2B")
+          await waitForFrame(harness, frame => frame.includes(count === 1 && busy ? "Prompt" : "Background"))
+          expect(await currentFrame(harness)).toContain("CHILD_FOOTER_1")
+          if (count === 2) expect(await currentFrame(harness)).toContain("CHILD_FOOTER_2")
+          harness.stdin.write("\u001b")
+          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"))
+
+          // Remounting the input through the transcript used to change which
+          // of the two Escape handlers ran first.
+          harness.stdin.write("\u000f")
+          await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
+          harness.stdin.write("\u000f")
+          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("Showingdetailedtranscript"))
+          harness.stdin.write("?")
+          await waitForFrame(harness, frame => frame.includes("ctrl+oforverboseoutput"))
+          harness.stdin.write("\u001b")
+          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"))
+          expect(harness.interrupts).toHaveLength(0)
+
+          harness.stdin.write("/")
+          await waitForFrame(harness, frame => frame.includes("/clear"))
+          harness.stdin.write("\u001b")
+          await waitForFrame(harness, frame => !frame.includes("/clear"))
+          expect(harness.interrupts).toHaveLength(0)
+          harness.stdin.write("\u0015")
+          await waitForFrame(harness, frame => frame.includes("Message@explore"))
+          harness.stdin.write("\u001b")
+          if (busy) {
+            await waitFor(() => harness.interrupts.length === 1)
+            await waitForFrame(harness, frame => frame.includes("Message@explore"))
+            expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+          } else {
+            await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+            expect(harness.interrupts).toHaveLength(0)
+          }
+          expect(harness.appState()?.sessionID).toBe(harness.root.id)
+        } finally {
+          harness.instance.unmount()
+          harness.instance.cleanup()
+          if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+          else process.env.CLAUDE_CODE_NO_FLICKER = previous
+        }
+      }, 15000)
+    }
+  }
+
+  test(`child Agent Escape interrupts only its own session and preserves a draft: fullscreen=${fullscreen}`, async () => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const harness = renderChildAgentApp(1, true)
+    try {
+      await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      await waitForFrame(harness, frame => frame.includes("Message@explore"))
+      for (const character of "CHILD_DRAFT") harness.stdin.write(character)
+      await waitForFrame(harness, frame => frame.includes("CHILD_DRAFT"))
+      harness.stdin.write("\u001b")
+      await waitFor(() => harness.interrupts.length === 1).catch(error => {
+        throw new Error(`${error}\nInterrupts: ${JSON.stringify(harness.interrupts)}\nStatus: ${JSON.stringify(harness.appState()?.status)}\n${frontScreen(harness)}`)
+      })
+      expect(await currentFrame(harness)).toContain("CHILD_DRAFT")
+      expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+      expect(harness.appState()?.sessionID).toBe(harness.root.id)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  }, 15000)
+}
+
+function renderChildAgentApp(count: number, busy: boolean, hostBusy = false) {
+  const now = Date.now()
+  const root = { ...session("footer-root", "Footer root", undefined, undefined, "general"), time: { created: now - 10000, updated: now } }
+  const children = Array.from({ length: count }, (_, index) => ({
+    ...session(`footer-child-${index}`, "@explore subagent", root.id, undefined, "explore"),
+    time: { created: now - 5000 + index, updated: now },
+  }))
+  const fallback = agentsFetch()
+  const interrupts: string[] = []
+  const tasks = children.map((child, index) => ({
+    ...assistantMessage(root.id, "", 10, 2, 0, undefined, `task-${index}`),
+    parts: [{
+      id: `footer-task-${index}`, sessionID: root.id, messageID: `msg-${root.id}-task-${index}`,
+      type: "tool", callID: `footer-call-${index}`, tool: "Task",
+      state: {
+        status: "completed", input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
+        output: "", title: `CHILD_FOOTER_${index + 1}`,
+        metadata: { background: true, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}` },
+        time: { start: child.time.created, end: now - 1000 },
+      },
+    }],
+  }))
+  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, columns: 120, fetch: async (request, init) => {
+    const value = request instanceof Request ? request : new Request(request, init)
+    const pathname = new URL(value.url).pathname
+    if (pathname === "/session") return Response.json([root, ...children])
+    if (pathname === "/session/status") return Response.json(Object.fromEntries([
+      [root.id, { type: hostBusy ? "busy" : "idle" }], ...children.map(child => [child.id, { type: busy ? "busy" : "idle" }]),
+    ]))
+    if (pathname.endsWith("/shell")) return Response.json({ data: [] })
+    if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Start child work"), ...tasks])
+    const index = children.findIndex(child => pathname === `/session/${child.id}/message`)
+    if (index >= 0) return Response.json([
+      userMessage(children[index]!.id, `Child prompt ${index + 1}`),
+      assistantMessage(children[index]!.id, "Child response", 20, 5, 0, undefined, undefined, "shell", undefined, !busy),
+    ])
+    if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
+      interrupts.push(pathname)
+      return new Response(null, { status: 204 })
+    }
+    return fallback(value)
+  } })
+  return { ...harness, root, children, interrupts }
+}
 
 function renderTestApp(options?: {
   args?: TuiInput["args"]

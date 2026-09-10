@@ -93,7 +93,7 @@ const isInvalidPattern = (stderr: string) =>
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const process = yield* AppProcess.Service
+    const appProcess = yield* AppProcess.Service
     const binary = yield* RipgrepBinary.Service
 
     const run = <A>(input: {
@@ -107,7 +107,7 @@ const layer = Layer.effect(
     }) => {
       const program = Effect.scoped(
         Effect.gen(function* () {
-          const handle = yield* process.spawn(
+          const handle = yield* appProcess.spawn(
             ChildProcess.make(yield* binary.filepath, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
           )
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
@@ -142,7 +142,22 @@ const layer = Layer.effect(
           return { items: code === 1 ? [] : rows, truncated: false, partial: code === 2 }
         }),
       )
-      const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
+      // Claude utils/ripgrep.ts: 20s normally, 60s on WSL; configuration is in seconds.
+      const configured = Number(process.env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS?.replaceAll("_", ""))
+      const timeout =
+        Number.isSafeInteger(configured * 1000) && configured > 0
+          ? configured * 1000
+          : process.env.WSL_DISTRO_NAME
+            ? 60_000
+            : 20_000
+      const timed = program.pipe(
+        Effect.timeoutOrElse({
+          duration: timeout,
+          orElse: () =>
+            Effect.fail(failure(`ripgrep timed out after ${timeout}ms. Narrow the search path or pattern.`)),
+        }),
+      )
+      const abortable = input.signal ? timed.pipe(Effect.raceFirst(waitForAbort(input.signal))) : timed
       return abortable.pipe(
         Effect.mapError((cause) =>
           cause instanceof Error || cause instanceof InvalidPatternError

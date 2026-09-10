@@ -14,12 +14,117 @@ import { cellAt } from "../../ink/src/core/screen.js"
 import { ClaudeAppStateProvider, Messages, presentationTools } from "../src-claude/stodex/runtime"
 import { computeWheelStep, initWheelAccel, scrollUp } from "../src-claude/components/ScrollKeybindingHandler"
 import { adaptMessageBundles } from "../src-claude/stodex/message-adapter"
+import { presentationToolsFor } from "../src-claude/stodex/presentation-tools"
 import { createAssistantMessage, createUserMessage } from "../src-claude/utils/messages"
 import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
 import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
 import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
+
+test.each([false, true])("Esc interruption renders cancelled V2 tools in the native transcript with verbose=%s", async (verbose) => {
+  const bundles = adaptSessionMessages([{
+    type: "assistant", id: "interrupted-search", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 4 }, error: { type: "unknown", message: "Provider turn interrupted" },
+    content: [
+      { type: "text", id: "intro", text: "我去查一下 B 站当前热搜。" },
+      ...["B站 热搜 排行榜", "bilibili 热搜 今日"].map((query, index) => ({
+        type: "tool" as const, id: `search-${index}`, name: "websearch", time: { created: 2, completed: 4 },
+        state: { status: "error" as const, input: { query }, error: { type: "unknown" as const, message: "Tool execution interrupted" } },
+      })),
+      { type: "tool", id: "finished", name: "bash", time: { created: 1, completed: 2 }, state: {
+        status: "completed", input: { command: "echo PRESERVED_OUTPUT" },
+        content: [{ type: "text", text: "PRESERVED_OUTPUT" }], structured: {},
+      } },
+    ],
+  }], undefined)
+  const saved = JSON.stringify(bundles)
+  const adapted = adaptMessageBundles(JSON.parse(saved))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={verbose}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="interrupt" screen={verbose ? "transcript" : "prompt"}
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("我去查一下B站当前热搜。")
+  expect(output).toContain("B站热搜排行榜")
+  expect(output).toContain("bilibili热搜今日")
+  expect(output.match(/Interrupted·WhatshouldClaudedoinstead\?/g)).toHaveLength(2)
+  expect(output).toContain("PRESERVED_OUTPUT")
+  expect(output).not.toMatch(/Toolexecutioninterrupted|Providerturninterrupted|Did0searches|NaN/)
+  expect(adapted.inProgressToolUseIDs.size).toBe(0)
+  expect(JSON.stringify(bundles)).toBe(saved)
+})
+
+test.each(["Provider turn interrupted", "HTTP 400: invalid request"])("provider error keeps its actual meaning: %s", async (message) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([{
+    type: "assistant", id: "interrupted-provider", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, error: { type: "unknown", message },
+    content: [{ type: "text", id: "partial", text: "PARTIAL_ANSWER" }],
+  }], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="provider-interrupt" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("PARTIAL_ANSWER")
+  expect(output).toContain(message === "Provider turn interrupted" ? "Interrupted·WhatshouldClaudedoinstead?" : "HTTP400:invalidrequest")
+  expect(output).not.toContain("Providerturninterrupted")
+})
+
+test.each([
+  { name: "read", input: { path: "src/file.ts" } },
+  { name: "grep", input: { pattern: "pattern", path: "src" } },
+  { name: "bash", input: { command: "echo interrupted" } },
+  { name: "edit", input: { path: "src/file.ts", oldString: "before", newString: "after" } },
+])("interrupted $name calls stay visible outside successful activity summaries", async ({ name, input }) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([{
+    type: "assistant", id: "cancel-tool", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [{
+      type: "tool", id: "cancel", name, time: { created: 1, completed: 2 }, state: {
+        status: "error", input, error: { type: "unknown", message: "Tool execution interrupted" },
+      },
+    }],
+  }], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="cancel-tool" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("Interrupted·WhatshouldClaudedoinstead?")
+  expect(output).not.toContain("Toolexecutioninterrupted")
+})
+
+test("Monitor, Stop Task and Agent completion render persisted V2 output through the real transcript adapter", async () => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([
+    { type: "assistant", id: "monitor-tools", agent: "general", model: { providerID: "test", id: "model" },
+      time: { created: 1, completed: 2 }, content: [
+        { type: "tool", id: "monitor-start", name: "Monitor", time: { created: 1, completed: 2 }, state: {
+          status: "completed", input: { command: "printf started", description: "MONITOR_UI_TEST" },
+          content: [{ type: "text", text: "Monitor started (task job_monitor, timeout 20000ms)." }],
+          structured: { taskId: "job_monitor", timeoutMs: 20_000, persistent: false },
+        } },
+        { type: "tool", id: "monitor-stop", name: "TaskStop", time: { created: 1, completed: 2 }, state: {
+          status: "completed", input: { task_id: "job_monitor" }, content: [],
+          structured: { task_id: "job_monitor", stopped: true, command: "printf started" },
+        } },
+      ] },
+    { type: "user", id: "monitor-event", time: { created: 3 }, text: '<task-notification>\n<task-id>job_monitor</task-id>\n<summary>Monitor event: "MONITOR_UI_TEST"</summary>\n<event>started</event>\n</task-notification>' },
+    { type: "user", id: "agent-completed", time: { created: 4 }, text: '<task-notification><task-id>agent</task-id><status>completed</status><summary>Agent "AGENT_STALL_UI_TEST" completed</summary><usage><duration_ms>107000</duration_ms></usage></task-notification>' },
+  ], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="monitor" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("Monitor(MONITOR_UI_TEST)")
+  expect(output).toContain("Monitorstarted·taskjob_monitor·timeout20s")
+  expect(output).toContain("StopTask")
+  expect(output).toContain("printfstarted·stopped")
+  expect(output).toContain('Monitorevent:"MONITOR_UI_TEST"')
+  expect(output).toContain('Agent"AGENT_STALL_UI_TEST"finished·1m47s')
+  expect(output).not.toContain("NaN")
+})
 
 test.each([false, true])("Claude memory attachments render native summaries with verbose=%s", async (verbose) => {
   const recalledPath = join(getStodexConfigDirectory(), "projects", "D--ts4", "memory", "feedback-ui.md")
@@ -543,6 +648,81 @@ test("CCB teammate structured messages render plan, shutdown, and task assignmen
   expect(output).toContain("Implementthemigration")
   expect(output).toContain("Shutdownrequestfromlead")
   expect(output).toContain("Task#7assignedbylead")
+})
+
+test("child-session activity stays collapsed while the next provider turn is admitted", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  stdout.on("data", () => {})
+  const settled = {
+    type: "assistant" as const, id: "child-read", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [{
+      type: "tool" as const, id: "read-audit", name: "read", time: { created: 1, completed: 2 }, state: {
+        status: "completed" as const, input: { path: "WORKFLOW_QUALITY_AUDIT.md" },
+        content: [{ type: "text" as const, text: "FILE_BODY" }], structured: {},
+      },
+    }],
+  }
+  const placeholder = {
+    type: "assistant" as const, id: "child-next-turn", agent: "general", model: settled.model, time: { created: 3 }, content: [],
+  }
+  function view(next: Parameters<typeof adaptSessionMessages>[0], loading = true, streamingText: string | null = null) {
+    const adapted = adaptMessageBundles(adaptSessionMessages(next, undefined))
+    return <ThemeProvider initialState="dark"><ClaudeAppStateProvider><Box flexDirection="column">
+      <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={false}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+        isMessageSelectorVisible={false} conversationId="child-stable" screen="prompt"
+        streamingToolUses={[]} isLoading={loading} streamingText={streamingText} hideLogo />
+      <Text>AFTER_ACTIVITY</Text>
+    </Box></ClaudeAppStateProvider></ThemeProvider>
+  }
+  const instance = renderSync(view([settled]), {
+    stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
+  })
+  try {
+    const initial = await waitForScreen(stdout, screen => screen.includes("WORKFLOW_QUALITY_AUDIT.md"))
+    const row = initial.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))
+    for (const next of [
+      [settled, placeholder],
+      [settled, { ...placeholder, content: [{ type: "reasoning" as const, id: "thinking", text: "Next file" }] }],
+      [settled, placeholder],
+    ]) {
+      instance.rerender(view(next))
+      await Bun.sleep(100)
+      const screen = await waitForScreen(stdout, screen => screen.includes("AFTER_ACTIVITY"))
+      expect(screen).toContain("Reading 1 file")
+      expect(screen).toContain("WORKFLOW_QUALITY_AUDIT.md")
+      expect(screen.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+      expect(screen).not.toContain("FILE_BODY")
+    }
+    instance.rerender(view([settled, placeholder], true, "Reviewing the next file.\n"))
+    const streaming = await waitForScreen(stdout, screen => screen.includes("Reviewing the next file."))
+    expect(streaming).toContain("WORKFLOW_QUALITY_AUDIT.md")
+    instance.rerender(view([settled, placeholder]))
+    const handoff = await waitForScreen(stdout, screen => !screen.includes("Reviewing the next file."))
+    expect(handoff).toContain("WORKFLOW_QUALITY_AUDIT.md")
+    const longRead = { ...settled, id: "long-path", content: [{
+      ...settled.content[0]!, id: "read-long-path", state: { ...settled.content[0]!.state,
+        input: { path: `src/${"very-long-directory/".repeat(12)}another.md` },
+      },
+    }] }
+    instance.rerender(view([settled, longRead]))
+    const longPath = await waitForScreen(stdout, screen => screen.includes("very-long-directory"))
+    expect(longPath.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+    expect(longPath).toContain("Reading 2 files")
+    const commentary = { ...placeholder, time: { created: 3, completed: 4 }, content: [
+      { type: "text" as const, id: "commentary", text: "Reviewing the next file." },
+    ] }
+    instance.rerender(view([settled, longRead, commentary]))
+    const finalized = await waitForScreen(stdout, screen => screen.includes("Reviewing the next file."))
+    expect(finalized).not.toContain("very-long-directory")
+    instance.rerender(view([settled, longRead, commentary], false))
+    const ended = await waitForScreen(stdout, screen => screen.includes("Read 2 files"))
+    expect(ended).not.toContain("WORKFLOW_QUALITY_AUDIT.md")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
 })
 
 test("Claude combined thinking and tool summary highlights on hover and toggles on click", async () => {

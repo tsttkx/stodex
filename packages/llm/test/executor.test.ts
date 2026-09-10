@@ -73,6 +73,173 @@ const expectLLMError = (error: unknown) => {
 const errorHttp = (error: LLMError) => ("http" in error.reason ? error.reason.http : undefined)
 
 describe("RequestExecutor", () => {
+  it.effect("validates Claude retry configuration before creating a budget", () =>
+    Effect.sync(() => {
+      const previous = process.env.CLAUDE_CODE_MAX_RETRIES
+      const watchdog = process.env.CLAUDE_CODE_RETRY_WATCHDOG
+      try {
+        delete process.env.CLAUDE_CODE_RETRY_WATCHDOG
+        for (const [value, expected] of [
+          ["invalid", 10],
+          ["NaN", 10],
+          ["-1", 10],
+          ["0", 0],
+          ["2e1", 15],
+          ["1_2", 12],
+        ] as const) {
+          process.env.CLAUDE_CODE_MAX_RETRIES = value
+          expect(RequestExecutor.getDefaultMaxRetries()).toBe(expected)
+          expect(RequestExecutor.makeRetryState().remaining).toBe(expected)
+        }
+        process.env.CLAUDE_CODE_MAX_RETRIES = "4"
+        expect(RequestExecutor.makeRetryState(Number.NaN).remaining).toBe(4)
+        process.env.CLAUDE_CODE_RETRY_WATCHDOG = "true"
+        delete process.env.CLAUDE_CODE_MAX_RETRIES
+        expect(RequestExecutor.makeRetryState()).toMatchObject({ remaining: 300, persistent: true })
+      } finally {
+        if (previous === undefined) delete process.env.CLAUDE_CODE_MAX_RETRIES
+        else process.env.CLAUDE_CODE_MAX_RETRIES = previous
+        if (watchdog === undefined) delete process.env.CLAUDE_CODE_RETRY_WATCHDOG
+        else process.env.CLAUDE_CODE_RETRY_WATCHDOG = watchdog
+      }
+    }),
+  )
+
+  for (const message of [
+    "insufficient balance; payment required",
+    "Your credit balance is too low",
+    "gateway spend limit exceeded",
+    "余额不足",
+  ]) {
+    it.effect(`does not retry exhausted credits: ${message}`, () =>
+      Effect.gen(function* () {
+        const attempts = yield* Ref.make(0)
+        const error = yield* Effect.gen(function* () {
+          const executor = yield* RequestExecutor.Service
+          return yield* executor.execute(request).pipe(Effect.flip)
+        }).pipe(
+          Effect.provide(
+            countedResponsesLayer(attempts, [
+              new Response(message, { status: 429, headers: { "retry-after-ms": "0", "x-should-retry": "true" } }),
+            ]),
+          ),
+        )
+        expect(error.reason._tag).toBe("QuotaExceeded")
+        expect(yield* Ref.get(attempts)).toBe(1)
+      }),
+    )
+  }
+
+  it.effect("does not reuse a malformed caller-owned retry budget", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        yield* executor
+          .execute(request, {
+            state: { maxRetries: NaN, remaining: NaN, attempt: 0, capacityFailures: 0 },
+          })
+          .pipe(Effect.flip)
+      }).pipe(
+        Effect.provide(
+          countedResponsesLayer(attempts, [
+            new Response("rate limit", { status: 429, headers: { "retry-after-ms": "0" } }),
+          ]),
+        ),
+      )
+      expect(yield* Ref.get(attempts)).toBe(1)
+    }),
+  )
+
+  it.effect("times out a request before response headers arrive and cancels its transport", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const stopped = yield* Deferred.make<void>()
+      const fiber = yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        return yield* executor
+          .execute(request, { timeoutMs: 100, state: RequestExecutor.makeRetryState(0) })
+          .pipe(Effect.flip)
+      }).pipe(
+        Effect.provide(
+          RequestExecutor.layer.pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make(() =>
+                  Deferred.succeed(started, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.ensuring(Deferred.succeed(stopped, undefined)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Effect.forkChild,
+      )
+      yield* Deferred.await(started)
+      yield* TestClock.adjust(100)
+      const error = yield* Fiber.join(fiber)
+      expect(error.reason).toMatchObject({ _tag: "Transport", kind: "Timeout" })
+      expect(error.message).toContain("100ms")
+      yield* Deferred.await(stopped)
+    }),
+  )
+
+  it.effect("retries a first-byte timeout once with the longer retry window", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0)
+      const cancelled = yield* Ref.make(0)
+      const retrying = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      const retried = yield* Deferred.make<void>()
+      const fiber = yield* Effect.gen(function* () {
+        const executor = yield* RequestExecutor.Service
+        return yield* executor
+          .execute(request, {
+            timeoutMs: 10_000,
+            firstByteTimeoutMs: 100,
+            firstByteRetryTimeoutMs: 1000,
+            state: RequestExecutor.makeRetryState(3),
+            onRetry: () => Deferred.succeed(retrying, undefined),
+          })
+          .pipe(Effect.flip)
+      }).pipe(
+        Effect.provide(
+          RequestExecutor.layer.pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make(() =>
+                  Effect.gen(function* () {
+                    const attempt = yield* Ref.updateAndGet(attempts, (value) => value + 1)
+                    yield* Deferred.succeed(attempt === 1 ? started : retried, undefined)
+                    return yield* Effect.never.pipe(Effect.ensuring(Ref.update(cancelled, (value) => value + 1)))
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Effect.provideService(Random.Random, randomMidpoint),
+        Effect.forkChild,
+      )
+      yield* Deferred.await(started)
+      yield* TestClock.adjust(100)
+      yield* Deferred.await(retrying)
+      yield* TestClock.adjust(563)
+      yield* Deferred.await(retried)
+      yield* TestClock.adjust(999)
+      expect(yield* Ref.get(cancelled)).toBe(1)
+      yield* TestClock.adjust(1)
+      const error = yield* Fiber.join(fiber)
+      expect(error.reason).toMatchObject({ _tag: "Transport", kind: "FirstByteTimeout" })
+      expect(yield* Ref.get(attempts)).toBe(2)
+      expect(yield* Ref.get(cancelled)).toBe(2)
+    }),
+  )
+
   it.effect("classifies context overflow responses", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
@@ -321,9 +488,12 @@ describe("RequestExecutor", () => {
             Effect.gen(function* () {
               const index = yield* Ref.getAndUpdate(cursor, (value) => value + 1)
               if (index === 0) return input.respond("busy", { status: 503, headers: { "retry-after-ms": "0" } })
-              return input.respond(sseEvents(deltaChunk({ role: "assistant", content: "Hello" }), finishChunk("stop")), {
-                headers: { "content-type": "text/event-stream" },
-              })
+              return input.respond(
+                sseEvents(deltaChunk({ role: "assistant", content: "Hello" }), finishChunk("stop")),
+                {
+                  headers: { "content-type": "text/event-stream" },
+                },
+              )
             }),
           ),
         ),
@@ -371,9 +541,7 @@ describe("RequestExecutor", () => {
       const attempts = yield* Ref.make(0)
       return yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const error = yield* executor
-          .execute(request, { querySource: "generate_session_title" })
-          .pipe(Effect.flip)
+        const error = yield* executor.execute(request, { querySource: "generate_session_title" }).pipe(Effect.flip)
 
         expectLLMError(error)
         expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
@@ -394,21 +562,21 @@ describe("RequestExecutor", () => {
       const attempts = yield* Ref.make(0)
       return yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const error = yield* executor
-          .execute(request, { querySource: "agent:builtin:general" })
-          .pipe(Effect.flip)
+        const error = yield* executor.execute(request, { querySource: "agent:builtin:general" }).pipe(Effect.flip)
 
         expectLLMError(error)
         expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
         expect(yield* Ref.get(attempts)).toBe(1)
       }).pipe(
-        Effect.provide(countedResponsesLayer(attempts, [
+        Effect.provide(
+          countedResponsesLayer(attempts, [
             new Response("overloaded", {
               status: 529,
               headers: { "retry-after-ms": "0", "x-should-retry": "true" },
             }),
             new Response("must not be reached", { status: 200 }),
-        ])),
+          ]),
+        ),
       )
     }),
   )
@@ -418,18 +586,21 @@ describe("RequestExecutor", () => {
       const attempts = yield* Ref.make(0)
       return yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const error = yield* executor
-          .execute(request, { querySource: "repl_main_thread" })
-          .pipe(Effect.flip)
+        const error = yield* executor.execute(request, { querySource: "repl_main_thread" }).pipe(Effect.flip)
 
         expectLLMError(error)
         expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
         expect(yield* Ref.get(attempts)).toBe(3)
       }).pipe(
-        Effect.provide(countedResponsesLayer(attempts, Array.from(
-            { length: 4 },
-            () => new Response("overloaded", { status: 529, headers: { "retry-after-ms": "0" } }),
-        ))),
+        Effect.provide(
+          countedResponsesLayer(
+            attempts,
+            Array.from(
+              { length: 4 },
+              () => new Response("overloaded", { status: 529, headers: { "retry-after-ms": "0" } }),
+            ),
+          ),
+        ),
       )
     }),
   )
@@ -606,19 +777,25 @@ describe("RequestExecutor", () => {
       const retrying = yield* Deferred.make<void>()
       yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const fiber = yield* executor.execute(request, {
-          onRetry: () => Deferred.succeed(retrying, undefined),
-        }).pipe(Effect.forkChild)
+        const fiber = yield* executor
+          .execute(request, {
+            onRetry: () => Deferred.succeed(retrying, undefined),
+          })
+          .pipe(Effect.forkChild)
         yield* Deferred.await(retrying)
         expect(yield* Ref.get(attempts)).toBe(1)
         yield* Fiber.interrupt(fiber)
         yield* TestClock.adjust(120_000)
         expect(yield* Ref.get(attempts)).toBe(1)
         expect(yield* Fiber.await(fiber)).toMatchObject({ _tag: "Failure" })
-      }).pipe(Effect.provide(countedResponsesLayer(attempts, [
-        new Response("busy", { status: 503, headers: { "retry-after": "60" } }),
-        new Response("should not execute", { status: 200 }),
-      ])))
+      }).pipe(
+        Effect.provide(
+          countedResponsesLayer(attempts, [
+            new Response("busy", { status: 503, headers: { "retry-after": "60" } }),
+            new Response("should not execute", { status: 200 }),
+          ]),
+        ),
+      )
     }),
   )
 

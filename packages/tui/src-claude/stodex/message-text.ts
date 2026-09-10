@@ -13,7 +13,24 @@ export function extractTag(content: string, tagName: string) {
   const match = content.match(
     new RegExp(`<${escapeRegExp(tagName)}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escapeRegExp(tagName)}>`),
   )
-  return match?.[1] ?? null
+  return match?.[1]?.replace(/&(lt|gt|amp);/g, (entity) => entity === '&lt;' ? '<' : entity === '&gt;' ? '>' : '&') ?? null
+}
+
+export function taskNotificationSummary(content: string) {
+  const summary = extractTag(content, 'summary')
+  if (!summary || extractTag(content, 'status') !== 'completed' || !/^Agent "[\s\S]*" (completed|finished)$/.test(summary)) return summary
+  const finished = summary.replace(/ completed$/, ' finished')
+  const rawDuration = extractTag(content, 'duration_ms')
+  if (!rawDuration?.trim()) return finished
+  const duration = Number(rawDuration)
+  if (!Number.isSafeInteger(duration) || duration < 0) return finished
+  const seconds = Math.floor(duration / 1000)
+  const elapsed = [
+    seconds >= 3600 ? `${Math.floor(seconds / 3600)}h` : undefined,
+    seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m` : undefined,
+    `${seconds % 60}s`,
+  ].filter(Boolean).join(' ')
+  return `${finished} · ${elapsed}`
 }
 
 function escapeRegExp(value: string) {

@@ -17,6 +17,9 @@ import type {
   UserMessage,
 } from '../types/message.js'
 import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
+import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from './message-text.js'
+import { ERROR_MESSAGE_USER_ABORT } from './ui-boundary.js'
+import { isInterruptedMessage } from '../../src-ink/messages/InterruptedByUser.js'
 import { presentationToolName } from './presentation-tools.js'
 import { normalizeWebSearchResult } from './web-search-result.js'
 
@@ -425,9 +428,11 @@ function adaptAssistantBundle(
     const toolID = stableToolID(part.callID || part.id)
     const failed = part.state.status === 'error'
     const resultOutput = part.state.status === 'error'
-      ? part.state.metadata?.permissionDecision === 'rejected'
-        ? REJECT_MESSAGE_WITH_REASON_PREFIX
-        : part.state.error
+      ? isInterruptedTool(part)
+        ? INTERRUPT_MESSAGE_FOR_TOOL_USE
+        : part.state.metadata?.permissionDecision === 'rejected'
+          ? REJECT_MESSAGE_WITH_REASON_PREFIX
+          : part.state.error
       : part.state.output
     const resultText = failed && part.state.metadata?.permissionDecision !== 'rejected' &&
         presentationToolNameForPart(part) === 'Edit'
@@ -543,9 +548,22 @@ function fileContent(part: Extract<Part, { type: 'file' }>): ContentBlockParam[]
 
 function assistantError(bundle: MessageBundle): string | undefined {
   if (bundle.info.role !== 'assistant' || !bundle.info.error) return undefined
-  return 'message' in bundle.info.error.data
+  const message = 'message' in bundle.info.error.data
     ? String(bundle.info.error.data.message)
     : bundle.info.error.name
+  if (bundle.info.error.name === 'MessageAbortedError' || isInterruptedMessage(message)) {
+    // Each cancelled tool already renders the interruption affordance below
+    // its invocation. Preserve a standalone marker for text-only turns.
+    return bundle.parts.some(part => part.type === 'tool' && isInterruptedTool(part))
+      ? undefined
+      : ERROR_MESSAGE_USER_ABORT
+  }
+  return message
+}
+
+function isInterruptedTool(part: PartTool) {
+  return part.state.status === 'error' &&
+    (part.state.metadata?.interrupted === true || isInterruptedMessage(part.state.error))
 }
 
 function parseInput(raw: string): Record<string, unknown> {

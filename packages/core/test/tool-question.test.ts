@@ -78,7 +78,10 @@ describe("QuestionTool", () => {
           ...toolIdentity,
           call: { type: "tool-call", id: "call-question-denied", name: "question", input: { questions: [] } },
         }),
-      ).toEqual({ result: { type: "error", value: "Permission denied: question" } })
+      ).toMatchObject({
+        result: { type: "error", value: expect.stringContaining("Permission to use question has been denied.") },
+        output: { structured: { kind: "permission_denied", source: "policy" } },
+      })
       expect(capturedInput()).toBeUndefined()
       deny = false
     }),

@@ -261,4 +261,20 @@ describe("ToolOutputStore", () => {
       }),
     ),
   )
+
+  it.live("keeps finalization idempotent when background promotion arrives after completion", () =>
+    withStore(({ store, fs }) => Effect.gen(function* () {
+      const capture = store.capture!({ sessionID, toolCallID: "call-late-promotion" })
+      capture.append(new TextEncoder().encode("already completed"))
+      const result = yield* capture.finalize({ persist: true })
+      yield* capture.spill()
+      expect(yield* capture.finalize({ persist: true })).toEqual(result)
+      expect(yield* fs.readFileString(capture.filepath)).toBe("already completed")
+      const foreground = store.capture!({ sessionID, toolCallID: "call-late-foreground" })
+      foreground.append(new TextEncoder().encode("short output"))
+      yield* foreground.finalize({ persist: false })
+      yield* foreground.spill()
+      expect(yield* fs.exists(foreground.filepath)).toBe(false)
+    })),
+  )
 })

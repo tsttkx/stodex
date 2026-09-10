@@ -31,6 +31,12 @@ import type {
   SessionsCommitOutput,
   SessionsContextInput,
   SessionsContextOutput,
+  SessionsShellsInput,
+  SessionsShellsOutput,
+  SessionsShellOutputInput,
+  SessionsShellOutputOutput,
+  SessionsStopShellInput,
+  SessionsStopShellOutput,
   SessionsTasksInput,
   SessionsTasksOutput,
   SessionsClearCompletedTasksInput,
@@ -463,6 +469,39 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}/context`,
             successStatus: 200,
             declaredStatuses: [404, 500, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      shells: (input: SessionsShellsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsShellsOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/shell`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      shellOutput: (input: SessionsShellOutputInput, requestOptions?: RequestOptions) =>
+        request<SessionsShellOutputOutput>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/shell/${encodeURIComponent(input.taskID)}/output`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 500, 401],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      stopShell: (input: SessionsStopShellInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsStopShellOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/shell/${encodeURIComponent(input.taskID)}/stop`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
             empty: false,
           },
           requestOptions,

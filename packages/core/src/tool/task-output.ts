@@ -7,12 +7,13 @@ import { makeLocationNode } from "../effect/app-node"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
+import { ToolOutputStore } from "../tool-output-store"
 
 export const name = "TaskOutput"
 export const Input = Schema.Struct({
   task_id: Schema.String,
   block: Schema.Boolean.pipe(Schema.optional),
-  timeout: Schema.Number.pipe(Schema.optional),
+  timeout: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(600_000)).pipe(Schema.optional),
 })
 const Task = Schema.Struct({
   task_id: Schema.String,
@@ -34,6 +35,7 @@ const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
     const jobs = yield* BackgroundJob.Service
+    const outputStore = yield* ToolOutputStore.Service
     yield* tools.register({
       [name]: Tool.make({
         description: "Retrieve the result of a background Task. Use block=true to wait for completion.",
@@ -67,7 +69,7 @@ const layer = Layer.effectDiscard(
                       structured: {
                         type: "waiting_for_task",
                         taskDescription: current.title ?? input.task_id,
-                        taskType: current.type === "bash" ? "local_bash" : "local_agent",
+                        taskType: current.type === "bash" || current.type === "monitor" ? "local_bash" : current.type === "mcp" ? "mcp" : "local_agent",
                       },
                       content: [],
                     })
@@ -86,12 +88,14 @@ const layer = Layer.effectDiscard(
                 ? ("not_ready" as const)
                 : ("success" as const)
             if (retrieval_status === "success") yield* jobs.updateMetadata(result.id, { retrieved: true })
-            const output = result.output ?? ""
+            const output = result.output ?? (typeof result.metadata?.outputFile === "string" && outputStore.read
+              ? yield* outputStore.read(result.metadata.outputFile)
+              : "")
             return {
               retrieval_status,
               task: {
                 task_id: result.id,
-                task_type: result.type === "bash" ? "local_bash" : "local_agent",
+                task_type: result.type === "bash" || result.type === "monitor" ? "local_bash" : result.type === "mcp" ? "mcp" : "local_agent",
                 status:
                   result.status === "error"
                     ? "failed"
@@ -100,7 +104,7 @@ const layer = Layer.effectDiscard(
                       : result.status,
                 description: result.title ?? result.id,
                 output,
-                ...(result.type === "bash" ? { exitCode: null } : {}),
+                ...(result.type === "bash" || result.type === "monitor" ? { exitCode: result.exitCode ?? null } : {}),
                 ...(result.error ? { error: result.error } : {}),
                 ...(typeof result.metadata?.prompt === "string" ? { prompt: result.metadata.prompt } : {}),
                 ...(result.type === "task" ? { result: output } : {}),
@@ -112,4 +116,4 @@ const layer = Layer.effectDiscard(
   }),
 )
 
-export const node = makeLocationNode({ name: "tool/task-output", layer, deps: [ToolRegistry.node, BackgroundJob.node] })
+export const node = makeLocationNode({ name: "tool/task-output", layer, deps: [ToolRegistry.node, BackgroundJob.node, ToolOutputStore.node] })

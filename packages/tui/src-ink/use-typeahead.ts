@@ -1,6 +1,6 @@
 import { stringWidth } from "@anthropic/ink"
 import type { Key } from "@anthropic/ink"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   applyCommandSuggestion,
   generateCommandSuggestions,
@@ -34,7 +34,7 @@ export function useTypeahead({
   const mentionQuery = context?.kind === "mention" ? context.query : undefined
   const [files, setFiles] = useState<string[]>([])
   const [selected, setSelected] = useState(0)
-  const dismissed = useRef<string | undefined>(undefined)
+  const [dismissed, setDismissed] = useState<string>()
 
   useEffect(() => {
     if (mentionQuery === undefined) {
@@ -77,7 +77,7 @@ export function useTypeahead({
       value: file,
     })).slice(0, 30)
   }, [commands, context, files])
-  const suggestions = dismissed.current === input ? [] : all
+  const suggestions = dismissed === input ? [] : all
   const selectedSuggestion = suggestions.length === 0 ? 0 : Math.min(selected, suggestions.length - 1)
 
   useEffect(() => setSelected(0), [context?.kind, context?.query])
@@ -123,7 +123,7 @@ export function useTypeahead({
       return true
     }
     if (key.escape) {
-      dismissed.current = input
+      setDismissed(input)
       setSelected(0)
       return true
     }

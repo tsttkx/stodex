@@ -3134,6 +3134,18 @@ export type UnknownError1 = {
   ref?: string
 }
 
+export type BackgroundShell = {
+  id: string
+  sessionID: string
+  command: string
+  description: string
+  kind: "bash" | "monitor"
+  status: "running" | "completed" | "failed" | "killed"
+  startTime: number
+  endTime?: number
+  exitCode?: number
+}
+
 export type SessionDurableEvent =
   | SessionNextAgentSwitched
   | SessionNextModelSwitched
@@ -13982,6 +13994,124 @@ export type V2SessionContextResponses = {
 }
 
 export type V2SessionContextResponse = V2SessionContextResponses[keyof V2SessionContextResponses]
+
+export type V2SessionShellsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/shell"
+}
+
+export type V2SessionShellsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionShellsError = V2SessionShellsErrors[keyof V2SessionShellsErrors]
+
+export type V2SessionShellsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<BackgroundShell>
+  }
+}
+
+export type V2SessionShellsResponse = V2SessionShellsResponses[keyof V2SessionShellsResponses]
+
+export type V2SessionShellOutputData = {
+  body?: never
+  path: {
+    sessionID: string
+    taskID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/shell/{taskID}/output"
+}
+
+export type V2SessionShellOutputErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * UnknownError
+   */
+  500: UnknownError1
+}
+
+export type V2SessionShellOutputError = V2SessionShellOutputErrors[keyof V2SessionShellOutputErrors]
+
+export type V2SessionShellOutputResponses = {
+  /**
+   * Success
+   */
+  200: {
+    content: string
+    bytesTotal: number
+  }
+}
+
+export type V2SessionShellOutputResponse = V2SessionShellOutputResponses[keyof V2SessionShellOutputResponses]
+
+export type V2SessionStopShellData = {
+  body?: never
+  path: {
+    sessionID: string
+    taskID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/shell/{taskID}/stop"
+}
+
+export type V2SessionStopShellErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionStopShellError = V2SessionStopShellErrors[keyof V2SessionStopShellErrors]
+
+export type V2SessionStopShellResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: BackgroundShell
+  }
+}
+
+export type V2SessionStopShellResponse = V2SessionStopShellResponses[keyof V2SessionStopShellResponses]
 
 export type V2SessionTasksData = {
   body?: never

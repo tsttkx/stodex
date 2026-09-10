@@ -88,6 +88,18 @@ const SessionActive = Schema.Struct({
 
 const SessionHistoryLimit = PositiveInt.check(Schema.isLessThanOrEqualTo(100))
 
+export const BackgroundShell = Schema.Struct({
+  id: Schema.String,
+  sessionID: Session.ID,
+  command: Schema.String,
+  description: Schema.String,
+  kind: Schema.Literals(["bash", "monitor"]),
+  status: Schema.Literals(["running", "completed", "failed", "killed"]),
+  startTime: NonNegativeInt,
+  endTime: Schema.optionalKey(NonNegativeInt),
+  exitCode: Schema.optionalKey(Schema.Int),
+}).annotate({ identifier: "BackgroundShell" })
+
 export const SessionHistoryQuery = Schema.Struct({
   limit: Schema.NumberFromString.pipe(Schema.decodeTo(SessionHistoryLimit), Schema.optional),
   after: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional),
@@ -319,6 +331,33 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             description: "Retrieve the active context messages for a session (all messages after the last compaction).",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.shells", "/api/session/:sessionID/shell", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(BackgroundShell) }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.shells", summary: "List session background shells" })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.shellOutput", "/api/session/:sessionID/shell/:taskID/output", {
+        params: { sessionID: Session.ID, taskID: Schema.String },
+        success: Schema.Struct({ content: Schema.String, bytesTotal: NonNegativeInt }),
+        error: [SessionNotFoundError, InvalidRequestError, UnknownError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.shellOutput", summary: "Read the last 8KB of background shell output" })),
+    )
+    .add(
+      HttpApiEndpoint.post("session.stopShell", "/api/session/:sessionID/shell/:taskID/stop", {
+        params: { sessionID: Session.ID, taskID: Schema.String },
+        success: Schema.Struct({ data: BackgroundShell }),
+        error: [SessionNotFoundError, InvalidRequestError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.stopShell", summary: "Stop a session background shell" })),
     )
     .add(
       HttpApiEndpoint.get("session.tasks", "/api/session/:sessionID/task", {

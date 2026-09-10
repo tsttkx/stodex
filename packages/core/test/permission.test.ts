@@ -108,6 +108,26 @@ function waitForRequest() {
 }
 
 describe("PermissionV2", () => {
+  for (const action of ["Monitor", "monitor"]) {
+    it.effect(`honors explicit ${action} denies despite allowed Bash commands and prompt grants`, () =>
+      Effect.gen(function* () {
+        yield* setup([{ action: "bash", resource: "*", effect: "allow" }])
+        const service = yield* PermissionV2.Service
+        const input = assertion({ action: "bash", resources: ["printf heartbeat"], denyAliases: ["Monitor", "monitor"],
+          source: { type: "tool", messageID: SessionMessage.ID.make("msg_monitor_deny"), callID: "monitor_deny" } })
+        yield* service.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "monitor_deny",
+          run: () => Effect.succeed({ behavior: "allow" as const }) })
+        yield* service.assert(input)
+        yield* setRules([{ action: "bash", resource: "*", effect: "allow" }, { action, resource: "*", effect: "deny" }])
+        expect(Exit.isFailure(yield* service.assert(input).pipe(Effect.exit))).toBe(true)
+        expect(yield* service.ask(input)).toMatchObject({ effect: "deny" })
+        // A Monitor-only deny must not disable the ordinary Bash tool.
+        yield* service.assert(assertion({ action: "bash", resources: ["printf heartbeat"] }))
+        expect(yield* service.list()).toEqual([])
+      }),
+    )
+  }
+
   it.effect("uses aliases only for denies, before tool hook and prompt grants", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "old_tool", resource: "*", effect: "allow" }])

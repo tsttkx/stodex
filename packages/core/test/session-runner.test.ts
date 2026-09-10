@@ -1944,6 +1944,50 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("durably admits Monitor events once, preserves failure and replays native notifications", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const applications = yield* ApplicationTools.Service
+      const session = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const contexts: Tool.Context[] = []
+      yield* applications.register({ Monitor: Tool.make({
+        description: "Exercise the runner notification boundary",
+        input: Schema.Struct({}), output: Schema.String,
+        execute: (_, context) => Effect.sync(() => { contexts.push(context); return "started" }),
+      }) })
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Monitor events" }), resume: false })
+      responses = [[LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "monitor-call", name: "Monitor", input: {} }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })], []]
+      yield* session.resume(sessionID)
+      const context = contexts[0]!
+      expect(context.onMonitorEvent).toBeDefined()
+      const event = { taskID: "job_monitor_durable", description: "MONITOR_UI_TEST", sequence: 0, text: "started <tag>" }
+      yield* context.onMonitorEvent!(event)
+      yield* context.onMonitorEvent!(event)
+      yield* context.onBackgroundTask!({ id: event.taskID, type: "monitor", title: event.description,
+        status: "error", started_at: 1, completed_at: 2, exitCode: 2, metadata: { sessionID, background: true }, error: "intentional failure" })
+      const admitted = yield* SessionInput.find(database.db, SessionMessage.ID.make(`msg_monitor_${event.taskID}_0`))
+      expect(admitted?.promotedSeq).toBeUndefined()
+      expect(admitted?.prompt.text).toContain("<event>started &lt;tag&gt;</event>")
+      expect(admitted?.prompt.text).not.toContain("<status>")
+      responses = [fragmentFixture("text", "monitor-reply", ["The monitor failed with exit code 2."]).completeEvents]
+      yield* session.resume(sessionID)
+      const notifications = (yield* session.context(sessionID)).filter((message) => message.type === "user" && message.text.startsWith("<task-notification>"))
+      expect(notifications).toHaveLength(2)
+      expect(notifications).toMatchObject([
+        { text: expect.stringContaining('Monitor event: "MONITOR_UI_TEST"') },
+        { text: expect.stringContaining('Monitor "MONITOR_UI_TEST" script failed (exit 2)') },
+      ])
+      expect(userTexts(requests.at(-1)!)).toContain(`A background monitor sent a notification. This is not a reply from the user:\n${admitted!.prompt.text}`)
+      yield* replaySessionProjection(sessionID)
+      expect((yield* session.context(sessionID)).filter((message) => message.type === "user" && message.text.startsWith("<task-notification>"))).toEqual(notifications)
+      yield* context.onMonitorEvent!(event)
+      expect((yield* SessionInput.find(database.db, SessionMessage.ID.make(`msg_monitor_${event.taskID}_0`)))?.promotedSeq).toBeDefined()
+    }),
+  )
+
   it.effect("advertises and executes a globally attached application tool", () =>
     Effect.gen(function* () {
       yield* setup
@@ -5292,7 +5336,11 @@ describe("SessionRunnerLLM", () => {
       yield* Deferred.await(childTextEmitted)
       const job = yield* waitForTaskJob(jobs, sessionID)
       expect(job.status).toBe("running")
+      const monitor = yield* jobs.start({ type: "monitor", metadata: { sessionID: job.id }, run: Effect.never })
+      const independentMonitor = yield* jobs.start({ type: "monitor", metadata: { sessionID }, run: Effect.never })
       expect((yield* jobs.cancel(job.id))?.status).toBe("cancelled")
+      expect((yield* jobs.get(monitor.id))?.status).toBe("cancelled")
+      expect((yield* jobs.get(independentMonitor.id))?.status).toBe("running")
       expect((yield* jobs.cancel(job.id))?.status).toBe("cancelled")
 
       const admitted = yield* SessionInput.find(

@@ -12,6 +12,7 @@ import {
   UnknownError,
 } from "@opencode-ai/protocol/errors"
 import { AbsolutePath } from "@opencode-ai/core/schema"
+import { BackgroundShell } from "../background-shell"
 
 const DefaultSessionsLimit = 50
 const DefaultSessionHistoryLimit = 50
@@ -21,6 +22,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const session = yield* SessionV2.Service
 
     return handlers
+      .handle("session.shells", Effect.fn(function* (ctx) {
+        return { data: yield* BackgroundShell.list(ctx.params.sessionID) }
+      }))
+      .handle("session.shellOutput", Effect.fn(function* (ctx) {
+        return yield* BackgroundShell.output(ctx.params.sessionID, ctx.params.taskID)
+      }))
+      .handle("session.stopShell", Effect.fn(function* (ctx) {
+        return { data: yield* BackgroundShell.stop(ctx.params.sessionID, ctx.params.taskID) }
+      }))
       .handle(
         "session.list",
         Effect.fn(function* (ctx) {

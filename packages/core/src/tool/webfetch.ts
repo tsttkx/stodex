@@ -1,7 +1,7 @@
 export * as WebFetchTool from "./webfetch"
 
-import { ToolFailure } from "@opencode-ai/llm"
 import { Duration, Effect, Layer, Schema } from "effect"
+import { LRUCache } from "lru-cache"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Parser } from "htmlparser2"
 import TurndownService from "turndown"
@@ -104,10 +104,17 @@ const execute = (
           try: () => {
             const target = new URL(location, url)
             assertHttpUrl(target)
-            return target.toString()
+            return target
           },
           catch: (error) => error,
-        }).pipe(Effect.flatMap((target) => execute(http, target, format, userAgent, redirects + 1)))
+        }).pipe(Effect.flatMap((target) => {
+          // Claude WebFetchTool/utils.ts: only same-origin and www aliases can be followed automatically.
+          const original = new URL(url)
+          if (target.protocol !== original.protocol || target.port !== original.port || target.username || target.password ||
+            target.hostname.replace(/^www\./, "") !== original.hostname.replace(/^www\./, ""))
+            return Effect.succeed(response)
+          return execute(http, target.toString(), format, userAgent, redirects + 1)
+        }))
       }
       return HttpClientResponse.filterStatusOk(response)
     }),
@@ -144,6 +151,11 @@ const layer = Layer.effectDiscard(
     const tools = yield* Tools.Service
     const http = yield* HttpClient.HttpClient
     const permission = yield* PermissionV2.Service
+    const cache = new LRUCache<string, typeof Output.Type>({
+      maxSize: 50 * 1024 * 1024,
+      ttl: 15 * 60 * 1000,
+      sizeCalculation: (entry) => Math.max(1, Buffer.byteLength(entry.output)),
+    })
 
     yield* tools
       .register({
@@ -156,8 +168,13 @@ const layer = Layer.effectDiscard(
           toModelOutput: ({ output }) => [{ type: "text", text: output.output }],
           execute: (input, context) =>
             Effect.gen(function* () {
-              yield* Effect.try({
-                try: () => assertHttpUrl(new URL(input.url)),
+              const url = yield* Effect.try({
+                try: () => {
+                  const url = new URL(input.url)
+                  assertHttpUrl(url)
+                  if (url.protocol === "http:") url.protocol = "https:"
+                  return url.toString()
+                },
                 catch: (error) => error,
               })
 
@@ -171,37 +188,42 @@ const layer = Layer.effectDiscard(
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               })
 
-              const { body, contentType, code } = yield* Effect.gen(function* () {
-                const response = yield* execute(http, input.url, input.format).pipe(
-                  Effect.catchIf(isCloudflareChallenge, () => execute(http, input.url, input.format, "opencode")),
+              const key = `${input.format}:${url}`
+              const cached = cache.get(key)
+              if (cached) return { ...cached, url: input.url }
+              const result = yield* Effect.gen(function* () {
+                const response = yield* execute(http, url, input.format).pipe(
+                  Effect.catchIf(isCloudflareChallenge, () => execute(http, url, input.format, "opencode")),
                 )
+                if (response.status >= 300 && response.status < 400 && response.headers.location) {
+                  const target = new URL(response.headers.location, response.request.url).toString()
+                  const status = response.status === 301 ? "Moved Permanently" : response.status === 308 ? "Permanent Redirect" : response.status === 307 ? "Temporary Redirect" : "Found"
+                  // Claude WebFetchTool redirect result; adapt prompt to Stodex's format argument.
+                  const output = `REDIRECT DETECTED: The URL redirects to a different host.\n\nOriginal URL: ${input.url}\nRedirect URL: ${target}\nStatus: ${response.status} ${status}\n\nTo complete your request, I need to fetch content from the redirected URL. Please use WebFetch again with these parameters:\n- url: "${target}"\n- format: "${input.format}"`
+                  return { output, bytes: Buffer.byteLength(output), code: response.status, contentType: "text/plain" }
+                }
                 const contentType = response.headers["content-type"] || ""
                 const mime = mimeFrom(contentType)
                 if (isImageAttachment(mime))
                   return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
                 if (!isTextualMime(mime))
                   return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
-                return { body: yield* collectBody(response), contentType, code: response.status }
+                const body = yield* collectBody(response)
+                const output = yield* Effect.try({
+                  try: () => convert(new TextDecoder().decode(body), contentType, input.format),
+                  catch: (error) => error,
+                })
+                return { output, bytes: body.byteLength, contentType, code: response.status }
               }).pipe(
                 Effect.timeoutOrElse({
                   duration: Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS),
                   orElse: () => Effect.fail(new Error("Request timed out")),
                 }),
               )
-              const content = new TextDecoder().decode(body)
-              const output = yield* Effect.try({
-                try: () => convert(content, contentType, input.format),
-                catch: (error) => error,
-              })
-              return {
-                url: input.url,
-                bytes: body.byteLength,
-                code,
-                contentType,
-                format: input.format,
-                output,
-              }
-            }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to fetch ${input.url}` }))),
+              const output = { ...result, url: input.url, format: input.format }
+              if (result.code >= 200 && result.code < 300) cache.set(key, output)
+              return output
+            }).pipe(Effect.mapError((error) => Tool.executionFailure(error, `Unable to fetch ${input.url}`))),
         }),
       })
       .pipe(Effect.orDie)

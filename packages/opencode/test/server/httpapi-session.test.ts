@@ -853,6 +853,76 @@ describe("session HttpApi", () => {
     { timeout: 20_000 },
   )
 
+  it.live("lists, reads and stops the real V2 background Shell through the public HttpApi", () => Effect.gen(function* () {
+    const llm = yield* TestLLMServer
+    const command = process.platform === "win32"
+      ? "[Console]::WriteLine('shell-ready'); while ($true) { Start-Sleep -Seconds 1 }"
+      : "printf 'shell-ready\\n'; while true; do sleep 1; done"
+    yield* llm.tool("bash", { command, description: "Shell UI integration", run_in_background: true })
+    yield* llm.text("shell started")
+    yield* llm.text("shell stopped")
+    const directory = yield* tmpdirScoped({ git: true })
+    yield* writeV2TestProviderConfig(directory, llm.url)
+    const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+    const session = yield* createSession({
+      title: "background shell UI", agent: "build",
+      model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    }).pipe(provideInstanceEffect(directory))
+    const root = `/api/session/${session.id}/shell`
+    expect((yield* requestJson<{ data: unknown[] }>(root, { headers })).data).toEqual([])
+    const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+      method: "POST", headers, body: JSON.stringify({ prompt: { text: "Start the background shell" } }),
+    })
+    expect(prompt.status).toBe(200)
+    // Cold provider/system-context startup is separate from the Shell UI deadline.
+    yield* llm.wait(1).pipe(Effect.timeout("60 seconds"))
+    const job = yield* pollWithTimeout(
+      Effect.gen(function* () {
+        const body = yield* requestJson<{ data: Array<{ id: string; status: string; command: string }> }>(root, { headers })
+        const task = body.data.find((task) => task.status === "running")
+        if (task) return task
+        const permissions = yield* requestJson<{ data: Array<{ id: string; metadata?: Record<string, unknown> }> }>(`/api/session/${session.id}/permission`, { headers })
+        for (const permission of permissions.data) {
+          expect(permission.metadata).not.toHaveProperty("hookPermissionDecisionReason")
+          const granted = yield* request(`/api/session/${session.id}/permission/${permission.id}/reply`, {
+            method: "POST", headers, body: JSON.stringify({ reply: "once" }),
+          })
+          expect(granted.status).toBe(204)
+        }
+      }), "Background Shell was not visible to the UI", "25 seconds",
+    ).pipe(Effect.tapError(() => Effect.gen(function* () {
+      yield* Effect.logError("Shell integration diagnostic", {
+        calls: yield* llm.calls,
+        tasks: yield* requestJson(root, { headers }),
+        history: yield* requestJson(`/api/session/${session.id}/history`, { headers }),
+      })
+    })))
+    yield* Effect.addFinalizer(() => request(`${root}/${job.id}/stop`, { method: "POST", headers }).pipe(Effect.ignore))
+    expect(job.command).toBe(command)
+    yield* pollWithTimeout(
+      requestJson<{ content: string }>(`${root}/${job.id}/output`, { headers }).pipe(
+        Effect.map((body) => body.content.includes("shell-ready") ? true : undefined),
+      ), "Shell output did not reach the detail", "30 seconds",
+    ).pipe(Effect.tapError(() => Effect.gen(function* () {
+      const history = yield* requestJson<{ data: Array<{ content?: Array<{ state?: { structured?: { outputFile?: string } } }> }> }>(`/api/session/${session.id}/message`, { headers })
+      const filepath = history.data.flatMap((message) => message.content ?? []).find((part) => part.state?.structured?.outputFile)?.state?.structured?.outputFile
+      const physical = filepath ? yield* Effect.promise(async () => {
+        const file = Bun.file(filepath)
+        return await file.exists() ? { bytes: file.size, content: await file.slice(0, 1024).text() } : "missing"
+      }) : "no output path"
+      yield* Effect.logError("Shell output diagnostic", {
+        tasks: yield* requestJson(root, { headers }),
+        output: yield* requestJson(`${root}/${job.id}/output`, { headers }),
+        physical,
+        history,
+      })
+    })))
+    expect(yield* requestJson(`${root}/${job.id}/stop`, { method: "POST", headers })).toMatchObject({ data: { id: job.id, status: "killed" } })
+    expect(yield* requestJson(root, { headers })).toMatchObject({ data: [{ id: job.id, status: "killed" }] })
+    expect((yield* request("/api/session/ses_missing_shell_owner/shell", { headers })).status).toBe(404)
+  }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 120_000 })
+
   it.live(
     "propagates v2 resume model failures through the public HttpApi",
     () =>

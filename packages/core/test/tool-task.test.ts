@@ -316,6 +316,25 @@ describe("Claude Task tools", () => {
     )
   })
 
+  test("Monitor TaskOutput retains shell status and TaskStop returns the actual script", async () => {
+    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),
+      [[ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig]])
+    await Effect.runPromise(Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const registry = yield* ToolRegistry.Service
+      const command = "printf started; sleep 10"
+      const active = yield* jobs.start({ type: "monitor", metadata: { sessionID, command }, run: Effect.never })
+      const stopped = yield* settleTool(registry, { sessionID, ...toolIdentity,
+        call: { type: "tool-call", id: "stop-monitor", name: "TaskStop", input: { task_id: active.id } } })
+      expect(stopped.output?.structured).toMatchObject({ stopped: true, command })
+      const failed = yield* jobs.start({ type: "monitor", metadata: { sessionID },
+        run: Effect.succeed({ output: "started\nintentional failure", exitCode: 2, failed: true }) })
+      const output = yield* settleTool(registry, { sessionID, ...toolIdentity,
+        call: { type: "tool-call", id: "monitor-output", name: "TaskOutput", input: { task_id: failed.id, block: true } } })
+      expect(output.output?.structured).toMatchObject({ retrieval_status: "success", task: { task_type: "local_bash", status: "failed", exitCode: 2, output: "started\nintentional failure" } })
+    }).pipe(Effect.provide(layer), Effect.scoped))
+  })
+
   test("fails closed when TaskOutput or TaskStop cannot prove task ownership", async () => {
     const layer = AppNodeBuilder.build(
       LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),

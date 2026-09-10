@@ -28,6 +28,32 @@ const waitForFile = (file: string) =>
 
 describe("AppProcess", () => {
   describe("run", () => {
+    it.effect("waits for output storage and cancels a stalled writer with its process", Effect.gen(function* () {
+      const svc = yield* AppProcess.Service
+      const received = Promise.withResolvers<void>()
+      const writer = Promise.withResolvers<void>()
+      const fiber = yield* svc.run(cmd("-e", "process.stdout.write('pending output'); setInterval(() => {}, 1000)"), {
+        maxOutputBytes: 16,
+        onStdout: () => {
+          received.resolve()
+          return writer.promise
+        },
+      }).pipe(Effect.forkScoped)
+      yield* Effect.promise(() => received.promise)
+      yield* Fiber.interrupt(fiber)
+      expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true)
+      writer.resolve()
+    }))
+
+    it.effect("reports output storage failure and stops the producer", Effect.gen(function* () {
+      const svc = yield* AppProcess.Service
+      const error = yield* svc.run(cmd("-e", "process.stdout.write('pending output'); setInterval(() => {}, 1000)"), {
+        onStdout: () => Promise.reject(new Error("disk write failed")),
+      }).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(AppProcess.AppProcessError)
+      expect(String(error.cause)).toContain("disk write failed")
+    }))
+
     it.effect(
       "captures stdout and exit code zero",
       Effect.gen(function* () {

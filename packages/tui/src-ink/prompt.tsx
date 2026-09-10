@@ -1,4 +1,4 @@
-import { Box, Text, useKeybindings, useTerminalSize } from "@anthropic/ink"
+import { Box, Text, stringWidth, useKeybindings, useTerminalSize, wrapText } from "@anthropic/ink"
 import type { Key } from "@anthropic/ink"
 import figures from "figures"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -40,6 +40,7 @@ export function PromptInput({
   active,
   busy,
   viewingAgentName,
+  viewingAgentTitle,
   commands,
   commandHandlers,
   footer,
@@ -62,6 +63,7 @@ export function PromptInput({
   active: boolean
   busy: boolean
   viewingAgentName?: string
+  viewingAgentTitle?: string
   commands: StodexCommand[]
   commandHandlers: StodexCommandHandler[]
   footer: React.ReactNode
@@ -78,9 +80,10 @@ export function PromptInput({
   hasSuppressedDialogs?: boolean
   vimEnabled?: boolean
   onVimModeChange?: (mode: "INSERT" | "NORMAL") => void
-  promptBorderColor?: React.ComponentProps<typeof Box>["borderColor"]
+  promptBorderColor?: React.ComponentProps<typeof Text>["backgroundColor"]
 }) {
   const { columns, rows } = useTerminalSize()
+  const agentLabel = viewingAgentTitle ? wrapText(viewingAgentTitle.replace(/[\r\n\t]/g, " "), Math.max(1, columns - 4), "truncate-end") : undefined
   const { addNotification } = useNotifications()
   const [cursorOffset, setCursorOffset] = useState(0)
   const [mode, setMode] = useState<"prompt" | "bash">(() => getPromptMode(value))
@@ -320,7 +323,8 @@ export function PromptInput({
     onChange: handleChange,
     onSubmit: handleSubmit,
     onExit,
-    onCancel: busy ? onInterrupt : undefined,
+    // Keep child-page Escape behind the input's help/completion handlers.
+    onCancel: busy ? onInterrupt : viewingAgentName && !value ? onExit : undefined,
     onHistoryUp,
     onHistoryDown: () => {
       if (typeahead.suggestions.length === 0 && historyState.onHistoryDown() && !value) onDownFromEmpty?.()
@@ -397,6 +401,11 @@ export function PromptInput({
       ) : null}
       <PromptInputQueuedCommands commands={queued} />
       {header}
+      {agentLabel && <Text color={promptBorderColor}>
+        {"─".repeat(Math.max(0, columns - stringWidth(agentLabel) - 4))}
+        <Text backgroundColor={promptBorderColor} color="inverseText"> {agentLabel} </Text>
+        {"──"}
+      </Text>}
       <Box
         flexDirection="row"
         alignItems="flex-start"
@@ -405,6 +414,7 @@ export function PromptInput({
         borderStyle="round"
         borderLeft={false}
         borderRight={false}
+        borderTop={!agentLabel}
         borderBottom
         width="100%"
       >

@@ -16,6 +16,7 @@ import { toolIdentity, executeTool, settleTool, toolDefinitions } from "./lib/to
 const sessionID = SessionV2.ID.make("ses_webfetch_test")
 const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = []
 const assertions: PermissionV2.AssertInput[] = []
+let declined = false
 let respond = (_request: HttpClientRequest.HttpClientRequest) =>
   Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 
@@ -31,7 +32,8 @@ const http = Layer.succeed(
 const permission = Layer.succeed(
   PermissionV2.Service,
   PermissionV2.Service.of({
-    assert: (input) => Effect.sync(() => assertions.push(input)),
+    assert: (input) => Effect.sync(() => assertions.push(input)).pipe(Effect.andThen(Effect.suspend(() =>
+      declined ? Effect.fail(new PermissionV2.DeclinedError({})) : Effect.void))),
     ask: () => Effect.die("unused"),
     reply: () => Effect.die("unused"),
     get: () => Effect.die("unused"),
@@ -46,9 +48,9 @@ const toolLayer = (replacements: LayerNode.Replacements = []) =>
     ...replacements,
   ])
 const it = testEffect(toolLayer([[LayerNodePlatform.httpClient, http]]))
-const live = testEffect(toolLayer())
 
 const reset = () => {
+  declined = false
   requests.length = 0
   assertions.length = 0
   respond = () => Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
@@ -76,7 +78,7 @@ describe("WebFetchTool helpers", () => {
 })
 
 describe("WebFetchTool registration", () => {
-  it.effect("registers and fetches an ordinary hostname HTTP URL without rewriting it", () =>
+  it.effect("upgrades HTTP to HTTPS and retains the original permission request", () =>
     Effect.gen(function* () {
       reset()
       const registry = yield* ToolRegistry.Service
@@ -93,7 +95,7 @@ describe("WebFetchTool registration", () => {
       expect(assertions).toMatchObject([
         { sessionID, action: "webfetch", resources: [url], save: ["*"], metadata: { url, format: "text", timeout: 4 } },
       ])
-      expect(requests).toMatchObject([{ url, headers: { accept: expect.stringContaining("text/plain;q=1.0") } }])
+      expect(requests).toMatchObject([{ url: "https://example.com/public", headers: { accept: expect.stringContaining("text/plain;q=1.0") } }])
     }),
   )
 
@@ -122,39 +124,51 @@ describe("WebFetchTool registration", () => {
       expect(assertions).toMatchObject([
         { sessionID, action: "webfetch", resources: [url], save: ["*"], metadata: { url, format: "text" } },
       ])
-      expect(requests.map((request) => request.url)).toEqual([url])
+      expect(requests.map((request) => request.url)).toEqual(["https://localhost/private"])
     }),
   )
 
-  live.effect("follows redirects while approving only the requested URL", () =>
-    Effect.acquireUseRelease(
-      Effect.sync(() =>
-        Bun.serve({
-          hostname: "127.0.0.1",
-          port: 0,
-          fetch: (request) =>
-            new URL(request.url).pathname === "/redirect"
-              ? new Response("", { status: 302, headers: { location: "/target" } })
-              : new Response("redirected", { headers: { "content-type": "text/plain" } }),
-        }),
-      ),
-      (server) =>
-        Effect.gen(function* () {
-          reset()
-          const registry = yield* ToolRegistry.Service
-          const url = new URL("/redirect", server.url).toString()
-
-          expect(yield* executeTool(registry, call({ url, format: "text" }))).toEqual({
-            type: "text",
-            value: "redirected",
-          })
-          expect(assertions).toMatchObject([
-            { sessionID, action: "webfetch", resources: [url], save: ["*"], metadata: { url, format: "text" } },
-          ])
-        }),
-      (server) => Effect.promise(() => server.stop(true)),
-    ),
+  it.effect("follows same-origin redirects while approving only the requested URL", () =>
+    Effect.gen(function* () {
+      reset()
+      respond = (request) => Effect.succeed(request.url.endsWith("/redirect")
+        ? new Response("", { status: 302, headers: { location: "/target" } })
+        : new Response("redirected", { headers: { "content-type": "text/plain" } }))
+      const registry = yield* ToolRegistry.Service
+      const url = "https://example.com/redirect"
+      expect(yield* executeTool(registry, call({ url, format: "text" }))).toEqual({ type: "text", value: "redirected" })
+      expect(assertions).toMatchObject([{ action: "webfetch", resources: [url] }])
+      expect(requests.map((request) => request.url)).toEqual([url, "https://example.com/target"])
+    }),
   )
+
+  for (const target of ["https://other.example.com/target", "https://example.com:8443/target", "http://example.com/target", "https://user:pass@example.com/target"]) {
+    it.effect(`reports redirect without fetching ${target}`, () => Effect.gen(function* () {
+      reset()
+      respond = () => Effect.succeed(new Response("", { status: 302, headers: { location: target } }))
+      const registry = yield* ToolRegistry.Service
+      const settled = yield* settleTool(registry, call({ url: "https://example.com/redirect", format: "text" }))
+      expect(settled.result).toEqual({ type: "text", value: expect.stringContaining(`Redirect URL: ${target}`) })
+      expect(settled.output?.structured).toMatchObject({ code: 302, bytes: expect.any(Number) })
+      expect(requests).toHaveLength(1)
+      expect(assertions).toHaveLength(1)
+    }))
+  }
+
+  it.effect("reuses cached content only after the current permission decision", () => Effect.gen(function* () {
+    reset()
+    const registry = yield* ToolRegistry.Service
+    const input = { url: "https://example.com/cache", format: "text" as const }
+    yield* executeTool(registry, call(input))
+    yield* executeTool(registry, call(input, "cache-again"))
+    expect(requests).toHaveLength(1)
+    expect(assertions).toHaveLength(2)
+    declined = true
+    const denied = yield* executeTool(registry, call(input, "cache-denied"))
+    expect(denied).toEqual({ type: "error", value: expect.stringContaining("STOP what you are doing and wait for the user") })
+    expect(requests).toHaveLength(1)
+    expect(assertions).toHaveLength(3)
+  }))
 
   it.effect("rejects non-HTTP schemes before permission or transport", () =>
     Effect.gen(function* () {
@@ -163,7 +177,7 @@ describe("WebFetchTool registration", () => {
 
       expect(yield* executeTool(registry, call({ url: "file:///etc/passwd", format: "text" }))).toEqual({
         type: "error",
-        value: "Unable to fetch file:///etc/passwd",
+        value: "Unable to fetch file:///etc/passwd: URL must use http:// or https://",
       })
       expect(assertions).toEqual([])
       expect(requests).toEqual([])
@@ -179,7 +193,7 @@ describe("WebFetchTool registration", () => {
 
       expect(yield* executeTool(registry, call({ url, format: "text" }))).toEqual({
         type: "error",
-        value: `Unable to fetch ${url}`,
+        value: `Unable to fetch ${url}: URL must use http:// or https://`,
       })
       expect(assertions).toMatchObject([{ action: "webfetch", resources: [url] }])
       expect(requests.map((request) => request.url)).toEqual([url])
@@ -222,7 +236,7 @@ describe("WebFetchTool registration", () => {
 
       expect(yield* executeTool(registry, call({ url, format: "markdown" }))).toEqual({
         type: "error",
-        value: `Unable to fetch ${url}`,
+        value: expect.stringContaining(`Unable to fetch ${url}: `),
       })
     }),
   )
@@ -239,7 +253,7 @@ describe("WebFetchTool registration", () => {
         )
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/declared", format: "text" }))).toEqual({
         type: "error",
-        value: "Unable to fetch https://1.1.1.1/declared",
+        value: `Unable to fetch https://1.1.1.1/declared: Response too large (exceeds ${WebFetchTool.MAX_RESPONSE_BYTES} byte limit)`,
       })
 
       respond = () =>
@@ -248,7 +262,7 @@ describe("WebFetchTool registration", () => {
         )
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/streamed", format: "text" }))).toEqual({
         type: "error",
-        value: "Unable to fetch https://1.1.1.1/streamed",
+        value: `Unable to fetch https://1.1.1.1/streamed: Response too large (exceeds ${WebFetchTool.MAX_RESPONSE_BYTES} byte limit)`,
       })
     }),
   )
@@ -260,13 +274,13 @@ describe("WebFetchTool registration", () => {
       respond = () => Effect.succeed(new Response("png", { headers: { "content-type": "image/png" } }))
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/image", format: "html" }))).toEqual({
         type: "error",
-        value: "Unable to fetch https://1.1.1.1/image",
+        value: "Unable to fetch https://1.1.1.1/image: Unsupported fetched image content type: image/png",
       })
 
       respond = () => Effect.succeed(new Response("pdf", { headers: { "content-type": "application/pdf" } }))
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/file", format: "html" }))).toEqual({
         type: "error",
-        value: "Unable to fetch https://1.1.1.1/file",
+        value: "Unable to fetch https://1.1.1.1/file: Unsupported fetched file content type: application/pdf",
       })
     }),
   )
@@ -304,7 +318,7 @@ describe("WebFetchTool registration", () => {
       ).pipe(Effect.forkChild)
       yield* TestClock.adjust(Duration.seconds(1))
 
-      expect(yield* Fiber.join(fiber)).toEqual({ type: "error", value: "Unable to fetch https://1.1.1.1/slow" })
+      expect(yield* Fiber.join(fiber)).toEqual({ type: "error", value: "Unable to fetch https://1.1.1.1/slow: Request timed out" })
     }),
   )
 })

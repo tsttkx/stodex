@@ -7,6 +7,49 @@ import { it } from "./lib/effect"
 const jobsLayer = LayerNode.compile(BackgroundJob.node)
 
 describe("BackgroundJob", () => {
+  it.live("notifies cancellation once and forgets only settled foreground jobs", () => Effect.gen(function* () {
+    const jobs = yield* BackgroundJob.Service
+    const notified = yield* Deferred.make<BackgroundJob.Info>()
+    const notifications: BackgroundJob.Info[] = []
+    const job = yield* jobs.start({
+      type: "bash", run: Effect.never,
+      onComplete: (info) => Effect.sync(() => notifications.push(info)).pipe(Effect.andThen(Deferred.succeed(notified, info)), Effect.asVoid),
+    })
+    yield* jobs.forget(job.id)
+    expect((yield* jobs.get(job.id))?.status).toBe("running")
+    yield* jobs.cancel(job.id)
+    expect((yield* Deferred.await(notified)).status).toBe("cancelled")
+    yield* jobs.cancel(job.id)
+    expect(notifications).toHaveLength(1)
+    yield* jobs.forget(job.id)
+    expect(yield* jobs.get(job.id)).toBeUndefined()
+  }).pipe(Effect.provide(jobsLayer)))
+
+  it.live("retains failed process exit codes and emits completion once", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const notified = yield* Deferred.make<BackgroundJob.Info>()
+      const notifications: BackgroundJob.Info[] = []
+      const job = yield* jobs.start({
+        type: "bash",
+        onComplete: (info) => Effect.sync(() => notifications.push(info)).pipe(Effect.andThen(Deferred.succeed(notified, info)), Effect.asVoid),
+        run: Effect.succeed({ output: "before failure", exitCode: 7, failed: true }),
+      })
+      expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "error", exitCode: 7, output: "before failure" } })
+      expect(yield* Deferred.await(notified)).toMatchObject({ status: "error", exitCode: 7 })
+      yield* jobs.cancel(job.id)
+      expect(notifications).toHaveLength(1)
+    }).pipe(Effect.provide(jobsLayer)),
+  )
+
+  it.live("preserves successful semantic nonzero exits", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const job = yield* jobs.start({ type: "bash", run: Effect.succeed({ output: "No matches found", exitCode: 1, failed: false }) })
+      expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "completed", exitCode: 1 } })
+    }).pipe(Effect.provide(jobsLayer)),
+  )
+
   it.live("tracks process-local work through explicit observation", () =>
     Effect.gen(function* () {
       const jobs = yield* BackgroundJob.Service

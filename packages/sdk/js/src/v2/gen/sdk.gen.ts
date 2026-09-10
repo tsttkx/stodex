@@ -434,6 +434,12 @@ import type {
   V2SessionRevertCommitResponses,
   V2SessionRevertStageErrors,
   V2SessionRevertStageResponses,
+  V2SessionShellOutputErrors,
+  V2SessionShellOutputResponses,
+  V2SessionShellsErrors,
+  V2SessionShellsResponses,
+  V2SessionStopShellErrors,
+  V2SessionStopShellResponses,
   V2SessionSwitchAgentErrors,
   V2SessionSwitchAgentResponses,
   V2SessionSwitchModelErrors,
@@ -6663,6 +6669,83 @@ export class Session4 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).get<V2SessionContextResponses, V2SessionContextErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/context",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List session background shells
+   */
+  public shells<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2SessionShellsResponses, V2SessionShellsErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/shell",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read the last 8KB of background shell output
+   */
+  public shellOutput<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      taskID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "taskID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      V2SessionShellOutputResponses,
+      V2SessionShellOutputErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/shell/{taskID}/output",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop a session background shell
+   */
+  public stopShell<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      taskID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "taskID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<V2SessionStopShellResponses, V2SessionStopShellErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/shell/{taskID}/stop",
       ...options,
       ...params,
     })

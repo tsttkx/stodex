@@ -7,8 +7,9 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js"
 import { dynamicTool, jsonSchema, type JSONSchema7, type Tool } from "ai"
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 import { createHash } from "node:crypto"
+import { McpRuntime } from "./runtime"
 
 const DEFAULT_TIMEOUT = 30_000
 const MAX_LIST_PAGES = 1_000
@@ -38,7 +39,11 @@ export async function paginate<T, R extends { nextCursor?: string }>(
 }
 
 export function defs(client: Client, timeout?: number) {
-  return listTools(client, timeout ?? DEFAULT_TIMEOUT).pipe(Effect.catch(() => Effect.void))
+  return listTools(client, timeout ?? DEFAULT_TIMEOUT).pipe(
+    Effect.retry({ times: 2, while: McpRuntime.transient, schedule: Schedule.exponential(1000) }),
+    Effect.tapError((error) => Effect.logWarning("MCP tool discovery failed", error)),
+    Effect.catch(() => Effect.void),
+  )
 }
 
 export function convertTool(
@@ -61,7 +66,8 @@ export function convertTool(
       const requestOptions = {
         resetTimeoutOnProgress: true,
         signal: options.abortSignal,
-        timeout,
+        timeout: McpRuntime.timeouts(timeout).idle,
+        maxTotalTimeout: McpRuntime.timeouts(timeout).overall,
         onprogress: () => {},
       }
       const result = invoke

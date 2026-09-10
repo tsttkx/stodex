@@ -34,6 +34,7 @@ test("StatusLine ignores parent input renders but updates from store changes", a
       },
     ],
     agents: [],
+    providers: [],
     pendingInputs: {},
     messages: {
       session: [
@@ -102,6 +103,37 @@ test("StatusLine ignores parent input renders but updates from store changes", a
     instances.get(stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
     await Bun.sleep(30)
     expect(stripAnsi(chunks.slice(modelRedrawAt).join("")).replace(/\s/g, "")).toContain("Selectedmodel")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test("child footer follows the official single permission and agent-status row", async () => {
+  const store = createStore({
+    sessionID: "main", permissionMode: "acceptEdits", sessions: [{ id: "child", parentID: "main", agent: "general" }],
+    models: [], providers: [], agents: [], pendingInputs: {}, messages: {}, status: { child: { type: "busy" } },
+  } as unknown as AppState)
+  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  const chunks: string[] = []
+  stdout.on("data", chunk => chunks.push(chunk.toString()))
+  const instance = renderSync(<ThemeProvider initialState="dark"><AppStoreContext.Provider value={store}>
+    <StatusLine sessionID="child" backgroundTasks={[{
+      type: "local_agent", id: "child", name: "general", description: "Task", status: "running", isBackgrounded: true,
+      startTime: 1, queuedCount: 0, toolUseCount: 0,
+    }]} />
+  </AppStoreContext.Provider></ThemeProvider>, {
+    stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
+  })
+  try {
+    await Bun.sleep(30)
+    const output = stripAnsi(chunks.join("")).replace(/\s/g, "")
+    expect(output).toContain("accepteditson(shift+tabtocycle)")
+    expect(output).toContain("←1agent")
+    expect(output).toContain("esctointerrupt")
+    expect(output).toContain("↓tomanage")
+    expect(output).not.toMatch(/@general|Nomodel|toreturn|0%/)
   } finally {
     instance.unmount()
     instance.cleanup()

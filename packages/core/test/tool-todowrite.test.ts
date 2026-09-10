@@ -129,7 +129,7 @@ describe("TodoWriteTool", () => {
         yield* executeTool(registry, call([{ content: "blocked", status: "completed", priority: "high" }])),
       ).toEqual({
         type: "error",
-        value: "Unable to update todos",
+        value: expect.stringContaining("Permission to use todowrite has been denied."),
       })
       expect(yield* service.get(sessionID)).toEqual([{ content: "keep", status: "pending", priority: "low" }])
       expect(assertions).toMatchObject([{ sessionID, action: "todowrite", resources: ["*"], save: ["*"] }])

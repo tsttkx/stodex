@@ -43,6 +43,8 @@ export function BaseTextInput({
     onPaste: props.onPaste,
     onInput: (input, key) => {
       if (key.escape && props.onCancel) {
+        // Dismiss prompt-owned UI before interrupting the active request.
+        if (props.onKeypress?.(input, key)) return;
         queueMicrotask(props.onCancel);
         return;
       }

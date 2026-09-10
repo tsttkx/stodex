@@ -24,6 +24,7 @@ import {
   UnknownProviderReason,
 } from "../schema"
 import { isContextOverflow } from "../provider-error"
+import { booleanEnvironment, numericEnvironment } from "./runtime-config"
 
 export interface Interface {
   readonly execute: (
@@ -37,6 +38,10 @@ export interface RetryOptions {
   readonly querySource?: QuerySource
   /** One request owns one retry budget across status and stream failures. */
   readonly state?: RetryState
+  /** Per-attempt request deadline; retries own independent, cancellable attempts. */
+  readonly timeoutMs?: number
+  readonly firstByteTimeoutMs?: number
+  readonly firstByteRetryTimeoutMs?: number
 }
 
 /** One bounded provider retry, reported before its delay is applied. */
@@ -54,6 +59,8 @@ export interface RetryState {
   remaining: number
   attempt: number
   capacityFailures: number
+  readonly persistent?: boolean
+  firstByteFailures?: number
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/LLM/RequestExecutor") {}
@@ -63,6 +70,8 @@ const DEFAULT_MAX_RETRIES = 10
 const MAX_529_RETRIES = 3
 const BASE_DELAY_MS = 500
 const MAX_DELAY_MS = 32_000
+const PERSISTENT_MAX_DELAY_MS = 300_000
+const PERSISTENT_RESET_CAP_MS = 6 * 60 * 60 * 1000
 const REDACTED = "<redacted>"
 
 const FOREGROUND_529_RETRY_SOURCES = new Set<QuerySource>([
@@ -284,10 +293,16 @@ const statusReason = (input: {
   if (input.status === 403) {
     return new AuthenticationReason({ message: input.message, kind: "insufficient-permissions", http: input.http })
   }
+  if (
+    input.status === 402 ||
+    ((input.status === 400 || input.status === 429) &&
+      /insufficient[-_\s]?(?:quota|balance|credits?|funds)|quota[-_\s]?(?:exceeded|exhausted)|exceeded your (?:current )?quota|out of (?:quota|credits?)|(?:credit )?balance is too low|payment required|billing (?:hard limit|not active)|spend(?:ing)? (?:cap|limit)|usage credits? (?:exhausted|exceeded)|余额不足|余额已用尽|欠费/i.test(
+        body,
+      ))
+  ) {
+    return new QuotaExceededReason({ message: input.message, http: input.http })
+  }
   if (input.status === 429) {
-    if (/insufficient[-_\s]?quota|quota[-_\s]?exceeded/i.test(body)) {
-      return new QuotaExceededReason({ message: input.message, http: input.http })
-    }
     return new RateLimitReason({
       message: input.message,
       retryAfterMs: input.retryAfterMs,
@@ -295,12 +310,7 @@ const statusReason = (input: {
       http: input.http,
     })
   }
-  if (
-    input.status === 400 ||
-    input.status === 404 ||
-    input.status === 413 ||
-    input.status === 422
-  ) {
+  if (input.status === 400 || input.status === 404 || input.status === 413 || input.status === 422) {
     return new InvalidRequestReason({
       message: input.message,
       classification: isContextOverflow(body) ? "context-overflow" : undefined,
@@ -386,13 +396,21 @@ const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: u
   })
 }
 
-const retryDelay = (error: LLMError, attempt: number) => {
-  if (error.retryAfterMs !== undefined) return Effect.succeed(Math.max(0, error.retryAfterMs))
-  const base = Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS)
+const retryDelay = (error: LLMError, state: RetryState) => {
+  if (error.retryAfterMs !== undefined && Number.isFinite(error.retryAfterMs))
+    return Effect.succeed(
+      Math.min(state.persistent ? PERSISTENT_RESET_CAP_MS : Number.MAX_SAFE_INTEGER, Math.max(0, error.retryAfterMs)),
+    )
+  const base = Math.min(
+    BASE_DELAY_MS * 2 ** (state.attempt - 1),
+    state.persistent ? PERSISTENT_MAX_DELAY_MS : MAX_DELAY_MS,
+  )
   return Random.nextBetween(base, base * 1.25).pipe(Effect.map((delay) => Math.round(delay)))
 }
 
 const shouldRetry = (error: LLMError, querySource: QuerySource | undefined) => {
+  // Billing failures cannot recover by waiting, even when a gateway says to retry.
+  if (error.reason._tag === "QuotaExceeded") return false
   if (
     error.reason._tag === "ProviderInternal" &&
     error.reason.status === 529 &&
@@ -407,24 +425,42 @@ const shouldRetry = (error: LLMError, querySource: QuerySource | undefined) => {
 }
 
 export const getDefaultMaxRetries = () =>
-  process.env.CLAUDE_CODE_MAX_RETRIES
-    ? Number.parseInt(process.env.CLAUDE_CODE_MAX_RETRIES, 10)
-    : DEFAULT_MAX_RETRIES
+  Math.floor(
+    numericEnvironment(
+      "CLAUDE_CODE_MAX_RETRIES",
+      booleanEnvironment("CLAUDE_CODE_RETRY_WATCHDOG") ? 300 : DEFAULT_MAX_RETRIES,
+      0,
+      booleanEnvironment("CLAUDE_CODE_RETRY_WATCHDOG") ? Number.MAX_SAFE_INTEGER : 15,
+    ),
+  )
 
-export const makeRetryState = (maxRetries = getDefaultMaxRetries()): RetryState => ({
-  maxRetries,
-  remaining: maxRetries,
-  attempt: 0,
-  capacityFailures: 0,
-})
+export const makeRetryState = (maxRetries = getDefaultMaxRetries()): RetryState => {
+  const persistent = booleanEnvironment("CLAUDE_CODE_RETRY_WATCHDOG")
+  const maximum =
+    Number.isSafeInteger(maxRetries) && maxRetries >= 0
+      ? Math.min(maxRetries, persistent ? Number.MAX_SAFE_INTEGER : 15)
+      : getDefaultMaxRetries()
+  return { maxRetries: maximum, remaining: maximum, attempt: 0, capacityFailures: 0, persistent }
+}
 
 const reserveRetry = (error: LLMError, state: RetryState, querySource: QuerySource | undefined) => {
-  if (!shouldRetry(error, querySource)) return false
+  if (!shouldRetry(error, state.persistent ? undefined : querySource)) return false
+  if (error.reason._tag === "Transport" && error.reason.kind === "FirstByteTimeout") {
+    state.firstByteFailures = (state.firstByteFailures ?? 0) + 1
+    if (!state.persistent && state.firstByteFailures > 1) return false
+  }
+  if (
+    state.persistent &&
+    (error.reason._tag === "RateLimit" || (error.reason._tag === "ProviderInternal" && error.reason.status === 529))
+  ) {
+    state.attempt++
+    return true
+  }
   if (error.reason._tag === "ProviderInternal" && error.reason.status === 529) {
     state.capacityFailures++
     if (state.capacityFailures >= MAX_529_RETRIES) return false
   }
-  if (state.remaining <= 0) return false
+  if (!Number.isSafeInteger(state.remaining) || state.remaining <= 0) return false
   state.remaining--
   state.attempt++
   return true
@@ -437,7 +473,7 @@ const retryStatusFailures = <A, R>(
 ): Effect.Effect<A, LLMError, R> =>
   Effect.catchTag(effect, "LLM.Error", (error): Effect.Effect<A, LLMError, R> => {
     if (!reserveRetry(error, state, options?.querySource)) return Effect.fail(error)
-    return retryDelay(error, state.attempt - 1).pipe(
+    return retryDelay(error, state).pipe(
       Effect.tap(
         (delayMs) =>
           options?.onRetry?.({ attempt: state.attempt, maxRetries: state.maxRetries, delayMs, error }) ?? Effect.void,
@@ -455,16 +491,20 @@ export const retryStreamFailures = <A, R>(
 ): Stream.Stream<A, LLMError, R> => {
   const emitted = { value: false }
   return stream().pipe(
-    Stream.tap(() => Effect.sync(() => {
-      emitted.value = true
-    })),
+    Stream.tap(() =>
+      Effect.sync(() => {
+        emitted.value = true
+      }),
+    ),
     Stream.catchTag("LLM.Error", (error) => {
-      if (emitted.value || !retryIf(error) || !reserveRetry(error, state, options?.querySource)) return Stream.fail(error)
+      if (emitted.value || !retryIf(error) || !reserveRetry(error, state, options?.querySource))
+        return Stream.fail(error)
       return Stream.unwrap(
-        retryDelay(error, state.attempt - 1).pipe(
+        retryDelay(error, state).pipe(
           Effect.tap(
             (delayMs) =>
-              options?.onRetry?.({ attempt: state.attempt, maxRetries: state.maxRetries, delayMs, error }) ?? Effect.void,
+              options?.onRetry?.({ attempt: state.attempt, maxRetries: state.maxRetries, delayMs, error }) ??
+              Effect.void,
           ),
           Effect.flatMap((delay) => Effect.sleep(delay)),
           Effect.as(retryStreamFailures(stream, retryIf, options, state)),
@@ -478,15 +518,68 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
   Service,
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
-    const executeOnce = (request: HttpClientRequest.HttpClientRequest) =>
+    const executeOnce = (request: HttpClientRequest.HttpClientRequest, timeoutMs: number, firstByteTimeout?: number) =>
       Effect.gen(function* () {
         const redactedNames = yield* Headers.CurrentRedactedNames
-        return yield* http
-          .execute(request)
-          .pipe(Effect.mapError(toHttpError(redactedNames)), Effect.flatMap(statusError(request, redactedNames)))
-    })
+        const response = http.execute(request).pipe(Effect.mapError(toHttpError(redactedNames)))
+        return yield* (
+          firstByteTimeout === undefined
+            ? response
+            : response.pipe(
+                Effect.timeoutOrElse({
+                  duration: firstByteTimeout,
+                  orElse: () =>
+                    Effect.fail(
+                      new LLMError({
+                        module: "RequestExecutor",
+                        method: "execute",
+                        reason: new TransportReason({
+                          kind: "FirstByteTimeout",
+                          message: `No response from API (waited ${Math.round(firstByteTimeout / 1000)}s). If a proxy or gateway holds responses until they complete, raise API_TIMEOUT_MS or CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS.`,
+                          http: new HttpContext({ request: requestDetails(request, redactedNames) }),
+                        }),
+                      }),
+                    ),
+                }),
+              )
+        ).pipe(
+          Effect.flatMap(statusError(request, redactedNames)),
+          Effect.timeoutOrElse({
+            duration: timeoutMs,
+            orElse: () =>
+              Effect.fail(
+                new LLMError({
+                  module: "RequestExecutor",
+                  method: "execute",
+                  reason: new TransportReason({
+                    message: `API request timed out after ${timeoutMs}ms`,
+                    kind: "Timeout",
+                    http: new HttpContext({ request: requestDetails(request, redactedNames) }),
+                  }),
+                }),
+              ),
+          }),
+        )
+      })
     return Service.of({
-      execute: (request, options) => retryStatusFailures(executeOnce(request), options?.state ?? makeRetryState(), options),
+      execute: (request, options) => {
+        const configured = options?.timeoutMs ?? numericEnvironment("API_TIMEOUT_MS", 600_000, 1)
+        const timeout = Number.isFinite(configured) && configured > 0 ? configured : 600_000
+        const state = options?.state ?? makeRetryState()
+        return retryStatusFailures(
+          Effect.suspend(() =>
+            executeOnce(
+              request,
+              timeout,
+              state.firstByteFailures
+                ? (options?.firstByteRetryTimeoutMs ?? options?.firstByteTimeoutMs)
+                : options?.firstByteTimeoutMs,
+            ),
+          ),
+          state,
+          options,
+        )
+      },
     })
   }),
 )

@@ -49,6 +49,9 @@ export function PermissionDialog({
   if (request.permission === "plan_exit" || request.permission === "plan.exit" || tool === "planexit") {
     return <ExitPlanPermission {...common} />
   }
+  if (request.permission === "bash" && (tool === "monitor" || request.metadata.monitor === true)) {
+    return <MonitorPermission {...common} />
+  }
   if (tool === "bash" || tool === "shell" || request.permission === "bash") {
     return <ShellPermission {...common} />
   }
@@ -117,11 +120,13 @@ function PermissionOptions({
   alwaysLabel,
   onReply,
   question = "Do you want to proceed?",
+  monitor = false,
 }: {
   request: PermissionRequest
   alwaysLabel?: React.ReactNode
   onReply: PermissionProps["onReply"]
   question?: React.ReactNode
+  monitor?: boolean
 }) {
   const [acceptFeedback, setAcceptFeedback] = useState("")
   const [rejectFeedback, setRejectFeedback] = useState("")
@@ -180,7 +185,7 @@ function PermissionOptions({
       />
       <Box marginTop={1}>
         <Text dimColor>
-          Esc to reject{((focused === "once" && !acceptInput) || (focused === "reject" && !rejectInput)) ? " · Tab to add feedback" : ""}
+          {monitor ? "Esc to cancel" : "Esc to reject"}{((focused === "once" && !acceptInput) || (focused === "reject" && !rejectInput)) ? monitor ? " · Tab to amend" : " · Tab to add feedback" : ""}
         </Text>
       </Box>
     </Box>
@@ -313,6 +318,26 @@ function ShellPermission(props: PermissionProps) {
         onReply={props.onReply}
         alwaysLabel={shellAlwaysLabel(props.request)}
       />
+    </PermissionFrame>
+  )
+}
+
+/** Layout verified against the user's official npm Monitor permission screenshot. */
+export function MonitorPermission(props: PermissionProps) {
+  const command = stringValue(props.request.metadata.command) ?? stringValue(props.input.command) ?? ""
+  const description = stringValue(props.request.metadata.description) ?? stringValue(props.input.description)
+  const reason = stringValue(props.request.metadata.reason)
+  return (
+    <PermissionFrame title="Monitor" worker={props.worker}>
+      <Box flexDirection="column" paddingX={2} paddingY={1}>
+        <Box borderStyle="single" borderColor="subtle" borderTop={false} borderRight={false} borderBottom={false} paddingLeft={1}>
+          <Text>{command}</Text>
+        </Box>
+        {description ? <Text dimColor>{description}</Text> : null}
+      </Box>
+      {reason ? <Box marginBottom={1}><Text>{reason}</Text></Box> : null}
+      <PermissionOptions request={props.request} onReply={props.onReply} monitor
+        alwaysLabel={props.request.metadata.securityCheck === true ? undefined : shellAlwaysLabel(props.request)} />
     </PermissionFrame>
   )
 }

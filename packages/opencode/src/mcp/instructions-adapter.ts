@@ -17,14 +17,16 @@ import { QuestionV2 } from "@opencode-ai/core/question"
 import { Tool } from "@opencode-ai/core/tool/tool"
 import { ToolFailure } from "@opencode-ai/llm"
 import { CallToolResultSchema, type ElicitRequestParams, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
-import { Effect, JsonSchema, Layer, Schema } from "effect"
+import { Deferred, Effect, JsonSchema, Layer, Schema } from "effect"
 import type { z } from "zod"
 import { MCP } from "."
 import { LspV2Tools } from "@/tool/lsp-v2"
 import { ConfigV2Tool } from "@/tool/config-v2"
 import { WorktreeV2Tools } from "@/tool/worktree-v2"
 import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
-import { BackgroundJob } from "@/background/job"
+import { BackgroundJob } from "@opencode-ai/core/background-job"
+import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
+import { McpRuntime } from "./runtime"
 import { Worktree } from "@/worktree"
 
 const MAX_MCP_RESOURCE_BLOB_BYTES = 10 * 1024 * 1024
@@ -137,6 +139,8 @@ export const toolsNode = (input: AdapterInput) =>
         const permission = yield* PermissionV2.Service
         const hooks = yield* Hook.Service
         const question = yield* QuestionV2.Service
+        const jobs = yield* BackgroundJob.Service
+        const outputStore = yield* ToolOutputStore.Service
         const cache = new Map<string, { readonly source: MCP.McpTool; readonly tool: Tool.AnyTool }>()
         const provide = <A, E>(effect: Effect.Effect<A, E>) =>
           Effect.gen(function* () {
@@ -227,15 +231,27 @@ export const toolsNode = (input: AdapterInput) =>
                             callID: toolContext.toolCallID,
                           },
                         })
-                        const result = yield* Effect.tryPromise({
+                        let lastProgressAt = -Infinity
+                        let background = false
+                        const elicitations = new Set<Promise<unknown>>()
+                        const run = Effect.tryPromise({
                           try: async (signal) => {
                             const serverName = source.server ?? "MCP"
                             const context = {
                               sessionID: toolContext.sessionID,
-                              ask: (questions: Parameters<MCP.ElicitationContext["ask"]>[0], signal?: AbortSignal) =>
-                                Effect.runPromise(question.ask({ sessionID: toolContext.sessionID, questions }), {
-                                  signal,
-                                }),
+                              ask: (
+                                questions: Parameters<MCP.ElicitationContext["ask"]>[0],
+                                requestSignal?: AbortSignal,
+                              ) => {
+                                const pending = Effect.runPromise(
+                                  question.ask({ sessionID: toolContext.sessionID, questions }),
+                                  {
+                                    signal: requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
+                                  },
+                                )
+                                elicitations.add(pending)
+                                return pending.finally(() => elicitations.delete(pending))
+                              },
                               onRequest: async (input: {
                                 readonly serverName: string
                                 readonly params: ElicitRequestParams
@@ -311,8 +327,32 @@ export const toolsNode = (input: AdapterInput) =>
                             const options = {
                               resetTimeoutOnProgress: true,
                               signal,
-                              timeout: source.timeout,
-                              onprogress: () => {},
+                              timeout: McpRuntime.timeouts(source.timeout, source.transport).idle,
+                              maxTotalTimeout: McpRuntime.timeouts(source.timeout, source.transport).overall,
+                              onprogress: (progress: { progress: number; total?: number; message?: string }) => {
+                                if (signal.aborted || !Number.isFinite(progress.progress)) return
+                                if (
+                                  background ||
+                                  (Date.now() - lastProgressAt < 100 && progress.progress !== progress.total)
+                                )
+                                  return
+                                lastProgressAt = Date.now()
+                                if (toolContext.onProgress)
+                                  Effect.runFork(
+                                    toolContext.onProgress({
+                                      structured: {
+                                        type: "mcp_progress",
+                                        status: "progress",
+                                        serverName,
+                                        toolName: source.def.name,
+                                        progress: progress.progress,
+                                        ...(Number.isFinite(progress.total) ? { total: progress.total } : {}),
+                                        progressMessage: progress.message,
+                                      },
+                                      content: [],
+                                    }),
+                                  )
+                              },
                             }
                             if (source.invoke)
                               return await source.invoke((args || {}) as Record<string, unknown>, context, options)
@@ -324,6 +364,70 @@ export const toolsNode = (input: AdapterInput) =>
                           },
                           catch: (error) =>
                             new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
+                        })
+                        const result = yield* Effect.gen(function* () {
+                          const timeout = McpRuntime.timeouts(source.timeout, source.transport).background
+                          if (
+                            timeout === 0 ||
+                            !toolContext.isMainConversation ||
+                            !toolContext.onBackgroundTask ||
+                            ["1", "true"].includes(
+                              process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS?.toLowerCase() ?? "",
+                            )
+                          )
+                            return yield* run
+                          const completed = yield* Deferred.make<CallToolResult, ToolFailure>()
+                          const job = yield* jobs.start({
+                            type: "mcp",
+                            title: `${source.server ?? "MCP"}: ${source.def.name}`,
+                            metadata: { sessionID: toolContext.sessionID, background: false },
+                            onPromote: Effect.sync(() => {
+                              background = true
+                            }),
+                            onComplete: (info) =>
+                              info.metadata?.background === true ? toolContext.onBackgroundTask!(info) : Effect.void,
+                            run: run.pipe(
+                              Effect.onExit((exit) => Deferred.done(completed, exit)),
+                              Effect.flatMap((output) =>
+                                !background
+                                  ? Effect.succeed({ output: "", failed: output.isError === true })
+                                  : Effect.gen(function* () {
+                                      const content = JSON.stringify(output)
+                                      const persisted = yield* outputStore.persist({
+                                        sessionID: toolContext.sessionID,
+                                        toolCallID: toolContext.toolCallID,
+                                        content,
+                                        isJson: true,
+                                      })
+                                      return {
+                                        output: Buffer.byteLength(content) > ToolOutputStore.MAX_BYTES ? ToolOutputStore.buildPersistedOutput(persisted) : content,
+                                        outputFile: persisted.filepath,
+                                        failed: output.isError === true,
+                                      }
+                                    }),
+                              ),
+                            ),
+                          })
+                          return yield* Effect.gen(function* () {
+                            const observed = yield* jobs.wait({ id: job.id, timeout })
+                            if (!observed.timedOut)
+                              return yield* Deferred.await(completed).pipe(Effect.ensuring(jobs.forget(job.id)))
+                            while (elicitations.size) yield* Effect.promise(() => Promise.allSettled([...elicitations]))
+                            const promoted = yield* jobs.promote(job.id)
+                            if (!promoted)
+                              return yield* Deferred.await(completed).pipe(Effect.ensuring(jobs.forget(job.id)))
+                            return {
+                              content: [
+                                {
+                                  type: "text" as const,
+                                  text: `MCP tool running in background with ID: ${job.id}. You will be notified when it completes. Use TaskOutput with task_id '${job.id}' to check the result.`,
+                                },
+                              ],
+                              task_id: job.id,
+                            }
+                          }).pipe(
+                            Effect.onInterrupt(() => jobs.cancel(job.id).pipe(Effect.andThen(jobs.forget(job.id)))),
+                          )
                         })
                         if (result.isError)
                           return yield* new ToolFailure({
@@ -344,11 +448,7 @@ export const toolsNode = (input: AdapterInput) =>
                           content: [{ type: "text" as const, text: JSON.stringify(result.structuredContent) }],
                         }
                       }).pipe(
-                        Effect.mapError((error) =>
-                          error instanceof ToolFailure
-                            ? error
-                            : new ToolFailure({ message: `Unable to execute MCP tool ${name}` }),
-                        ),
+                        Effect.mapError((error) => Tool.executionFailure(error, `Unable to execute MCP tool ${name}`)),
                       ),
                   })
                   cache.set(name, { source, tool })
@@ -359,7 +459,15 @@ export const toolsNode = (input: AdapterInput) =>
         })
       }),
     ),
-    deps: [Location.node, Project.node, PermissionV2.node, Hook.node, QuestionV2.node],
+    deps: [
+      Location.node,
+      Project.node,
+      PermissionV2.node,
+      Hook.node,
+      QuestionV2.node,
+      BackgroundJob.node,
+      ToolOutputStore.node,
+    ],
   })
 
 export const build = (input: {

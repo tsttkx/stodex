@@ -8,6 +8,7 @@ import * as ProviderShared from "../../protocols/shared"
 import { mergeJsonRecords, type LLMRequest } from "../../schema"
 import { LLMError, TransportReason } from "../../schema"
 import { makeRetryState, retryStreamFailures } from "../executor"
+import { booleanEnvironment, numericEnvironment } from "../runtime-config"
 
 export type JsonRequestInput<Body> = TransportPrepareInput<Body>
 
@@ -28,21 +29,12 @@ export interface StreamIdleWatchdogOptions {
   readonly timeoutMs: number
 }
 
-const isEnvTruthy = (value: string | boolean | undefined) => {
-  if (!value) return false
-  if (typeof value === "boolean") return value
-  return ["1", "true", "yes", "on"].includes(value.toLowerCase().trim())
-}
-
-export const StreamIdleWatchdog = Context.Reference<StreamIdleWatchdogOptions>(
-  "@opencode/LLM/StreamIdleWatchdog",
-  {
-    defaultValue: () => ({
-      enabled: isEnvTruthy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG),
-      timeoutMs: Number.parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || "", 10) || 90_000,
-    }),
-  },
-)
+export const StreamIdleWatchdog = Context.Reference<StreamIdleWatchdogOptions>("@opencode/LLM/StreamIdleWatchdog", {
+  defaultValue: () => ({
+    enabled: booleanEnvironment("CLAUDE_ENABLE_STREAM_WATCHDOG", true),
+    timeoutMs: Math.max(300_000, numericEnvironment("CLAUDE_STREAM_IDLE_TIMEOUT_MS", 300_000, 1)),
+  }),
+})
 
 export const withStreamIdleWatchdog = <A, E, R>(
   stream: Stream.Stream<A, E, R>,
@@ -200,7 +192,41 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
       Effect.gen(function* () {
         const watchdog = yield* StreamIdleWatchdog
         const route = `${request.model.provider}/${request.model.route.id}`
-        const retryOptions = { onRetry: runtime.onRetry, querySource: request.querySource, state: makeRetryState() }
+        const direct = new URL(prepared.request.url).hostname === "api.anthropic.com"
+        const anthropic = request.model.route.protocol === "anthropic-messages"
+        const byteEnabled = anthropic && booleanEnvironment("CLAUDE_ENABLE_BYTE_WATCHDOG", true)
+        const bodyEnabled = booleanEnvironment("API_FORCE_IDLE_TIMEOUT", !direct)
+        const common = process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS?.trim()
+        const byteTimeout = Math.max(
+          10_000,
+          numericEnvironment(
+            "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS",
+            common
+              ? Math.max(300_000, numericEnvironment("CLAUDE_STREAM_IDLE_TIMEOUT_MS", 300_000, 1))
+              : direct
+                ? 180_000
+                : 300_000,
+            1,
+            1_800_000,
+          ),
+        )
+        const apiTimeout = numericEnvironment("API_TIMEOUT_MS", 600_000, 1)
+        const bodyBytes = "contentLength" in prepared.request.body ? (prepared.request.body.contentLength ?? 0) : 0
+        const firstByte =
+          direct && byteEnabled && apiTimeout >= 11_000
+            ? Math.min(
+                apiTimeout - 1000,
+                Math.max(10_000, numericEnvironment("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", byteTimeout, 1, 1_800_000)) +
+                  Math.ceil(bodyBytes / 32_768) * 1000,
+              )
+            : undefined
+        const retryOptions = {
+          onRetry: runtime.onRetry,
+          querySource: request.querySource,
+          state: makeRetryState(),
+          firstByteTimeoutMs: firstByte,
+          firstByteRetryTimeoutMs: firstByte === undefined ? undefined : apiTimeout - 1000,
+        }
         return retryStreamFailures(
           () =>
             Stream.unwrap(
@@ -208,13 +234,18 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
                 Effect.map((response) =>
                   withStreamIdleWatchdog(
                     prepared.framing.frame(
-                      response.stream.pipe(
+                      withStreamIdleWatchdog(response.stream, route, {
+                        enabled: byteEnabled || bodyEnabled,
+                        timeoutMs: Math.min(byteEnabled ? byteTimeout : Infinity, bodyEnabled ? 300_000 : Infinity),
+                      }).pipe(
                         Stream.mapError((error) =>
-                          ProviderShared.eventError(
-                            route,
-                            `Failed to read ${route} stream`,
-                            ProviderShared.errorText(error),
-                          ),
+                          error instanceof LLMError
+                            ? error
+                            : ProviderShared.eventError(
+                                route,
+                                `Failed to read ${route} stream`,
+                                ProviderShared.errorText(error),
+                              ),
                         ),
                       ),
                     ),

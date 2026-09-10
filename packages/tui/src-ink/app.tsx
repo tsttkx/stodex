@@ -62,6 +62,7 @@ import type { WorkflowNavigation } from "../src-ccb/workflow/panel/navigation"
 import { CoordinatorTaskPanel } from "./CoordinatorAgentStatus"
 import { BackgroundTaskStatus } from "./tasks/BackgroundTaskStatus"
 import { BackgroundTasksDialog } from "./tasks/BackgroundTasksDialog"
+import { useBackgroundShells } from "./tasks/useBackgroundShells"
 import { buildTaskViewModel } from "./tasks/model"
 import type { BackgroundTask, LocalAgentTask, LocalDreamTask, LocalWorkflowTask } from "./tasks/types"
 import { TeammateViewHeader } from "./TeammateViewHeader"
@@ -151,6 +152,10 @@ export function TuiApp({
   const taskPermissions = useAppState((state) => state.permissions)
   const taskCoordinator = useAppState((state) => state.coordinator)
   const taskDynamicWorkflow = useAppState((state) => state.dynamicWorkflow)
+  const shellError = useCallback((error: unknown) => {
+    store.setState((state) => ({ ...state, error: error instanceof Error ? error.message : String(error) }))
+  }, [store])
+  const { shells, stopShell } = useBackgroundShells(sessionID, actions.listShells, actions.stopShell, shellError)
   const editorMode = useAppState((state) => state.editorMode)
   const [viewingAgentID, setViewingAgentID] = useState<string>()
   const [taskSelection, setTaskSelection] = useState<number>()
@@ -184,8 +189,8 @@ export function TuiApp({
     ],
   )
   const backgroundDialogTasks = useMemo(
-    () => taskView.dialogTasks.filter((task) => task.type !== "local_agent" || task.id !== viewingAgentID),
-    [taskView.dialogTasks, viewingAgentID],
+    () => [...shells.filter((task) => task.status === "running"), ...taskView.dialogTasks],
+    [shells, taskView.dialogTasks],
   )
   const viewedAgentTask = viewingAgentID
     ? taskView.agents.find((task) => task.id === viewingAgentID)
@@ -1322,10 +1327,10 @@ export function TuiApp({
   )
 
   useEffect(() => {
-    if (!hasTaskSelection) return
+    if (taskView.agents.length === 0 && taskView.dialogTasks.length === 0) return
     const interval = setInterval(() => setTaskNow(Date.now()), 1000)
     return () => clearInterval(interval)
-  }, [hasTaskSelection])
+  }, [taskView.agents.length, taskView.dialogTasks.length])
   useEffect(() => {
     if (!prompt.trim()) return
     const timer = setTimeout(() => setIsPromptInputActive(false), 1_500)
@@ -1571,15 +1576,6 @@ export function TuiApp({
         setOverlay("sessions")
         return
       }
-      if (key.escape && !prompt && viewingAgentID) {
-        event.stopImmediatePropagation()
-        if (viewedAgentTask?.status === "running") {
-          void actions.abortSession(viewingAgentID)
-          return
-        }
-        viewMain()
-        return
-      }
       if (key.leftArrow && !prompt && viewingAgentID) {
         event.stopImmediatePropagation()
         viewMain()
@@ -1802,8 +1798,15 @@ export function TuiApp({
     }} /> : overlay === "backgroundTasks" ? (
       <BackgroundTasksDialog
         tasks={backgroundDialogTasks}
+        shells={shells}
+        onStopShell={stopShell}
+        readShellOutput={actions.readShellOutput}
         onDone={closeOverlay}
         onLoadAgent={(sessionID) => void actions.loadSession(sessionID, true)}
+        onForegroundAgent={(sessionID) => {
+          closeOverlay()
+          viewAgent(sessionID)
+        }}
         onStopAgent={stopAgent}
         onStopWorkflow={stopWorkflow}
         onStopDream={stopDream}
@@ -1963,8 +1966,9 @@ export function TuiApp({
             {cursor ? <MessageActionsBar cursor={cursor} /> : <PromptInput
               value={prompt}
               active={taskSelection === undefined}
-              busy={busy}
+              busy={viewedAgentTask ? viewedAgentTask.status === "running" : busy}
               viewingAgentName={viewedAgentTask?.name}
+              viewingAgentTitle={viewedAgentTask?.description}
               commands={promptCommands}
               commandHandlers={commandHandlers}
               header={<GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />}
@@ -2047,7 +2051,7 @@ export function TuiApp({
               onCyclePermissionMode={actions.cyclePermissionMode}
               vimEnabled={editorMode === "vim"}
               onVimModeChange={setVimMode}
-              promptBorderColor={sessionPromptColor(viewedSession?.metadata) ?? "promptBorder"}
+              promptBorderColor={sessionPromptColor(viewedSession?.metadata) ?? (viewedAgentTask ? "cyan_FOR_SUBAGENTS_ONLY" : "promptBorder")}
               onDownFromEmpty={() => {
                 if (hasTaskSelection) setTaskSelection(minTaskSelection)
               }}
@@ -2307,7 +2311,7 @@ function StatusLineInner({
   const mode = permissionModeDisplay[permissionMode]
   const hasBackgroundTasks = backgroundTasks.length > 0
   const primaryItemCount = 1 + (hasBackgroundTasks ? 1 : 0)
-  const shouldShowModeHint = primaryItemCount < 2
+  const shouldShowModeHint = child || primaryItemCount < 2
   const modePart = (
     <Text color={mode.color}>
       {mode.symbol ? `${mode.symbol} ` : ""}{mode.title.toLowerCase()} on
@@ -2316,7 +2320,10 @@ function StatusLineInner({
       ) : null}
     </Text>
   )
-  const tasksPart = hasBackgroundTasks ? (
+  const agentCount = backgroundTasks.filter(task => task.type === "local_agent").length
+  const tasksPart = child && agentCount > 0 ? (
+    <Box onClick={() => onOpenTasks()}><Text dimColor>← {agentCount} agent{agentCount === 1 ? "" : "s"}</Text></Box>
+  ) : hasBackgroundTasks ? (
     <BackgroundTaskStatus
       tasks={backgroundTasks}
       selected={tasksSelected}
@@ -2345,19 +2352,12 @@ function StatusLineInner({
   }
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
-      <Box flexDirection="row" flexShrink={0} justifyContent="space-between" gap={1} height={1} overflow="hidden" paddingLeft={2} width={columns}>
+      {!child && <Box flexDirection="row" flexShrink={0} justifyContent="space-between" gap={1} height={1} overflow="hidden" paddingLeft={2} width={columns}>
         <Box flexDirection="row" flexShrink={1}>
-          {child ? <><Text bold>@{session?.agent ?? roleFromTitle(session?.title ?? "")}</Text><Text dimColor> · </Text></> : null}
           <Text>{model?.model.name ?? "No model"}</Text>{effort ? <Text dimColor> · {effort}</Text> : null}
         </Box><Spacer /><ContextProgress used={used} limit={model?.model.limit.context ?? 0} />
-      </Box>
+      </Box>}
       <Box height={1} overflow="hidden" paddingX={2}>
-        {child ? (
-          <Box flexShrink={0}>
-            <Text dimColor><KeyboardShortcutHint shortcut="←" action="return" /></Text>
-            {(modePart || tasksPart || parts.length > 0) ? <Text dimColor> · </Text> : null}
-          </Box>
-        ) : null}
         {modePart ? (
           <Box flexShrink={0}>
             {modePart}
@@ -2996,10 +2996,6 @@ function relativeTime(timestamp: number) {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
-}
-
-function roleFromTitle(title: string) {
-  return title.match(/@([\w-]+) subagent/)?.[1] ?? "agent"
 }
 
 function displayError(value: string) {

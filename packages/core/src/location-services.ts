@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect"
 import { AgentV2 } from "./agent"
 import { AISDK } from "./aisdk"
+import { BackgroundShellRegistry } from "./background-shell-registry"
 import { Catalog } from "./catalog"
 import { CommandV2 } from "./command"
 import { Config } from "./config"
@@ -50,6 +51,7 @@ import { TeamStore } from "./team-store"
 export { LocationServiceMap } from "./location-service-map"
 
 export const locationServices = LayerNode.group([
+  BackgroundShellRegistry.node,
   Location.node,
   Policy.node,
   Config.node,

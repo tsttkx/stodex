@@ -10,10 +10,11 @@ import { SessionSchema } from "../session/schema"
 import { ToolOutputStore } from "../tool-output-store"
 import { Wildcard } from "../util/wildcard"
 import { ApplicationTools } from "./application-tools"
-import { definition, permission, settle, validateName, type AnyTool, type Progress, type RegistrationError, type SpawnInput, type SpawnResult } from "./tool"
+import { definition, permission, settle, validateName, type AnyTool, type MonitorEvent, type Progress, type RegistrationError, type SpawnInput, type SpawnResult } from "./tool"
 import { Tools } from "./tools"
 import { makeLocationNode } from "../effect/app-node"
 import type { SkillV2 } from "../skill"
+import type { BackgroundJob } from "../background-job"
 
 export type ExecuteInput = {
   readonly sessionID: SessionSchema.ID
@@ -23,6 +24,9 @@ export type ExecuteInput = {
   readonly definitions?: ReadonlyArray<ToolDefinition>
   readonly skills?: ReadonlyArray<SkillV2.Info>
   readonly onProgress?: (progress: Progress) => Effect.Effect<void>
+  readonly onBackgroundTask?: (info: BackgroundJob.Info) => Effect.Effect<void>
+  readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
+  readonly isMainConversation?: boolean
   readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
   readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }
@@ -95,12 +99,18 @@ const registryLayer = Layer.effect(
         tools: input.definitions ?? definitions,
         skills: input.skills,
         ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+          onBackgroundTask: input.onBackgroundTask,
+          onMonitorEvent: input.onMonitorEvent,
+        isMainConversation: input.isMainConversation,
         spawnAgent: input.spawnAgent,
         interruptSession: input.interruptSession,
       }).pipe(
         Effect.map((output) => ({ output })),
         Effect.catchTag("LLM.ToolFailure", (failure) =>
-          Effect.succeed({ result: { type: "error" as const, value: failure.message } }),
+          Effect.succeed({
+            result: { type: "error" as const, value: failure.message },
+            ...(failure.metadata ? { output: { structured: { ...failure.metadata, error: failure.message }, content: [] } } : {}),
+          }),
         ),
       )
       if ("result" in pending) return pending

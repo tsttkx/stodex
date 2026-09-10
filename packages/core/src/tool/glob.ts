@@ -1,6 +1,5 @@
 export * as GlobTool from "./glob"
 
-import { ToolFailure } from "@opencode-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import path from "path"
 import { makeLocationNode } from "../effect/app-node"
@@ -21,7 +20,7 @@ export const Input = Schema.Struct({
     description: "Relative directory to search. Defaults to the active Location.",
   }),
   limit: FileSystem.GlobInput.fields.limit.annotate({
-    description: "Maximum results to return",
+    description: "Maximum results to return. Defaults to 100; narrow the pattern or raise the limit for more results.",
   }),
 })
 
@@ -49,12 +48,23 @@ const layer = Layer.effectDiscard(
             "Find files by glob pattern within the active Location. Returns concise relative file resources. Use a relative path to narrow the search and limit to bound the result count.",
           input: Input,
           output: Output,
-          toModelOutput: ({ output }) => [
+          structured: Output,
+          toStructuredOutput: ({ input, output }) =>
+            output
+              .slice(0, input.limit ?? 100)
+              .map((entry) => FileSystem.Entry.make({ ...entry, path: RelativePath.make(entry.path) })),
+          toModelOutput: ({ input, output }) => [
             {
               type: "text",
-              text: toModelOutput(
-                output.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
-              ),
+              text:
+                toModelOutput(
+                  output
+                    .slice(0, input.limit ?? 100)
+                    .map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
+                ) +
+                (output.length > (input.limit ?? 100)
+                  ? "\n\n(Results are truncated. Consider using a more specific path or pattern.)"
+                  : ""),
             },
           ],
           execute: (input, context) =>
@@ -77,7 +87,7 @@ const layer = Layer.effectDiscard(
                 .glob({
                   cwd,
                   pattern: input.pattern,
-                  limit: input.limit ?? Number.MAX_SAFE_INTEGER,
+                  limit: (input.limit ?? 100) + 1,
                 })
                 .pipe(
                   Effect.map((result) =>
@@ -90,7 +100,9 @@ const layer = Layer.effectDiscard(
                   ),
                 )
             }).pipe(
-              Effect.mapError(() => new ToolFailure({ message: `Unable to find files matching ${input.pattern}` })),
+              Effect.mapError((error) =>
+                Tool.executionFailure(error, `Unable to find files matching ${input.pattern}`),
+              ),
             ),
         }),
       })

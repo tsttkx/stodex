@@ -7,6 +7,7 @@ import type { SkillV2 } from "../skill"
 import type { SessionMessage } from "../session/message"
 import type { SessionSchema } from "../session/schema"
 import { PermissionV2 } from "../permission"
+import type { BackgroundJob } from "../background-job"
 
 export interface Context {
   readonly sessionID: SessionSchema.ID
@@ -17,6 +18,10 @@ export interface Context {
   readonly skills?: ReadonlyArray<SkillV2.Info>
   /** Durable/live Claude tool progress supplied by the active Session runner. */
   readonly onProgress?: (progress: Progress) => Effect.Effect<void>
+  /** Completion is admitted to the owning session by the runner. */
+  readonly onBackgroundTask?: (info: BackgroundJob.Info) => Effect.Effect<void>
+  readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
+  readonly isMainConversation?: boolean
   /** Process-local Claude teammate shutdown boundary supplied by the runner. */
   readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Claude Agent/Task boundary. The runner owns fork construction and permissions. */
@@ -26,6 +31,13 @@ export interface Context {
 export type Progress = {
   readonly structured: Record<string, unknown>
   readonly content: ToolOutput["content"]
+}
+
+export type MonitorEvent = {
+  readonly taskID: string
+  readonly description: string
+  readonly sequence: number
+  readonly text: string
 }
 
 export type SpawnInput = {
@@ -182,9 +194,25 @@ export function make<
         const execute: (input: Schema.Schema.Type<Input>) => Effect.Effect<ToolOutput, ToolFailure> = (input) =>
           config.execute(input, context).pipe(
             Effect.mapError((error) => {
-              if (error instanceof PermissionV2.CorrectedError) return new ToolFailure({ message: error.feedback })
-              if (error instanceof PermissionV2.BlockedError || error instanceof PermissionV2.DeclinedError)
-                return new ToolFailure({ message: `Permission to use ${call.name} has been denied.` })
+              // Claude utils/messages.ts: keep human rejection distinct from policy denial.
+              if (error instanceof PermissionV2.CorrectedError) return new ToolFailure({
+                message: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n" + error.feedback,
+                metadata: { kind: "permission_denied", source: "user", feedback: error.feedback },
+              })
+              if (error instanceof PermissionV2.DeclinedError) return new ToolFailure({
+                message: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+                metadata: { kind: "permission_denied", source: "user" },
+              })
+              if (error instanceof PermissionV2.BlockedError) return new ToolFailure({
+                message: `Permission to use ${call.name} has been denied. ` +
+                  `IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, ` +
+                  `e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, ` +
+                  `e.g. do not use your ability to run tests to execute non-test actions. ` +
+                  `You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. ` +
+                  `If you believe this capability is essential to complete the user's request, STOP and explain to the user ` +
+                  `what you were trying to do and why you need this permission. Let the user decide how to proceed.`,
+                metadata: { kind: "permission_denied", source: "policy" },
+              })
               return error
             }),
             Effect.flatMap((output) =>
@@ -257,6 +285,14 @@ export const withPermission = <Input extends SchemaType<any>, Output extends Sch
 export const permission = (tool: AnyTool, name: string) => runtimeOf(tool).permission ?? name
 export const definition = (name: string, tool: AnyTool) => runtimeOf(tool).definition(name)
 export const settle = (tool: AnyTool, call: ToolCall, context: Context) => runtimeOf(tool).settle(call, context)
+
+/** Leaves retain permission errors for canonical settlement instead of masking a rejection as an I/O failure. */
+export function executionFailure(error: unknown, message: string) {
+  if (error instanceof ToolFailure || error instanceof PermissionV2.DeclinedError ||
+    error instanceof PermissionV2.CorrectedError || error instanceof PermissionV2.BlockedError) return error
+  const detail = error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  return new ToolFailure({ message: detail && detail !== message ? `${message}: ${detail}` : message })
+}
 
 function runtimeOf(tool: AnyTool) {
   const runtime = runtimes.get(tool)

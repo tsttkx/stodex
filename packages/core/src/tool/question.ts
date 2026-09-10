@@ -90,7 +90,7 @@ const layer = Layer.effectDiscard(
                 sessionID: context.sessionID,
                 agent: context.agent,
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-              }).pipe(Effect.mapError(() => new ToolFailure({ message: "Permission denied: question" })))
+              }).pipe(Effect.mapError((error) => Tool.executionFailure(error, "Unable to ask question")))
               const response = yield* question.askDetailed({
                 sessionID: context.sessionID,
                 questions: input.questions,
