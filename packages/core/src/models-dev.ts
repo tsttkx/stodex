@@ -124,6 +124,7 @@ export const Provider = Schema.Struct({
 export type Provider = Schema.Schema.Type<typeof Provider>
 
 const Catalog = Schema.Record(Schema.String, Provider)
+const isCatalog = Schema.is(Catalog)
 
 export type Catalog = Record<string, Provider>
 
@@ -205,7 +206,9 @@ const layer = Layer.effect(
     })
 
     const validate = Effect.fn("ModelsDev.validate")(function* (input: unknown) {
-      const decoded = yield* Schema.decodeUnknownEffect(Catalog)(input)
+      // This catalog contains no decoding transforms. Validate the original
+      // rows directly; retain the decoder's detailed issue on malformed data.
+      const decoded = isCatalog(input) ? input : yield* Schema.decodeUnknownEffect(Catalog)(input)
       const providers = Object.entries(decoded)
       if (providers.length === 0) {
         return yield* new CatalogValidationError({ message: "Model catalog is empty" })

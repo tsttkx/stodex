@@ -243,18 +243,6 @@ export const Plugin = define({
             }
           }
         }
-        for (const record of catalog.provider.list()) {
-          for (const model of record.models.values()) {
-            if (!model.thinking) continue
-            catalog.model.update(record.provider.id, model.id, (draft) => {
-              if (draft.thinking)
-                draft.thinking.efforts = draft.thinking.efforts.filter((effort) =>
-                  draft.variants.some((variant) => variant.id === effort),
-                )
-            })
-          }
-        }
-
         const configuredProviders = new Set(
           files.flatMap((file) => Object.keys(file.info.providers ?? {})).map((id) => ProviderV2.ID.make(id)),
         )
@@ -264,7 +252,19 @@ export const Plugin = define({
         ])
         for (const record of catalog.provider.list()) {
           const providerID = ProviderV2.ID.make(record.provider.id)
-          if (providerID === ProviderV2.ID.opencode || !available.has(providerID)) catalog.provider.remove(providerID)
+          if (providerID === ProviderV2.ID.opencode || !available.has(providerID)) {
+            catalog.provider.remove(providerID)
+            continue
+          }
+          for (const model of record.models.values()) {
+            if (!model.thinking) continue
+            catalog.model.update(record.provider.id, model.id, (draft) => {
+              if (draft.thinking)
+                draft.thinking.efforts = draft.thinking.efforts.filter((effort) =>
+                  draft.variants.some((variant) => variant.id === effort),
+                )
+            })
+          }
         }
       }),
     )

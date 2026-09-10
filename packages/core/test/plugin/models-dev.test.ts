@@ -29,6 +29,50 @@ const layer = AppNodeBuilder.build(LayerNode.group([Catalog.node, Integration.no
 const it = testEffect(layer)
 
 describe("ModelsDevPlugin", () => {
+  it.effect("defers unused models and keeps baseline policy independent of later provider API changes", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const integrations = yield* Integration.Service
+      const reads: string[] = []
+      const providerID = ProviderV2.ID.make("acme")
+      const modelID = ModelV2.ID.make("gpt-5.4")
+      const models = ModelsDev.Service.of({
+        get: () => Effect.succeed({
+          acme: {
+            id: "acme", name: "Acme", env: ["UNCONFIGURED_ACME_KEY"],
+            npm: "@ai-sdk/openai", api: "https://api.acme.test/v1",
+            get models() {
+              reads.push("acme")
+              return {
+                "gpt-5.4": {
+                  id: "gpt-5.4", name: "GPT-5.4", release_date: "2026-01-01",
+                  attachment: true, reasoning: true, tool_call: true,
+                  limit: { context: 1_000_000, output: 128_000 },
+                },
+              }
+            },
+          },
+        }),
+        refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
+        status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
+      })
+      yield* ModelsDevPlugin.effect(host({
+        catalog: catalogHost(catalog), integration: integrationHost(integrations),
+      })).pipe(Effect.provideService(ModelsDev.Service, models))
+      expect((yield* catalog.provider.all()).length).toBe(1)
+      expect(yield* catalog.model.available()).toEqual([])
+      expect(reads).toEqual([])
+      yield* catalog.transform((editor) => editor.provider.update(providerID, (provider) => {
+        provider.api = { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://relay.test/v1" }
+      }))
+      expect(reads).toEqual([])
+      const model = yield* catalog.model.get(providerID, modelID)
+      expect(model?.variants.find((variant) => variant.id === "high")?.body).toEqual({ reasoning: { effort: "high" } })
+      yield* catalog.model.get(providerID, modelID)
+      expect(reads).toEqual(["acme"])
+    }),
+  )
+
   it.effect("excludes retired models and their modes after catalog refresh", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service

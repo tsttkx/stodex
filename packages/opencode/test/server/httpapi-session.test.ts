@@ -276,6 +276,22 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("forwards lightweight session listing and keeps full reads authoritative", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const metadata = { claudeTag: "keep", permissionMode: "auto", forkTranscript: { messages: ["history".repeat(50_000)] } }
+      const created = yield* createSession({ title: "fork metadata", metadata })
+      const headers = { "x-opencode-directory": test.directory }
+      const listed = yield* requestJson<Session.Info[]>(`${SessionPaths.list}?includeForkTranscript=false`, { headers })
+      expect(listed.find((session) => session.id === created.id)?.metadata).toEqual({ claudeTag: "keep", permissionMode: "auto" })
+      expect(JSON.stringify(listed).length).toBeLessThan(2_000)
+      const full = yield* requestJson<Session.Info>(pathFor(SessionPaths.get, { sessionID: created.id }), { headers })
+      expect(full.metadata).toEqual(metadata)
+      const unabridged = yield* requestJson<Session.Info[]>(SessionPaths.list, { headers })
+      expect(unabridged.find((session) => session.id === created.id)?.metadata).toEqual(metadata)
+    }),
+  )
+
   it.effect("maps busy sessions to public session busy errors", () =>
     Effect.gen(function* () {
       const sessionID = SessionID.descending()

@@ -34,6 +34,8 @@ export type Draft = {
     remove: (providerID: ProviderV2.ID) => void
   }
   model: {
+    /** Register baseline models before later transforms read or update them. */
+    defer: (providerID: ProviderV2.ID, load: (models: ProviderRecord["models"]) => void) => void
     get: (providerID: ProviderV2.ID, modelID: ModelV2.ID) => ModelV2.Info | undefined
     update: (providerID: ProviderV2.ID, modelID: ModelV2.ID, fn: (model: ModelV2.MutableInfo) => void) => void
     remove: (providerID: ProviderV2.ID, modelID: ModelV2.ID) => void
@@ -127,6 +129,31 @@ const layer = Layer.effect(
             },
           },
           model: {
+            defer: (providerID, load) => {
+              result.provider.update(providerID, () => {})
+              const record = draft.providers.get(providerID)!
+              const previous = record.models
+              Object.defineProperty(record, "models", {
+                configurable: true,
+                enumerable: true,
+                get: () => {
+                  const models = new Map(previous)
+                  load(models)
+                  for (const [id, model] of models) {
+                    model.id = id
+                    model.providerID = providerID
+                    normalizeApi(model)
+                  }
+                  Object.defineProperty(record, "models", {
+                    configurable: true,
+                    enumerable: true,
+                    writable: true,
+                    value: models,
+                  })
+                  return models
+                },
+              })
+            },
             get: (providerID, modelID) => draft.providers.get(providerID)?.models.get(modelID),
             update: (providerID, modelID, fn) => {
               let record = draft.providers.get(providerID)
@@ -210,7 +237,16 @@ const layer = Layer.effect(
 
         available: Effect.fn("CatalogV2.model.available")(function* () {
           const providers = new Set((yield* result.provider.available()).map((provider) => provider.id))
-          return (yield* result.model.all()).filter((model) => providers.has(model.providerID) && model.enabled)
+          return pipe(
+            Array.fromIterable(state.get().providers.values()),
+            Array.filter((record) => providers.has(record.provider.id)),
+            Array.flatMap((record) =>
+              Array.fromIterable(record.models.values())
+                .filter((model) => model.enabled)
+                .map((model) => projectModel(model, record.provider)),
+            ),
+            Array.sortWith((item) => item.time.released, Order.flip(Order.Number)),
+          )
         }),
 
         default: Effect.fn("CatalogV2.model.default")(function* () {

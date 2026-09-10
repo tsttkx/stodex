@@ -10,17 +10,20 @@ export function bootstrap(client: Client) {
         ),
       )
     : Promise.resolve([])
+  const core = Promise.all([
+    client.config.providers({}, { throwOnError: true }),
+    client.app.agents({}, { throwOnError: true }),
+    client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" }),
+    client.session.status(),
+    client.permission.list(),
+    client.question.list(),
+    permissionSources,
+  ])
   return {
-    commands: client.command.list({}, { throwOnError: true }),
-    skills: client.v2.skill.list({}, { throwOnError: true }),
-    core: Promise.all([
-      client.config.providers({}, { throwOnError: true }),
-      client.app.agents({}, { throwOnError: true }),
-      client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200 }),
-      client.session.status(),
-      client.permission.list(),
-      client.question.list(),
-      permissionSources,
-    ]),
+    core,
+    // MCP prompts and skill discovery must not compete with initial model and
+    // permission loading in the worker. They remain independent of each other.
+    commands: core.then(() => client.command.list({}, { throwOnError: true })),
+    skills: core.then(() => client.v2.skill.list({}, { throwOnError: true })),
   }
 }

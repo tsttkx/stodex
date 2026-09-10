@@ -21,6 +21,46 @@ import { InstanceStore } from "@/project/instance-store"
 import { testEffect } from "../lib/effect"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import type { ModelsDev } from "@opencode-ai/core/models-dev"
+
+test("catalog models materialize on demand and public configuration stays isolated", () => {
+  let reads = 0
+  const models: ModelsDev.Provider["models"] = {
+    probe: {
+      id: "probe",
+      name: "Probe",
+      release_date: "2026-09-01",
+      attachment: false,
+      reasoning: false,
+      tool_call: true,
+      cost: { input: 1, output: 2 },
+      limit: { context: 100_000, output: 10_000 },
+      experimental: { modes: { fast: { cost: { input: 3, output: 4 }, provider: { body: { fast_mode: true } } } } },
+    },
+  }
+  const provider = Provider.fromModelsDevProvider({
+    id: "lazy-catalog",
+    name: "Lazy catalog",
+    env: ["LAZY_API_KEY"],
+    get models() {
+      reads++
+      return models
+    },
+  })
+  expect(provider.name).toBe("Lazy catalog")
+  expect(Object.keys(provider)).toContain("models")
+  expect(reads).toBe(0)
+  expect(Object.keys(provider.models)).toEqual(["probe", "probe-fast"])
+  expect(provider.models["probe-fast"].options).toEqual({ fastMode: true })
+  expect(provider.models["probe-fast"].cost.input).toBe(3)
+  const publicProvider = Provider.toPublicInfo(provider)
+  publicProvider.models.probe.limit.context = 50_000
+  delete publicProvider.models["probe-fast"]
+  expect(provider.models.probe.limit.context).toBe(100_000)
+  expect(provider.models["probe-fast"]).toBeDefined()
+  expect(reads).toBe(1)
+  expect(structuredClone(provider)).toEqual(provider)
+})
 
 const originalEnv = new Map<string, string | undefined>()
 

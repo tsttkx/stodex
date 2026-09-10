@@ -30,6 +30,32 @@ afterEach(async () => {
 })
 
 describe("session.list", () => {
+  it.instance("lightweight lists omit fork history without changing the stored session", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const metadata = {
+        permissionMode: "auto",
+        claudeTag: "keep-tag",
+        staticWorkflow: { executionID: "keep-run" },
+        forkTranscript: { systemPrompt: "system context", messages: [{ text: "history ".repeat(40_000) }] },
+      }
+      const child = yield* withSession({ title: "large fork", metadata })
+      const empty = yield* withSession({ title: "no metadata" })
+      const compact = yield* session.list({ includeForkTranscript: false })
+      const summary = compact.find((entry) => entry.id === child.id)
+      expect(summary?.metadata).toEqual({
+        permissionMode: "auto",
+        claudeTag: "keep-tag",
+        staticWorkflow: { executionID: "keep-run" },
+      })
+      expect(compact.find((entry) => entry.id === empty.id)?.metadata).toEqual(empty.metadata)
+      expect(JSON.stringify(summary).length).toBeLessThan(2_000)
+      expect((yield* session.get(child.id)).metadata).toEqual(metadata)
+      expect((yield* session.list()).find((entry) => entry.id === child.id)?.metadata).toEqual(metadata)
+      expect((yield* session.list({ includeForkTranscript: true })).find((entry) => entry.id === child.id)?.metadata).toEqual(metadata)
+    }),
+  )
+
   it.instance(
     "does not filter by directory when directory is omitted",
     () =>

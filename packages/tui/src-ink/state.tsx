@@ -37,6 +37,7 @@ import type {
 } from "@opencode-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
+import { completeSessionMetadata } from "./session-metadata"
 import { Identifier } from "./id"
 import { nextPermissionMode, permissionModeRules, withPermissionModeRules } from "./permission-mode"
 import type { PermissionMode } from "./permission-mode"
@@ -410,14 +411,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ...(state.sessions.find((session) => session.id === target)?.permission ?? []),
         ])
       }
-      const promise = client.session
-        .update(
+      const promise = completeSessionMetadata(client, target, {
+        ...(state.sessions.find((session) => session.id === target)?.metadata ?? {}),
+        permissionMode: state.permissionMode,
+      }).then((metadata) => client.session.update(
           {
             sessionID: target,
-            metadata: {
-              ...(state.sessions.find((session) => session.id === target)?.metadata ?? {}),
-              permissionMode: state.permissionMode,
-            },
+            metadata,
             permission: withPermissionModeRules(
               baseSessionPermissions.current.get(target) ?? [],
               state.permissionMode,
@@ -425,7 +425,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             ),
           },
           { throwOnError: true },
-        )
+        ))
         .then(() => undefined)
       permissionSync.current.set(target, { mode: state.permissionMode, promise })
       void promise.catch((error) => {
@@ -608,7 +608,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const refreshSessions = useCallback(async () => {
-    const result = await client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200 })
+    const result = await client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" })
     store.setState((current) => ({
       ...current,
       sessions: (result.data ?? []).toSorted((left, right) => right.time.updated - left.time.updated),
@@ -949,10 +949,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     async (metadata: Record<string, unknown>) => {
       const sessionID = store.getState().sessionID
       if (!sessionID) return
-      await client.session.update({ sessionID, metadata }, { throwOnError: true })
+      const complete = await completeSessionMetadata(client, sessionID, metadata)
+      await client.session.update({ sessionID, metadata: complete }, { throwOnError: true })
       store.setState((current) => ({
         ...current,
-        sessions: current.sessions.map((session) => (session.id === sessionID ? { ...session, metadata } : session)),
+        sessions: current.sessions.map((session) => (session.id === sessionID ? { ...session, metadata: complete } : session)),
       }))
     },
     [client, store],

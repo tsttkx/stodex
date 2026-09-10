@@ -9,7 +9,7 @@ import chalk from "chalk"
 import figures from "figures"
 import React from "react"
 import stripAnsi from "strip-ansi"
-import type { Frame } from "../../ink/src/core/frame.js"
+import type { Frame, FrameEvent } from "../../ink/src/core/frame.js"
 import type { StylePool } from "../../ink/src/core/screen.js"
 import { cellAt } from "../../ink/src/core/screen.js"
 import { finishSelection, getSelectedText, startSelection, updateSelection } from "../../ink/src/core/selection.js"
@@ -10398,6 +10398,138 @@ test("multiline copy selection survives real wheel bursts and scrolling back in 
   }
 }, 15000)
 
+test("terminal tab follows live session status, related approvals, questions and renaming across ctrl+o", async () => {
+  const previousTitle = process.title
+  const current = session("terminal-tab", "问题解决状态")
+  const child = { ...session("terminal-tab-child", "Child"), parentID: current.id }
+  const unrelated = session("terminal-tab-unrelated", "Unrelated")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child, unrelated])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${current.id}/message`) return Response.json([assistantMessage(current.id, "TITLE_HISTORY", 10, 2, 0)])
+      return fallback(value)
+    },
+  })
+  const title = () => process.platform === "win32" ? process.title
+    : [...harness.chunks.join("").matchAll(/\x1b\]0;([^\x07]*)\x07/g)].at(-1)?.[1]
+  try {
+    await waitFor(() => title() === "✳ 问题解决状态")
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } } })
+    await waitFor(() => /^[◐◓◑◒] 问题解决状态$/.test(title() ?? ""))
+    harness.stdin.write("\u000f")
+    await waitFor(() => frontScreen(harness).includes("Showing detailed transcript"))
+    expect(title()).toMatch(/^[◐◓◑◒] 问题解决状态$/)
+    harness.stdin.write("\u000f")
+    await waitFor(() => frontScreen(harness).includes("Message Stodex"))
+    emit(permissionAsked("unrelated-title-permission", unrelated.id, "echo unrelated"))
+    await Bun.sleep(100)
+    expect(title()).toMatch(/^[◐◓◑◒] 问题解决状态$/)
+    emit(permissionAsked("child-title-permission", child.id, "echo child"))
+    await waitFor(() => title() === "? 问题解决状态")
+    emit({ directory: "D:\\techCode", payload: { type: "permission.replied", properties: { sessionID: child.id, requestID: "child-title-permission", reply: "once" } } })
+    await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
+    emit({ directory: "D:\\techCode", payload: { type: "question.asked", properties: {
+      id: "title-question", sessionID: current.id,
+      questions: [{ header: "Next", question: "Continue?", options: [{ label: "Yes", description: "Continue" }, { label: "No", description: "Stop" }], multiple: false }],
+    } } })
+    await waitFor(() => title() === "? 问题解决状态")
+    emit({ directory: "D:\\techCode", payload: { type: "question.replied", properties: { sessionID: current.id, requestID: "title-question", answers: [["Yes"]] } } })
+    await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    await waitFor(() => title() === "✳ 问题解决状态")
+    emit({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: { ...current, title: "改名后的会话" } } } })
+    await waitFor(() => title() === "✳ 改名后的会话")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (process.platform === "win32") process.title = previousTitle
+  }
+}, 15_000)
+
+test.each([false, true])("ctrl+o keeps every committed fullscreen frame nonblank across scrolled history switches (grouped=%s)", async (grouped) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const current = session("transcript-switch-frames", "Transcript switch frames")
+  const messages = Array.from({ length: 180 }, (_, index) =>
+    assistantMessage(current.id, grouped && index % 20 !== 0 ? "" : `SWITCH_ROW_${index}`, 100, 10, 0,
+      Array.from({ length: 60 }, (_, line) => `SWITCH_ROW_${index}_${line}`).join("\n"),
+      `switch-${index}`, "bash", { command: grouped ? `cat SWITCH_ROW_${index}.txt` : `printf SWITCH_ROW_${index}` }),
+  )
+  messages.push(assistantMessage(current.id, "SWITCH_TAIL_COMPLETE", 100, 10, 0, undefined, "tail"))
+  const fallback = agentsFetch()
+  const frames: string[] = []
+  let tracking = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, rows: 24, columns: 80,
+    onFrame: () => { if (tracking) frames.push(frontScreen(harness)) },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+      return fallback(value)
+    },
+  })
+  try {
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)!
+    // Exercise production's deferred paint, after refs and layout effects.
+    // The default test reconciler paints immediately during the commit.
+    const root = (ink as unknown as { rootNode: { onImmediateRender?: () => void; onRender?: () => void } }).rootNode
+    root.onImmediateRender = root.onRender
+    ink.setAltScreenActive(true)
+    await waitFor(() => frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
+    harness.stdin.write("CTRL_O_DRAFT")
+    await waitFor(() => frontScreen(harness).includes("CTRL_O_DRAFT"))
+    const start = harness.chunks.length
+    tracking = true
+    for (let index = 0; index < 8; index++) {
+      for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
+      await Bun.sleep(index % 2 === 0 ? 1 : 50)
+      const beforeSwitch = frames.length
+      harness.stdin.write("\u000f")
+      const footer = index % 2 === 0 ? "Showing detailed transcript" : "CTRL_O_DRAFT"
+      await waitFor(() => frontScreen(harness).includes(footer))
+      expect(frames.slice(beforeSwitch).find(frame => frame.includes(footer))).toContain("SWITCH_TAIL_COMPLETE")
+      await Bun.sleep(60)
+    }
+    harness.stdin.write("\u001b[F")
+    await Bun.sleep(50)
+    for (const _ of "CTRL_O_DRAFT") {
+      harness.stdin.write("\u007f")
+      await Bun.sleep(25)
+    }
+    await waitFor(() => frontScreen(harness).includes("Message Stodex")).catch(error => {
+      throw new Error(`Prompt did not clear after switching:\n${frontScreen(harness)}`, { cause: error })
+    })
+    for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
+    await waitFor(() => !frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
+    // After the existing three-second manual-scroll guard, typing in an
+    // empty prompt must repin the current view, not a detached ScrollBox.
+    await Bun.sleep(3100)
+    harness.stdin.write("NEXT_DRAFT")
+    await waitFor(() => frontScreen(harness).includes("NEXT_DRAFT") && frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
+    tracking = false
+    expect(frames.length).toBeGreaterThan(8)
+    expect(frames.filter(frame => !frame.split("\n").slice(0, -8).join("").trim())).toEqual([])
+    expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049h")
+    expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049l")
+  } finally {
+    tracking = false
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+}, 20_000)
+
 test("Claude fullscreen 600-message transcript stays nonblank during a real wheel burst", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
@@ -10956,6 +11088,7 @@ function renderTestApp(options?: {
   version?: string
   onSnapshot?: TuiInput["onSnapshot"]
   saveSyntaxHighlightingDisabled?: TuiInput["saveSyntaxHighlightingDisabled"]
+  onFrame?: (event: FrameEvent) => void
 }) {
   const stdout = Object.assign(new PassThrough(), {
     columns: options?.columns ?? 100,
@@ -11013,6 +11146,7 @@ function renderTestApp(options?: {
       stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
+      onFrame: options?.onFrame,
     },
   )
   return { chunks, stdin, stdout, instance, permissionMode: () => permissionMode, appState: () => appState }

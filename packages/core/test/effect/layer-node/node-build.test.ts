@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { Context, Effect, Layer, LayerMap, Option } from "effect"
 import { Node } from "@opencode-ai/core/effect/app-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
@@ -16,6 +17,32 @@ class CycleA extends Context.Service<CycleA, {}>()("test/NodeBuildA") {}
 class CycleB extends Context.Service<CycleB, { readonly directory: AbsolutePath }>()("test/NodeBuildB") {}
 
 describe("node build", () => {
+  test("global-only graphs do not import the session runner or location service registry", async () => {
+    const child = Bun.spawn({
+      cmd: [process.execPath, "-e", `
+        const { Effect } = await import("effect")
+        const { AppNodeBuilder } = await import("./src/effect/app-node-builder")
+        const { Global } = await import("./src/global")
+        await Effect.runPromise(Global.Service.pipe(Effect.provide(AppNodeBuilder.build(Global.node))))
+        const loaded = Object.keys(require.cache).map(file => file.replaceAll("\\\\", "/"))
+        const unexpected = loaded.filter(file => /core\\/src\\/(?:location-services\\.ts|session\\/runner\\/)/.test(file))
+        if (unexpected.length) throw new Error(unexpected.join("\\n"))
+        console.log("GLOBAL_ONLY_GRAPH_OK")
+      `],
+      cwd: path.resolve(import.meta.dir, "../../.."),
+      stdout: "pipe",
+      stderr: "pipe",
+      signal: AbortSignal.timeout(15_000),
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    if (code !== 0) throw new Error(stderr || stdout)
+    expect(stdout).toContain("GLOBAL_ONLY_GRAPH_OK")
+  })
+
   test("does not build a location service map when the graph does not require it", async () => {
     const result = Node.makeGlobalNode({
       service: Result,

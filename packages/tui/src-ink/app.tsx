@@ -22,6 +22,7 @@ import path from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { BusySpinner } from "./busy-spinner"
+import { AnimatedTerminalTitle } from "./terminal-title"
 import { ClaudeSpinner } from "./claude-spinner"
 import { GoalCommand, GoalStatus } from "./goal"
 import { buildPrompt, USAGE_MESSAGE } from "@opencode-ai/schema/loop"
@@ -133,6 +134,7 @@ export function TuiApp({
   onExit: () => void
 }) {
   const { columns, rows } = useTerminalSize()
+  const titleDisabled = useMemo(() => isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE), [])
   const { setQuery: setHighlight, scanElement, setPositions } = useSearchHighlight()
   const actions = useAppActions()
   const configDirectory = getStodexConfigDirectory(input.configDirectory)
@@ -335,7 +337,12 @@ export function TuiApp({
   const [snapshotPrompt, setSnapshotPrompt] = useState<string>()
   const nextContextOutputID = useRef(1)
   const activeCommandRef = useRef<{ name: string; arguments: string } | undefined>(undefined)
-  const transcriptRef = useRef<ScrollBoxHandle>(null)
+  // Claude's REPL mounts prompt and transcript FullscreenLayouts in separate
+  // branches. Keep their scroll ownership separate here too: a fresh virtual
+  // list must not read the other view's offset, clamp or pending wheel delta.
+  const transcriptRef = useMemo(() => React.createRef<ScrollBoxHandle>(), [screen])
+  const activeTranscriptRef = useRef(transcriptRef)
+  activeTranscriptRef.current = transcriptRef
   const transcriptTargetID = viewingAgentID ?? sessionID
   const expanded = screen === "transcript"
   const handleEnterTranscript = useCallback(() => {
@@ -363,7 +370,7 @@ export function TuiApp({
   // wheel and keybinding scrolls through ScrollKeybindingHandler.
   const lastUserScrollTsRef = useRef(0)
   const repinTranscript = useCallback(() => {
-    transcriptRef.current?.scrollToBottom()
+    activeTranscriptRef.current.current?.scrollToBottom()
     onRepin()
     setCursor(null)
   }, [onRepin])
@@ -1597,10 +1604,20 @@ export function TuiApp({
     virtualScrollActive,
     searchBarOpen: transcriptSearchOpen,
   }
+  const terminalTitle = (
+    <AnimatedTerminalTitle
+      key="terminal-title"
+      title={session?.title || "Stodex"}
+      busy={showBusySpinner}
+      waiting={Boolean(permission || question || pendingSnapshot || overlay)}
+      disabled={titleDisabled}
+    />
+  )
 
   if (startupError) {
     return (
       <Box padding={1} flexDirection="column">
+        {terminalTitle}
         <Text color="error">Stodex failed</Text>
         <Text>{startupError}</Text>
       </Box>
@@ -1689,6 +1706,7 @@ export function TuiApp({
     )
     const transcript = (
       <>
+        {terminalTitle}
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         {transcriptScrollRef ? (
           <ScrollKeybindingHandler
@@ -1700,7 +1718,7 @@ export function TuiApp({
         ) : null}
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null} />
         {transcriptScrollRef ? (
-          <FullscreenLayout scrollRef={transcriptScrollRef} scrollable={transcriptScrollable} bottom={transcriptBottom} />
+          <FullscreenLayout key="transcript" scrollRef={transcriptScrollRef} scrollable={transcriptScrollable} bottom={transcriptBottom} />
         ) : (
           <>
             {transcriptScrollable}
@@ -1882,6 +1900,7 @@ export function TuiApp({
   if (workflowFullscreen && !permissionApproval && !questionDialog) {
     return (
       <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+        {terminalTitle}
         <Box width="100%" height="100%" paddingX={2} paddingY={1} flexDirection="column" overflow="hidden" opaque>
           {overlayView}
         </Box>
@@ -2040,6 +2059,7 @@ export function TuiApp({
   if (isFullscreenEnvEnabled()) {
     return (
       <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+        {terminalTitle}
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         <ScrollKeybindingHandler
           scrollRef={transcriptRef}
@@ -2048,6 +2068,7 @@ export function TuiApp({
         />
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null && !dialogOpen} />
         <FullscreenLayout
+          key="prompt"
           scrollRef={transcriptRef}
           dividerYRef={dividerYRef}
           hidePill={Boolean(viewedAgentTask)}
@@ -2077,6 +2098,7 @@ export function TuiApp({
 
   return (
     <>
+      {terminalTitle}
       <GlobalKeybindingHandlers {...globalKeybindingProps} />
       <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null && !dialogOpen} />
       {viewedAgentTask ? <TeammateViewHeader task={viewedAgentTask} /> : null}

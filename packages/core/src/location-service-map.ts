@@ -1,7 +1,9 @@
 import { Context, Effect, Equal, Hash, Layer, LayerMap } from "effect"
+import path from "node:path"
 import { LayerNode } from "./effect/layer-node"
 import { Node } from "./effect/app-node"
 import { Location } from "./location"
+import { AbsolutePath } from "./schema"
 import type { LocationError, LocationServices } from "./location-services"
 
 export class Service extends Context.Service<
@@ -30,7 +32,11 @@ class Key implements Location.Ref, Equal.Equal {
   constructor(
     readonly directory: Location.Ref["directory"],
     readonly workspaceID?: Location.Ref["workspaceID"],
-  ) {}
+  ) {
+    // HTTP directory headers and local callers use different separators on Windows.
+    // Resolve dot segments and trailing separators without folding case or symlinks.
+    this.directory = AbsolutePath.make(path.resolve(directory))
+  }
 
   [Equal.symbol](other: Equal.Equal): boolean {
     return other instanceof Key && this.directory === other.directory && this.workspaceID === other.workspaceID

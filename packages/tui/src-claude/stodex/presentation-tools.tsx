@@ -266,49 +266,49 @@ const fileReadOutputSchema = lazySchema(() => {
 const UI_MODULES = new Map<string, ToolUiModule>()
 const TOOLS = new Map<string, PresentationTool>()
 
-function loadUi(name: string, path: string): ToolUiModule {
+function loadUi(name: string, load: () => ToolUiModule): ToolUiModule {
   const cached = UI_MODULES.get(name)
   if (cached) return cached
-  const loaded = require(path) as ToolUiModule
+  const loaded = load()
   UI_MODULES.set(name, loaded)
   return loaded
 }
 
 function uiFor(name: string): ToolUiModule | undefined {
-  const paths: Record<string, [string, string]> = {
-    agent: ['Agent', '../tools/AgentTool/UI.js'],
-    askuserquestion: ['AskUserQuestion', '../tools/AskUserQuestionTool/UI.js'],
-    bash: ['Bash', '../tools/BashTool/UI.js'],
-    brief: ['Brief', '../tools/BriefTool/UI.js'],
-    config: ['Config', '../tools/ConfigTool/UI.js'],
-    edit: ['Edit', '../tools/FileEditTool/UI.js'],
-    enterplanmode: ['EnterPlanMode', '../tools/EnterPlanModeTool/UI.js'],
-    enterworktree: ['EnterWorktree', '../tools/EnterWorktreeTool/UI.js'],
-    exitplanmode: ['ExitPlanMode', '../tools/ExitPlanModeTool/UI.js'],
-    exitworktree: ['ExitWorktree', '../tools/ExitWorktreeTool/UI.js'],
-    glob: ['Glob', '../tools/GlobTool/UI.js'],
-    grep: ['Grep', '../tools/GrepTool/UI.js'],
-    listmcpresources: ['ListMcpResources', '../tools/ListMcpResourcesTool/UI.js'],
-    lsp: ['LSP', '../tools/LSPTool/UI.js'],
-    mcp: ['MCP', '../tools/MCPTool/UI.js'],
-    notebookedit: ['NotebookEdit', '../tools/NotebookEditTool/UI.js'],
-    powershell: ['PowerShell', '../tools/PowerShellTool/UI.js'],
-    read: ['Read', '../tools/FileReadTool/UI.js'],
-    readmcpresource: ['ReadMcpResource', '../tools/ReadMcpResourceTool/UI.js'],
-    sendmessage: ['SendMessage', '../tools/SendMessageTool/UI.js'],
-    skill: ['Skill', '../tools/SkillTool/UI.js'],
-    taskoutput: ['TaskOutput', '../tools/TaskOutputTool/UI.js'],
-    taskstop: ['TaskStop', '../tools/TaskStopTool/UI.js'],
-    teamcreate: ['TeamCreate', '../tools/TeamCreateTool/UI.js'],
-    teamdelete: ['TeamDelete', '../tools/TeamDeleteTool/UI.js'],
-    webfetch: ['WebFetch', '../tools/WebFetchTool/UI.js'],
-    websearch: ['WebSearch', '../tools/WebSearchTool/UI.js'],
-    write: ['Write', '../tools/FileWriteTool/UI.js'],
+  const paths: Record<string, [string, () => ToolUiModule]> = {
+    agent: ['Agent', () => require('../tools/AgentTool/UI.js')],
+    askuserquestion: ['AskUserQuestion', () => require('../tools/AskUserQuestionTool/UI.js')],
+    bash: ['Bash', () => require('../tools/BashTool/UI.js')],
+    brief: ['Brief', () => require('../tools/BriefTool/UI.js')],
+    config: ['Config', () => require('../tools/ConfigTool/UI.js')],
+    edit: ['Edit', () => require('../tools/FileEditTool/UI.js')],
+    enterplanmode: ['EnterPlanMode', () => require('../tools/EnterPlanModeTool/UI.js')],
+    enterworktree: ['EnterWorktree', () => require('../tools/EnterWorktreeTool/UI.js')],
+    exitplanmode: ['ExitPlanMode', () => require('../tools/ExitPlanModeTool/UI.js')],
+    exitworktree: ['ExitWorktree', () => require('../tools/ExitWorktreeTool/UI.js')],
+    glob: ['Glob', () => require('../tools/GlobTool/UI.js')],
+    grep: ['Grep', () => require('../tools/GrepTool/UI.js')],
+    listmcpresources: ['ListMcpResources', () => require('../tools/ListMcpResourcesTool/UI.js')],
+    lsp: ['LSP', () => require('../tools/LSPTool/UI.js')],
+    mcp: ['MCP', () => require('../tools/MCPTool/UI.js')],
+    notebookedit: ['NotebookEdit', () => require('../tools/NotebookEditTool/UI.js')],
+    powershell: ['PowerShell', () => require('../tools/PowerShellTool/UI.js')],
+    read: ['Read', () => require('../tools/FileReadTool/UI.js')],
+    readmcpresource: ['ReadMcpResource', () => require('../tools/ReadMcpResourceTool/UI.js')],
+    sendmessage: ['SendMessage', () => require('../tools/SendMessageTool/UI.js')],
+    skill: ['Skill', () => require('../tools/SkillTool/UI.js')],
+    taskoutput: ['TaskOutput', () => require('../tools/TaskOutputTool/UI.js')],
+    taskstop: ['TaskStop', () => require('../tools/TaskStopTool/UI.js')],
+    teamcreate: ['TeamCreate', () => require('../tools/TeamCreateTool/UI.js')],
+    teamdelete: ['TeamDelete', () => require('../tools/TeamDeleteTool/UI.js')],
+    webfetch: ['WebFetch', () => require('../tools/WebFetchTool/UI.js')],
+    websearch: ['WebSearch', () => require('../tools/WebSearchTool/UI.js')],
+    write: ['Write', () => require('../tools/FileWriteTool/UI.js')],
   }
   const normalized = normalizeToolName(name)
   const selected = paths[normalized]
   if (selected) return loadUi(selected[0], selected[1])
-  if (normalized.startsWith('mcp')) return loadUi('MCP', '../tools/MCPTool/UI.js')
+  if (normalized.startsWith('mcp')) return loadUi('MCP', () => require('../tools/MCPTool/UI.js'))
   return undefined
 }
 
@@ -349,8 +349,6 @@ function createPresentationTool(name: string): PresentationTool {
   const toolName = mappedToolName(name)
   const cached = TOOLS.get(toolName)
   if (cached) return cached
-  const ui = uiFor(toolName)
-  const grouped = ui?.renderGroupedToolUse ?? ui?.renderGroupedAgentToolUse
   const tool = buildTool({
     name: toolName,
     inputSchema: presentationSchema,
@@ -388,12 +386,46 @@ function createPresentationTool(name: string): PresentationTool {
     },
     userFacingName(input) {
       if (toolName === 'TodoWrite') return ''
-      return ui?.userFacingName?.(input) ?? toolName
+      return uiFor(toolName)?.userFacingName?.(input) ?? toolName
     },
     renderToolUseMessage(input, options) {
       if (isHiddenTool(toolName)) return null
+      const ui = uiFor(toolName)
       return ui?.renderToolUseMessage?.(input, options) ?? ui?.getToolUseSummary?.(input) ?? null
     },
+    ...searchOrReadClassifier(toolName),
+    ...mcpClassifier(toolName),
+  } satisfies Parameters<typeof buildTool>[0])
+  // Preserve Claude's renderer functions and fallbacks, but materialize them
+  // only when a message actually needs this tool's UI. Most startup tools are unused.
+  const fields = [
+    'userFacingNameBackgroundColor', 'renderToolUseTag', 'renderToolUseProgressMessage',
+    'renderToolUseQueuedMessage', 'renderToolResultMessage', 'renderToolUseRejectedMessage',
+    'renderToolUseErrorMessage', 'renderGroupedToolUse', 'getToolUseSummary', 'isResultTruncated',
+  ] as const
+  const defaults: PresentationTool = tool
+  const fallback = Object.fromEntries(fields.map(field => [field, defaults[field]]))
+  for (const field of fields) {
+    Object.defineProperty(tool, field, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        const renderers = { ...fallback, ...presentationUi(toolName) }
+        for (const key of fields) {
+          Object.defineProperty(tool, key, { value: renderers[key], enumerable: true, configurable: true, writable: true })
+        }
+        return renderers[field]
+      },
+    })
+  }
+  TOOLS.set(toolName, tool)
+  return tool
+}
+
+function presentationUi(toolName: string) {
+  const ui = uiFor(toolName)
+  const grouped = ui?.renderGroupedToolUse ?? ui?.renderGroupedAgentToolUse
+  return {
     ...(ui?.userFacingNameBackgroundColor
       ? { userFacingNameBackgroundColor: ui.userFacingNameBackgroundColor }
       : {}),
@@ -416,11 +448,7 @@ function createPresentationTool(name: string): PresentationTool {
     ...(grouped ? { renderGroupedToolUse: grouped } : {}),
     ...(ui?.getToolUseSummary ? { getToolUseSummary: input => ui.getToolUseSummary?.(input) ?? null } : {}),
     ...(ui?.isResultTruncated ? { isResultTruncated: output => ui.isResultTruncated?.(output) ?? false } : {}),
-    ...searchOrReadClassifier(toolName),
-    ...mcpClassifier(toolName),
-  } satisfies Parameters<typeof buildTool>[0])
-  TOOLS.set(toolName, tool)
-  return tool
+  } satisfies Partial<PresentationTool>
 }
 
 function searchOrReadClassifier(name: string): Pick<PresentationTool, 'isSearchOrReadCommand'> | Record<never, never> {

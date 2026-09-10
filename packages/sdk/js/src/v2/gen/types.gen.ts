@@ -11437,6 +11437,7 @@ export type SessionListData = {
     scope?: "project"
     path?: string
     roots?: boolean | "true" | "false"
+    includeForkTranscript?: "true" | "false"
     start?: number
     search?: string
     limit?: number

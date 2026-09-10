@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer } from "effect"
+import path from "node:path"
 import { LocationServiceMap } from "../src/location-service-map"
 import { Location } from "../src/location"
 import { AbsolutePath } from "../src/schema"
@@ -49,6 +50,32 @@ test("location caching keeps directories and explicit workspaces isolated", asyn
     }
     expect(initialized).toBe(4)
   })))
+})
+
+test("equivalent native and HTTP directory paths initialize once and invalidate together", async () => {
+  let initialized = 0
+  let released = 0
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const locations = yield* LocationServiceMap.make((location) => Layer.effect(Value, Effect.acquireRelease(
+      Effect.sync(() => ({ id: ++initialized, location })),
+      () => Effect.sync(() => { released++ }),
+    )))
+    const http = { directory: AbsolutePath.make(directory.replaceAll("\\", "/")) }
+    const dotted = { directory: AbsolutePath.make(`${directory}${path.sep}.${path.sep}`) }
+    const values = yield* Effect.scoped(Effect.all([
+      Value.pipe(Effect.provide(locations.get(http))),
+      Value.pipe(Effect.provide(locations.get(dotted))),
+      locations.contextEffect({ directory }).pipe(Effect.map((context) => Context.get(context, Value))),
+    ], { concurrency: "unbounded" }))
+    expect(initialized).toBe(1)
+    expect(values[0]).toBe(values[1])
+    expect(values[0]).toBe(values[2])
+    expect(values[0].location.directory).toBe(directory)
+    yield* locations.invalidate(dotted)
+    const next = yield* Value.pipe(Effect.provide(locations.get(http)))
+    expect(next.id).toBe(2)
+  })))
+  expect(released).toBe(2)
 })
 
 test("invalidation with a fresh ref rebuilds only that location and releases resources", async () => {

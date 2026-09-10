@@ -4189,6 +4189,7 @@ export class Session3 extends HeyApiClient {
       scope?: "project"
       path?: string
       roots?: boolean | "true" | "false"
+      includeForkTranscript?: "true" | "false"
       start?: number
       search?: string
       limit?: number
@@ -4205,6 +4206,7 @@ export class Session3 extends HeyApiClient {
             { in: "query", key: "scope" },
             { in: "query", key: "path" },
             { in: "query", key: "roots" },
+            { in: "query", key: "includeForkTranscript" },
             { in: "query", key: "start" },
             { in: "query", key: "search" },
             { in: "query", key: "limit" },

@@ -15,7 +15,6 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { queryHaiku } from '../../services/api/claude.js'
-import { startsWithApiErrorPrefix } from '../../services/api/errors.js'
 import { memoizeWithLRU } from '../memoize.js'
 import { jsonStringify } from '../slowOperations.js'
 import { asSystemPrompt } from '../systemPromptType.js'
@@ -253,6 +252,9 @@ async function getCommandPrefixImpl(
             'none')
           : 'none'
 
+    // History rendering imports the command splitter through this module.
+    // Load API error handling only for a completed prefix query.
+    const { startsWithApiErrorPrefix } = await import('../../services/api/errors.js')
     if (startsWithApiErrorPrefix(prefix)) {
       logEvent(eventName, {
         success: false,

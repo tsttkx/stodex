@@ -2,27 +2,43 @@ import { expect, test } from "bun:test"
 import { bootstrap } from "../src-ink/bootstrap"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 
-test("core bootstrap does not wait for the command catalog", async () => {
-  const commands = new Promise(() => {})
-  const response = { data: [] }
-  const client = {
-    command: { list: () => commands },
-    config: { providers: () => Promise.resolve({ data: { providers: [] } }) },
-    app: { agents: () => Promise.resolve(response) },
-    v2: { skill: { list: () => Promise.resolve({ data: { location: {}, data: [] } }) } },
-    session: {
-      list: () => Promise.resolve(response),
-      status: () => Promise.resolve({ data: {} }),
+test("bootstrap prioritizes core data and loads skills independently of slow MCP commands", async () => {
+  const providers = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  const commands = Promise.withResolvers<void>()
+  const requests: URL[] = []
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      requests.push(url)
+      if (url.pathname === "/config/providers") {
+        requested.resolve()
+        await providers.promise
+        return Response.json({ providers: [], default: {} })
+      }
+      if (url.pathname === "/command") {
+        await commands.promise
+        return Response.json([])
+      }
+      if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
+      return Response.json(url.pathname === "/session/status" ? {} : [])
     },
-    permission: { list: () => Promise.resolve(response) },
-    question: { list: () => Promise.resolve(response) },
-  } as unknown as ReturnType<typeof createOpencodeClient>
-
-  const load = bootstrap(client)
-  const result = await Promise.race([
-    load.core.then(() => "ready"),
-    Bun.sleep(100).then(() => "blocked"),
-  ])
-
-  expect(result).toBe("ready")
+  })
+  try {
+    const load = bootstrap(createOpencodeClient({ baseUrl: server.url.toString() }))
+    await requested.promise
+    expect(requests.some((url) => url.pathname === "/command" || url.pathname === "/api/skill")).toBe(false)
+    providers.resolve()
+    const core = await load.core
+    expect(core[0].data?.providers).toEqual([])
+    expect(requests.find((url) => url.pathname === "/session")?.searchParams.get("includeForkTranscript")).toBe("false")
+    expect((await load.skills).data?.data).toEqual([])
+    commands.resolve()
+    expect((await load.commands).data).toEqual([])
+  } finally {
+    providers.resolve()
+    commands.resolve()
+    server.stop(true)
+  }
 })

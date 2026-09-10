@@ -1224,6 +1224,22 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
 }
 
 export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
+  const result: Info = {
+    id: ProviderV2.ID.make(provider.id),
+    source: "custom",
+    name: provider.name,
+    env: [...(provider.env ?? [])],
+    options: {},
+    get models() {
+      const models = fromModelsDevModels(provider)
+      Object.defineProperty(result, "models", { value: models, enumerable: true, configurable: true, writable: true })
+      return models
+    },
+  }
+  return result
+}
+
+function fromModelsDevModels(provider: ModelsDev.Provider) {
   const models: Record<string, Model> = {}
   for (const [key, model] of Object.entries(provider.models)) {
     models[key] = fromModelsDevModel(provider, model)
@@ -1247,14 +1263,7 @@ export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
       }
     }
   }
-  return {
-    id: ProviderV2.ID.make(provider.id),
-    source: "custom",
-    name: provider.name,
-    env: [...(provider.env ?? [])],
-    options: {},
-    models,
-  }
+  return models
 }
 
 function modelSuggestions(provider: Info | undefined, modelID: ModelV2.ID, enableExperimentalModels: boolean) {
@@ -1316,7 +1325,9 @@ const layer = Layer.effect(
         const cfg = yield* config.get()
         const modelsDev = yield* modelsDevSvc.get()
         const catalog = mapValues(modelsDev, fromModelsDevProvider)
-        const database = mapValues(catalog, toPublicInfo)
+        // OMP materializes models only when their provider is needed. Keep the
+        // full lazy catalog for lookup errors, but clone only configured entries.
+        const database = mapValues(pickBy(catalog, (_, id) => cfg.provider?.[id] !== undefined), toPublicInfo)
 
         const providers: Record<ProviderV2.ID, Info> = {} as Record<ProviderV2.ID, Info>
         const languages = new Map<string, LanguageModelV3>()

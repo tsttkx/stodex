@@ -18,6 +18,7 @@ import { AbsolutePath } from "@opencode-ai/core/schema"
 
 import { NotFoundError } from "@/storage/storage"
 import { eq } from "drizzle-orm"
+import { getTableColumns } from "drizzle-orm"
 import { and } from "drizzle-orm"
 import { gte } from "drizzle-orm"
 import { isNull } from "drizzle-orm"
@@ -309,6 +310,7 @@ export type ListInput = {
   path?: string
   workspaceID?: WorkspaceV2.ID
   roots?: boolean
+  includeForkTranscript?: boolean
   start?: number
   search?: string
   limit?: number
@@ -1059,7 +1061,14 @@ function listByProject(
   const limit = input.limit ?? 100
 
   return db
-    .select()
+    .select({
+      ...getTableColumns(SessionTable),
+      // List consumers need session metadata, not the embedded child transcript.
+      // Project in SQLite so large histories never cross the DB/HTTP boundary.
+      metadata: input.includeForkTranscript === false
+        ? sql`json_remove(${SessionTable.metadata}, '$.forkTranscript')`.mapWith(SessionTable.metadata)
+        : SessionTable.metadata,
+    })
     .from(SessionTable)
     .where(and(...conditions))
     .orderBy(desc(SessionTable.time_updated))

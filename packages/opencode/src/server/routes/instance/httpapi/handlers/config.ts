@@ -96,17 +96,19 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
     })
 
     const providers = Effect.fn("ConfigHttpApi.providers")(function* () {
-      const providers = yield* providerSvc.list()
       const directory = yield* InstanceState.directory
       const workspaceID = yield* InstanceState.workspaceID
       const location = Location.Ref.make({
         directory: AbsolutePath.make(directory),
         ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
       })
-      const catalog = yield* Effect.gen(function* () {
-        const service = yield* Catalog.Service
-        return { providers: yield* service.provider.available(), models: yield* service.model.available() }
-      }).pipe(Effect.provide(locations.get(location)), Effect.orDie)
+      const [providers, catalog] = yield* Effect.all([
+        providerSvc.list(),
+        Effect.gen(function* () {
+          const service = yield* Catalog.Service
+          return { providers: yield* service.provider.available(), models: yield* service.model.available() }
+        }).pipe(Effect.provide(locations.get(location)), Effect.orDie),
+      ], { concurrency: "unbounded" })
       const projected = Object.fromEntries(
         catalog.providers.map((provider) => [
           provider.id,

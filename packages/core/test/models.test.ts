@@ -336,6 +336,40 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("refresh rejects invalid nested model fields and preserves extension metadata", () =>
+    Effect.gen(function* () {
+      const valid = {
+        acme: {
+          ...fixture.acme!,
+          extension: { preserved: true },
+          models: { "acme-1": { ...fixture.acme!.models["acme-1"], extension: "keep" } },
+        },
+      }
+      yield* writeCache(valid)
+      const state = yield* Ref.make({
+        ...initialState,
+        body: JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: { "acme-1": { ...fixture.acme!.models["acme-1"], limit: { context: "invalid", output: 8192 } } },
+          },
+        }),
+      })
+      const result = yield* provided(
+        state,
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            return { refresh: yield* svc.refresh(true), catalog: yield* svc.get() }
+          }),
+        ),
+      )
+      expect(result.refresh.status).toBe("validation_failed")
+      expect(result.catalog).toEqual(valid)
+      expect(yield* Effect.promise(() => readFile(cacheFile, "utf8"))).toBe(JSON.stringify(valid))
+    }),
+  )
+
   it.live("refresh adopts a fresh cache written by another process", () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(initialState)

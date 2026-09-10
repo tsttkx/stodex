@@ -30,6 +30,100 @@ const catalogLayer = AppNodeBuilder.build(
 const it = testEffect(catalogLayer)
 
 describe("CatalogV2", () => {
+  it.effect("loads deferred providers only when their models are needed and reloads on configuration changes", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const calls = new Map<string, number>()
+      const modelID = ModelV2.ID.make("model")
+      const selection = { enabled: "first", context: 32_000 }
+      yield* catalog.transform((editor) => {
+        for (const id of ["first", "second"]) {
+          const providerID = ProviderV2.ID.make(id)
+          editor.provider.update(providerID, (provider) => {
+            provider.disabled = id !== selection.enabled
+          })
+          const context = selection.context
+          editor.model.defer(providerID, (models) => {
+            calls.set(id, (calls.get(id) ?? 0) + 1)
+            const model = ModelV2.Info.empty(providerID, modelID) as ModelV2.MutableInfo
+            model.limit.context = context
+            models.set(modelID, model)
+          })
+        }
+      })
+      expect((yield* catalog.provider.all()).length).toBe(2)
+      expect((yield* catalog.provider.available()).map((provider) => String(provider.id))).toEqual(["first"])
+      expect(calls.size).toBe(0)
+      expect((yield* catalog.model.available()).map((model) => String(model.providerID))).toEqual(["first"])
+      yield* catalog.model.default()
+      yield* catalog.model.get(ProviderV2.ID.make("first"), modelID)
+      expect([...calls]).toEqual([["first", 1]])
+
+      selection.enabled = "second"
+      selection.context = 64_000
+      yield* catalog.reload()
+      const model = yield* catalog.model.default()
+      expect(model?.providerID).toBe(ProviderV2.ID.make("second"))
+      expect(model?.limit.context).toBe(64_000)
+      expect([...calls]).toEqual([["first", 1], ["second", 1]])
+      expect((yield* catalog.model.all()).length).toBe(2)
+      expect([...calls]).toEqual([["first", 2], ["second", 1]])
+    }),
+  )
+
+  it.effect("applies model edits and removals after deferred baselines and preserves normalized native maps", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const providerID = ProviderV2.ID.make("test")
+      const modelID = ModelV2.ID.make("model")
+      const removedID = ModelV2.ID.make("removed")
+      const baseline = yield* catalog.transform((editor) => {
+        editor.model.defer(providerID, (models) => {
+          const model = ModelV2.Info.empty(providerID, modelID) as ModelV2.MutableInfo
+          model.name = "Baseline"
+          model.request.body.baseURL = "https://model.test/v1"
+          model.limit.context = 32_000
+          models.set(modelID, model)
+          models.set(removedID, ModelV2.Info.empty(providerID, removedID) as ModelV2.MutableInfo)
+        })
+      })
+      const override = yield* catalog.transform((editor) => {
+        editor.model.update(providerID, modelID, (model) => {
+          expect(model.name).toBe("Baseline")
+          expect(model.api.url).toBe("https://model.test/v1")
+          expect(model.request.body.baseURL).toBeUndefined()
+          model.name = "Configured"
+          model.limit.context = 64_000
+        })
+        editor.model.remove(providerID, removedID)
+        const models = structuredClone(required(editor.provider.get(providerID)).models)
+        expect(models).toBeInstanceOf(Map)
+        expect([...models.keys()]).toEqual([modelID])
+      })
+      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({ name: "Configured", limit: { context: 64_000 } })
+      yield* override.dispose
+      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({ name: "Baseline", limit: { context: 32_000 } })
+      expect((yield* catalog.model.all()).length).toBe(2)
+      yield* baseline.dispose
+      expect(yield* catalog.model.all()).toEqual([])
+    }),
+  )
+
+  it.effect("removes a provider without initializing its deferred models", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const calls: string[] = []
+      const providerID = ProviderV2.ID.make("removed")
+      yield* catalog.transform((editor) => {
+        editor.model.defer(providerID, () => { calls.push("loaded") })
+        editor.provider.remove(providerID)
+      })
+      expect(yield* catalog.provider.all()).toEqual([])
+      expect(yield* catalog.model.all()).toEqual([])
+      expect(calls).toEqual([])
+    }),
+  )
+
   it.effect("publishes an updated event after catalog changes", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
@@ -254,6 +348,41 @@ describe("CatalogV2", () => {
       })
 
       expect((yield* catalog.model.default())?.id).toMatch("new")
+    }),
+  )
+
+  it.effect("keeps available model ordering and inheritance current after enablement changes", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const primary = ProviderV2.ID.make("primary")
+      const secondary = ProviderV2.ID.make("secondary")
+      let enabled = false
+      yield* catalog.transform((editor) => {
+        editor.provider.update(primary, (provider) => {
+          provider.api = { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://primary.example" }
+          provider.request.headers.inherited = "provider"
+        })
+        editor.provider.update(secondary, (provider) => { provider.disabled = !enabled })
+        editor.model.update(primary, ModelV2.ID.make("older"), (model) => { model.time.released = 1000 })
+        editor.model.update(primary, ModelV2.ID.make("newer"), (model) => { model.time.released = 2000 })
+        editor.model.update(primary, ModelV2.ID.make("disabled"), (model) => {
+          model.enabled = enabled
+          model.time.released = 3000
+        })
+        editor.model.update(secondary, ModelV2.ID.make("secondary-newest"), (model) => { model.time.released = 4000 })
+      })
+      const before = yield* catalog.model.available()
+      expect(before.map((model) => String(model.id))).toEqual(["newer", "older"])
+      expect(before[0].api.url).toBe("https://primary.example")
+      expect(before[0].request.headers).toEqual({ inherited: "provider" })
+      expect((yield* catalog.model.all()).map((model) => String(model.id))).toEqual(["secondary-newest", "disabled", "newer", "older"])
+
+      enabled = true
+      yield* catalog.reload()
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual(["secondary-newest", "disabled", "newer", "older"])
+      enabled = false
+      yield* catalog.reload()
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual(["newer", "older"])
     }),
   )
 

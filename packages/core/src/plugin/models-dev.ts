@@ -6,6 +6,7 @@ import { Effect, Stream } from "effect"
 import { EventV2 } from "../event"
 import { ModelsDev } from "../models-dev"
 import { ProviderV2 } from "../provider"
+import { Catalog } from "../catalog"
 
 function released(date: string) {
   const time = Date.parse(date)
@@ -137,6 +138,7 @@ export const ModelsDevPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const modelsDev = yield* ModelsDev.Service
     const events = yield* EventV2.Service
+    const service = yield* Catalog.Service
     yield* ctx.integration.transform(
       Effect.fn(function* (integrations) {
         const data = yield* modelsDev.get()
@@ -155,7 +157,7 @@ export const ModelsDevPlugin = define({
         }
       }),
     )
-    yield* ctx.catalog.transform(
+    yield* service.transform(
       Effect.fn(function* (catalog) {
         const data = yield* modelsDev.get()
         for (const item of Object.values(data)) {
@@ -176,24 +178,31 @@ export const ModelsDevPlugin = define({
                 }
           })
 
-          for (const model of Object.values(item.models)) {
-            const baseCost = cost(model.cost)
-            catalog.model.update(providerID, model.id, (draft) => {
+          // OMP's bundled registry materializes a provider on first lookup. Keep
+          // its baseline API here so later provider overrides cannot affect it.
+          const provider = structuredClone(catalog.provider.get(providerID)!.provider)
+          catalog.model.defer(providerID, (models) => {
+            for (const model of Object.values(item.models)) {
+              const baseCost = cost(model.cost)
+              const id = ModelV2.ID.make(model.id)
+              const draft = models.get(id) ?? (ModelV2.Info.empty(providerID, id) as ModelV2.MutableInfo)
               applyModel(draft, model, { cost: baseCost, package: item.npm })
-              applyModelPolicy(draft, catalog.provider.get(providerID)!.provider)
-            })
-            for (const [mode, options] of Object.entries(model.experimental?.modes ?? {})) {
-              catalog.model.update(providerID, `${model.id}-${mode}`, (draft) => {
+              applyModelPolicy(draft, provider)
+              models.set(id, draft)
+              for (const [mode, options] of Object.entries(model.experimental?.modes ?? {})) {
+                const id = ModelV2.ID.make(`${model.id}-${mode}`)
+                const draft = models.get(id) ?? (ModelV2.Info.empty(providerID, id) as ModelV2.MutableInfo)
                 applyModel(draft, model, {
                   name: modeName(model, mode),
                   cost: mergeCost(baseCost, options.cost),
                   request: options.provider,
                   package: item.npm,
                 })
-                applyModelPolicy(draft, catalog.provider.get(providerID)!.provider)
-              })
+                applyModelPolicy(draft, provider)
+                models.set(id, draft)
+              }
             }
-          }
+          })
         }
       }),
     )

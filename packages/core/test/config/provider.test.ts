@@ -13,6 +13,35 @@ import { PluginTestLayer } from "../plugin/fixture"
 
 const it = testEffect(PluginTestLayer)
 
+it.effect("prunes unconfigured providers before materializing their deferred models", () =>
+  Effect.gen(function* () {
+    const catalog = yield* Catalog.Service
+    const loaded: string[] = []
+    const selected = { provider: "active" }
+    yield* catalog.transform((editor) => {
+      for (const id of ["active", "unused"]) {
+        const providerID = ProviderV2.ID.make(id)
+        editor.model.defer(providerID, (models) => {
+          loaded.push(id)
+          models.set(ModelV2.ID.make("model"), ModelV2.Info.empty(providerID, ModelV2.ID.make("model")) as ModelV2.MutableInfo)
+        })
+      }
+    })
+    yield* addPlugin(Config.Service.of({
+      entries: () => Effect.succeed([new Config.Document({
+        type: "document",
+        info: Schema.decodeUnknownSync(Config.Info)({ providers: { [selected.provider]: {} } }),
+      })]),
+    }))
+    expect(loaded).toEqual(["active"])
+    expect((yield* catalog.provider.all()).map((provider) => String(provider.id))).toEqual(["active"])
+    selected.provider = "unused"
+    yield* catalog.reload()
+    expect(loaded).toEqual(["active", "unused"])
+    expect((yield* catalog.model.available()).map((model) => String(model.providerID))).toEqual(["unused"])
+  }),
+)
+
 const addPlugin = Effect.fn(function* (config: Config.Interface) {
   const plugin = yield* PluginV2.Service
   const host = yield* PluginHost.make(plugin)

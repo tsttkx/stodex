@@ -13,9 +13,10 @@ import type { EventSource } from "@opencode-ai/tui/context/sdk"
 import { writeHeapSnapshot } from "v8"
 import { ServerAuth } from "@/server/auth"
 import { validateSession } from "../tui/validate-session"
+import { cachedWorker } from "../tui/worker-cache"
 import { win32InstallCtrlCGuard } from "@opencode-ai/tui/terminal-win32"
 import { Global } from "@opencode-ai/core/global"
-import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { InstallationLocal, InstallationVersion } from "@opencode-ai/core/installation/version"
 
 declare global {
   const OPENCODE_WORKER_PATH: string
@@ -170,7 +171,7 @@ async function target() {
   if (typeof OPENCODE_WORKER_PATH !== "undefined") return OPENCODE_WORKER_PATH
   const dist = new URL("./cli/tui/worker.js", import.meta.url)
   if (await Filesystem.exists(fileURLToPath(dist))) return dist
-  return new URL("../tui/worker.ts", import.meta.url)
+  return (await cachedWorker()) ?? new URL("../tui/worker.ts", import.meta.url)
 }
 
 async function input(value?: string) {
@@ -309,7 +310,6 @@ export const TuiThreadCommand = cmd({
 
     const unguard = win32InstallCtrlCGuard()
     try {
-      const { TuiConfig } = await import("@/config/tui")
       if (args.fork && !args.continue && !args.session) {
         UI.error("--fork requires --continue or --session")
         process.exitCode = 1
@@ -332,6 +332,17 @@ export const TuiThreadCommand = cmd({
       const network = resolveNetworkOptionsNoConfig(args)
       const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
       const client = createWorkerClient(file, !external)
+      if (!external) {
+        // Initialize the same Location while the source terminal renderer loads.
+        // The UI still obtains fresh snapshots after subscribing to events.
+        for (const route of ["/config/providers", "/agent"]) {
+          void client.call("fetch", {
+            url: `http://opencode.internal${route}`,
+            method: "GET",
+            headers: { "x-opencode-directory": encodeURIComponent(cwd) },
+          }).catch(() => {})
+        }
+      }
       const reload = () => {
         client.call("reload", undefined).catch(() => {})
       }
@@ -347,6 +358,7 @@ export const TuiThreadCommand = cmd({
       }
 
       const prompt = await input(args.prompt)
+      const { TuiConfig } = await import("@/config/tui")
       const config = await TuiConfig.get()
 
       const headers = external ? ServerAuth.headers() : undefined
@@ -378,9 +390,11 @@ export const TuiThreadCommand = cmd({
         return
       }
 
-      setTimeout(() => {
-        client.call("checkUpgrade", { directory: cwd }).catch(() => {})
-      }, 1000).unref?.()
+      if (!InstallationLocal) {
+        setTimeout(() => {
+          client.call("checkUpgrade", { directory: cwd }).catch(() => {})
+        }, 1000).unref?.()
+      }
 
       try {
         const { Effect } = await import("effect")

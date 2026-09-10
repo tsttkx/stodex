@@ -1,6 +1,5 @@
 import path from "path"
 import os from "os"
-import { randomBytes, randomUUID } from "crypto"
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "fs/promises"
 import { Hash } from "./hash"
 import { Effect } from "effect"
@@ -146,6 +145,7 @@ export namespace Flock {
   }
 
   async function tryAcquireLockDir(lockDir: string, opts: Opts): Promise<Owned | { acquired: false }> {
+    const { randomBytes, randomUUID } = await import("crypto")
     const token = randomUUID?.() ?? randomBytes(16).toString("hex")
     const metaPath = path.join(lockDir, "meta.json")
     const heartbeatPath = path.join(lockDir, "heartbeat")
