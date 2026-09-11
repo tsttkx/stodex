@@ -1033,6 +1033,51 @@ it.instance(
 )
 
 it.instance(
+  "getSmallModel decodes plugin thinking budgets from the SDK JSON representation",
+  Effect.gen(function* () {
+    const model = yield* Provider.use.getSmallModel(ProviderV2.ID.make("test-provider"))
+    expect(model?.id).toBe(ModelV2.ID.make("plugin-model"))
+    expect(model?.thinking?.effortBudgets).toEqual({ low: 512, high: Infinity, max: -Infinity, unset: NaN })
+    expect(model?.thinking?.defaultLevel).toBe("low")
+  }),
+  {
+    config: {
+      provider: {
+        "test-provider": {
+          npm: "@ai-sdk/openai-compatible",
+          models: { "plugin-model": { name: "Plugin model" } },
+          options: { apiKey: "test-key" },
+        },
+      },
+    },
+    init: (directory) => Effect.promise(async () => {
+      const configDirectory = path.join(directory, ".stodex")
+      await mkdir(path.join(configDirectory, "plugin"), { recursive: true })
+      await markPluginDependenciesReady(configDirectory)
+      await markPluginDependenciesReady(Global.Path.config)
+      await Bun.write(path.join(configDirectory, "plugin", "small-model.ts"), `
+export default {
+  id: "test.small-model",
+  server: async () => ({
+    "experimental.provider.small_model": async ({ provider }, output) => {
+      output.model = {
+        ...provider.models["plugin-model"],
+        thinking: {
+          mode: "budget",
+          efforts: ["low", "high", "max"],
+          defaultLevel: "low",
+          effortBudgets: { low: 512, high: "Infinity", max: "-Infinity", unset: "NaN" },
+        },
+      }
+    },
+  }),
+}
+`)
+    }),
+  },
+)
+
+it.instance(
   "getSmallModel prefers a configured Gemini model for Google Vertex",
   Effect.gen(function* () {
     yield* set("GOOGLE_VERTEX_PROJECT", "test-project")

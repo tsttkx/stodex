@@ -1855,11 +1855,9 @@ const layer = Layer.effect(
         { model: undefined },
       )
       if (experimental.model) {
-        return {
-          ...experimental.model,
-          id: ModelV2.ID.make(experimental.model.id),
-          providerID: ProviderV2.ID.make(experimental.model.providerID),
-        }
+        // Plugin models use the SDK's JSON representation, including encoded non-finite budgets.
+        // Decoding creates the mutable model object used by this legacy provider service.
+        return Schema.decodeUnknownSync(Schema.toCodecJson(Model))(experimental.model) as Model
       }
 
       // TODO: Remove these provider-specific assumptions once model syncing reliably reports available deployments.

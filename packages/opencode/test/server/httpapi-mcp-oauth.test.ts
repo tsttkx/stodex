@@ -19,6 +19,10 @@ const testMcpHandlers = HttpApiBuilder.group(TestHttpApi, "mcp", (handlers) =>
   Effect.succeed(
     handlers
       .handle("status", () => Effect.die("unexpected MCP status"))
+      .handle("inspect", () => Effect.die("unexpected MCP inspect"))
+      .handle("project", () => Effect.die("unexpected MCP project"))
+      .handle("approveProject", () => Effect.die("unexpected MCP project approval"))
+      .handle("setEnabled", () => Effect.die("unexpected MCP set enabled"))
       .handle("add", () => Effect.die("unexpected MCP add"))
       .handle("sessionConfigure", () => Effect.die("unexpected MCP session configure"))
       .handle("sessionRelease", () => Effect.die("unexpected MCP session release"))
