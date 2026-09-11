@@ -6,7 +6,7 @@ import { AbsolutePath } from "../src/schema"
 
 test("skill mode accepts the four public states and rejects unknown states", () => {
   const decode = Schema.decodeUnknownOption(Skill.Mode)
-  for (const mode of ["on", "name-only", "user-only", "off"]) expect(decode(mode).valueOrUndefined).toBe(mode)
+  for (const mode of ["on", "name-only", "user-only", "off"] as const) expect(decode(mode).valueOrUndefined).toBe(mode)
   expect(decode("auto").valueOrUndefined).toBeUndefined()
   expect(decode(false).valueOrUndefined).toBeUndefined()
 })
