@@ -906,6 +906,9 @@ function renderNodeToOutput(
             if (
               cached?.y === y &&
               cached.height === height &&
+              // DECSTBM shifts whole terminal rows, including any neighboring panes.
+              Math.floor(x) === 0 &&
+              Math.floor(width) === output.width &&
               innerHeight > 0 &&
               Math.abs(delta) < innerHeight
             ) {

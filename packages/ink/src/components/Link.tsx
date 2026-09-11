@@ -1,5 +1,4 @@
-// @ts-expect-error React exposes c at runtime; @types/react omits this compiler-only export.
-import { c as _c } from "react/compiler-runtime";
+import { c } from "../core/compiler-runtime.js";
 import type { ReactNode } from 'react';
 import React from 'react';
 import { supportsHyperlinks } from '../core/supports-hyperlinks.js';
@@ -10,7 +9,7 @@ export type Props = {
   readonly fallback?: ReactNode;
 };
 export default function Link(t0: Props): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & { 2: ReactNode; 4: ReactNode };
   const {
     children,
     url,

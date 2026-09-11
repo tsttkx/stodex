@@ -1,5 +1,4 @@
-// @ts-expect-error React exposes c at runtime; @types/react omits this compiler-only export.
-import { c as _c } from "react/compiler-runtime";
+import { c } from "./compiler-runtime.js";
 import React from 'react';
 import Link from '../components/Link.js';
 import Text from '../components/Text.js';
@@ -10,6 +9,7 @@ type Props = {
   /** When true, force all text to be rendered with dim styling */
   dimColor?: boolean;
 };
+const EARLY_RETURN = Symbol.for("react.early_return_sentinel");
 type SpanProps = {
   color?: Color;
   backgroundColor?: Color;
@@ -31,7 +31,13 @@ type SpanProps = {
  * Memoized to prevent re-renders when parent changes but children string is the same.
  */
 export const Ansi = React.memo(function Ansi(t0: Props): React.ReactNode {
-  const $ = _c(12);
+  const $ = c(12) as unknown[] & {
+    2: React.ReactNode;
+    5: React.ReactNode[] | undefined;
+    6: React.ReactNode | typeof EARLY_RETURN;
+    8: (span: Span, index: number) => React.ReactNode;
+    11: React.ReactNode;
+  };
   const {
     children,
     dimColor
@@ -52,9 +58,9 @@ export const Ansi = React.memo(function Ansi(t0: Props): React.ReactNode {
     return null;
   }
   let t1;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN;
   if ($[3] !== children || $[4] !== dimColor) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN;
     bb0: {
       const spans = parseToSpans(children, dimColor);
       if (spans.length === 0) {
@@ -93,7 +99,7 @@ export const Ansi = React.memo(function Ansi(t0: Props): React.ReactNode {
     t1 = $[5];
     t2 = $[6];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN) {
     return t2;
   }
   const content = t1;
@@ -237,7 +243,15 @@ type BaseTextStyleProps = {
 
 // Wrapper component that handles bold/dim mutual exclusivity for Text
 function StyledText(t0: BaseTextStyleProps & { bold?: boolean; dim?: boolean; children: string }): React.ReactNode {
-  const $ = _c(14);
+  const $ = c(14) as unknown[] & {
+    1: boolean | undefined;
+    2: string;
+    3: boolean | undefined;
+    4: BaseTextStyleProps;
+    7: React.ReactNode;
+    10: React.ReactNode;
+    13: React.ReactNode;
+  };
   let bold;
   let children;
   let dim;

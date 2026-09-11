@@ -21,10 +21,10 @@ test.each(["plain", "segments", "ansi"] as const)("CRLF preserves paragraph spac
         <Text wrap={wrap}>{["START", "abcdefghijklmnopqr", "", "中文段落结束", "END", ""].join(newline)}</Text>
       ) : kind === "segments" ? (
         <Text wrap={wrap}>
-          <Text color="red">START{newline.slice(0, -1)}</Text>
-          <Text color="green">{newline.slice(-1)}abcdefghijklmnopqr</Text>
+          <Text color="ansi:red">START{newline.slice(0, -1)}</Text>
+          <Text color="ansi:green">{newline.slice(-1)}abcdefghijklmnopqr</Text>
           {newline + newline}
-          <Text bold color="blue">中文段落结束{newline}END{newline}</Text>
+          <Text bold color="ansi:blue">中文段落结束{newline}END{newline}</Text>
         </Text>
       ) : (
         <Text wrap={wrap}><Ansi>{`\u001b[31mSTART${newline}abcdefghijklmnopqr\u001b[39m${newline}${newline}\u001b[32m中文段落结束${newline}END\u001b[39m${newline}`}</Ansi></Text>

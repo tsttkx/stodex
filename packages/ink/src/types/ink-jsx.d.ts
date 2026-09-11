@@ -10,8 +10,7 @@
  */
 import type { ReactNode, Ref } from 'react'
 import type { ClickEvent } from '../core/events/click-event.js'
-import type { FocusEvent } from '../core/events/focus-event.js'
-import type { KeyboardEvent } from '../core/events/keyboard-event.js'
+import type { EventHandlerProps } from '../core/events/event-handlers.js'
 import type { MouseActionEvent } from '../core/events/mouse-action-event.js'
 import type { Styles, TextStyles } from '../core/styles.js'
 import type { DOMElement } from '../core/dom.js'
@@ -24,17 +23,17 @@ declare module 'react' {
         tabIndex?: number
         autoFocus?: boolean
         onClick?: (event: ClickEvent) => void
-        onFocus?: (event: FocusEvent) => void
-        onFocusCapture?: (event: FocusEvent) => void
-        onBlur?: (event: FocusEvent) => void
-        onBlurCapture?: (event: FocusEvent) => void
+        onFocus?: EventHandlerProps['onFocus']
+        onFocusCapture?: EventHandlerProps['onFocusCapture']
+        onBlur?: EventHandlerProps['onBlur']
+        onBlurCapture?: EventHandlerProps['onBlurCapture']
         onMouseEnter?: () => void
         onMouseLeave?: () => void
         onMouseDown?: (event: MouseActionEvent) => void
         onMouseUp?: (event: MouseActionEvent) => void
         onMouseDrag?: (event: MouseActionEvent) => void
-        onKeyDown?: (event: KeyboardEvent) => void
-        onKeyDownCapture?: (event: KeyboardEvent) => void
+        onKeyDown?: EventHandlerProps['onKeyDown']
+        onKeyDownCapture?: EventHandlerProps['onKeyDownCapture']
         style?: Styles
         stickyScroll?: boolean
         children?: ReactNode

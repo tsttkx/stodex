@@ -1,5 +1,4 @@
-// @ts-expect-error React exposes c at runtime; @types/react omits this compiler-only export.
-import { c as _c } from "react/compiler-runtime";
+import { c } from "../core/compiler-runtime.js";
 import React from 'react';
 type Props = {
   /**
@@ -27,7 +26,7 @@ type Props = {
  * which already splits on '\n' and parses ANSI into the screen buffer.
  */
 export function RawAnsi(t0: Props): React.ReactNode {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & { 1: string; 5: React.ReactNode };
   const {
     lines,
     width

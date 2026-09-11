@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from "../core/compiler-runtime.js";
 import React, { type PropsWithChildren, type Ref } from 'react';
 import type { Except } from 'type-fest';
 import type { DOMElement } from '../core/dom.js';
@@ -47,8 +47,30 @@ export type Props = Except<Styles, 'textWrap'> & {
 /**
  * `<Box>` is an essential Ink component to build your layout. It's like `<div style="display: flex">` in the browser.
  */
-function Box(t0) {
-  const $ = _c(42);
+function Box(t0: PropsWithChildren<Props>): React.ReactNode {
+  // These slots are read only after the compiler's dependency checks initialize them.
+  const $ = c(42) as unknown[] & {
+    1: Props["autoFocus"];
+    2: React.ReactNode;
+    3: Props["flexDirection"];
+    4: Props["flexGrow"];
+    5: Props["flexShrink"];
+    6: Props["flexWrap"];
+    7: Props["onBlur"];
+    8: Props["onBlurCapture"];
+    9: Props["onClick"];
+    10: Props["onFocus"];
+    11: Props["onFocusCapture"];
+    12: Props["onKeyDown"];
+    13: Props["onKeyDownCapture"];
+    14: Props["onMouseEnter"];
+    15: Props["onMouseLeave"];
+    16: Props["ref"];
+    17: Styles;
+    18: Props["tabIndex"];
+    26: Styles;
+    41: React.ReactNode;
+  };
   let autoFocus;
   let children;
   let flexDirection;

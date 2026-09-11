@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from "../core/compiler-runtime.js";
 import type { ReactNode } from 'react';
 import React from 'react';
 import type { Color, Styles, TextStyles } from '../core/styles.js';
@@ -111,8 +111,20 @@ const memoizedStylesForWrap: Record<NonNullable<Styles['textWrap']>, Styles> = {
 /**
  * This component can display text, and change its style to make it colorful, bold, underline, italic or strikethrough.
  */
-export default function Text(t0) {
-  const $ = _c(29);
+export default function Text(t0: Props): ReactNode {
+  // Preserve the compiled memoization while typing its heterogeneous cached values.
+  const $ = c(29) as unknown[] & {
+    1: TextStyles | undefined;
+    3: TextStyles | undefined;
+    5: TextStyles | false | undefined;
+    7: TextStyles | false | undefined;
+    9: TextStyles | false;
+    11: TextStyles | false;
+    13: TextStyles | false;
+    15: TextStyles | false;
+    24: TextStyles;
+    28: ReactNode;
+  };
   const {
     color,
     backgroundColor,

@@ -8,6 +8,7 @@ import React, {
 import type { Except } from 'type-fest'
 import type { DOMElement } from '../core/dom.js'
 import { markDirty, scheduleRenderFrom } from '../core/dom.js'
+import { nodeCache } from '../core/node-cache.js'
 import { markCommitStart } from '../core/reconciler.js'
 import type { Styles } from '../core/styles.js'
 import { markScrollActivity } from './App.js'
@@ -41,6 +42,8 @@ export type ScrollBoxHandle = {
    * padding). Used for drag-to-scroll edge detection.
    */
   getViewportTop: () => number
+  /** Whether a zero-indexed terminal cell is inside this visible viewport. */
+  containsPoint: (col: number, row: number) => boolean
   /**
    * True when scroll is pinned to the bottom. Set by scrollToBottom, the
    * initial stickyScroll attribute, and by the renderer when positional
@@ -196,6 +199,17 @@ function ScrollBox({
       },
       getViewportTop() {
         return domRef.current?.scrollViewportTop ?? 0
+      },
+      containsPoint(col, row) {
+        let el: DOMElement | undefined = domRef.current ?? undefined
+        if (!el) return false
+        while (el) {
+          const rect = nodeCache.get(el)
+          if (!rect || col < rect.x || col >= rect.x + rect.width || row < rect.y || row >= rect.y + rect.height)
+            return false
+          el = el.parentNode
+        }
+        return true
       },
       isSticky() {
         const el = domRef.current
