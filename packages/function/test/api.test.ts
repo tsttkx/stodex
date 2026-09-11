@@ -105,6 +105,9 @@ function fixture() {
     objects,
     pages,
     instance,
+    get(route: string) {
+      return app.request(route, undefined, env)
+    },
     failDelete(value: boolean) {
       failDelete = value
     },
@@ -204,4 +207,38 @@ test("GitHub OIDC token is restricted to the verified subject repository", async
   subject = "repo:fixture/:ref:refs/heads/main"
   expect((await cloud.request("/exchange_github_app_token", {})).status).toBe(403)
   expect(tokenRequests).toHaveLength(0)
+})
+
+test.each(["", "?owner=fixture", "?repo=allowed", "?owner=&repo=allowed", "?owner=fixture&repo="])(
+  "GitHub installation lookup rejects incomplete repository query %s before authentication",
+  async (query) => {
+    const response = await fixture().get(`/get_github_app_installation${query}`)
+    expect(response.status).toBe(400)
+    expect<unknown>(await response.json()).toEqual({ error: "Repository owner and name are required" })
+    expect(tokenRequests).toHaveLength(0)
+  },
+)
+
+test("GitHub installation lookup still returns the installation for a complete repository query", async () => {
+  const response = await fixture().get("/get_github_app_installation?owner=fixture&repo=allowed")
+  expect(response.status).toBe(200)
+  expect<unknown>(await response.json()).toEqual({ installation: { id: 42 } })
+  expect(tokenRequests).toEqual([{ type: "app" }])
+})
+
+test("share data preserves stored message fields and parts while excluding management records", async () => {
+  const cloud = fixture()
+  const sessionID = "ses_data_12345678"
+  const info = { id: sessionID, title: "Shared session" }
+  const message = { id: "msg_1", role: "assistant", tokens: { input: 21, output: 8 } }
+  const part = { id: "part_1", messageID: message.id, type: "text", text: "Shared result" }
+  cloud.records.set("secret", "private-management-secret")
+  cloud.records.set("sessionID", sessionID)
+  cloud.records.set(`session/info/${sessionID}`, info)
+  cloud.records.set(`session/message/${sessionID}/${message.id}`, message)
+  cloud.records.set(`session/part/${sessionID}/${message.id}/${part.id}`, part)
+
+  const response = await cloud.get("/share_data?id=12345678")
+  expect(response.status).toBe(200)
+  expect<unknown>(await response.json()).toEqual({ info, messages: { [message.id]: { ...message, parts: [part] } } })
 })

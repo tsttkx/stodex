@@ -36,9 +36,9 @@ export class SyncServer extends DurableObject<Env> {
     })
   }
 
-  async webSocketMessage(_ws, _message) {}
+  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer) {}
 
-  async webSocketClose(ws, code, _reason, _wasClean) {
+  async webSocketClose(ws: WebSocket, code: number, _reason: string, _wasClean: boolean) {
     ws.close(code, "Durable Object is closing WebSocket")
   }
 
@@ -188,7 +188,8 @@ export default new Hono<{ Bindings: Env }>()
     console.log("share_data", id)
     if (!id) return c.text("Error: Share ID is required", { status: 400 })
     const stub = c.env.SYNC_SERVER.get(c.env.SYNC_SERVER.idFromName(id))
-    const data = await stub.getData()
+    // Awaited RPC data has the local return shape, without the recursive pipelining wrappers.
+    const data: Awaited<ReturnType<SyncServer["getData"]>> = await stub.getData()
 
     let info
     const messages: Record<string, any> = {}
@@ -375,6 +376,7 @@ export default new Hono<{ Bindings: Env }>()
   .get("/get_github_app_installation", async (c) => {
     const owner = c.req.query("owner")
     const repo = c.req.query("repo")
+    if (!owner || !repo) return c.json({ error: "Repository owner and name are required" }, 400)
 
     const auth = createAppAuth({
       appId: Resource.GITHUB_APP_ID.value,
