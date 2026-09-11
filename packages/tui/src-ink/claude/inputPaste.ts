@@ -24,7 +24,7 @@ export function maybeTruncateInput(input: string, pastedContents: Record<number,
     newInput: result.truncatedText,
     newPastedContents: {
       ...pastedContents,
-      [nextPasteId]: { id: nextPasteId, content: result.placeholderContent },
+      [nextPasteId]: { id: nextPasteId, type: "text" as const, content: result.placeholderContent },
     },
   }
 }

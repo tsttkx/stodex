@@ -16,16 +16,16 @@ export function isSpeculationEnabled(): boolean {
   return false
 }
 
-export function abortSpeculation(
-  setAppState: <State>(f: (prev: State) => State) => void,
+export function abortSpeculation<State>(
+  setAppState: (f: (prev: State) => State) => void,
 ): void {
   setAppState(prev => prev)
 }
 
-export async function handleSpeculationAccept(
+export async function handleSpeculationAccept<State>(
   _state: ActiveSpeculationState,
   _timeSavedMs: number,
-  _setAppState: <State>(f: (prev: State) => State) => void,
+  _setAppState: (f: (prev: State) => State) => void,
   _input: string,
   _deps: unknown,
 ): Promise<{ queryRequired: boolean }> {

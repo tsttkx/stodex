@@ -14,7 +14,7 @@ export function EffortPanel({
   appStateEffort,
   onDone,
 }: {
-  appStateEffort: string | undefined
+  appStateEffort: string | number | undefined
   onDone: (message: string) => void
 }): React.ReactNode {
   const actions = useAppActions()
@@ -39,7 +39,7 @@ export function EffortPanel({
   const defaultEffort = modelDefaultEffort && levels.includes(modelDefaultEffort) ? modelDefaultEffort : levels[0]
   const positions = useMemo(() => (levels.length ? [...levels, "ultracode"] : []), [levels])
   const [effort, setEffort] = useState<string | undefined>(
-    appStateEffort && levels.includes(appStateEffort) ? appStateEffort : defaultEffort,
+    typeof appStateEffort === "string" && levels.includes(appStateEffort) ? appStateEffort : defaultEffort,
   )
   const displayEffort = effort && positions.includes(effort) ? effort : defaultEffort
   const displayEffortRef = useRef(displayEffort)

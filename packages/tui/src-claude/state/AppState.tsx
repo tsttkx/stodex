@@ -1,5 +1,5 @@
 import { isBypassPermissionsModeDisabled } from '../utils/permissions/bypassAvailability.js';
-import { c as _c } from "react/compiler-runtime";
+import { c } from "../../../ink/src/core/compiler-runtime.js";
 import { feature } from 'bun:bundle';
 import React, { useContext, useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
 import { MailboxProvider } from '../context/mailbox.js';
@@ -33,8 +33,16 @@ type Props = {
   }) => void;
 };
 const HasAppStateContext = React.createContext<boolean>(false);
-export function AppStateProvider(t0) {
-  const $ = _c(13);
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+export function AppStateProvider(t0: Props): React.ReactNode {
+  const $ = c(13) as unknown[] & {
+    2: () => AppStateStore;
+    4: () => void;
+    5: React.DependencyList | typeof MEMO_CACHE_SENTINEL;
+    7: (source: SettingSource) => void;
+    9: React.ReactNode;
+    12: React.ReactNode;
+  };
   const {
     children,
     initialState,
@@ -71,8 +79,8 @@ export function AppStateProvider(t0) {
   } else {
     t2 = $[4];
   }
-  let t3;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  let t3: React.DependencyList;
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t3 = [];
     $[5] = t3;
   } else {
@@ -81,7 +89,7 @@ export function AppStateProvider(t0) {
   useEffect(t2, t3);
   let t4;
   if ($[6] !== store.setState) {
-    t4 = source => {
+    t4 = (source: SettingSource) => {
       const { applySettingsChange } = require('../utils/settings/applySettingsChange.js') as typeof import('../utils/settings/applySettingsChange.js');
       applySettingsChange(source, store.setState);
     };
@@ -111,7 +119,7 @@ export function AppStateProvider(t0) {
   }
   return t6;
 }
-function _temp(prev) {
+function _temp(prev: AppState) {
   const { createDisabledBypassPermissionsContext } = require('../utils/permissions/permissionSetup.js') as typeof import('../utils/permissions/permissionSetup.js');
   return {
     ...prev,
@@ -143,8 +151,8 @@ function useAppStore(): AppStateStore {
  * const { text, promptId } = useAppState(s => s.promptSuggestion) // good
  * ```
  */
-export function useAppState(selector) {
-  const $ = _c(3);
+export function useAppState<T>(selector: (state: AppState) => T): T {
+  const $ = c(3) as unknown[] & { 2: () => T };
   const store = useAppStore();
   let t0;
   if ($[0] !== selector || $[1] !== store) {
@@ -187,8 +195,8 @@ const NOOP_SUBSCRIBE = () => () => {};
  * Safe version of useAppState that returns undefined if called outside of AppStateProvider.
  * Useful for components that may be rendered in contexts where AppStateProvider isn't available.
  */
-export function useAppStateMaybeOutsideOfProvider(selector) {
-  const $ = _c(3);
+export function useAppStateMaybeOutsideOfProvider<T>(selector: (state: AppState) => T): T | undefined {
+  const $ = c(3) as unknown[] & { 2: () => T | undefined };
   const store = useContext(AppStoreContext);
   let t0;
   if ($[0] !== selector || $[1] !== store) {

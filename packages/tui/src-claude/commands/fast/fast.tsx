@@ -70,7 +70,7 @@ export function FastModePicker({
   const model = useAppState(s => s.mainLoopModel)
   const initialFastMode = useAppState(s => s.fastMode)
   const setAppState = useSetAppState()
-  const [enableFastMode, setEnableFastMode] = useState(initialFastMode ?? false)
+  const [enableFastMode, setEnableFastMode] = useState<boolean>(initialFastMode ?? false)
   const runtimeState = getFastModeRuntimeState()
   const isCooldown = runtimeState.status === 'cooldown'
   const isUnavailable = unavailableReason !== null

@@ -58,7 +58,7 @@ export type AppCallbacks = {
   isEnvTruthy?: (value: string | boolean | undefined) => boolean
   isMouseClicksDisabled?: () => boolean
   logError?: (error: unknown) => void
-  logForDebugging?: (message: string, options?: { level?: string }) => void
+  logForDebugging?: (message: string, options?: { level?: 'verbose' | 'debug' | 'info' | 'warn' | 'error' }) => void
   markScrollActivity?: () => void
   stopCapturingEarlyInput?: () => void
   updateLastInteractionTime?: () => void
@@ -87,7 +87,7 @@ export const flushInteractionTime = () => callbacks.flushInteractionTime()
 const isEnvTruthy = (value: string | boolean | undefined) => callbacks.isEnvTruthy(value)
 const isMouseClicksDisabled = () => callbacks.isMouseClicksDisabled()
 export const logError = (error: unknown) => callbacks.logError(error)
-export const logForDebugging = (message: string, options?: { level?: string }) =>
+export const logForDebugging: NonNullable<AppCallbacks['logForDebugging']> = (message, options) =>
   callbacks.logForDebugging(message, options)
 export const markScrollActivity = () => callbacks.markScrollActivity()
 const stopCapturingEarlyInput = () => callbacks.stopCapturingEarlyInput()

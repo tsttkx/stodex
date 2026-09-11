@@ -94,7 +94,7 @@ export function parseEffortValue(value: unknown): EffortValue | undefined {
  */
 export function toPersistableEffort(
   value: EffortValue | undefined,
-): EffortLevel | undefined {
+): (typeof EFFORT_LEVELS)[number] | undefined {
   if (value === 'low' || value === 'medium' || value === 'high') {
     return value
   }

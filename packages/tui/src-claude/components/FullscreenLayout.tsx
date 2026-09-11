@@ -19,6 +19,11 @@ import type { StickyPrompt } from './VirtualMessageList.js';
 /** Rows of transcript context kept visible above the modal pane's ▔ divider. */
 const MODAL_TRANSCRIPT_PEEK = 2;
 
+// The divider uses only scroll metrics, so native and copied Ink handles share this boundary.
+type DividerScrollHandle = Pick<ScrollBoxHandle,
+  'getScrollHeight' | 'getViewportHeight' | 'getScrollTop' | 'getPendingDelta' | 'scrollToBottom'
+>;
+
 /** Context for scroll-derived chrome (sticky header, pill). StickyTracker
  *  in VirtualMessageList writes via this instead of threading a callback
  *  up through Messages → REPL → FullscreenLayout. The setter is stable so
@@ -94,10 +99,10 @@ export function useUnseenDivider(messageCount: number): {
    *  FullscreenLayout subscribes to ScrollBox and compares viewport bottom
    *  against this for pillVisible. Ref so writes don't re-render REPL. */
   dividerYRef: RefObject<number | null>;
-  onScrollAway: (handle: ScrollBoxHandle) => void;
+  onScrollAway: (handle: DividerScrollHandle) => void;
   onRepin: () => void;
   /** Scroll the handle so the divider line is at the top of the viewport. */
-  jumpToNew: (handle: ScrollBoxHandle | null) => void;
+  jumpToNew: (handle: DividerScrollHandle | null) => void;
   /** Shift dividerIndex and dividerYRef when messages are prepended
    *  (infinite scroll-back). indexDelta = number of messages prepended;
    *  heightDelta = content height growth in rows. */
@@ -124,7 +129,7 @@ export function useUnseenDivider(messageCount: number): {
     // ref stays non-null until the state settles.
     setDividerIndex(null);
   }, []);
-  const onScrollAway = useCallback((handle: ScrollBoxHandle) => {
+  const onScrollAway = useCallback((handle: DividerScrollHandle) => {
     // Nothing below the viewport → nothing to jump to. Covers both:
     // • empty/short session: scrollUp calls scrollTo(0) which breaks sticky
     //   even at scrollTop=0 (wheel-up on fresh session showed the pill)
@@ -146,7 +151,7 @@ export function useUnseenDivider(messageCount: number): {
       setDividerIndex(countRef.current);
     }
   }, []);
-  const jumpToNew = useCallback((handle_0: ScrollBoxHandle | null) => {
+  const jumpToNew = useCallback((handle_0: DividerScrollHandle | null) => {
     if (!handle_0) return;
     // scrollToBottom (not scrollTo(dividerY)): sets stickyScroll=true so
     // useVirtualScroll mounts the tail and render-node-to-output pins

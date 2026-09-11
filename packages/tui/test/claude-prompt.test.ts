@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { formatPastedTextRef, resolvePromptSubmission } from "../src-ink/claude-prompt"
+import { maybeTruncateInput } from "../src-ink/claude/inputPaste"
 import { getPromptMode, getPromptValue } from "../src-ink/prompt-history"
 import {
   clearCommandQueue,
@@ -12,11 +13,33 @@ describe("Claude prompt submission boundary", () => {
   test("expands pasted text before dispatching a prompt", () => {
     const result = resolvePromptSubmission(
       `review ${formatPastedTextRef(1, 2)}`,
-      { 1: { id: 1, content: "the pasted diff" } },
+      { 1: { id: 1, type: "text", content: "the pasted diff" } },
       [],
       [],
     )
     expect(result).toEqual({ type: "prompt", text: "review the pasted diff" })
+  })
+
+  test("restores a truncated long input and existing paste references before submission", () => {
+    const existing = { id: 3, type: "text" as const, content: "the original pasted diff" }
+    const input = `review ${formatPastedTextRef(3, 0)}\n${"long input\n".repeat(1_200)}`
+    const result = maybeTruncateInput(input, { 3: existing })
+
+    expect(result.newInput.length).toBeLessThan(1_100)
+    expect(result.newPastedContents[3]).toBe(existing)
+    expect(result.newPastedContents[4]).toMatchObject({ id: 4, type: "text" })
+    expect(resolvePromptSubmission(result.newInput, result.newPastedContents, [], [])).toEqual({
+      type: "prompt",
+      text: input.replace(formatPastedTextRef(3, 0), existing.content),
+    })
+  })
+
+  test("leaves input at the truncation threshold unchanged", () => {
+    const input = "a".repeat(10_000)
+    const pasted = { 2: { id: 2, type: "text" as const, content: "saved paste" } }
+    const result = maybeTruncateInput(input, pasted)
+    expect(result.newInput).toBe(input)
+    expect(result.newPastedContents).toBe(pasted)
   })
 
   test("recognizes Claude exit aliases", () => {
