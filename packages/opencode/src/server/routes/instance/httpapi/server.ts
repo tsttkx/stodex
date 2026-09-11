@@ -300,6 +300,7 @@ export function createRoutes(
           task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
           prompts,
         },
+        workflow: () => registry.named().pipe(Effect.map((tools) => tools.workflow)),
       })
       return Layer.mergeAll(
         rootApiRoutes,

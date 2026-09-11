@@ -41,6 +41,7 @@ it.instance("generated SDK reads cumulative session usage through the real HttpA
   yield* database.db.run(sql`insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values
     (${MessageID.ascending()}, ${projected.id}, 'assistant', 1, 1, 1, ${JSON.stringify({
       content: [{ type: "tool", name: "read", id: "read", state: { status: "completed", output: "PRIVATE TOOL OUTPUT" } }],
+      tokens: { input: 100, output: 20, reasoning: 10, cache: { read: 200, write: 50 } },
     })})`)
   yield* database.db.run(sql`insert into message (id, session_id, time_created, time_updated, data) values
     (${MessageID.ascending()}, ${legacy.id}, 1, 1, ${JSON.stringify({ role: "assistant", tokens: { input: 100, output: 20 } })}),
@@ -53,6 +54,12 @@ it.instance("generated SDK reads cumulative session usage through the real HttpA
     [legacy.id]: { tokenCount: 350, toolCount: 0 },
   })
   expect(response.error).toBeUndefined()
+  const context = yield* Effect.promise(() => sdk.session.usage({ sessionIDs: [projected.id, legacy.id], mode: "context" }))
+  expect(context.response.status).toBe(200)
+  expect(context.data).toEqual({
+    [projected.id]: { tokenCount: 380, toolCount: 1 },
+    [legacy.id]: { tokenCount: 230, toolCount: 0 },
+  })
 
   const limit = yield* Effect.promise(() => sdk.session.usage({ sessionIDs: Array.from({ length: 100 }, () => projected.id) }))
   expect(limit.response.status).toBe(200)

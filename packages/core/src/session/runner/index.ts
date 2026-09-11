@@ -27,6 +27,7 @@ export type RunError =
   | LLMError
   | SessionRunnerModel.Error
   | CompactionFailedError
+  | SummaryFailedError
   | MessageDecodeError
   | ContextSnapshotDecodeError
   | SystemContext.InitializationBlocked
@@ -36,6 +37,10 @@ export class CompactionFailedError extends Schema.TaggedErrorClass<CompactionFai
   "SessionRunner.CompactionFailedError",
   { sessionID: SessionSchema.ID },
 ) {}
+
+export class SummaryFailedError extends Schema.TaggedErrorClass<SummaryFailedError>()("SessionRunner.SummaryFailedError", {
+  message: Schema.String,
+}) {}
 
 /** Claude query-loop inputs that remain fixed for one main or forked execution. */
 export type QueryParams = {
@@ -101,6 +106,8 @@ export type CacheSafeParams = {
 
 /** Runs one local continuation from already-recorded Session history. */
 export interface Interface {
+  /** Explicit /summary extraction uses the same V2 memory fork as automatic maintenance. */
+  readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, RunError>
   /** Returns the latest request that actually reached the provider boundary in this process. */
   readonly contextRequest: (sessionID: SessionSchema.ID) => Effect.Effect<SessionContext.Request | undefined>
   /** Returns the latest exact cache-safe boundary, rebuilding it from durable history when needed. */

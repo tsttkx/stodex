@@ -66,6 +66,49 @@ function permissionPromptServer(results: ReadonlyArray<Record<string, unknown>>)
 }
 
 describe("opencode run (non-interactive subprocess)", () => {
+  for (const command of [undefined, "init"]) cliIt.live(
+    `settles V2 tool approval for ${command ? "slash command" : "ordinary prompt"}`,
+    ({ llm, opencode }) => Effect.gen(function* () {
+      yield* llm.tool("bash", { command: "echo PERMISSION_TEST", description: "Approval test" })
+      yield* llm.text("PERMISSION_SETTLED")
+      const result = yield* opencode.run("review", {
+        command,
+        permission: { bash: "ask" },
+        extraArgs: ["--name=Approval test", "--permission-mode=default"],
+      }).pipe(Effect.timeout("40 seconds"))
+      expect(result.stderr).toContain("auto-rejecting")
+      expect(result.stdout).toContain("PERMISSION_SETTLED")
+      expect(JSON.stringify((yield* llm.inputs)[1]?.messages)).toContain("rejected")
+    }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "finishes a V2 slash command without another provider turn",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.text("COMMAND_CLI_DONE")
+        const result = yield* opencode.run("arguments", {
+          command: "audit",
+          extraArgs: ["--name=Command integration"],
+          env: {
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({
+              ...testProviderConfig(llm.url),
+              autoMemoryEnabled: false,
+              command: { audit: { template: "Audit $ARGUMENTS" } },
+            }),
+          },
+        })
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toBe("COMMAND_CLI_DONE\n")
+        const turns = (yield* llm.inputs).filter(
+          (request) => Array.isArray(request.messages) && request.messages.at(-1)?.content === "Audit arguments",
+        )
+        expect(turns).toHaveLength(1)
+      }),
+    90_000,
+  )
+
   // Happy path: prompt completes, output reaches stdout, process exits 0.
   // If this fails, all the others likely will too — debug here first.
   cliIt.concurrent(

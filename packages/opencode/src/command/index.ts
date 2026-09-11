@@ -1,9 +1,6 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import path from "path"
-import {
-  WORKFLOW_DIR_NAME,
-  listNamedWorkflows,
-} from "@opencode-ai/workflow-engine/named"
+import { listNamedWorkflows } from "@opencode-ai/workflow-engine/named"
 import { InstanceState } from "@/effect/instance-state"
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
@@ -64,6 +61,8 @@ export const Default = {
 export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly list: () => Effect.Effect<Info[]>
+  readonly refresh: (scope: "project" | "personal") => Effect.Effect<void>
+  readonly workflowNameConflict: (name: string) => Effect.Effect<string | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Command") {}
@@ -198,20 +197,49 @@ const layer = Layer.effect(
         }
       }
 
-      const workflowNames = yield* Effect.promise(() => listNamedWorkflows(path.join(ctx.directory, WORKFLOW_DIR_NAME)))
-      for (const name of workflowNames) {
-        if (commands[name]) continue
-        const template = [
-          `Run the named Dynamic Workflow "${name}" now by calling the workflow tool with name="${name}".`,
-          "If the arguments contain resumeFromRunId=<run-id>, pass that value as resumeFromRunId. Pass any remaining user input through args.",
-          "$ARGUMENTS",
-        ].join("\n\n")
-        commands[name] = {
-          name,
-          description: `Run Dynamic Workflow: ${name}`,
-          source: "workflow",
-          template,
-          hints: hints(template),
+      const { workflowSaveDirectory } = yield* Effect.promise(() => import("@/dynamic-workflow/save"))
+      // Project scope takes precedence across both workflow kinds, then User scope fills the remaining names.
+      for (const scope of ["project", "personal"] as const) {
+        const workflowNames = yield* Effect.promise(() =>
+          listNamedWorkflows(workflowSaveDirectory(ctx.directory, scope, "dynamic")),
+        )
+        for (const name of workflowNames) {
+          if (commands[name]) continue
+          const template = [
+            `Run the named Dynamic Workflow "${name}" now by calling the workflow tool with name="${name}".`,
+            "If the arguments contain resumeFromRunId=<run-id>, pass that value as resumeFromRunId. Pass any remaining user input through args.",
+            "$ARGUMENTS",
+          ].join("\n\n")
+          commands[name] = {
+            name,
+            description: `Run Dynamic Workflow: ${name}`,
+            source: "workflow",
+            template,
+            hints: hints(template),
+          }
+        }
+
+        const directory = workflowSaveDirectory(ctx.directory, scope, "static")
+        const files = yield* Effect.promise(async () => {
+          const { readdir } = await import("node:fs/promises")
+          return readdir(directory).catch(() => [] as string[])
+        })
+        for (const file of files.filter((name) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}\.json$/.test(name))) {
+          const name = path.parse(file).name
+          if (commands[name]) continue
+          const template = [
+            `Start a Static Workflow using the saved task graph at ${JSON.stringify(path.join(directory, file))}.`,
+            `Use ${JSON.stringify(name)} as the English Workflow name (coordinator_execution.label), and supply a separate one-sentence description in the conversation's language.`,
+            "Read the saved specification, create a fresh coordinator execution, and have its architect copy the specification into the new execution's plan directory and publish that copy through the existing coordinator tools. Preserve role isolation, verification gates and permissions. Resume the execution through coordinator_control; this is not a Dynamic JavaScript workflow.",
+            "$ARGUMENTS",
+          ].join("\n\n")
+          commands[name] = {
+            name,
+            description: `Run Static Workflow: ${name}`,
+            source: "workflow",
+            template,
+            hints: hints(template),
+          }
         }
       }
 
@@ -236,7 +264,14 @@ const layer = Layer.effect(
       return Object.values(s.commands).filter((command) => command.source !== "skill" || enabled.has(command.name))
     })
 
-    return Service.of({ get, list })
+    const refresh = (scope: "project" | "personal") =>
+      scope === "personal" ? InstanceState.invalidateAll(state) : InstanceState.invalidate(state)
+    const workflowNameConflict = Effect.fn("Command.workflowNameConflict")(function* (name: string) {
+      const command = (yield* InstanceState.get(state)).commands[name]
+      if (command && command.source !== "workflow")
+        return `Command /${name} already exists. Choose another workflow name.`
+    })
+    return Service.of({ get, list, refresh, workflowNameConflict })
   }),
 )
 

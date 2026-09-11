@@ -139,11 +139,24 @@ export interface Interface {
   readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError>
-  readonly command: (input: CommandInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly command: (input: CommandInput, execution?: CommandExecution) => Effect.Effect<SessionV1.WithParts, Image.Error>
   readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionPrompt") {}
+
+export type CommandExecution = {
+  model: (sessionID: SessionID) => Effect.Effect<{ providerID: ProviderV2.ID; modelID: ModelV2.ID }>
+  prompt: Interface["prompt"]
+  messages: (sessionID: SessionID) => Effect.Effect<SessionV1.WithParts[]>
+  result: (input: {
+    sessionID: SessionID
+    command: string
+    user: SessionV1.User
+    text: string
+  }) => Effect.Effect<SessionV1.WithParts>
+  summary: (input: CommandInput) => Effect.Effect<{ success: boolean; error?: string; content?: string | null }>
+}
 
 const layer = Layer.effect(
   Service,
@@ -1418,13 +1431,14 @@ const layer = Layer.effect(
     const writeDreamTranscripts = Effect.fn("SessionPrompt.writeDreamTranscripts")(function* (input: {
       sessionIDs: SessionID[]
       directory: string
+      messages?: CommandExecution["messages"]
     }) {
       const transcripts = yield* Effect.forEach(
         input.sessionIDs,
         Effect.fnUntraced(function* (sessionID) {
           return {
             sessionID,
-            messages: yield* sessions.messages({ sessionID }).pipe(Effect.orDie),
+            messages: input.messages ? yield* input.messages(sessionID) : yield* sessions.messages({ sessionID }).pipe(Effect.orDie),
           }
         }),
         { concurrency: 4 },
@@ -2199,7 +2213,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       return yield* state.startShell(input.sessionID, lastAssistant(input.sessionID), shellImpl(input, ready), ready)
     })
 
-    const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+    const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput, execution?: CommandExecution) {
       yield* Effect.logInfo("command", {
         "session.id": input.sessionID,
         command: input.command,
@@ -2215,12 +2229,12 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       }
       if (input.command === Command.Default.SUMMARY) {
         const ctx = yield* InstanceState.context
-        const messages = yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+        const messages = execution ? yield* execution.messages(input.sessionID) : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
           Effect.provideService(Database.Service, database),
         )
         const user = MessageV2.latest(messages).user
         if (!user) {
-          const model = input.model ? Provider.parseModel(input.model) : yield* currentModel(input.sessionID)
+          const model = input.model ? Provider.parseModel(input.model) : yield* (execution?.model ?? currentModel)(input.sessionID)
           const agent = input.agent ?? (yield* agents.defaultInfo()).name
           const fallback: SessionV1.User = {
             id: MessageID.ascending(),
@@ -2230,7 +2244,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             agent,
             model: { providerID: model.providerID, modelID: model.modelID },
           }
-          return yield* localCommandResult({
+          return yield* (execution?.result ?? localCommandResult)({
             sessionID: input.sessionID,
             command: input.command,
             user: fallback,
@@ -2238,18 +2252,18 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           })
         }
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-        const cacheSafeParams =
+        const cacheSafeParams = execution ? undefined :
           CacheSafeParamsSlot.getLastCacheSafeParams(input.sessionID) ??
           (yield* rebuildCacheSafeParams({ session, messages, user }))
-        const result = yield* extractSessionMemory({
+        const result = execution ? yield* execution.summary(input) : yield* extractSessionMemory({
           session,
           messages,
           user,
           instance: ctx,
-          cacheSafeParams,
+          cacheSafeParams: cacheSafeParams!,
           force: true,
         })
-        const content = result.success
+        const content = execution ? ("content" in result ? result.content : undefined) : result.success
           ? yield* Effect.promise(() => SessionMemory.content({ instance: ctx, sessionID: input.sessionID }))
           : null
         const text = !result.success
@@ -2257,7 +2271,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           : !content?.trim()
             ? "Session summary was updated, but the content is empty."
             : `Session summary updated.\n\n${content}`
-        const output = yield* localCommandResult({
+        const output = yield* (execution?.result ?? localCommandResult)({
           sessionID: input.sessionID,
           command: input.command,
           user,
@@ -2275,11 +2289,11 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         input.command === Command.Default.LOCAL_MEMORY ||
         input.command === Command.Default.LOCAL_MEMORY_ALIAS
       ) {
-        const messages = yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+        const messages = execution ? yield* execution.messages(input.sessionID) : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
           Effect.provideService(Database.Service, database),
         )
         const current = MessageV2.latest(messages).user
-        const model = input.model ? Provider.parseModel(input.model) : yield* currentModel(input.sessionID)
+        const model = input.model ? Provider.parseModel(input.model) : yield* (execution?.model ?? currentModel)(input.sessionID)
         const user: SessionV1.User = current ?? {
           id: MessageID.ascending(),
           sessionID: input.sessionID,
@@ -2288,7 +2302,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           agent: input.agent ?? (yield* agents.defaultInfo()).name,
           model: { providerID: model.providerID, modelID: model.modelID },
         }
-        const output = yield* localCommandResult({
+        const output = yield* (execution?.result ?? localCommandResult)({
           sessionID: input.sessionID,
           command: input.command,
           user,
@@ -2313,6 +2327,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         yield* writeDreamTranscripts({
           sessionIDs: candidates.map((candidate) => candidate.id),
           directory: transcriptDir,
+          messages: execution?.messages,
         })
         yield* Effect.promise(() => MemoryDreamLock.record(memoryRoot))
       }
@@ -2375,10 +2390,10 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           if (cmdAgent?.model) return cmdAgent.model
         }
         if (input.model) return Provider.parseModel(input.model)
-        return yield* currentModel(input.sessionID)
+        return yield* (execution?.model ?? currentModel)(input.sessionID)
       })
 
-      yield* getModel(taskModel.providerID, taskModel.modelID, input.sessionID)
+      if (!execution) yield* getModel(taskModel.providerID, taskModel.modelID, input.sessionID)
 
       const agent = agentName ? yield* agents.get(agentName) : yield* agents.defaultInfo()
       if (!agent) {
@@ -2414,7 +2429,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       const userModel = isSubtask
         ? input.model
           ? Provider.parseModel(input.model)
-          : yield* currentModel(input.sessionID)
+          : yield* (execution?.model ?? currentModel)(input.sessionID)
         : taskModel
 
       yield* plugin.trigger(
@@ -2423,7 +2438,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         { parts },
       )
 
-      const result = yield* prompt({
+      const result = yield* (execution?.prompt ?? prompt)({
         sessionID: input.sessionID,
         messageID: input.messageID,
         model: userModel,

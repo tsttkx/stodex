@@ -114,7 +114,11 @@ const ExecutionParams = Schema.Struct({
     description: "Explicitly allow mode=new while the current execution is still active.",
   }),
   label: Schema.optional(Schema.String).annotate({
-    description: "Optional human-readable goal label. It is metadata, not an identity or path.",
+    description:
+      "Short English Workflow name in lowercase kebab-case, e.g. bilibili-recsys-design. Use description for the task summary. This name is display metadata, not the execution_id or a path.",
+  }),
+  description: Schema.optional(Schema.String).annotate({
+    description: "Independent one-sentence Workflow summary in Chinese or English according to the conversation.",
   }),
   max_concurrency: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_CONCURRENCY_CAP })),
@@ -158,13 +162,13 @@ export const CoordinatorExecutionTool = Tool.define(
           if (!params.execution_id) throw new Error("mode=use requires execution_id")
           const execution = useCoordinatorExecution(instance.directory, ctx.sessionID, params.execution_id)
           return {
-            title: `coordinator_execution: ${execution.id}`,
+            title: `coordinator_execution: ${execution.label ?? "Static Workflow"}`,
             metadata: {
               executionID: execution.id,
               directory: execution.directory,
               created: false,
             } as ExecutionMetadata,
-            output: [`执行实例：${execution.id}`, `产物根目录：${execution.directory}`, "状态：已恢复历史绑定"].join(
+            output: [`工作流：${execution.label ?? "Static Workflow"}`, `execution_id: ${execution.id}（仅供工具调用）`, `产物根目录：${execution.directory}`, "状态：已恢复历史绑定"].join(
               "\n",
             ),
           }
@@ -173,14 +177,15 @@ export const CoordinatorExecutionTool = Tool.define(
           if (!params.execution_id) throw new Error("mode=attach requires execution_id")
           const execution = attachCoordinatorExecution(instance.directory, ctx.sessionID, params.execution_id)
           return {
-            title: `coordinator_execution: ${execution.id}`,
+            title: `coordinator_execution: ${execution.label ?? "Static Workflow"}`,
             metadata: {
               executionID: execution.id,
               directory: execution.directory,
               created: false,
             } as ExecutionMetadata,
             output: [
-              `执行实例：${execution.id}`,
+              `工作流：${execution.label ?? "Static Workflow"}`,
+              `execution_id: ${execution.id}（仅供工具调用）`,
               `产物根目录：${execution.directory}`,
               "状态：已由当前会话显式接管",
             ].join("\n"),
@@ -191,15 +196,17 @@ export const CoordinatorExecutionTool = Tool.define(
             project_directory: instance.directory,
             session_id: ctx.sessionID,
             label: params.label,
+            description: params.description,
             allow_parallel: params.allow_parallel,
             start_paused: true,
             max_concurrency: params.max_concurrency,
           })
           return {
-            title: `coordinator_execution: ${execution.id}`,
+            title: `coordinator_execution: ${execution.label ?? "Static Workflow"}`,
             metadata: { executionID: execution.id, directory: execution.directory, created: true } as ExecutionMetadata,
             output: [
-              `执行实例：${execution.id}`,
+              `工作流：${execution.label ?? "Static Workflow"}`,
+              `execution_id: ${execution.id}（仅供工具调用）`,
               `产物根目录：${execution.directory}`,
               "状态：已显式导入 .stodex/shared；该 legacy 来源不能重复导入",
               '执行初始为 paused（硬确认门闸）：用户确认后用 coordinator_control({action:"resume"}) 启动调度。',
@@ -211,6 +218,7 @@ export const CoordinatorExecutionTool = Tool.define(
           session_id: ctx.sessionID,
           mode,
           label: params.label,
+          description: params.description,
           allow_parallel: params.allow_parallel,
           start_paused: true,
           review_protocol: "structured",
@@ -219,14 +227,15 @@ export const CoordinatorExecutionTool = Tool.define(
         })
         const created = !current || current.id !== execution.id
         return {
-          title: `coordinator_execution: ${execution.id}`,
+          title: `coordinator_execution: ${execution.label ?? "Static Workflow"}`,
           metadata: {
             executionID: execution.id,
             directory: execution.directory,
             created,
           } as ExecutionMetadata,
           output: [
-            `执行实例：${execution.id}`,
+            `工作流：${execution.label ?? "Static Workflow"}`,
+            `execution_id: ${execution.id}（仅供工具调用；回复用户时使用工作流名称）`,
             `产物根目录：${execution.directory}`,
             `状态：${created ? "已创建并绑定当前会话" : "沿用当前会话绑定"}`,
             `并发上限：${execution.max_concurrency}`,
@@ -268,7 +277,7 @@ export const CoordinatorGraphTool = Tool.define(
         const current = readTaskGraphSnapshot(execution)
         if (!params.source) {
           return {
-            title: `coordinator_graph: ${execution.id}`,
+            title: `coordinator_graph: ${execution.label ?? "Static Workflow"}`,
             metadata: {
               revision: current?.revision ?? 0,
               ...(current?.graph_hash ? { graphHash: current.graph_hash } : {}),
@@ -1949,7 +1958,7 @@ export function runCoordinatorTick(
           message_id: MessageID.ascending(),
           session_id: execution.root_session_id,
           status: "warning",
-          summary: `Workflow "${execution.label ?? execution.id}" recovered task ${task.id} after ${reason.summary}`,
+          summary: `Workflow "${execution.label ?? "Static Workflow"}" recovered task "${task.title}" after ${reason.summary}`,
           text: [
             `<coordinator-event execution="${execution.id}" status="warning">`,
             `任务 ${task.id}「${task.title}」的 ${role === "worker" ? "worker" : "reviewer"} 遭遇${reason.detail}。`,

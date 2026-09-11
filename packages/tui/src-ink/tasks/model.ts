@@ -2,6 +2,8 @@ import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle } from "../state"
 import { toolPresentation } from "../tool-message"
 import { staticWorkflowStatus } from "../workflow/status"
+import { workflowContextTokens } from "../workflow/usage"
+import { sessionWorkflowRuns } from "../workflow/session"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
 
 export const PANEL_GRACE_MS = 30_000
@@ -55,11 +57,13 @@ export function buildTaskViewModel(
         .filter(uniqueTask())
         .toSorted((left, right) => left.startTime - right.startTime)
     : []
-  const workflows = workflowTasks(state)
+  const allWorkflows = workflowTasks(state)
+  const workflows = allWorkflows.filter((task) => ["running", "paused", "permission"].includes(task.status))
   const dreams = dreamTasks(state, now, retainedAgentID)
   return {
     agents,
     workflows,
+    workflowHistory: allWorkflows.filter((task) => ["completed", "failed", "killed"].includes(task.status)),
     dreams,
     dialogTasks: [...agents.filter((task) => task.isBackgrounded), ...workflows, ...dreams],
   }
@@ -417,7 +421,9 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
     : state.coordinator?.execution
       ? [{ execution: state.coordinator.execution, tasks: state.coordinator.tasks, jobs: state.coordinator.jobs }]
       : []
-  const statics = staticRuns.flatMap((run): LocalWorkflowTask[] => {
+  const selected = state.coordinator?.execution
+  const statics = [...staticRuns, ...(selected && !staticRuns.some((run) => run.execution.id === selected.id)
+    ? [{ execution: selected, tasks: state.coordinator!.tasks, jobs: state.coordinator!.jobs }] : [])].flatMap((run): LocalWorkflowTask[] => {
     const jobIDs = new Set(run.jobs.map((job) => job.id))
     const sessions = state.sessions.filter(
       (session) => staticWorkflowExecutionID(session) === run.execution.id && !jobIDs.has(session.id),
@@ -434,7 +440,6 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
             (isRecord(session.metadata?.staticWorkflow) && session.metadata.staticWorkflow.status === "running"),
         ),
     )
-    if (status !== "running" && status !== "paused") return []
     const completed =
       run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
       sessions.filter((session) => !isSessionRunning(state.status[session.id])).length
@@ -445,16 +450,28 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         id: run.execution.id,
         workflowName: run.execution.label ?? "delivery-pipeline",
         workflowKind: "static",
-        description: "Static · user-defined workflow",
+        description: run.execution.description ?? "Static · user-defined workflow",
         summary: `${completed}/${agentCount} agents`,
-        status,
+        status: status === "stopped" ? "killed" : status,
         startTime: numberValue(run.execution.createdAt),
+        ...(["completed", "failed", "stopped"].includes(status) ? {
+          endTime: Math.max(numberValue(run.execution.createdAt), ...run.jobs.map((job) => numberValue(job.finishedAt ?? 0)), ...sessions.map((session) => session.time.updated)),
+        } : {}),
+        sessionIDs: [...run.jobs.map((job) => job.id), ...sessions.map((session) => session.id)],
+        tokenCount: [...run.jobs.map((job) => job.id), ...sessions.map((session) => session.id)]
+          .reduce((total, id) => total + (workflowContextTokens(state.messages[id] ?? []) ?? 0), 0),
         agentCount,
       },
     ]
   })
-  const dynamics = (state.dynamicWorkflow?.runs ?? []).flatMap((run): LocalWorkflowTask[] => {
-    if (run.status !== "running") return []
+  const dynamics = sessionWorkflowRuns(state.dynamicWorkflow?.runs ?? [], state.sessionID, state.sessions, state.messages).flatMap((run): LocalWorkflowTask[] => {
+    const sessionIDs = run.agents.flatMap((agent) => {
+      const id = agent.sessionId ?? state.sessions.findLast((session) => {
+        const metadata = session.metadata?.dynamicWorkflow
+        return isRecord(metadata) && metadata.workflowID === run.runId && metadata.agentID === agent.id
+      })?.id
+      return id ? [id] : []
+    })
     const permission = state.permissions.some(
       (request) =>
         isRecord(request.metadata) &&
@@ -468,10 +485,13 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         id: run.runId,
         workflowName: run.workflowName,
         workflowKind: "dynamic",
-        description: "Dynamic · model-generated workflow",
+        description: run.description ?? "",
         summary: `${completed}/${Math.max(run.agentCount, run.agents.length)} agents`,
-        status: permission ? "permission" : "running",
+        status: run.status !== "running" ? run.status : run.paused ? "paused" : permission ? "permission" : "running",
         startTime: run.startedAt,
+        endTime: run.status === "running" ? undefined : run.updatedAt,
+        sessionIDs,
+        tokenCount: sessionIDs.reduce((total, id) => total + (workflowContextTokens(state.messages[id] ?? []) ?? 0), 0),
         agentCount: Math.max(run.agentCount, run.agents.length),
         ...(run.error ? { error: run.error } : {}),
       },

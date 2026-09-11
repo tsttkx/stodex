@@ -29,6 +29,7 @@ const activeSessions = new Set<SessionV2.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
+      summarize: () => Effect.die("unused"),
     active: Effect.sync(() => new Set(activeSessions)),
     compact: () => Effect.void,
     shell: () => Effect.void,

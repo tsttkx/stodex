@@ -77,6 +77,7 @@ export type AgentRunResult =
         | 'runagent-threw'
         | 'worktree-failed'
         | 'unknown'
+        | 'stopped'
       /** Detail (error message / text preview) for logs; not shown to end users. */
       detail?: string
     }
@@ -91,6 +92,7 @@ export type JournalEntry = {
 
 /** Progress events. All variants carry runId so the adapter can route to the corresponding task (multiple concurrent workflows). */
 export type ProgressEvent =
+  | { type: 'run_paused'; runId: string; paused: boolean }
   | {
       type: 'run_started'
       runId: string

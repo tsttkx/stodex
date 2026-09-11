@@ -9,6 +9,7 @@ import { ModelV2 } from "../model"
 import { SessionShell } from "./shell"
 
 export interface Interface {
+  readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
   /** Snapshots active execution owned by this process. */
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Starts execution while idle or joins the active execution. */
@@ -45,6 +46,7 @@ export const noopLayer = Layer.succeed(
     resume: () => Effect.void,
     wait: () => Effect.void,
     compact: () => Effect.void,
+    summarize: () => Effect.void,
     shell: () => Effect.void,
     wake: () => Effect.void,
     interrupt: () => Effect.void,

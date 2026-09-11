@@ -24,6 +24,8 @@ import { LspV2Tools } from "@/tool/lsp-v2"
 import { ConfigV2Tool } from "@/tool/config-v2"
 import { WorktreeV2Tools } from "@/tool/worktree-v2"
 import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
+import { WorkflowV2Tools } from "@/tool/workflow-v2"
+import type { WorkflowDefinition } from "@/tool/workflow"
 import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { McpRuntime } from "./runtime"
@@ -477,6 +479,7 @@ export const build = (input: {
   readonly worktree: Worktree.Interface
   readonly background: BackgroundJob.Interface
   readonly staticWorkflow: CoordinatorV2Tools.StaticWorkflow
+  readonly workflow?: () => Effect.Effect<WorkflowDefinition>
 }) =>
   buildLocationServiceMap(
     [
@@ -495,6 +498,7 @@ export const build = (input: {
         background: input.background,
         staticWorkflow: input.staticWorkflow,
       }),
+      ...(input.workflow ? [WorkflowV2Tools.node({ definition: input.workflow, project: input.project })] : []),
     ],
   )
 

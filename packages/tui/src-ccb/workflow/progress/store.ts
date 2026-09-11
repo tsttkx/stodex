@@ -1,15 +1,15 @@
-import type { ProgressEvent } from '@claude-code-best/workflow-engine'
-import type { ProgressBus } from './bus.js'
+import type { ProgressEvent } from "@claude-code-best/workflow-engine"
+import type { ProgressBus } from "./bus.js"
 
 export type AgentProgress = {
   /** Unique id stamped by the engine, precisely correlates started/done (fixes the old LIFO race condition). */
   id: number
   label?: string
   phase?: string
-  status: 'running' | 'paused' | 'done'
+  status: "running" | "paused" | "done"
   resultKind?: string
   /** Only meaningful when done·ok: output is an object -> 'object', otherwise -> 'text'. None for dead/skipped. */
-  outputShape?: 'text' | 'object'
+  outputShape?: "text" | "object"
   /** Actually parsed model id (carried in by agent_done; none while running). */
   model?: string
   /** Cumulative context tokens (live via agent_progress / final value settled by agent_done). */
@@ -18,15 +18,26 @@ export type AgentProgress = {
   toolCount?: number
   /** Child session carrying the agent transcript when the host provides one. */
   sessionId?: string
+  startedAt?: number
+  finishedAt?: number
+  updatedAt?: number
+  prompt?: string
+  activity?: Array<{ label: string; status: string; input?: string | Record<string, unknown>; output?: string }>
+  outcome?: string
+  error?: string
+  loading?: boolean
 }
 
 export type RunProgress = {
   runId: string
+  kind?: "static" | "dynamic"
   workflowName: string
-  status: 'running' | 'paused' | 'permission' | 'completed' | 'failed' | 'killed'
-  phases: Array<{ title: string; status: 'running' | 'done' }>
+  status: "running" | "paused" | "permission" | "completed" | "failed" | "killed"
+  phases: Array<{ title: string; status: "running" | "done" }>
   /** From run_started.meta.phases[].title; the panel uses this to show pending(○) phases. [] when no meta. */
   declaredPhases: string[]
+  /** Optional display names keyed by phase identity, used by the Static Workflow adapter. */
+  phaseNames?: Record<string, string>
   currentPhase: string | null
   agents: AgentProgress[]
   agentCount: number
@@ -67,7 +78,7 @@ export function createProgressStoreFromBus(bus: ProgressBus): ProgressStore {
       p = {
         runId,
         workflowName,
-        status: 'running',
+        status: "running",
         phases: [],
         declaredPhases: [],
         currentPhase: null,
@@ -83,73 +94,68 @@ export function createProgressStoreFromBus(bus: ProgressBus): ProgressStore {
 
   const apply = (event: ProgressEvent): void => {
     // log produces no visible state change (panel has no log view): early exit to avoid pointless snapshot rebuild and React re-render
-    if (event.type === 'log') return
+    if (event.type === "log") return
     const runId = event.runId
-    const p = ensure(
-      runId,
-      'workflowName' in event ? event.workflowName : 'workflow',
-    )
+    const p = ensure(runId, "workflowName" in event ? event.workflowName : "workflow")
     p.updatedAt = Date.now()
     switch (event.type) {
-      case 'run_started':
+      case "run_started":
         p.workflowName = event.workflowName
-        p.status = 'running'
-        p.declaredPhases = event.meta?.phases?.map(ph => ph.title) ?? []
+        p.status = "running"
+        p.declaredPhases = event.meta?.phases?.map((ph) => ph.title) ?? []
         p.description = event.meta?.description ?? undefined
         break
-      case 'phase_started':
-        if (!p.phases.some(ph => ph.title === event.phase)) {
-          p.phases.push({ title: event.phase, status: 'running' })
+      case "phase_started":
+        if (!p.phases.some((ph) => ph.title === event.phase)) {
+          p.phases.push({ title: event.phase, status: "running" })
         }
         p.currentPhase = event.phase
         break
-      case 'phase_done':
-        for (const ph of p.phases)
-          if (ph.title === event.phase) ph.status = 'done'
+      case "phase_done":
+        for (const ph of p.phases) if (ph.title === event.phase) ph.status = "done"
         if (p.currentPhase === event.phase) p.currentPhase = null
         break
-      case 'agent_started': {
-        let a = p.agents.find(x => x.id === event.agentId)
+      case "agent_started": {
+        let a = p.agents.find((x) => x.id === event.agentId)
         if (!a) {
           a = {
             id: event.agentId,
             label: event.label,
             phase: event.phase,
-            status: 'running',
+            status: "running",
           }
           p.agents.push(a)
           p.agentCount = p.agents.length
         } else {
-          a.status = 'running'
+          a.status = "running"
           a.label = event.label
           a.phase = event.phase
         }
         break
       }
-      case 'agent_progress': {
+      case "agent_progress": {
         // live progress: only update token/tool (high frequency, but once per agent message, frequency is controllable).
-        const ap = p.agents.find(x => x.id === event.agentId)
+        const ap = p.agents.find((x) => x.id === event.agentId)
         if (ap) {
           ap.tokenCount = event.tokenCount
           ap.toolCount = event.toolCount
         }
         break
       }
-      case 'agent_done': {
-        let a = p.agents.find(x => x.id === event.agentId)
+      case "agent_done": {
+        let a = p.agents.find((x) => x.id === event.agentId)
         if (!a) {
           a = {
             id: event.agentId,
             label: event.label,
             phase: event.phase,
-            status: 'done',
-            ...(event.result.kind === 'ok'
+            status: "done",
+            ...(event.result.kind === "ok"
               ? {
                   outputShape:
-                    typeof event.result.output === 'object' &&
-                    event.result.output !== null
-                      ? ('object' as const)
-                      : ('text' as const),
+                    typeof event.result.output === "object" && event.result.output !== null
+                      ? ("object" as const)
+                      : ("text" as const),
                   tokenCount: event.result.tokenCount,
                   toolCount: event.result.toolCount,
                   model: event.result.model,
@@ -159,14 +165,10 @@ export function createProgressStoreFromBus(bus: ProgressBus): ProgressStore {
           p.agents.push(a)
           p.agentCount = p.agents.length
         } else {
-          a.status = 'done'
+          a.status = "done"
           a.resultKind = event.result.kind
-          if (event.result.kind === 'ok') {
-            a.outputShape =
-              typeof event.result.output === 'object' &&
-              event.result.output !== null
-                ? 'object'
-                : 'text'
+          if (event.result.kind === "ok") {
+            a.outputShape = typeof event.result.output === "object" && event.result.output !== null ? "object" : "text"
             a.tokenCount = event.result.tokenCount
             a.toolCount = event.result.toolCount
             a.model = event.result.model
@@ -174,7 +176,7 @@ export function createProgressStoreFromBus(bus: ProgressBus): ProgressStore {
         }
         break
       }
-      case 'run_done':
+      case "run_done":
         p.status = event.status
         if (event.returnValue !== undefined) p.returnValue = event.returnValue
         if (event.error !== undefined) p.error = event.error
@@ -187,13 +189,13 @@ export function createProgressStoreFromBus(bus: ProgressBus): ProgressStore {
   return {
     apply,
     list: () => snapshot,
-    get: id => byId.get(id),
+    get: (id) => byId.get(id),
     hydrate(run) {
       if (byId.has(run.runId)) return
       byId.set(run.runId, run)
       notify()
     },
-    subscribe: fn => {
+    subscribe: (fn) => {
       listeners.add(fn)
       return () => listeners.delete(fn)
     },

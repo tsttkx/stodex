@@ -372,6 +372,8 @@ export const TaskTool = Tool.define(
           metadata: dynamicWorkflow
             ? {
                 dynamicWorkflow: {
+                  agentID: ctx.extra?.dynamicWorkflowAgentID,
+                  attemptID: ctx.extra?.dynamicWorkflowAttemptID,
                   workflowID:
                     typeof ctx.extra?.dynamicWorkflowID === "string" ? ctx.extra.dynamicWorkflowID : "dynamic-workflow",
                   hostSessionID:
@@ -914,7 +916,7 @@ export const TaskTool = Tool.define(
           output: renderOutput({
             sessionID: nextSession.id,
             state: "running",
-            summary: "Background task started",
+            summary: `Agent "${params.description}" started in the background`,
             text: BACKGROUND_STARTED,
           }),
         }

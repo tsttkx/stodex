@@ -2,37 +2,58 @@ import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceState } from "@/effect/instance-state"
 import { InstanceHttpApi } from "../api"
+import { Command } from "@/command"
 
-export const dynamicWorkflowHandlers = HttpApiBuilder.group(
-  InstanceHttpApi,
-  "dynamicWorkflow",
-  (handlers) => handlers
-    .handle("state", () =>
-      Effect.gen(function* () {
-        const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-        const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
-        return {
-          runs: yield* Effect.promise(() => runtime.listRuns()),
-          named: yield* Effect.promise(() => runtime.listNamed()),
-        }
-      }),
-    )
-    .handle("named", () =>
-      Effect.gen(function* () {
-        const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-        const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
-        return yield* Effect.promise(() => runtime.listNamed())
-      }),
-    )
-    .handle("control", (ctx) =>
-      Effect.gen(function* () {
-        const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-        const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
-        if (ctx.payload.action === "kill_agent") {
-          if (ctx.payload.agentId === undefined) return { ok: false, reason: "kill_agent requires agentId" }
-          return runtime.control({ action: "kill_agent", runId: ctx.payload.runId, agentId: ctx.payload.agentId })
-        }
-        return runtime.control({ action: "kill", runId: ctx.payload.runId })
-      }),
-    ),
+export const dynamicWorkflowHandlers = HttpApiBuilder.group(InstanceHttpApi, "dynamicWorkflow", (handlers) =>
+  Effect.gen(function* () {
+    const commands = yield* Command.Service
+    return handlers
+      .handle("save", (ctx) =>
+        Effect.gen(function* () {
+          const conflict = yield* commands.workflowNameConflict(ctx.payload.name)
+          if (conflict) return { ok: false, reason: conflict }
+          const { saveWorkflow } = yield* Effect.promise(() => import("@/dynamic-workflow/save"))
+          const directory = (yield* InstanceState.context).directory
+          const result = yield* Effect.tryPromise({
+            try: async () => ({ ok: true, ...(await saveWorkflow(directory, { ...ctx.payload, kind: "dynamic" })) }),
+            catch: (cause) => new Error(String(cause)),
+          }).pipe(Effect.catch((error) => Effect.succeed({ ok: false, reason: error.message })))
+          if (result.ok) yield* commands.refresh(ctx.payload.scope)
+          return result
+        }),
+      )
+      .handle("state", () =>
+        Effect.gen(function* () {
+          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
+          const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
+          return {
+            runs: yield* Effect.promise(() => runtime.listRuns()),
+            named: yield* Effect.promise(() => runtime.listNamed()),
+          }
+        }),
+      )
+      .handle("named", () =>
+        Effect.gen(function* () {
+          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
+          const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
+          return yield* Effect.promise(() => runtime.listNamed())
+        }),
+      )
+      .handle("control", (ctx) =>
+        Effect.gen(function* () {
+          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
+          const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
+          if (ctx.payload.action === "kill_agent" || ctx.payload.action === "restart_agent") {
+            if (ctx.payload.agentId === undefined || !Number.isInteger(ctx.payload.agentId) || ctx.payload.agentId < 0)
+              return { ok: false, reason: `${ctx.payload.action} requires a non-negative integer agentId` }
+            return runtime.control({
+              action: ctx.payload.action,
+              runId: ctx.payload.runId,
+              agentId: ctx.payload.agentId,
+            })
+          }
+          return runtime.control({ action: ctx.payload.action, runId: ctx.payload.runId })
+        }),
+      )
+  }),
 )

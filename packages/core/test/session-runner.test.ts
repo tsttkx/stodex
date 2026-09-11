@@ -529,6 +529,7 @@ const makeExecution = (runner: typeof runnerLayer) =>
         drain: (sessionID, force) => sessionRunner.run({ sessionID, force }),
       })
       return SessionExecution.Service.of({
+        summarize: () => Effect.die("unused"),
         active: coordinator.active,
         compact: sessionRunner.compact,
         shell: () => Effect.die("unused"),
@@ -2572,6 +2573,67 @@ describe("SessionRunnerLLM", () => {
           maxTurnsReached: { maxTurns: 1, turnCount: 2 },
         },
       })
+    }),
+  )
+
+  it.effect("enforces Dynamic Workflow output budget against durable usage", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const database = yield* Database.Service
+      yield* database.db
+        .update(SessionTable)
+        .set({ tokens_output: 4, metadata: { dynamicWorkflow: { outputTokenBudget: 10 } } })
+        .where(eq(SessionTable.id, sessionID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue within budget" }), resume: false })
+      responses = [3, 3, 3].map((outputTokens, index) => [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: `budget_${index}`, name: "echo", input: { text: `step_${index}` } }),
+        LLMEvent.stepFinish({
+          index: 0,
+          reason: "tool-calls",
+          usage: { inputTokens: 0, nonCachedInputTokens: 0, outputTokens, reasoningTokens: 0, cacheReadInputTokens: 0 },
+        }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ])
+      requests.length = 0
+      yield* runner.query({ sessionID, force: true, querySource: "agent:builtin:general" })
+      expect(requests.map((request) => request.generation?.maxTokens)).toEqual([6, 3])
+      expect((yield* session.get(sessionID)).tokens.output).toBe(10)
+      const last = (yield* session.context(sessionID)).findLast((message) => message.type === "assistant")
+      expect(last).toMatchObject({ finish: "error", error: { type: "unknown" } })
+      expect(last?.type === "assistant" && last.error?.message).toContain("output token budget exhausted")
+    }),
+  )
+
+  it.effect("keeps a completed Dynamic Workflow answer successful when resumed at its budget", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const database = yield* Database.Service
+      yield* database.db.update(SessionTable).set({ metadata: { dynamicWorkflow: { outputTokenBudget: 4 } } })
+        .where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Answer within budget" }), resume: false })
+      response = [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.textStart({ id: "answer" }),
+        LLMEvent.textDelta({ id: "answer", text: "Final answer" }),
+        LLMEvent.textEnd({ id: "answer" }),
+        LLMEvent.stepFinish({ index: 0, reason: "stop", usage: {
+          inputTokens: 0, nonCachedInputTokens: 0, outputTokens: 4, reasoningTokens: 0, cacheReadInputTokens: 0,
+        } }),
+        LLMEvent.finish({ reason: "stop" }),
+      ]
+      yield* runner.query({ sessionID, force: true, querySource: "agent:builtin:general" })
+      const completed = yield* session.context(sessionID)
+      yield* runner.query({ sessionID, force: true, querySource: "agent:builtin:general" })
+      expect(yield* session.context(sessionID)).toEqual(completed)
+      expect(completed.findLast((message) => message.type === "assistant")).toMatchObject({ finish: "stop" })
+      expect(requests).toHaveLength(1)
     }),
   )
 
@@ -9160,26 +9222,54 @@ it.effect("interrupting a goal does not enqueue another provider turn", () => Ef
 }))
 
 
-it.effect("auto mode reaches the classifier on the V2 tool permission path", () => Effect.gen(function* () {
-  yield* setup
-  const session = yield* SessionV2.Service
-  const database = yield* Database.Service
-  const applicationTools = yield* ApplicationTools.Service
-  yield* applicationTools.register({ auto_permission_probe: Tool.make({
-    description: "Exercise auto permission", input: Schema.Struct({ value: Schema.String }), output: Schema.String,
-    execute: (input, context) => permissionService.assert({ action: "bash", resources: [input.value], sessionID: context.sessionID, source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID } }).pipe(Effect.mapError(error => new Tool.Failure({ message: String(error) })), Effect.as(input.value)),
-  }) })
-  yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Run the project tests" }), resume: false })
-  yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "auto" } }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
-  generatedResponse = [LLMEvent.toolCall({ id: "classification", name: "classify_result", input: { thinking: "Requested tests", shouldBlock: false, reason: "Safe project tests" } }), LLMEvent.finish({ reason: "tool-calls" })]
-  responses = [
-    [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "auto-probe", name: "auto_permission_probe", input: { value: "bun test" } }), LLMEvent.finish({ reason: "tool-calls" })],
-    fragmentFixture("text", "auto-complete", ["Tests passed"]).completeEvents,
-  ]
-  yield* session.resume(sessionID)
-  expect(requests.filter((request) => request.querySource === "auto_mode")).toHaveLength(1)
-  expect(permissionRequestDecisions).toEqual([{ behavior: "allow" }])
-}))
+for (const testCase of [
+  { label: "ordinary shell", security: false, classify: true },
+  { label: "shell syntax review", security: true, classify: true },
+  { label: "Monitor syntax review", security: true, tool: "Monitor", classify: true },
+  { label: "manual mode", security: true, mode: "default", classify: false },
+  { label: "Workflow launch confirmation", security: false, action: "workflow.start", classify: false },
+  { label: "Static Workflow session", security: true, staticWorkflow: true, classify: false },
+  { label: "Static Workflow control", security: true, tool: "coordinator_control", classify: false },
+  { label: "explicit hook confirmation", security: true, hookAsk: true, classify: false },
+  { label: "non-shell security confirmation", security: true, action: "external_directory", classify: false },
+]) {
+  it.effect(`V2 auto mode permission routing: ${testCase.label}`, () => Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    const database = yield* Database.Service
+    const applicationTools = yield* ApplicationTools.Service
+    const name = testCase.tool ?? "auto_permission_probe"
+    const command = testCase.security ? "for item in one two; do printf '%s\\n' \"$item\"; done" : "bun test"
+    yield* applicationTools.register({ [name]: Tool.make({
+      description: "Exercise auto permission", input: Schema.Struct({ command: Schema.String }), output: Schema.String,
+      execute: (input, context) => permissionService.assert({
+        action: testCase.action ?? "bash", resources: [input.command], sessionID: context.sessionID,
+        metadata: testCase.security ? { securityCheck: true, check: "ast-too-complex", reason: "Shell loop requires review" } : undefined,
+        source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+      }).pipe(Effect.mapError(error => new Tool.Failure({ message: String(error) })), Effect.as(input.command)),
+    }) })
+    if (testCase.hookAsk) runPreToolHook = () => Effect.succeed({
+      executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [], permissionDecision: "ask",
+    })
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Run the project tests and print the requested values" }), resume: false })
+    yield* database.db.update(SessionTable).set({ metadata: {
+      permissionMode: testCase.mode ?? "auto", ...(testCase.staticWorkflow ? { staticWorkflow: {} } : {}),
+    } }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+    generatedResponse = [
+      LLMEvent.toolCall({ id: "classification", name: "classify_result", input: { thinking: "Requested action", shouldBlock: false, reason: "Safe project task" } }),
+      LLMEvent.finish({ reason: "tool-calls" }),
+    ]
+    responses = [
+      [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "auto-probe", name, input: { command } }), LLMEvent.finish({ reason: "tool-calls" })],
+      fragmentFixture("text", "auto-complete", ["Task complete"]).completeEvents,
+    ]
+    yield* session.resume(sessionID)
+    const checks = requests.filter((request) => request.querySource === "auto_mode")
+    expect(checks).toHaveLength(testCase.classify ? 1 : 0)
+    expect(permissionRequestDecisions).toEqual(testCase.classify ? [{ behavior: "allow", source: "classifier" }] : [])
+    if (testCase.classify) expect(userTexts(checks[0]!).join("\n")).toContain(JSON.stringify({ [name]: { command } }))
+  }))
+}
 
 
 it.effect("registered GoalTool completes the real active goal and persists its report", () => Effect.gen(function* () {

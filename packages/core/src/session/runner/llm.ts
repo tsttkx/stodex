@@ -61,6 +61,7 @@ import { SessionExecution } from "../execution"
 import { SessionTable } from "../sql"
 import {
   CompactionFailedError,
+  SummaryFailedError,
   type CacheSafeParams,
   type QueryParams,
   type RunError,
@@ -904,6 +905,7 @@ const layer = Layer.effect(
         observedSession.id,
       )
       let needsContinuation = false
+      let sessionTurnBoundary = false
       let currentStep = step
       const contextBeforePromotion = promotion ? yield* getContext(sessionID) : []
       const cutoff = promotion ? yield* EventV2.latestSequence(db, sessionID) : 0
@@ -1015,6 +1017,7 @@ const layer = Layer.effect(
             ]),
             toolUseContext: {
               ...inheritedCacheSafeParams.toolUseContext,
+              model: prepared.cacheSafeParams.toolUseContext.model,
               toolMaterialization: prepared.cacheSafeParams.toolUseContext.toolMaterialization,
             },
           }
@@ -1055,6 +1058,10 @@ const layer = Layer.effect(
               forkLabel: spawn.description,
               agent: childAgent,
               maxTurns: spawn.maxTurns,
+              model: spawn.model,
+              permissions: spawn.permissions,
+              metadata: spawn.metadata,
+              maxOutputTokensOverride: spawn.maxOutputTokens,
               runStopHooks: false,
               useExactTools: false,
             },
@@ -1107,6 +1114,7 @@ const layer = Layer.effect(
             const result = yield* fork
             return { status: "completed" as const, ...result }
           }
+          const displayName = spawn.name ?? spawn.description
           const notify = (input: {
             status: TaskNotification.Status
             summary: string
@@ -1147,7 +1155,7 @@ const layer = Layer.effect(
               Effect.flatMap((content) =>
                 notify({
                   status: "killed",
-                  summary: `Agent "${spawn.description}" was stopped`,
+                  summary: `Agent "${displayName}" was stopped`,
                   ...(content.length > 0 ? { result: content.map((part) => part.text).join("\n") } : {}),
                 }),
               ),
@@ -1156,19 +1164,19 @@ const layer = Layer.effect(
               Effect.matchCauseEffect({
                 onFailure: (cause) => {
                   if (Cause.hasInterruptsOnly(cause))
-                    return notify({ status: "killed", summary: `Agent "${spawn.description}" was stopped` }).pipe(
+                    return notify({ status: "killed", summary: `Agent "${displayName}" was stopped` }).pipe(
                       Effect.andThen(Effect.failCause(cause)),
                     )
                   const error = Cause.squash(cause)
                   return notify({
                     status: "failed",
-                    summary: `Agent "${spawn.description}" failed: ${error instanceof Error ? error.message : String(error)}`,
+                    summary: `Agent "${displayName}" failed: ${error instanceof Error ? error.message : String(error)}`,
                   }).pipe(Effect.andThen(Effect.failCause(cause)))
                 },
                 onSuccess: (result) =>
                   notify({
                     status: "completed",
-                    summary: `Agent "${spawn.description}" completed`,
+                    summary: `Agent "${displayName}" completed`,
                     ...(result.output ? { result: result.output } : {}),
                     usage: {
                       totalTokens: result.totalTokens,
@@ -1191,6 +1199,11 @@ const layer = Layer.effect(
         })
       const lastUserIndex = entries.findLastIndex((entry) => entry.message.type === "user")
       const lastUser = lastUserIndex < 0 ? undefined : entries[lastUserIndex]?.message
+      const subtask = lastUser?.type === "user" ? lastUser.subtask : undefined
+      const commandCallID = lastUser ? `command_${lastUser.id}` : undefined
+      const pendingSubtask = subtask && !entries.slice(lastUserIndex + 1).some((entry) =>
+        entry.message.type === "assistant" && entry.message.content.some((part) => part.type === "tool" && part.id === commandCallID))
+        ? subtask : undefined
       const toolOverrides = lastUser?.type === "user" ? lastUser.tools : undefined
       const unfilteredToolMaterialization = cacheSafeParams.toolUseContext.toolMaterialization
       const filtersTools = Object.values(toolOverrides ?? {}).includes(false)
@@ -1823,7 +1836,18 @@ const layer = Layer.effect(
       latestContextRequests.set(session.id, contextRequestView(request, toolMaterialization?.definitions ?? []))
       let overflowFailure: ProviderErrorEvent | undefined
       let fallbackFailure: ProviderErrorEvent | undefined
-      const providerStream = llm
+      // A slash command can explicitly dispatch a subagent. Feed its durable
+      // call through the same tool settlement path before the next provider turn.
+      const turnStream = pendingSubtask ? Stream.make(
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: commandCallID!, name: "Task", input: {
+          prompt: pendingSubtask.prompt,
+          description: pendingSubtask.description,
+          subagent_type: pendingSubtask.agent,
+        } }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ) : llm
         .stream(request, {
           onRetry: (retry) =>
             Effect.gen(function* () {
@@ -1841,7 +1865,7 @@ const layer = Layer.effect(
               })
             }),
         })
-        .pipe(
+      const providerStream = turnStream.pipe(
           Stream.runForEach((event) =>
             Effect.gen(function* () {
               if (overflowFailure || fallbackFailure || publisher.hasProviderError()) return
@@ -1932,7 +1956,7 @@ const layer = Layer.effect(
                 sessionID: session.id,
                 callID: event.id,
                 availableTools: toolMaterialization.definitions.map((definition) => definition.name),
-                run: (request) =>
+                run: (request, policy) =>
                   Effect.gen(function* () {
                     const result = yield* hooks.permissionRequest({
                       ...hookInput,
@@ -1943,12 +1967,16 @@ const layer = Layer.effect(
                     yield* publishToolHookResult("PermissionRequest", result, false)
                     if (result.decision) return result.decision
                     const current = yield* getSession(session.id)
-                    if (current.metadata?.permissionMode !== "auto" || current.metadata.staticWorkflow !== undefined ||
-                      request.action === "workflow.start" || request.metadata?.securityCheck === true ||
+                    if (policy?.explicitAsk || current.metadata?.permissionMode !== "auto" || current.metadata.staticWorkflow !== undefined ||
+                      request.action === "workflow.start" ||
+                      (request.metadata?.securityCheck === true && request.action !== "bash") ||
                       preTool.permissionDecision === "ask" || event.name.startsWith("coordinator_") ||
                       (event.name === "task" && typeof preToolInput === "object" && preToolInput !== null &&
                         "subagent_type" in preToolInput && ["coordinator", "intake", "architect", "scheduler", "worker", "reviewer"].includes(String(preToolInput.subagent_type)))) return
-                    return yield* autoMode.classify({ sessionID: session.id, model, messages: yield* getContext(session.id).pipe(Effect.orDie), tool: event.name, args: preToolInput })
+                    // Bash syntax warnings require review of the full command, not
+                    // an unconditional manual prompt while Auto Mode is active.
+                    const decision = yield* autoMode.classify({ sessionID: session.id, model, messages: yield* getContext(session.id).pipe(Effect.orDie), tool: event.name, args: preToolInput })
+                    return decision ? { ...decision, source: "classifier" as const } : undefined
                   }),
               }) ?? Effect.void
               const settledInput = permission?.behavior === "allow" ? permission.updatedInput : preToolInput
@@ -1974,7 +2002,9 @@ const layer = Layer.effect(
                             })
                           }),
                         ),
-                      spawnAgent,
+                      spawnAgent: pendingSubtask && event.id === commandCallID
+                        ? (spawn) => spawnAgent({ ...spawn, model: pendingSubtask.model })
+                        : spawnAgent,
                       interruptSession,
                       onMonitorEvent: (notification) => SessionInput.admit(database.db, events, {
                         id: SessionMessage.ID.make(`msg_monitor_${notification.taskID}_${notification.sequence}`),
@@ -2054,6 +2084,11 @@ const layer = Layer.effect(
                         settlement.outputPaths ?? [],
                       )
                       yield* publishToolHookResult("PostToolUse", postTool, true)
+                      const structured = output?.structured
+                      if (event.name === "workflow" && structured && typeof structured === "object" && "metadata" in structured &&
+                        structured.metadata && typeof structured.metadata === "object" &&
+                        "sessionTurnBoundary" in structured.metadata && structured.metadata.sessionTurnBoundary === true)
+                        sessionTurnBoundary = true
                       if (postTool.preventContinuation) needsContinuation = false
                     }),
                   ),
@@ -2210,7 +2245,7 @@ const layer = Layer.effect(
           if (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
             return yield* Effect.failCause(settled.cause)
           return {
-            needsContinuation: !publisher.hasProviderError() && needsContinuation,
+            needsContinuation: !sessionTurnBoundary && !publisher.hasProviderError() && needsContinuation,
             finish: structuredFailure || publisher.hasProviderError() ? undefined : stepSettlement?.finish,
             promoted: promoted > 0,
             step: currentStep,
@@ -2454,12 +2489,31 @@ const layer = Layer.effect(
         let step = 1
         let maxOutputTokensRecoveryCount = 0
         while (needsContinuation) {
+          const current = yield* getSession(input.sessionID)
+          const workflow = current.metadata?.dynamicWorkflow
+          const budget = workflow && typeof workflow === "object" && "outputTokenBudget" in workflow ? workflow.outputTokenBudget : undefined
+          const remaining = typeof budget === "number" && Number.isFinite(budget) && budget > 0
+            ? Math.max(0, Math.floor(budget) - current.tokens.output)
+            : undefined
+          if (remaining === 0) {
+            const last = (yield* getContext(input.sessionID)).findLast((message) => message.type === "assistant")
+            if (last && !last.error && last.finish !== "stop") yield* events.publish(SessionEvent.Step.Failed, {
+              sessionID: input.sessionID,
+              assistantMessageID: last.id,
+              timestamp: yield* DateTime.now,
+              error: {
+                type: "unknown",
+                message: `Workflow agent output token budget exhausted (${budget} tokens) before completing its response.`,
+              },
+            })
+            return
+          }
           const result = yield* runTurn(
             input.sessionID,
             promotion,
             step,
             input.querySource,
-            input.maxOutputTokensOverride,
+            remaining === undefined ? input.maxOutputTokensOverride : Math.min(remaining, input.maxOutputTokensOverride ?? remaining),
             taskBudget,
             input.skipCacheWrite,
             fallbackState.used
@@ -2927,6 +2981,16 @@ const layer = Layer.effect(
       query,
       releaseCacheSafeParams,
       compact,
+      summarize: (sessionID) => Effect.gen(function* () {
+        const parent = yield* getSession(sessionID)
+        const messages = yield* getContext(sessionID)
+        // Resumed sessions can have history without any process-local provider cache.
+        const prepared = yield* prepareCacheSafeParams(sessionID)
+        yield* sessionMemoryMaintenance.summarize({
+          parent, messages, cacheSafeParams: prepared.cacheSafeParams,
+          runner: { query, releaseCacheSafeParams },
+        })
+      }).pipe(Effect.mapError((error) => new SummaryFailedError({ message: String(error) }))),
       run,
     })
   }),

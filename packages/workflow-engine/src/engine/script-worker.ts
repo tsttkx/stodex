@@ -167,7 +167,7 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
   }
   const agent = Object.freeze(async (prompt, options) => {
     if (typeof prompt !== "string") {
-      throw new ContextError("agent() requires a string prompt")
+      throw new ContextError("agent() requires a string prompt as its first argument. Use agent(prompt, { agentType: 'general', label: 'Task' }); agent({ prompt, ... }) is not supported.")
     }
     if (options !== undefined && (typeof options !== "object" || options === null || Array.isArray(options))) {
       throw new ContextError(

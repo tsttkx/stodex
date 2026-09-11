@@ -12,6 +12,7 @@ import { SessionSchema } from "./schema"
 import { SessionMessageTable, SessionTable } from "./sql"
 import { fromRow } from "./info"
 import type { PermissionV2 } from "../permission"
+import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
 
 export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info | undefined>
@@ -72,16 +73,20 @@ const layer = Layer.effect(
       }),
       permissions: Effect.fn("SessionStore.permissions")(function* (sessionID) {
         const row = yield* db
-          .select({ permission: SessionTable.permission })
+          .select({ permission: SessionTable.permission, metadata: SessionTable.metadata })
           .from(SessionTable)
           .where(eq(SessionTable.id, sessionID))
           .get()
           .pipe(Effect.orDie)
-        return (row?.permission ?? []).map((rule) => ({
+        const rules = (row?.permission ?? []).map((rule) => ({
           action: rule.permission,
           resource: rule.pattern,
           effect: rule.action,
+          ...(rule.origin ? { origin: rule.origin } : {}),
         }))
+        return row?.metadata?.permissionMode === "auto" && row.metadata.staticWorkflow === undefined && row.metadata.dynamicWorkflow === undefined
+          ? PermissionModeRules.restoreAutoOrigins(rules)
+          : rules
       }),
       setPermissions: Effect.fn("SessionStore.setPermissions")(function* (sessionID, permissions) {
         yield* db
@@ -91,6 +96,7 @@ const layer = Layer.effect(
               permission: rule.action,
               pattern: rule.resource,
               action: rule.effect,
+              ...(rule.origin ? { origin: rule.origin } : {}),
             })),
           })
           .where(eq(SessionTable.id, sessionID))

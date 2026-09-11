@@ -77,7 +77,8 @@ describe("CCB workflow panel logic", () => {
     expect(staticWorkflowStatus("paused", 0, false)).toBe("paused")
     expect(staticWorkflowStatus("paused", 1, true)).toBe("paused")
     expect(staticWorkflowStatus("active", 1, true)).toBe("running")
-    expect(staticWorkflowStatus("blocked", 1, false, true)).toBe("permission")
+    expect(staticWorkflowStatus("active", 1, false, true)).toBe("permission")
+    expect(staticWorkflowStatus("blocked", 1, false, true)).toBe("failed")
   })
 
 })

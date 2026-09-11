@@ -52,6 +52,9 @@ export type LocalWorkflowTask = {
   summary?: string
   status: TaskStatus
   startTime: number
+  endTime?: number
+  tokenCount?: number
+  sessionIDs?: string[]
   agentCount: number
   error?: string
 }
@@ -80,6 +83,7 @@ export type BackgroundTask = LocalAgentTask | LocalWorkflowTask | LocalDreamTask
 export type TaskViewModel = {
   agents: LocalAgentTask[]
   workflows: LocalWorkflowTask[]
+  workflowHistory: LocalWorkflowTask[]
   dreams: LocalDreamTask[]
   dialogTasks: BackgroundTask[]
 }

@@ -54,12 +54,16 @@ import type {
   ExperimentalControlPlaneMoveSessionResponses,
   ExperimentalCoordinatorControlErrors,
   ExperimentalCoordinatorControlResponses,
+  ExperimentalCoordinatorSaveErrors,
+  ExperimentalCoordinatorSaveResponses,
   ExperimentalCoordinatorStateErrors,
   ExperimentalCoordinatorStateResponses,
   ExperimentalDynamicWorkflowControlErrors,
   ExperimentalDynamicWorkflowControlResponses,
   ExperimentalDynamicWorkflowNamedErrors,
   ExperimentalDynamicWorkflowNamedResponses,
+  ExperimentalDynamicWorkflowSaveErrors,
+  ExperimentalDynamicWorkflowSaveResponses,
   ExperimentalDynamicWorkflowStateErrors,
   ExperimentalDynamicWorkflowStateResponses,
   ExperimentalProjectCopyGenerateNameErrors,
@@ -249,6 +253,8 @@ import type {
   SessionPromptAsyncResponses,
   SessionPromptErrors,
   SessionPromptResponses,
+  SessionRecentActivityErrors,
+  SessionRecentActivityResponses,
   SessionRevertErrors,
   SessionRevertResponses,
   SessionShareErrors,
@@ -462,6 +468,7 @@ import type {
   VcsGetResponses,
   VcsStatusErrors,
   VcsStatusResponses,
+  WorkflowSavePayload,
   WorktreeCreateErrors,
   WorktreeCreateInput,
   WorktreeCreateResponses,
@@ -730,6 +737,45 @@ export class ControlPlane extends HeyApiClient {
 
 export class Coordinator extends HeyApiClient {
   /**
+   * Save the Static Workflow task graph for reuse
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workflowSavePayload?: WorkflowSavePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workflowSavePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ExperimentalCoordinatorSaveResponses,
+      ExperimentalCoordinatorSaveErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/coordinator/save",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Coordinator execution state
    *
    * Read-only snapshots of active coordinator executions for this instance, plus backward-compatible fields for the selected execution: execution status, per-task runtime states (including review tier escalation), and jobs.
@@ -740,6 +786,7 @@ export class Coordinator extends HeyApiClient {
       workspace?: string
       sessionID?: string
       executionID?: string
+      history?: "include"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -752,6 +799,7 @@ export class Coordinator extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "sessionID" },
             { in: "query", key: "executionID" },
+            { in: "query", key: "history" },
           ],
         },
       ],
@@ -810,6 +858,45 @@ export class Coordinator extends HeyApiClient {
 }
 
 export class DynamicWorkflow extends HeyApiClient {
+  /**
+   * Save the executed Dynamic Workflow script for reuse
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workflowSavePayload?: WorkflowSavePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workflowSavePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ExperimentalDynamicWorkflowSaveResponses,
+      ExperimentalDynamicWorkflowSaveErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/dynamic-workflow/save",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
   /**
    * Dynamic Workflow state
    *
@@ -879,7 +966,7 @@ export class DynamicWorkflow extends HeyApiClient {
   /**
    * Control a Dynamic Workflow
    *
-   * Kill a dynamic run or one running ordinary agent. This does not control the coordinator pipeline.
+   * Stop, pause or resume a dynamic run, or stop/restart one running agent. This does not control the coordinator pipeline.
    */
   public control<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -4285,6 +4372,38 @@ export class Session3 extends HeyApiClient {
   }
 
   /**
+   * Read first user prompts for recent conversations
+   */
+  public recentActivity<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionRecentActivityResponses,
+      SessionRecentActivityErrors,
+      ThrowOnError
+    >({
+      url: "/session/recent-activity",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Get session status
    *
    * Retrieve the current status of all sessions, including active, idle, and completed states.
@@ -4315,13 +4434,14 @@ export class Session3 extends HeyApiClient {
   }
 
   /**
-   * Read cumulative session usage without transcripts
+   * Read session usage without transcripts; context mode returns the latest measured turn
    */
   public usage<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
       sessionIDs?: Array<string>
+      mode?: "context"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4333,6 +4453,7 @@ export class Session3 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "sessionIDs" },
+            { in: "body", key: "mode" },
           ],
         },
       ],
@@ -5035,6 +5156,7 @@ export class Session3 extends HeyApiClient {
         url: string
         source?: FilePartSource
       }>
+      runtime?: "v2"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5053,6 +5175,7 @@ export class Session3 extends HeyApiClient {
             { in: "body", key: "command" },
             { in: "body", key: "variant" },
             { in: "body", key: "parts" },
+            { in: "body", key: "runtime" },
           ],
         },
       ],

@@ -14,7 +14,7 @@ test("permission modes follow the Claude Code 2.1.251 shift+tab cycle", () => {
   expect(nextPermissionMode("plan")).toBe("auto")
   expect(nextPermissionMode("auto")).toBe("default")
   expect(Object.values(permissionModes).map((mode) => `${mode.symbol} ${mode.title} on`.trim())).toEqual([
-    "Default on",
+    "⏸ Manual mode on",
     "⏵⏵ Accept edits on",
     "⏸ Plan Mode on",
     "⏵⏵ Auto mode on",
@@ -24,24 +24,26 @@ test("permission modes follow the Claude Code 2.1.251 shift+tab cycle", () => {
 })
 
 test("permission modes apply conservative Stodex rules", () => {
-  expect(permissionModeRules("default")).toContainEqual({ permission: "edit", pattern: "*", action: "ask" })
-  expect(permissionModeRules("acceptEdits")).toContainEqual({ permission: "edit", pattern: "*", action: "allow" })
-  expect(permissionModeRules("plan")).toContainEqual({ permission: "bash", pattern: "*", action: "deny" })
+  expect(permissionModeRules("default")).toContainEqual({ permission: "edit", pattern: "*", action: "ask", origin: "mode" })
+  expect(permissionModeRules("acceptEdits")).toContainEqual({ permission: "edit", pattern: "*", action: "allow", origin: "mode" })
+  expect(permissionModeRules("plan")).toContainEqual({ permission: "bash", pattern: "*", action: "deny", origin: "mode" })
   expect(permissionModeRules("plan")).toContainEqual({
     permission: "coordinator_control",
     pattern: "*",
     action: "deny",
+    origin: "mode",
   })
-  expect(permissionModeRules("plan")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "deny" })
-  expect(permissionModeRules("plan", false)).toContainEqual({ permission: "edit", pattern: "*", action: "deny" })
-  expect(permissionModeRules("auto")).toContainEqual({ permission: "bash", pattern: "*", action: "ask" })
-  expect(permissionModeRules("default")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "ask" })
+  expect(permissionModeRules("plan")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "deny", origin: "mode" })
+  expect(permissionModeRules("plan", false)).toContainEqual({ permission: "edit", pattern: "*", action: "deny", origin: "mode" })
+  expect(permissionModeRules("auto")).toContainEqual({ permission: "bash", pattern: "*", action: "ask", origin: "mode" })
+  expect(permissionModeRules("default")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" })
   expect(permissionModeRules("acceptEdits")).toContainEqual({
     permission: "workflow.start",
     pattern: "*",
     action: "ask",
+    origin: "mode",
   })
-  expect(permissionModeRules("auto")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "ask" })
+  expect(permissionModeRules("auto")).toContainEqual({ permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" })
   expect(withPermissionModeRules([{ permission: "project_custom", pattern: "*", action: "allow" }], "auto")[0]).toEqual(
     { permission: "project_custom", pattern: "*", action: "allow" },
   )
@@ -62,6 +64,16 @@ test("default mode removes persisted plan mode rules", () => {
   })
 })
 
+test("mode changes preserve explicit rules even when they resemble a generated block", () => {
+  const custom = permissionModeRules("default").map((rule) => ({ permission: rule.permission, pattern: rule.pattern, action: rule.action }))
+  const automatic = [...custom, ...permissionModeRules("auto")]
+  const manual = withPermissionModeRules(automatic, "default")
+  const editing = withPermissionModeRules(manual, "acceptEdits")
+  expect(withPermissionModeRules(editing, "auto")).toEqual(automatic)
+  expect(manual.slice(0, custom.length)).toEqual(custom)
+  expect(editing.slice(0, custom.length)).toEqual(custom)
+})
+
 test("permission mode changes remove accumulated TUI suffixes without changing custom rules", () => {
   const custom = [
     { permission: "project_custom", pattern: "*", action: "allow" as const },
@@ -79,10 +91,10 @@ test("default mode migrates accumulated historical mode blocks from resumed sess
   const legacyExternalAsk = { permission: "external_directory", pattern: "*", action: "ask" as const }
   const accumulated = [
     legacyExternalAsk,
-    ...permissionModeRules("plan"),
+    ...permissionModeRules("plan").map(({ permission, pattern, action }) => ({ permission, pattern, action })),
     legacyExternalAsk,
-    ...permissionModeRules("acceptEdits"),
-    ...permissionModeRules("plan"),
+    ...permissionModeRules("acceptEdits").map(({ permission, pattern, action }) => ({ permission, pattern, action })),
+    ...permissionModeRules("plan").map(({ permission, pattern, action }) => ({ permission, pattern, action })),
     legacyExternalAsk,
   ]
   const migrated = withPermissionModeRules(accumulated, "default")

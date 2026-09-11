@@ -10,6 +10,10 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { Location } from "@opencode-ai/core/location"
 import { LocationMutation } from "@opencode-ai/core/location-mutation"
 import { PermissionV2 } from "@opencode-ai/core/permission"
+import { AutoMode } from "@opencode-ai/core/permission/auto-mode"
+import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import { LLMEvent, LLMResponse, Model } from "@opencode-ai/llm"
+import { route } from "@opencode-ai/llm/protocols/openai-chat"
 import { PermissionTable } from "@opencode-ai/core/permission/sql"
 import { PermissionSaved } from "@opencode-ai/core/permission/saved"
 import { Project } from "@opencode-ai/core/project"
@@ -90,7 +94,19 @@ function assertion(input: Partial<PermissionV2.AssertInput> = {}) {
   } satisfies PermissionV2.AssertInput
 }
 
-function waitForRequest() {
+function setupAuto(rules: PermissionV2.Ruleset) {
+  return Effect.gen(function* () {
+    yield* setup(rules)
+    const database = yield* Database.Service
+    const sessions = yield* SessionStore.Service
+    const sessionID = SessionV2.ID.make("ses_test")
+    yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "auto" } })
+      .where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+    yield* sessions.setPermissions!(sessionID, PermissionModeRules.autoRules)
+  })
+}
+
+function waitForRequest(input: Partial<PermissionV2.AssertInput> = {}) {
   return Effect.gen(function* () {
     const service = yield* PermissionV2.Service
     const events = yield* EventV2.Service
@@ -101,13 +117,169 @@ function waitForRequest() {
         : Effect.void,
     )
     yield* Effect.addFinalizer(() => unsubscribe)
-    const fiber = yield* service.assert(assertion()).pipe(Effect.forkScoped)
+    const fiber = yield* service.assert(assertion(input)).pipe(Effect.forkScoped)
     const request = yield* Deferred.await(asked)
     return { service, fiber, request }
   })
 }
 
 describe("PermissionV2", () => {
+  for (const action of ["bash", "external_directory", "workflow.start"] as const) {
+    it.effect(`auto mode reuses remembered ${action} approvals without expanding their scope`, () => Effect.gen(function* () {
+      yield* setupAuto([{ action: "*", resource: "*", effect: "ask" }])
+      const service = yield* PermissionV2.Service
+      const input = assertion({ action, resources: ["approved/first"], save: ["approved/*"],
+        ...(action === "workflow.start" ? { metadata: {
+          approvalScope: "dynamic-workflow-session", approvalSessionID: "ses_test",
+        } } : {}),
+      })
+      const waiting = { ...input, id: PermissionV2.ID.create(), resources: ["approved/second"] }
+      expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+      expect(yield* service.ask(waiting)).toMatchObject({ effect: "ask" })
+      yield* service.reply({ requestID: input.id, reply: "always" })
+      expect(yield* service.list()).toEqual([])
+      expect(yield* service.ask({ ...waiting, id: PermissionV2.ID.create() })).toMatchObject({ effect: "allow" })
+      yield* service.assert({ ...waiting, id: PermissionV2.ID.create() })
+
+      const outside = { ...input, id: PermissionV2.ID.create(), resources: ["other/first"] }
+      expect(yield* service.ask(outside)).toMatchObject({ effect: "ask" })
+      yield* service.reply({ requestID: outside.id, reply: "reject" })
+      const otherAction = { ...input, id: PermissionV2.ID.create(), action: "unapproved-tool" }
+      expect(yield* service.ask(otherAction)).toMatchObject({ effect: "ask" })
+      yield* service.reply({ requestID: otherAction.id, reply: "reject" })
+
+      const security = { ...input, id: PermissionV2.ID.create(), metadata: { ...input.metadata, securityCheck: true } }
+      expect(yield* service.ask(security)).toMatchObject({ effect: "ask" })
+      yield* service.reply({ requestID: security.id, reply: "reject" })
+      if (action === "workflow.start") {
+        const otherHost = { ...input, id: PermissionV2.ID.create(), metadata: {
+          ...input.metadata, approvalSessionID: "other-host",
+        } }
+        expect(yield* service.ask(otherHost)).toMatchObject({ effect: "ask" })
+        yield* service.reply({ requestID: otherHost.id, reply: "reject" })
+        const saved = yield* PermissionSaved.Service
+        expect(yield* saved.list()).toEqual([])
+      }
+      yield* setRules([{ action, resource: "*", effect: "deny" }])
+      expect(yield* service.ask({ ...input, id: PermissionV2.ID.create() })).toMatchObject({ effect: "deny" })
+      expect(yield* service.assert(input).pipe(Effect.flip)).toBeInstanceOf(PermissionV2.BlockedError)
+    }))
+  }
+
+  it.effect("auto mode checks each resource against remembered approvals and explicit asks", () => Effect.gen(function* () {
+    yield* setupAuto([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "read", resource: "private/*", effect: "ask" },
+    ])
+    const service = yield* PermissionV2.Service
+    const input = assertion({ resources: ["private/approved"], save: ["private/approved"] })
+    yield* service.ask(input)
+    yield* service.reply({ requestID: input.id, reply: "always" })
+    expect(yield* service.ask({ ...input, id: PermissionV2.ID.create(),
+      resources: ["private/approved", "public/file"],
+    })).toMatchObject({ effect: "allow" })
+    const partial = { ...input, id: PermissionV2.ID.create(), resources: ["private/approved", "private/unapproved"] }
+    expect(yield* service.ask(partial)).toMatchObject({ effect: "ask" })
+    yield* service.reply({ requestID: partial.id, reply: "reject" })
+  }))
+
+  it.effect("auto mode keeps PreToolUse ask effective after a remembered approval", () => Effect.gen(function* () {
+    yield* setupAuto([{ action: "read", resource: "*", effect: "ask" }])
+    const service = yield* PermissionV2.Service
+    const input = assertion({ save: ["src/*"] })
+    yield* service.ask(input)
+    yield* service.reply({ requestID: input.id, reply: "always" })
+    yield* service.setToolHookDecision!({ sessionID: input.sessionID, callID: "remembered-hook", behavior: "ask" })
+    const next = { ...input, id: PermissionV2.ID.create(), source: {
+      type: "tool" as const, messageID: "msg_remembered_hook", callID: "remembered-hook",
+    } }
+    expect(yield* service.ask(next)).toMatchObject({ effect: "ask" })
+    yield* service.reply({ requestID: next.id, reply: "reject" })
+  }))
+
+  it.effect("auto mode does not treat a classifier grant as a remembered human approval", () => Effect.gen(function* () {
+    yield* setupAuto([{ action: "*", resource: "*", effect: "allow" }])
+    const service = yield* PermissionV2.Service
+    const input = assertion({ action: "bash", resources: ["echo example"], source: {
+      type: "tool", messageID: "msg_classifier_grant", callID: "classifier-grant",
+    } })
+    yield* service.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "classifier-grant",
+      run: () => Effect.succeed({ behavior: "allow", source: "classifier" }),
+    })
+    yield* service.assert(input)
+    yield* setRules([{ action: "bash", resource: "*", effect: "ask" }])
+    const policies: boolean[] = []
+    yield* service.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "classifier-grant",
+      run: (_, policy) => Effect.sync(() => {
+        policies.push(policy?.explicitAsk === true)
+        return undefined
+      }),
+    })
+    expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+    expect(policies).toEqual([true])
+    yield* service.reply({ requestID: input.id, reply: "reject" })
+    const saved = yield* PermissionSaved.Service
+    expect(yield* saved.list()).toEqual([])
+  }))
+
+  it.effect("keeps workflow launch grants within the host session", () => Effect.gen(function* () {
+    yield* setup([{ action: "workflow.start", resource: "*", effect: "ask" }])
+    const service = yield* PermissionV2.Service
+    const saved = yield* PermissionSaved.Service
+    const input = assertion({ action: "workflow.start", resources: ["source:one"], save: ["source:one"],
+      metadata: { approvalScope: "dynamic-workflow-session", approvalSessionID: "ses_test" } })
+    expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+    yield* service.reply({ requestID: input.id, reply: "always" })
+    expect(yield* service.ask({ ...input, id: PermissionV2.ID.create() })).toMatchObject({ effect: "allow" })
+    expect(yield* service.ask({ ...input, id: PermissionV2.ID.create(),
+      metadata: { ...input.metadata, approvalSessionID: "another-host" } })).toMatchObject({ effect: "ask" })
+    const location = yield* Location.Service
+    expect(yield* saved.list({ projectID: location.project.id })).toEqual([])
+  }))
+
+  it.effect("intersects workflow agent and inherited rules before session grants", () => Effect.gen(function* () {
+    yield* setup([{ action: "read", resource: "*", effect: "deny" }])
+    const database = yield* Database.Service
+    yield* database.db.update(SessionTable).set({
+      permission: [{ permission: "read", pattern: "*", action: "allow" }],
+      metadata: { dynamicWorkflow: { workflowID: "wf", hostSessionID: "host", interactive: true, allowedTools: ["read"] } },
+    }).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+    const service = yield* PermissionV2.Service
+    expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })
+    yield* setRules([{ action: "*", resource: "*", effect: "allow" }])
+    expect(yield* service.ask(assertion({ action: "Bash" }))).toMatchObject({ effect: "deny" })
+    expect(yield* service.ask(assertion({ action: "Read" }))).toMatchObject({ effect: "allow" })
+  }))
+
+  it.effect("keeps a new workflow deny effective while approval is pending", () => Effect.gen(function* () {
+    yield* setup([{ action: "read", resource: "*", effect: "ask" }])
+    const service = yield* PermissionV2.Service
+    const database = yield* Database.Service
+    yield* database.db.update(SessionTable).set({ metadata: { dynamicWorkflow: { workflowID: "wf", hostSessionID: "host", interactive: true } } }).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+    const input = assertion({ save: ["src/*"] })
+    yield* service.ask(input)
+    yield* setRules([{ action: "read", resource: "*", effect: "deny" }])
+    yield* service.reply({ requestID: input.id, reply: "always" })
+    expect(yield* service.list()).toEqual([])
+    expect(yield* service.ask(assertion({ id: PermissionV2.ID.create("per_after_deny") }))).toMatchObject({ effect: "deny" })
+  }))
+
+  it.effect("routes workflow child approvals to the host and refuses noninteractive asks", () => Effect.gen(function* () {
+    yield* setup([{ action: "read", resource: "*", effect: "ask" }])
+    const database = yield* Database.Service
+    const metadata = { dynamicWorkflow: { workflowID: "wf", hostSessionID: "host", interactive: true } }
+    yield* database.db.update(SessionTable).set({ metadata }).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+    const service = yield* PermissionV2.Service
+    const input = assertion()
+    expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+    expect((yield* service.get(input.id))?.metadata).toMatchObject({ approvalSessionID: "host", workflowID: "wf" })
+    yield* service.reply({ requestID: input.id, reply: "once" })
+    yield* database.db.update(SessionTable).set({ metadata: { dynamicWorkflow: { ...metadata.dynamicWorkflow, interactive: false } } })
+      .where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+    expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })
+    expect(yield* service.list()).toEqual([])
+  }))
+
   for (const action of ["Monitor", "monitor"]) {
     it.effect(`honors explicit ${action} denies despite allowed Bash commands and prompt grants`, () =>
       Effect.gen(function* () {
@@ -452,6 +624,42 @@ describe("PermissionV2", () => {
       ).toEqual({ id: PermissionV2.ID.create("per_test"), effect: "ask" })
     }),
   )
+
+  for (const testCase of [
+    { label: "approved", rule: "ask", block: false, effect: "allow", checks: 1 },
+    { label: "denied by policy", rule: "deny", block: false, effect: "deny", checks: 0 },
+    { label: "blocked by classifier", rule: "ask", block: true, effect: "deny", checks: 1 },
+    { label: "unparseable verdict", rule: "ask", invalid: true, effect: "deny", checks: 1 },
+  ] as const) {
+    it.effect(`auto mode shell security review is ${testCase.label} without a manual prompt`, () => Effect.gen(function* () {
+      yield* setup([{ action: "bash", resource: "*", effect: testCase.rule }])
+      const service = yield* PermissionV2.Service
+      const checks: string[] = []
+      const auto = AutoMode.make({ generate: () => {
+        checks.push("classifier")
+        return Effect.succeed(LLMResponse.fromEvents([
+          ...("invalid" in testCase ? [] : [LLMEvent.toolCall({ id: "classification", name: "classify_result", input: {
+            thinking: "Review the complete command", shouldBlock: testCase.block, reason: "Test verdict",
+          } })]),
+          LLMEvent.finish({ reason: "stop" }),
+        ])!)
+      } })
+      const source = { type: "tool" as const, messageID: SessionMessage.ID.make("msg_auto_shell"), callID: "auto-shell" }
+      yield* service.setToolPermissionRequestHook?.({
+        sessionID: SessionV2.ID.make("ses_test"), callID: source.callID,
+        run: (request) => auto.classify({
+          sessionID: request.sessionID, model: Model.make({ id: "test", provider: "test", route }),
+          messages: [], tool: "bash", args: { command: request.resources[0] },
+        }),
+      }) ?? Effect.void
+      expect(yield* service.ask(assertion({
+        action: "bash", resources: ["for item in one two; do echo value; done"], source,
+        metadata: { securityCheck: true, check: "ast-too-complex" },
+      }))).toMatchObject({ effect: testCase.effect })
+      expect(checks).toHaveLength(testCase.checks)
+      expect(yield* service.list()).toEqual([])
+    }))
+  }
 
   it.effect("applies Claude PreToolUse allow and ask without overriding explicit policy", () =>
     Effect.gen(function* () {
@@ -879,4 +1087,82 @@ it.effect("interrupts an in-flight auto classifier before creating a permission 
   yield* Deferred.await(started)
   yield* Fiber.interrupt(running)
   expect(yield* permission.list()).toEqual([])
+}))
+
+for (const source of [undefined, "classifier"] as const) it.effect(`tool grant from ${source ?? "hook"} cannot override a later deny`, () => Effect.gen(function* () {
+  yield* setup([{ action: "*", resource: "*", effect: "ask" }])
+  const permission = yield* PermissionV2.Service
+  const input = assertion({ source: { type: "tool", messageID: "msg_grant", callID: "grant" } })
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "grant", run: () => Effect.succeed({ behavior: "allow", source }) })
+  yield* permission.assert(input)
+  yield* setRules([{ action: "*", resource: "*", effect: "deny" }])
+  expect(yield* permission.assert(input).pipe(Effect.flip)).toBeInstanceOf(PermissionV2.BlockedError)
+  expect(yield* permission.list()).toEqual([])
+}))
+
+it.effect("classifier grants are exact in action and resource and are cleared with the tool", () => Effect.gen(function* () {
+  yield* setup([{ action: "*", resource: "*", effect: "ask" }])
+  const permission = yield* PermissionV2.Service
+  const input = assertion({ resources: ["src/*"], source: { type: "tool", messageID: "msg_scoped", callID: "scoped" } })
+  const checks: string[] = []
+  const run = (request: PermissionV2.Request) => Effect.sync(() => {
+    checks.push(`${request.action}:${request.resources.join()}`)
+    return { behavior: "allow" as const, source: "classifier" as const }
+  })
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "scoped", run })
+  yield* permission.assert(input)
+  yield* permission.assert(input)
+  yield* permission.assert({ ...input, resources: ["src/new.ts"] })
+  yield* permission.assert({ ...input, action: "edit" })
+  expect(checks).toEqual(["read:src/*", "read:src/new.ts", "edit:src/*"])
+  yield* permission.clearToolCall!(input.sessionID, "scoped")
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "scoped", run })
+  yield* permission.assert(input)
+  expect(checks).toHaveLength(4)
+}))
+
+it.effect("rechecks ordinary policy denies changed by an approval hook", () => Effect.gen(function* () {
+  yield* setup([{ action: "read", resource: "*", effect: "ask" }])
+  const permission = yield* PermissionV2.Service
+  const input = assertion({ source: { type: "tool", messageID: "msg_deny", callID: "deny" } })
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "deny", run: () => Effect.succeed({
+    behavior: "allow", updatedPermissions: [{ type: "addRules", behavior: "deny", destination: "session", rules: [{ toolName: "Read" }] }],
+  }) })
+  expect(yield* permission.assert(input).pipe(Effect.flip)).toBeInstanceOf(PermissionV2.BlockedError)
+  expect(yield* permission.list()).toEqual([])
+}))
+
+it.effect("rechecks ordinary policy while an approval is pending without saving an invalid grant", () => Effect.gen(function* () {
+  yield* setup([{ action: "read", resource: "*", effect: "ask" }])
+  const waiting = yield* waitForRequest({ save: ["src/*"] })
+  yield* setRules([{ action: "read", resource: "*", effect: "deny" }])
+  yield* waiting.service.reply({ requestID: waiting.request.id, reply: "always" })
+  expect(yield* Fiber.join(waiting.fiber).pipe(Effect.flip)).toBeInstanceOf(PermissionV2.BlockedError)
+  const saved = yield* PermissionSaved.Service
+  expect(yield* saved.list()).toEqual([])
+}))
+
+it.effect("session permission updates preserve mode provenance for later drains", () => Effect.gen(function* () {
+  yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+  const permission = yield* PermissionV2.Service
+  const sessions = yield* SessionStore.Service
+  const database = yield* Database.Service
+  const input = assertion({ action: "bash", source: { type: "tool", messageID: "msg_origin", callID: "origin" } })
+  yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "auto" } }).where(eq(SessionTable.id, input.sessionID)).run().pipe(Effect.orDie)
+  yield* sessions.setPermissions!(input.sessionID, PermissionModeRules.autoRules)
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "origin", run: () => Effect.succeed({
+    behavior: "allow", updatedPermissions: [{ type: "addRules", behavior: "ask", destination: "session", rules: [{ toolName: "Read", ruleContent: ".env" }] }],
+  }) })
+  yield* permission.assert(input)
+  const stored = yield* sessions.permissions(input.sessionID)
+  expect(stored.filter((rule) => rule.origin === "mode")).toEqual([...PermissionModeRules.autoRules])
+  expect(stored).toContainEqual({ action: "read", resource: ".env", effect: "ask" })
+  const contexts: boolean[] = []
+  yield* permission.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "next", run: (_, context) => Effect.sync(() => {
+    contexts.push(context?.explicitAsk === true)
+    return undefined
+  }) })
+  expect(yield* permission.ask({ ...input, action: "read", resources: [".env"], source: { type: "tool", messageID: "msg_origin", callID: "next" } })).toMatchObject({ effect: "ask" })
+  expect(contexts).toEqual([true])
+  yield* permission.reply({ requestID: input.id, reply: "reject" })
 }))

@@ -17,8 +17,10 @@ export type DynamicWorkflowAgentProgress = {
 
 export type DynamicWorkflowRunProgress = {
   runId: string
+  hostSessionID?: string
   workflowName: string
   status: "running" | "completed" | "failed" | "killed"
+  paused?: boolean
   phases: Array<{ title: string; status: "running" | "done" }>
   declaredPhases: string[]
   currentPhase: string | null
@@ -58,9 +60,7 @@ export function createDynamicWorkflowProgressBus(): DynamicWorkflowProgressBus {
   }
 }
 
-export function createDynamicWorkflowProgressStore(
-  bus: DynamicWorkflowProgressBus,
-): DynamicWorkflowProgressStore {
+export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressBus): DynamicWorkflowProgressStore {
   const runs = new Map<string, DynamicWorkflowRunProgress>()
   const listeners = new Set<() => void>()
   const notify = () => listeners.forEach((listener) => listener())
@@ -90,9 +90,18 @@ export function createDynamicWorkflowProgressStore(
     if (event.type === "run_started") {
       run.workflowName = event.workflowName
       run.status = "running"
+      run.paused = false
+      // Journal replay rebuilds the current run; removed calls and old failures must not survive a resume.
+      run.phases = []
+      run.currentPhase = null
+      run.agents = []
+      run.agentCount = 0
+      delete run.returnValue
+      delete run.error
       run.declaredPhases = event.meta?.phases?.map((phase) => phase.title) ?? []
       run.description = event.meta?.description
     }
+    if (event.type === "run_paused") run.paused = event.paused
     if (event.type === "phase_started") {
       if (!run.phases.some((phase) => phase.title === event.phase)) {
         run.phases.push({ title: event.phase, status: "running" })
@@ -110,8 +119,10 @@ export function createDynamicWorkflowProgressStore(
       if (existing) {
         existing.status = "running"
         existing.label = event.label
-        existing.phase = event.phase
+        existing.phase = event.phase ?? existing.phase
         existing.agentType = resolveDynamicWorkflowAgent(event.agentType)
+        existing.resultKind = undefined
+        existing.sessionId = undefined
       }
       if (!existing) {
         run.agents.push({
@@ -133,18 +144,22 @@ export function createDynamicWorkflowProgressStore(
     }
     if (event.type === "agent_done") {
       const existing = run.agents.find((agent) => agent.id === event.agentId)
-      const result = event.result.kind === "ok"
-        ? {
-            outputShape: typeof event.result.output === "object" && event.result.output !== null
-              ? "object" as const
-              : "text" as const,
-            tokenCount: event.result.tokenCount,
-            toolCount: event.result.toolCount,
-            model: event.result.model,
-            sessionId: event.result.sessionId,
-          }
-        : {}
-      if (existing) Object.assign(existing, { status: "done", resultKind: event.result.kind, ...result })
+      const result =
+        event.result.kind === "ok"
+          ? {
+              outputShape:
+                typeof event.result.output === "object" && event.result.output !== null
+                  ? ("object" as const)
+                  : ("text" as const),
+              tokenCount: event.result.tokenCount,
+              toolCount: event.result.toolCount,
+              model: event.result.model,
+              sessionId: event.result.sessionId,
+            }
+          : {}
+      const resultKind =
+        event.result.kind === "dead" && event.result.reason === "stopped" ? "stopped" : event.result.kind
+      if (existing) Object.assign(existing, { status: "done", resultKind, ...result })
       if (!existing) {
         run.agents.push({
           id: event.agentId,
@@ -152,7 +167,7 @@ export function createDynamicWorkflowProgressStore(
           phase: event.phase,
           agentType: resolveDynamicWorkflowAgent(event.agentType),
           status: "done",
-          resultKind: event.result.kind,
+          resultKind,
           ...result,
         })
         run.agentCount = run.agents.length
@@ -160,6 +175,14 @@ export function createDynamicWorkflowProgressStore(
     }
     if (event.type === "run_done") {
       run.status = event.status
+      run.paused = false
+      if (event.status === "killed" || event.status === "failed") {
+        run.agents.forEach((agent) => {
+          if (agent.status !== "running") return
+          agent.status = "done"
+          agent.resultKind = event.status === "killed" ? "stopped" : "dead"
+        })
+      }
       if (event.returnValue !== undefined) run.returnValue = event.returnValue
       if (event.error !== undefined) run.error = event.error
     }

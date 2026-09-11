@@ -20,8 +20,10 @@ export const DynamicWorkflowAgentProgress = Schema.Struct({
 
 export const DynamicWorkflowRunProgress = Schema.Struct({
   runId: Schema.String,
+  hostSessionID: Schema.optional(Schema.String),
   workflowName: Schema.String,
   status: Schema.Literals(["running", "completed", "failed", "killed"]),
+  paused: Schema.optional(Schema.Boolean),
   phases: Schema.Array(Schema.Struct({
     title: Schema.String,
     status: Schema.Literals(["running", "done"]),
@@ -43,7 +45,7 @@ export const DynamicWorkflowState = Schema.Struct({
 }).annotate({ identifier: "DynamicWorkflowState" })
 
 export const DynamicWorkflowControlPayload = Schema.Struct({
-  action: Schema.Literals(["kill", "kill_agent"]),
+  action: Schema.Literals(["kill", "kill_agent", "restart_agent", "pause", "resume"]),
   runId: Schema.String,
   agentId: Schema.optional(Schema.Number),
 }).annotate({ identifier: "DynamicWorkflowControlPayload" })
@@ -53,8 +55,25 @@ export const DynamicWorkflowControlOutcome = Schema.Struct({
   reason: Schema.optional(Schema.String),
 }).annotate({ identifier: "DynamicWorkflowControlOutcome" })
 
+export const WorkflowSavePayload = Schema.Struct({
+  runId: Schema.String,
+  name: Schema.String,
+  scope: Schema.Literals(["project", "personal"]),
+}).annotate({ identifier: "WorkflowSavePayload" })
+
+export const WorkflowSaveOutcome = Schema.Struct({
+  ok: Schema.Boolean,
+  path: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+}).annotate({ identifier: "WorkflowSaveOutcome" })
+
 export const DynamicWorkflowApi = HttpApi.make("dynamic-workflow").add(
   HttpApiGroup.make("dynamicWorkflow")
+    .add(HttpApiEndpoint.post("save", "/experimental/dynamic-workflow/save", {
+      query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
+      payload: WorkflowSavePayload,
+      success: WorkflowSaveOutcome,
+    }).annotateMerge(OpenApi.annotations({ identifier: "experimental.dynamicWorkflow.save", summary: "Save the executed Dynamic Workflow script for reuse" })))
     .add(
       HttpApiEndpoint.get("state", "/experimental/dynamic-workflow/state", {
         query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
@@ -82,7 +101,7 @@ export const DynamicWorkflowApi = HttpApi.make("dynamic-workflow").add(
       }).annotateMerge(OpenApi.annotations({
         identifier: "experimental.dynamicWorkflow.control",
         summary: "Control a Dynamic Workflow",
-        description: "Kill a dynamic run or one running ordinary agent. This does not control the coordinator pipeline.",
+        description: "Stop, pause or resume a dynamic run, or stop/restart one running agent. This does not control the coordinator pipeline.",
       })),
     )
     .annotateMerge(OpenApi.annotations({

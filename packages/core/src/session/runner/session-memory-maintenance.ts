@@ -18,7 +18,7 @@ import { SessionMessage } from "../message"
 import { Prompt } from "../prompt"
 import type { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
-import type { CacheSafeParams, QueryParams, RunError } from "./index"
+import { SummaryFailedError, type CacheSafeParams, type QueryParams, type RunError } from "./index"
 import { SessionMemoryPrompt } from "./session-memory-prompt"
 
 const DEFAULT_CONFIG = {
@@ -33,6 +33,7 @@ type Runner = {
 }
 
 type Input = {
+  readonly force?: boolean
   readonly parent: SessionSchema.Info
   readonly messages: ReadonlyArray<SessionMessage.Message>
   readonly cacheSafeParams: CacheSafeParams
@@ -92,18 +93,18 @@ export function make(input: {
       global: input.global,
       location: input.location,
     })
-    if (!resolved.resolvedAutoMemoryPath) return
+    if (!current.force && !resolved.resolvedAutoMemoryPath) return
     const entries = yield* input.config.entries()
-    if (Config.latest(entries, "compaction")?.auto === false) return
+    if (!current.force && Config.latest(entries, "compaction")?.auto === false) return
 
     const state = get(current.parent.id)
     const tokens = tokenCount(current.messages)
     if (!state.initialized) {
-      if (tokens < DEFAULT_CONFIG.minimumMessageTokensToInit) return
+      if (!current.force && tokens < DEFAULT_CONFIG.minimumMessageTokensToInit) return
       state.initialized = true
     }
     const hasTokenThreshold = tokens - state.tokensAtLastExtraction >= DEFAULT_CONFIG.minimumTokensBetweenUpdate
-    if (!hasTokenThreshold) return
+    if (!current.force && !hasTokenThreshold) return
     const start = state.lastMemoryMessageID
       ? current.messages.findIndex((message) => message.id === state.lastMemoryMessageID) + 1
       : 0
@@ -116,7 +117,7 @@ export function make(input: {
       )
     const lastAssistant = current.messages.findLast((message) => message.type === "assistant")
     const lastHasTools = lastAssistant?.type === "assistant" && lastAssistant.content.some((part) => part.type === "tool")
-    if (toolCalls < DEFAULT_CONFIG.toolCallsBetweenUpdates && lastHasTools) return
+    if (!current.force && toolCalls < DEFAULT_CONFIG.toolCallsBetweenUpdates && lastHasTools) return
     state.lastMemoryMessageID = current.messages.at(-1)?.id
     state.extractionStartedAt = Date.now()
 
@@ -137,7 +138,7 @@ export function make(input: {
         configDirectory: input.global.config,
       }),
     )
-    yield* SessionFork.run(
+    const result = yield* SessionFork.run(
       {
         parent: current.parent,
         prompt: Prompt.make({ text: prompt }),
@@ -179,6 +180,9 @@ export function make(input: {
       Effect.provideService(Location.Service, input.location),
       Effect.provideService(SessionStore.Service, input.store),
     )
+    const last = result.messages.findLast((message) => message.type === "assistant")
+    if (current.force && last?.type === "assistant" && last.error)
+      return yield* new SummaryFailedError({ message: last.error.message })
     state.tokensAtLastExtraction = tokens
     if (!lastHasTools) state.lastSummarizedMessageID = current.messages.at(-1)?.id
     state.extractionStartedAt = undefined
@@ -204,6 +208,11 @@ export function make(input: {
     })
 
   return {
+    summarize: (current: Input) => Effect.gen(function* () {
+      const state = get(current.parent.id)
+      if (state.running && state.settled) yield* Deferred.await(state.settled)
+      yield* process({ ...current, force: true }).pipe(Effect.ensuring(Effect.sync(() => { state.extractionStartedAt = undefined })))
+    }),
     extract: (current: Input) =>
       Effect.suspend(() => {
         const state = get(current.parent.id)

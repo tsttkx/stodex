@@ -5,6 +5,7 @@ import { MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { SessionContextEpochTable, SessionMessageTable } from "./sql"
+import { LegacySessionHistory } from "./legacy-history"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -76,7 +77,8 @@ export const load = Effect.fn("SessionHistory.load")(function* (db: DatabaseServ
     ],
     { concurrency: "unbounded" },
   )
-  return yield* Effect.forEach(yield* messageRows(db, sessionID, compaction, epoch?.baselineSeq), decodeMessageRow)
+  const legacy = compaction ? [] : yield* LegacySessionHistory.context(db, sessionID)
+  return [...legacy, ...yield* Effect.forEach(yield* messageRows(db, sessionID, compaction, epoch?.baselineSeq), decodeMessageRow)]
 })
 
 export const loadForRunner = Effect.fn("SessionHistory.loadForRunner")(function* (
@@ -92,10 +94,13 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   sessionID: SessionSchema.ID,
   baselineSeq: number,
 ) {
-  const rows = yield* messageRows(db, sessionID, yield* latestCompaction(db, sessionID), baselineSeq)
-  return yield* Effect.forEach(rows, (row) =>
+  const compaction = yield* latestCompaction(db, sessionID)
+  const legacy = compaction ? [] : yield* LegacySessionHistory.context(db, sessionID)
+  const rows = yield* messageRows(db, sessionID, compaction, baselineSeq)
+  // Legacy history is a read-only prefix, outside the durable V2 event sequence.
+  return [...legacy.map((message, index) => ({ seq: index - legacy.length, message })), ...yield* Effect.forEach(rows, (row) =>
     decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
-  )
+  )]
 })
 
 export * as SessionHistory from "./history"

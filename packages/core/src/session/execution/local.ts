@@ -21,6 +21,7 @@ const layer = Layer.effect(
     const events = yield* EventV2.Service
     const isPromptAdmitted = Schema.is(SessionEvent.PromptAdmitted)
     type Operation =
+      | { readonly type: "summary"; readonly done: Deferred.Deferred<void, SessionRunner.RunError> }
       | {
           readonly type: "compact"
           readonly customInstructions?: string
@@ -59,7 +60,7 @@ const layer = Layer.effect(
               const queued = operations.get(sessionID)?.shift()
               if (operations.get(sessionID)?.length === 0) operations.delete(sessionID)
               const current = queued
-                ? queued.type === "compact"
+                ? queued.type === "summary" ? runner.summarize(sessionID) : queued.type === "compact"
                   ? runner
                       .compact({
                         sessionID,
@@ -120,6 +121,14 @@ const layer = Layer.effect(
     yield* Effect.addFinalizer(() => unsubscribe)
 
     return SessionExecution.Service.of({
+      summarize: (sessionID) => Effect.uninterruptibleMask((restore) => {
+        const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
+        const queued = operations.get(sessionID) ?? []
+        queued.push({ type: "summary", done })
+        operations.set(sessionID, queued)
+        operationWakeups.add(sessionID)
+        return coordinator.wake(sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
+      }),
       active: coordinator.active,
       interrupt: (sessionID) =>
         coordinator.interrupt(sessionID).pipe(

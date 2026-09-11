@@ -219,6 +219,7 @@ describe("Claude Team tools", () => {
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
     const interrupted: SessionSchema.ID[] = []
     const execution = SessionExecution.Service.of({
+      summarize: () => Effect.die("unused"),
       active: Effect.succeed(new Set<SessionSchema.ID>()),
       resume: () => Effect.void,
       wait: () => Effect.void,

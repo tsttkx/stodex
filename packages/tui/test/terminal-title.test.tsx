@@ -5,7 +5,7 @@ import { renderSync, Text } from "@anthropic/ink"
 import TerminalFocusContext from "../../ink/src/components/TerminalFocusContext"
 import { AnimatedTerminalTitle } from "../src-ink/terminal-title"
 
-test("terminal title animates independently and stops for approval, blur, idle and opt-out", async () => {
+test("terminal title keeps animating on blur without rerendering the transcript and stops for approval, idle and opt-out", async () => {
   const previousTitle = process.title
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
   const stdin = Object.assign(new PassThrough(), {
@@ -48,11 +48,16 @@ test("terminal title animates independently and stops for approval, blur, idle a
     expect(title()).toBe("? 问题解决状态")
     instance.rerender(<Host busy focused={false} />)
     await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
-    const paused = title()
+    const blurred = title()
+    const blurredRenders = hostRenders
+    await waitFor(() => title() !== blurred)
+    expect(hostRenders).toBe(blurredRenders)
+    instance.rerender(<Host busy waiting focused={false} />)
+    await waitFor(() => title() === "? 问题解决状态")
     await Bun.sleep(1050)
-    expect(title()).toBe(paused)
+    expect(title()).toBe("? 问题解决状态")
     instance.rerender(<Host busy />)
-    await waitFor(() => title() !== paused)
+    await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
     instance.rerender(<Host />)
     await waitFor(() => title() === "✳ 问题解决状态")
     instance.rerender(<Host busy disabled />)

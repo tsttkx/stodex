@@ -1,172 +1,2282 @@
-import { expect, test } from 'bun:test';
-import React from 'react';
-import chalk from 'chalk';
-import { PassThrough } from 'node:stream';
-import { Box, instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from '@anthropic/ink';
-import type { GlobalEvent } from '@opencode-ai/sdk/v2';
-import type { Frame } from '../../ink/src/core/frame';
-import { cellAt } from '../../ink/src/core/screen';
-import type { StylePool } from '../../ink/src/core/screen';
-import { WorkflowsPanel } from '../src-ccb/workflow/panel/WorkflowsPanel';
-import type { RunProgress } from '../src-ccb/workflow/progress/store';
-import { TuiApp } from '../src-ink/app';
-import { AppStateProvider } from '../src-ink/state';
-import { TuiConfig } from '../src-ink/config';
-import type { TuiInput } from '../src-ink/types';
-import { ClaudeAppStateProvider } from '../src-claude/stodex/runtime';
-import { DEFAULT_BINDINGS } from '../src-ink/claude/defaultBindings';
+import { expect, spyOn, test } from "bun:test"
+import React from "react"
+import chalk from "chalk"
+import { PassThrough } from "node:stream"
+import { Box, Text, instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
+import type { GlobalEvent } from "@opencode-ai/sdk/v2"
+import type { Frame } from "../../ink/src/core/frame"
+import { cellAt } from "../../ink/src/core/screen"
+import type { StylePool } from "../../ink/src/core/screen"
+import { WorkflowsPanel } from "../src-ccb/workflow/panel/WorkflowsPanel"
+import { WorkflowStatusRows } from "../src-ink/workflow/WorkflowStatusRows"
+import { CoordinatorTaskPanel } from "../src-ink/CoordinatorAgentStatus"
+import type { LocalWorkflowTask } from "../src-ink/tasks/types"
+import type { RunProgress } from "../src-ccb/workflow/progress/store"
+import { TuiApp } from "../src-ink/app"
+import { AppStateProvider, useAppState, type MessageBundle } from "../src-ink/state"
+import { TuiConfig } from "../src-ink/config"
+import type { TuiInput } from "../src-ink/types"
+import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
+import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
 
-const loadBindings = () => ({ bindings: parseBindings(DEFAULT_BINDINGS), warnings: [] });
-const subscribeToChanges = () => () => {};
+const loadBindings = () => ({ bindings: parseBindings(DEFAULT_BINDINGS), warnings: [] })
+const subscribeToChanges = () => () => {}
 
-test.each([[100, 24], [60, 18], [60, 12]])('long Workflow stop confirmation remains readable at %s×%s', async (columns, rows) => {
-  const run = workflow('Only run');
-  const killed: number[] = [];
-  const killedRuns: string[] = [];
-  const harness = mount(
-    <Box height={rows} flexDirection="column" overflow="hidden">
-      <WorkflowsPanel availableRows={rows} onDone={() => {}} adapter={{
-        runs: [run], activeAgentSessionId: run.agents[39]!.sessionId,
-        killAgent: (_runId, id) => { killed.push(id); return true; },
-        kill: runId => { killedRuns.push(runId); },
-      }} />
-    </Box>, columns, rows,
-  );
-  try {
-    await waitFor(harness, text => text.includes('Agent-40'));
-    await Bun.sleep(100);
-    await press(harness, 'x');
-    expect(harness.frame()).toContain('Kill agent "Agent-40"?');
-    expect(harness.frame()).toContain('Press y to confirm, or n/Esc to cancel.');
-    expect(harness.frame()).not.toContain('Agent-39');
-    await press(harness, '\x1b');
-    expect(harness.frame()).toContain('Agent-40');
-    expect(killed).toEqual([]);
-    await press(harness, 'K');
-    expect(harness.frame()).toContain('Kill workflow "Only run"?');
-    await press(harness, 'n');
-    expect(harness.frame()).toContain('Agent-40');
-    expect(killedRuns).toEqual([]);
-    await press(harness, 'x');
-    await press(harness, '\r');
-    expect(killed).toEqual([40]);
-    await press(harness, 'K');
-    await press(harness, 'y');
-    expect(killedRuns).toEqual(['Only run']);
-  } finally { harness.cleanup(); }
-});
-
-test.each(['/workflow', '/tasks'])('Workflow navigation survives question and permission dialogs from %s', async command => {
-  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER;
-  const level = chalk.level;
-  process.env.CLAUDE_CODE_NO_FLICKER = '1';
-  chalk.level = 3;
-  const events: { emit?: (event: GlobalEvent) => void } = {};
-  const requests: string[] = [];
-  const root = { id: 'workflow-navigation-root', slug: 'workflow-navigation-root', projectID: 'project', directory: 'D:\\techCode', title: 'Workflow navigation', version: '1', time: { created: 1, updated: 1 } };
-  const input: TuiInput = {
-    url: 'http://stodex.test', args: { sessionID: root.id },
-    config: TuiConfig.resolve({}, { terminalSuspend: false }),
-    events: { subscribe: async handler => { events.emit = handler; return () => {}; } },
-    fetch: async request => {
-      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname;
-      requests.push(pathname);
-      if (pathname === '/config/providers') return Response.json({ providers: [], default: {} });
-      if (pathname === '/session') return Response.json([root]);
-      if (pathname === '/session/status') return Response.json({ [root.id]: { type: 'idle' } });
-      if (pathname === '/experimental/coordinator/state') return Response.json({ tasks: [], jobs: [] });
-      if (pathname === '/experimental/dynamic-workflow/state') return Response.json({ named: [], runs: [workflow('First run'), workflow('Second run')] });
-      return Response.json([]);
-    },
-  };
-  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={input}><TuiApp input={input} onExit={() => {}} /></AppStateProvider></ClaudeAppStateProvider>, 100, 24);
-  const selectedAgent = () => {
-    const screen = harness.ink.frontFrame.screen;
-    return harness.frame().split('\n').flatMap((line, row) => [...line.matchAll(/Agent-\d{2}/g)].flatMap(match => {
-      const cell = cellAt(screen, match.index, row)!;
-      return harness.ink.stylePool.get(cell.styleId).some(style => style.code.includes('48;')) ? [match[0]] : [];
-    }));
-  };
-  try {
-    for (const character of command) await press(harness, character, 10);
-    await press(harness, '\r');
-    if (command === '/tasks') {
-      await waitFor(harness, text => text.includes('Background tasks') && text.includes('First run'));
-      await press(harness, '\r');
+test.each(["dynamic", "static", "monitor", "bash"] as const)(
+  "terminal title tracks background %s while the host is idle",
+  async (kind) => {
+    const previousTitle = process.title
+    const fixture = appFixture()
+    const read = fixture.input.fetch!
+    const state = { status: "running" as "running" | "completed" | "failed" | "killed" | "paused" }
+    fixture.input.fetch = async (request, init) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Response.json({ named: [], runs: kind === "dynamic" ? [{ ...fixture.run, status: state.status }] : [] })
+      if (pathname === "/experimental/coordinator/state" && kind === "static")
+        return Response.json({
+          execution: {
+            id: "background-title-static",
+            label: "Background Static",
+            status: state.status === "running" ? "active" : state.status === "killed" ? "cancelled" : state.status,
+            graphRevision: 1,
+            createdAt: fixture.run.startedAt,
+          },
+          tasks: [],
+          jobs: [],
+        })
+      if (pathname === `/api/session/${fixture.root.id}/shell`)
+        return Response.json({
+          data:
+            kind === "monitor" || kind === "bash"
+              ? [
+                  {
+                    id: "background-title-shell",
+                    sessionID: fixture.root.id,
+                    kind,
+                    command: "BACKGROUND_TITLE_TEST",
+                    description: "Background title test",
+                    status: state.status,
+                    startTime: fixture.run.startedAt,
+                  },
+                ]
+              : [],
+        })
+      return read(request, init)
     }
-    await waitFor(harness, text => text.includes('Phases') && text.includes('Agent-01'));
-    await press(harness, '\t');
-    await press(harness, '\x1b[B');
-    await press(harness, '\x1b[B');
-    await press(harness, '\x1b[C');
-    for (let index = 0; index < 7; index++) await press(harness, '\x1b[B');
-    expect(harness.frame()).toContain('Phase-2 · 10 agents');
-    expect(selectedAgent()).toEqual(['Agent-18']);
-    const before = harness.frame();
-    for (const kind of ['question', 'permission']) {
-      if (kind === 'question') events.emit?.({ directory: root.directory, payload: { type: 'question.asked', properties: {
-        id: 'navigation-question', sessionID: root.id,
-        questions: [{ header: 'Continue', question: 'Keep reviewing the workflow?', options: [{ label: 'Yes', description: 'Continue review' }, { label: 'No', description: 'Stop review' }], multiple: false }],
-        tool: { messageID: 'navigation-message', callID: 'navigation-call' },
-      } } });
-      if (kind === 'permission') events.emit?.({ directory: root.directory, payload: { type: 'permission.asked', properties: {
-        id: 'navigation-permission', sessionID: root.id, permission: 'bash', patterns: ['bun test'], metadata: {}, always: [],
-      } } });
-      await waitFor(harness, text => text.includes(kind === 'question' ? 'Keep reviewing the workflow?' : 'PowerShell command'));
-      await press(harness, '\r');
-      await waitFor(harness, text => text.includes('Phase-2 · 10 agents'));
-      expect(selectedAgent()).toEqual(['Agent-18']);
-      expect(harness.frame().split('\n').find(line => line.includes('agents ·'))).toContain('Second run');
-      expect(harness.frame().includes('Workflow detail')).toBe(before.includes('Workflow detail'));
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      100,
+      30,
+    )
+    const title = () =>
+      process.platform === "win32"
+        ? process.title
+        : [...harness.writes.join("").matchAll(/\x1b\]0;([^\x07]*)\x07/g)].at(-1)?.[1]
+    const refresh = () => {
+      if (kind === "dynamic")
+        fixture.events.emit?.({
+          directory: fixture.root.directory,
+          payload: {
+            type: "dynamic-workflow.updated",
+            properties: { directory: fixture.root.directory, runId: fixture.run.runId },
+          },
+        })
+      if (kind === "static")
+        fixture.events.emit?.({
+          directory: fixture.root.directory,
+          payload: {
+            type: "coordinator.updated",
+            properties: {
+              directory: fixture.root.directory,
+              executionID: "background-title-static",
+              status: state.status,
+            },
+          },
+        })
     }
-    expect(requests).toContain('/question/navigation-question/reply');
-    expect(requests).toContain('/permission/navigation-permission/reply');
-    await press(harness, '\x1b[B');
-    expect(selectedAgent()).toEqual(['Agent-19']);
-    await press(harness, 'x');
-    expect(harness.frame()).toContain('Kill agent "Agent-19"?');
-    await press(harness, '\x1b');
-    expect(selectedAgent()).toEqual(['Agent-19']);
+    try {
+      await waitFor(harness, () => /^[◐◓◑◒] Workflow navigation$/.test(title() ?? ""))
+      await press(harness, "\x1b[O")
+      const blurredTitle = title()
+      await waitFor(harness, () => title() !== blurredTitle && /^[◐◓◑◒] /.test(title() ?? ""))
+      for (const key of kind === "static" || kind === "dynamic" ? "/workflow" : "/tasks") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes(kind === "static" || kind === "dynamic" ? "h history" : "BACKGROUND_TITLE_TEST"))
+      expect(title()).toMatch(/^[◐◓◑◒] Workflow navigation$/)
+      await press(harness, "\x1b")
+      for (const status of [
+        "completed",
+        "failed",
+        "killed",
+        ...(kind === "static" ? ["paused" as const] : []),
+      ] as const) {
+        state.status = status
+        refresh()
+        await waitFor(harness, () => title() === "✳ Workflow navigation")
+        state.status = "running"
+        refresh()
+        await waitFor(harness, () => /^[◐◓◑◒] Workflow navigation$/.test(title() ?? ""))
+      }
+    } finally {
+      harness.cleanup()
+      if (process.platform === "win32") process.title = previousTitle
+    }
+  },
+  30000,
+)
+
+test("completed Workflow phases and tasks use checks", async () => {
+  const run = workflow("Completed workflow")
+  run.status = "completed"
+  run.agentCount = 1
+  run.declaredPhases = ["Research"]
+  run.agents = [{ ...run.agents[0]!, phase: "Research", status: "done", resultKind: "ok", label: "Research result" }]
+  const panel = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run], retainedRunId: run.runId }} />, 100, 24)
+  try {
+    await waitFor(panel, (text) => text.includes("Phases"))
+    expect(panel.frame()).toContain("✓ Research 1/1")
+    expect(panel.frame()).toContain("✓ Research result")
+    expect(panel.frame()).not.toContain("● Research")
+    await press(panel, "\x1b[C")
+    await press(panel, "\x1b[C")
+    expect(panel.frame()).toContain("✓ Completed")
   } finally {
-    harness.cleanup(); chalk.level = level;
-    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER;
-    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen;
+    panel.cleanup()
   }
-}, 30000);
+})
+
+test.each(["static", "dynamic"] as const)("%s Workflow lists use normal text with selection and status colors", async (kind) => {
+  const level = chalk.level
+  chalk.level = 3
+  const run = workflow("List colors")
+  run.kind = kind
+  run.declaredPhases = ["Research", "Design"]
+  run.agents = [
+    { ...run.agents[0]!, phase: "Research", label: "First Agent", model: "grok-4.6", tokenCount: 12000, status: "done", resultKind: "ok" },
+    { ...run.agents[1]!, phase: "Research", label: "Second Agent", model: "grok-4.6", tokenCount: 13000 },
+  ]
+  const harness = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run] }} />, 100, 24)
+  const styles = (label: string) => {
+    const lines = harness.frame().split("\n")
+    const row = lines.findIndex((line) => line.includes(label))
+    expect(row).toBeGreaterThanOrEqual(0)
+    return JSON.stringify(harness.ink.stylePool.get(cellAt(harness.ink.frontFrame.screen, lines[row]!.indexOf(label), row)!.styleId))
+  }
+  try {
+    await waitFor(harness, (text) => text.includes("Second Agent"))
+    expect(styles("Design")).toBe(styles("Second Agent"))
+    expect(styles("Second Agent")).not.toMatch(/38;2|\\u001b\[2m/)
+    expect(styles("Research 1/2")).toContain("38;2;177;185;249")
+    expect(styles("✓")).toContain("38;2;78;186;101")
+    await press(harness, "\x1b[C")
+    expect(styles("First Agent")).toContain("38;2;177;185;249")
+    expect(styles("Second Agent")).not.toMatch(/38;2|\\u001b\[2m/)
+    await press(harness, "\x1b[C")
+    expect(styles("Second Agent")).not.toMatch(/38;2|\\u001b\[2m/)
+  } finally {
+    harness.cleanup()
+    chalk.level = level
+  }
+})
+
+test("the ordinary Agent footer keeps its completed green dot", async () => {
+  const level = chalk.level
+  chalk.level = 3
+  const footer = mount(
+    <CoordinatorTaskPanel
+      tasks={[
+        {
+          type: "local_agent",
+          id: "child",
+          isBackgrounded: true,
+          name: "general-purpose",
+          description: "AGENT_STALL_UI_TEST",
+          status: "completed",
+          startTime: 0,
+          endTime: 107000,
+          tokenCount: 3900,
+          toolUseCount: 0,
+          queuedCount: 0,
+        },
+      ]}
+      onViewMain={() => {}}
+      onViewAgent={() => {}}
+    />,
+    100,
+    8,
+  )
+  try {
+    await waitFor(footer, (text) => text.includes("AGENT_STALL_UI_TEST"))
+    const lines = footer.frame().split("\n")
+    const row = lines.findIndex((line) => line.includes("general-purpose"))
+    const column = lines[row]!.indexOf("●")
+    expect(column).toBeGreaterThanOrEqual(0)
+    expect(lines[row]).not.toContain("✓")
+    const cell = cellAt(footer.ink.frontFrame.screen, column, row)!
+    expect(JSON.stringify(footer.ink.stylePool.get(cell.styleId))).toContain("38;2;78;186;101")
+  } finally {
+    footer.cleanup()
+    chalk.level = level
+  }
+})
+
+test.each(["static", "dynamic"] as const)(
+  "%s Workflow pages share aligned frames and screenshot columns",
+  async (kind) => {
+    const run = workflow("bilibili-recsys-design")
+    run.kind = kind
+    run.description = "调研B站热搜数据与推荐系统方案，产出可落地MVP设计（不写代码）"
+    run.declaredPhases = ["Research", "Design", "Critique"]
+    run.agentCount = 4
+    run.agents = ["research:hotsearch", "research:recsys", "research:repo", "research:stack"].map((label, index) => ({
+      ...run.agents[index]!,
+      label,
+      phase: "Research",
+      model: "grok-4.6",
+      tokenCount: 0,
+      toolCount: 4,
+      startedAt: Date.now() - 45000,
+      updatedAt: Date.now() - 32000,
+      prompt: [
+        "Investigate public Bilibili data sources.",
+        "",
+        ...Array.from({ length: 12 }, (_, i) => `PROMPT_LINE_${i}`),
+      ].join("\n"),
+      activity: Array.from({ length: 4 }, (_, i) => ({ label: `WebSearch(source ${i})`, status: "running" })),
+    }))
+    const harness = mount(<WorkflowsPanel availableRows={28} onDone={() => {}} adapter={{ runs: [run] }} />, 120, 28)
+    const geometry = () => {
+      const lines = harness.frame().split("\n")
+      const top = lines.findIndex((line) => line.includes("╭"))
+      const bottom = lines.findIndex((line) => line.includes("╰"))
+      const left = lines[top]!.indexOf("╭")
+      const right = lines[top]!.indexOf("╮")
+      const divider = lines[top]!.indexOf("┬")
+      expect(lines[bottom]!.indexOf("╰")).toBe(left)
+      expect(lines[bottom]!.indexOf("╯")).toBe(right)
+      for (const line of lines.slice(top + 1, bottom)) {
+        expect(line[left]).toBe("│")
+        expect(line[divider]).toBe("│")
+        expect(line[right]).toBe("│")
+      }
+      expect(lines[bottom + 1]!.indexOf("↑/↓")).toBe(left)
+      expect(lines[1]!.indexOf(run.workflowName)).toBe(left)
+      return { lines, top, bottom, left, right, divider }
+    }
+    try {
+      await waitFor(harness, (text) => text.includes("Phases"))
+      const phases = geometry()
+      expect(phases.lines[phases.top]!.indexOf("Phases")).toBe(phases.left + 2)
+      expect(phases.lines[phases.top + 1]!.indexOf("❯ 1 Research")).toBe(phases.left + 2)
+      const models = phases.lines.filter((line) => line.includes("grok-4.6")).map((line) => line.indexOf("grok-4.6"))
+      expect(models).toHaveLength(4)
+      expect(new Set(models).size).toBe(1)
+      await Bun.write(`../../.tmp/workflow-aligned-${kind}-phases.txt`, harness.frame())
+      await press(harness, "\x1b[C")
+      const agents = geometry()
+      expect(agents.divider).toBe(phases.divider)
+      expect(agents.right).toBe(phases.right)
+      expect(agents.lines[agents.top + 1]!.indexOf("❯• research:hotsearch")).toBe(agents.divider + 2)
+      await Bun.write(`../../.tmp/workflow-aligned-${kind}-agents.txt`, harness.frame())
+      await press(harness, "\x1b[C")
+      const detail = geometry()
+      expect(detail.right).toBe(phases.right)
+      expect(detail.top).toBe(phases.top)
+      expect(detail.bottom).toBe(phases.bottom)
+      expect(detail.lines.find((line) => line.includes("Prompt ·"))!.indexOf("Prompt")).toBe(detail.divider + 2)
+      expect(detail.lines.find((line) => line.includes("• WebSearch"))!.indexOf("• WebSearch")).toBe(detail.divider + 4)
+      expect(harness.frame()).toContain("… 12 more lines")
+      await Bun.write(`../../.tmp/workflow-aligned-${kind}-detail.txt`, harness.frame())
+      await press(harness, "\x1b[C")
+      expect(harness.frame()).toContain("↵ expand")
+      expect(harness.frame()).not.toContain("collapse")
+      await press(harness, "\r")
+      const expanded = geometry()
+      expect(expanded.divider).toBe(detail.divider)
+      expect(expanded.top).toBe(detail.top)
+      expect(expanded.bottom).toBe(detail.bottom)
+      expect(expanded.lines[expanded.bottom]).toContain(" of ")
+      expect(expanded.lines[expanded.bottom + 1]).not.toContain(" of ")
+      expect(harness.frame()).not.toContain("… 12 more lines")
+      await Bun.write(`../../.tmp/workflow-aligned-${kind}-expanded.txt`, harness.frame())
+      await press(harness, "\x1bOC")
+      expect(harness.frame()).toContain("collapse")
+      await press(harness, "\x1b")
+      expect(harness.frame()).toContain("↵ expand")
+      expect(geometry().divider).toBe(detail.divider)
+    } finally {
+      harness.cleanup()
+    }
+  },
+)
+
+test.each(["static", "dynamic"] as const)("%s footer reserves counters and ellipsizes CJK text", async (kind) => {
+  const task: LocalWorkflowTask = {
+    type: "local_workflow",
+    id: "run",
+    workflowKind: kind,
+    workflowName: "近7天中国平台热点舆论调研",
+    description: "从近7天热点中筛选主题，采集中国主要内容平台的公开舆论并综合分析".repeat(4),
+    summary: "11/11 agents",
+    status: "killed",
+    startTime: 0,
+    endTime: 2_080_000,
+    tokenCount: 668600,
+    agentCount: 11,
+  }
+  const harness = mount(<WorkflowStatusRows tasks={[task]} onOpen={() => {}} />, 110, 8)
+  try {
+    await waitFor(harness, (text) => text.includes("◯"))
+    const line = harness
+      .frame()
+      .split("\n")
+      .find((line) => line.includes("◯"))!
+    expect(line).toContain("◯ 近7天中国平台热点舆论调研")
+    expect(line).toContain("… ")
+    expect(line).toContain("11/11 agents done · 34m 40s · ↓ 668.6k tokens")
+    expect(line.trimEnd().endsWith("tokens")).toBe(true)
+    expect(
+      harness
+        .frame()
+        .split("\n")
+        .filter((line) => line.trim()),
+    ).toHaveLength(1)
+    await Bun.write(`../../.tmp/workflow-footer-${kind}.txt`, harness.frame())
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test.each([40, 60, 180])("Workflow footer keeps a long name on one line at %s columns", async (columns) => {
+  const task: LocalWorkflowTask = {
+    type: "local_workflow",
+    id: "run",
+    workflowKind: "dynamic",
+    workflowName: "近7天中国平台热点舆论调研".repeat(10),
+    description: "调研",
+    summary: "11/11 agents",
+    status: "running",
+    startTime: 0,
+    endTime: 2_080_000,
+    tokenCount: 668600,
+    agentCount: 11,
+  }
+  const harness = mount(
+    <Box paddingX={2}>
+      <WorkflowStatusRows tasks={[task]} selectedID="run" onOpen={() => {}} />
+    </Box>,
+    columns,
+    8,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("◯"))
+    const lines = harness
+      .frame()
+      .split("\n")
+      .filter((line) => line.trim())
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain("❯ ◯")
+    expect(lines[0]).toContain("… ")
+    expect(lines[0]).toContain("11/11 agents")
+    if (columns >= 60) expect(lines[0]).toContain("↓ 668.6k tokens")
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test("Workflow shows declared pending stages while its prerequisite agent is still running", async () => {
+  const fixture = appFixture()
+  fixture.run.declaredPhases = ["Select", "Research", "Synthesize"]
+  fixture.run.agentCount = 1
+  fixture.run.agents = [{ ...fixture.run.agents[0]!, phase: "Select", label: "Topic selection" }]
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    100,
+    24,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    expect(harness.frame()).toContain("Select 0/1")
+    expect(harness.frame()).toContain("2 Research")
+    expect(harness.frame()).toContain("3 Synthesize")
+    expect(harness.frame()).not.toContain("All")
+    await press(harness, "\x1b[B")
+    expect(harness.frame()).toContain("Research · 0 agents")
+    expect(harness.frame()).toContain("No agents yet.")
+    for (const key of ["\x1b[C", "\x1bOC", "\r"]) {
+      await press(harness, key)
+      expect(harness.frame()).toContain("❯ 2 Research")
+      expect(harness.frame()).toContain("No agents yet.")
+      expect(harness.frame()).not.toContain("f filter")
+    }
+    await press(harness, "\x1b[D")
+    await waitFor(harness, (text) => text.includes("h history") && !text.includes("Phases"))
+    await press(harness, "\x1b")
+    await waitFor(harness, (text) => text.includes("Message Stodex") && !text.includes("Phases"))
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test("Workflow expansion bounds tool previews and preserves long CJK outcomes without blocking input", async () => {
+  const run = workflow("Large output")
+  run.agents = [
+    {
+      ...run.agents[0]!,
+      prompt: "Search public sources\nPreserve full evidence",
+      activity: [
+        {
+          label: "WebSearch(热点)",
+          status: "completed",
+          output: "中文热点调查来源内容".repeat(10000) + "\nREAL_OUTPUT_TAIL",
+        },
+      ],
+      outcome: JSON.stringify({ findings: ["中文结论与证据内容".repeat(6000)], tail: "REAL_OUTCOME" }),
+    },
+  ]
+  const harness = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run] }} />, 100, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\x1b[C")
+    await press(harness, "\x1b[C")
+    expect(harness.frame()).toContain("↵ expand")
+    const timings: number[] = []
+    for (const key of ["\r", "\x1b[C", "\x1bOC"]) {
+      if (key !== "\r") {
+        await press(harness, key)
+        expect(harness.frame()).toContain("↵ expand")
+        expect(harness.frame()).not.toContain("collapse")
+      }
+      const start = performance.now()
+      await press(harness, "\r", 20)
+      await waitFor(harness, (text) => text.includes("collapse"))
+      timings.push(performance.now() - start)
+      expect(timings.at(-1)).toBeLessThan(500)
+      await press(harness, "\x1b[D")
+      expect(harness.frame()).toContain("expand")
+    }
+    await press(harness, "\r")
+    for (let index = 0; index < 250 && !harness.frame().includes("REAL_OUTCOME"); index++)
+      await press(harness, "\x1b[6~", 5)
+    expect(harness.frames.some((frame) => frame.includes("more lines"))).toBe(true)
+    expect(harness.frames.some((frame) => frame.includes("REAL_OUTPUT_TAIL"))).toBe(false)
+    expect(harness.frame()).toContain("REAL_OUTCOME")
+    expect(harness.frame()).not.toContain("Running")
+    await press(harness, "\x1b[C")
+    expect(harness.frame()).toContain("REAL_OUTCOME")
+    expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+    await Bun.write("../../.tmp/workflow-expand-timings.json", JSON.stringify(timings))
+  } finally {
+    harness.cleanup()
+  }
+}, 15000)
+
+test("Workflow expansion renders structured tool parameters from the real child-session adapter", async () => {
+  const fixture = appFixture()
+  fixture.run.agents[0]!.status = "done"
+  fixture.run.agents[0]!.resultKind = "ok"
+  const read = fixture.input.fetch!
+  fixture.input.fetch = async (request, init) => {
+    const pathname = decodeURIComponent(new URL(request instanceof Request ? request.url : request.toString()).pathname)
+    const response = await read(request, init)
+    if (pathname !== "/session/First run-child-1/message") return response
+    const history = await response.json() as MessageBundle[]
+    return Response.json([...history, {
+      info: { id: "child-answer", sessionID: "First run-child-1", role: "assistant", parentID: "child-prompt",
+        modelID: "test", providerID: "test", mode: "general", agent: "general", path: { cwd: fixture.root.directory, root: fixture.root.directory },
+        time: { created: 2, completed: 3 }, cost: 0, tokens: { input: 20, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      parts: [
+        { id: "tool-detail", messageID: "child-answer", sessionID: "First run-child-1", type: "tool", callID: "search-detail", tool: "websearch",
+          state: { status: "completed", title: "中国热点", input: { query: "中国 热点", options: { limit: 3 } },
+            output: "真实工具输出\r\n  保留缩进", metadata: {}, time: { start: 2, end: 3 } },
+        },
+        { id: "final-detail", messageID: "child-answer", sessionID: "First run-child-1", type: "text", text: '{"recommendation":"真实会话结果"}' },
+      ],
+    }])
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 120, 40)
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("真实会话结果"))
+    expect(harness.frame()).toContain("query: 中国 热点")
+    expect(harness.frame()).toContain("options: {")
+    expect(harness.frame()).toContain("└ 真实工具输出")
+    expect(harness.frame()).toContain("Outcome · 3 lines")
+    expect(harness.frame()).not.toContain('"query":')
+    expect(harness.frame()).not.toContain("Message @")
+  } finally {
+    harness.cleanup()
+  }
+}, 15000)
+
+test.each(["static", "dynamic"] as const)("%s expanded detail matches the structured Workflow reference", async (kind) => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const run = workflow("bilibili-recsys-design")
+  run.kind = kind
+  run.status = "killed"
+  run.description = "调研 B 站热搜数据与推荐系统方案，产出可落地 MVP 设计（不写代码）"
+  run.declaredPhases = ["Research"]
+  run.agentCount = 4
+  run.updatedAt = run.startedAt + 2_079_000
+  run.agents = ["hotsearch", "recsys", "repo", "stack"].map((name, index) => ({
+    id: index + 1, label: `research:${name}`, phase: "Research", status: "done", resultKind: "ok",
+    model: "grok-4.6", tokenCount: 12600, toolCount: 9,
+    prompt: ["你是落地技术栈调研员。目标：做一个本地运行的推荐系统。", "",
+      "禁止写文件。请比较并给出推荐：", "1. Python CLI 与本地 HTML。", "2. 请求头、超时、重试。",
+      "3. JSON 文件缓存是否足够。", "4. 终端表格与本地 HTML。", "5. 使用 fixture 数据避免真实请求。", "",
+      "给出一个明确推荐栈，而不是并列一堆框架。"].join("\n"),
+    activity: [
+      ...Array.from({ length: 6 }, (_, index) => ({ label: `OlderTool(${index})`, status: "completed", output: "OLD_ACTIVITY" })),
+      { label: "WebSearch(httpx vs requests timeout retry Windows Python)", status: "completed",
+        input: { query: "httpx vs requests timeout retry Windows Python" },
+        output: Array.from({ length: 60 }, (_, index) => `Search result ${index + 1}`).join("\n") },
+      { label: "WebFetch(Extract trending endpoints and compare available sources)", status: "completed",
+        input: { url: "https://example.test/hot.md", prompt: "提取接口、字段与限制。" },
+        output: "Hot-search routes:\n  GET /hotword\n  返回关键词列表。" },
+      { label: "StructuredOutput(stack)", status: "completed" },
+    ],
+    outcome: JSON.stringify({ lens: "stack", findings: ["保留终端表格与本地 HTML 输出。", "请求设置超时与有限重试。"],
+      constraints: ["禁止修改文件", "使用隔离测试数据"], sources: ["https://example.test/hot.md"],
+      recommendation: "保持实现范围清晰。", count: 3, verified: true }, null, 2),
+  }))
+  const harness = mount(<WorkflowsPanel availableRows={62} onDone={() => {}}
+    adapter={{ runs: [run], retainedRunId: run.runId }} />, 150, 62)
+  try {
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\x1b[C")
+    for (let index = 0; index < 3; index++) await press(harness, "\x1b[B", 10)
+    await press(harness, "\x1b[C")
+    await press(harness, "\x1b[C")
+    expect(harness.frame()).not.toContain("collapse")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes('"recommendation"'))
+    const styles = () => {
+      const lines = harness.frame().split("\n")
+      const row = lines.findIndex((line) => line.includes('"lens"'))
+      const key = lines[row]!.indexOf('"lens"')
+      const value = lines[row]!.indexOf('"stack"')
+      return [key, value].map((column) => JSON.stringify(harness.ink.stylePool.get(
+        cellAt(harness.ink.frontFrame.screen, column, row)!.styleId,
+      )))
+    }
+    for (let index = 0; index < 40 && styles()[0] === styles()[1]; index++) await Bun.sleep(25)
+    const text = harness.frame()
+    expect(text).toContain("· stopped")
+    expect(text).toContain("✓ research:stack")
+    expect(text).toContain("Prompt · 10 lines")
+    expect(text).toContain("Activity · last 3 of 9 tool calls")
+    expect(text).toContain("    query: httpx")
+    expect(text).toContain("    url: https://example.test/hot.md")
+    expect(text).toContain("    └ Search result 1")
+    expect(text).toContain("      … 52 more lines")
+    expect(text).toContain("Outcome · 17 lines")
+    expect(text).not.toContain("OlderTool")
+    expect(text).not.toContain("Search result 9")
+    expect(text).not.toContain('"query":')
+    expect(styles()[0]).not.toBe(styles()[1])
+    await Bun.write(`../../.tmp/workflow-reference-${kind}-expanded.txt`, text)
+    const screen = harness.ink.frontFrame.screen
+    await Bun.write(`../../.tmp/workflow-reference-${kind}-expanded.cells.json`, JSON.stringify({
+      width: screen.width, height: screen.height,
+      rows: Array.from({ length: screen.height }, (_, y) => Array.from({ length: screen.width }, (_, x) => {
+        const cell = cellAt(screen, x, y)
+        return cell ? { char: cell.char, style: harness.ink.stylePool.get(cell.styleId) } : undefined
+      })),
+    }))
+    await press(harness, "\x1bOC")
+    expect(harness.frame()).toContain("collapse")
+    await press(harness, "\x1b")
+    expect(harness.frame()).toContain("↵ expand")
+  } finally {
+    harness.cleanup()
+    chalk.level = colorLevel
+  }
+}, 15000)
+
+test.each(["1", "0"])(
+  "background Workflow navigation keeps every frame populated (fullscreen=%s)",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const refresh = Promise.withResolvers<void>()
+    const fixture = appFixture(refresh.promise)
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      100,
+      30,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("40 agents") && text.includes("First run"))
+      // Empty prompt → task summary → the actual Workflow row.
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[B")
+      harness.frames.length = 0
+      harness.writes.length = 0
+      await press(harness, "\x1b[C")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("Agent-01"))
+      expect(harness.frame()).not.toContain("Workflow detail")
+      for (let index = 0; index < 3; index++) {
+        await press(harness, "\r")
+        expect(harness.frame()).toContain("❯• Agent-01")
+        await press(harness, "\x1b[C")
+        await waitFor(harness, (text) => text.includes("Prompt ·") && text.includes("REAL_CHILD_PROMPT"))
+        expect(harness.frame()).toContain("Activity")
+        expect(harness.frame()).not.toContain("Message @")
+        await press(harness, index === 1 ? "\x1bOC" : "\x1b[C")
+        expect(harness.frame()).not.toContain("collapse")
+        await press(harness, "\r")
+        expect(harness.frame()).toContain("collapse")
+        await press(harness, "\x1b[C")
+        expect(harness.frame()).toContain("collapse")
+        await press(harness, "\x1b[D")
+        expect(harness.frame()).toContain("expand")
+        await press(harness, "\x1b")
+        expect(harness.frame()).not.toContain("Prompt ·")
+        await press(harness, "\x1b[D")
+        expect(harness.frame()).toContain("❯ 1 Phase-1")
+      }
+      expect(harness.frames.length).toBeGreaterThan(0)
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+      if (fullscreen === "1") expect(harness.writes.join("")).not.toContain("\x1b[2J")
+      expect(
+        fixture.requests.filter((path) => path === "/session/First run-child-1/message").length,
+      ).toBeLessThanOrEqual(1)
+      await press(harness, fullscreen === "1" ? "\x1b[D" : "\x1b")
+      await waitFor(harness, (text) => text.includes("Message Stodex"))
+      expect(harness.frame()).not.toContain("Background")
+    } finally {
+      refresh.resolve()
+      harness.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  30000,
+)
+
+test.each([
+  [100, 24],
+  [60, 18],
+  [40, 12],
+])(
+  "Workflow detail scrolls and returns at %s×%s",
+  async (columns, rows) => {
+    const run = workflow("Only run")
+    run.declaredPhases = ["Research"]
+    run.agents = run.agents.map((agent) => ({
+      ...agent,
+      phase: "Research",
+      prompt: Array.from({ length: 60 }, (_, i) => `PROMPT_ROW_${i} 中文内容`).join("\n"),
+      toolCount: 1,
+      activity: [{ label: "Read(README.md)", status: "completed", output: "REAL_TOOL_OUTPUT" }],
+      outcome: "REAL_OUTCOME",
+    }))
+    const opened: number[] = []
+    const killed: number[] = []
+    const harness = mount(
+      <WorkflowsPanel
+        availableRows={rows}
+        onDone={() => {}}
+        adapter={{
+          runs: [run],
+          onAgentOpen: (_run, agent) => {
+            opened.push(agent.id)
+          },
+          killAgent: (_run, agent) => {
+            killed.push(agent)
+            return true
+          },
+        }}
+      />,
+      columns,
+      rows,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("Research"))
+      await press(harness, "\x1b[C")
+      for (let index = 0; index < 39; index++) await press(harness, "\x1b[B", 15)
+      expect(harness.frame()).toContain("Agent-40")
+      await press(harness, "\r")
+      expect(opened).toEqual([40])
+      expect(harness.frame()).toContain("Prompt")
+      expect(harness.frame()).toContain("esc back")
+      await press(harness, "\r")
+      expect(harness.frame()).toContain("collapse")
+      for (let index = 0; index < 160 && !harness.frame().includes("REAL_OUTCOME"); index++)
+        await press(harness, "\x1b[6~", 15)
+      expect(harness.frame()).toContain("REAL_OUTCOME")
+      await press(harness, "\x1b")
+      expect(harness.frame()).toContain("expand")
+      await press(harness, "x")
+      expect(harness.frame()).toContain("Agent-40")
+      expect(harness.frame()).toContain("confirm")
+      await press(harness, "\x1b")
+      expect(killed).toEqual([])
+      await press(harness, "x")
+      await press(harness, "\r")
+      expect(killed).toEqual([40])
+      await Bun.write(`../../.tmp/workflow-official-${columns}x${rows}.txt`, harness.frame())
+    } finally {
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+test.each(["/workflow", "/tasks"])(
+  "Workflow navigation survives question and permission dialogs from %s",
+  async (command) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const fixture = appFixture()
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      100,
+      24,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("First run"))
+      for (const character of command) await press(harness, character, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes(command === "/tasks" ? "Background" : "h history"))
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("Agent-01"))
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[C")
+      for (let index = 0; index < 7; index++) await press(harness, "\x1b[B", 15)
+      expect(harness.frame()).toContain("❯• Agent-18")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Prompt ·"))
+      for (const kind of ["question", "permission"]) {
+        if (kind === "question")
+          fixture.events.emit?.({
+            directory: fixture.root.directory,
+            payload: {
+              type: "question.asked",
+              properties: {
+                id: "navigation-question",
+                sessionID: fixture.root.id,
+                questions: [
+                  {
+                    header: "Continue",
+                    question: "Keep reviewing the workflow?",
+                    options: [
+                      { label: "Yes", description: "Continue review" },
+                      { label: "No", description: "Stop review" },
+                    ],
+                    multiple: false,
+                  },
+                ],
+                tool: { messageID: "navigation-message", callID: "navigation-call" },
+              },
+            },
+          })
+        if (kind === "permission")
+          fixture.events.emit?.({
+            directory: fixture.root.directory,
+            payload: {
+              type: "permission.asked",
+              properties: {
+                id: "navigation-permission",
+                sessionID: fixture.root.id,
+                permission: "bash",
+                patterns: ["bun test"],
+                metadata: {},
+                always: [],
+              },
+            },
+          })
+        await waitFor(harness, (text) =>
+          text.includes(kind === "question" ? "Keep reviewing the workflow?" : "PowerShell command"),
+        )
+        await press(harness, "\r")
+        await waitFor(harness, (text) => text.includes("Prompt ·"))
+        expect(harness.frame()).toContain("Agent-18")
+        expect(harness.frame()).toContain("Phase-2 · 10 agents")
+      }
+      await press(harness, "\x1b")
+      expect(harness.frame()).toContain("❯• Agent-18")
+      await press(harness, "\x1b")
+      expect(harness.frame()).toContain("❯ 2 Phase-2")
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes(command === "/tasks" ? "Background" : "h history"))
+    } finally {
+      harness.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  30000,
+)
+
+test.each(["static", "dynamic"] as const)("%s Workflow returns to its entry point with Left and Esc", async (kind) => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  if (kind === "static") fixture.input.fetch = async (request, init) => {
+    const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+    if (path === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+    if (path === "/experimental/coordinator/state") return Response.json({
+      execution: { id: "static-origin", label: "First run", status: "active", graphRevision: 1, createdAt: Date.now() },
+      tasks: [{ id: "task", title: "Review", phase: 1 }],
+      jobs: [{ id: "First run-child-1", taskID: "task", role: "worker", status: "running" }],
+    })
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+      <TuiApp input={fixture.input} onExit={() => {}} />
+    </AppStateProvider></ClaudeAppStateProvider>, 100, 24,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    for (const back of ["\x1b[D", "\x1b"]) {
+      for (const key of "/tasks") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Background"))
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases"))
+      await press(harness, back)
+      await waitFor(harness, (text) => text.includes("Background") && !text.includes("Phases"))
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("Message Stodex"))
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[C")
+      await waitFor(harness, (text) => text.includes("Phases"))
+      await press(harness, back)
+      await waitFor(harness, (text) => text.includes("Message Stodex") && !text.includes("Phases"))
+      expect(harness.frame()).not.toContain("Background")
+    }
+    expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in the footer and detail, including decreases", async (kind) => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const child = { ...fixture.root, id: "First run-child-1", parentID: fixture.root.id, title: "Inspect", agent: "general" }
+  fixture.run.agents = [{ ...fixture.run.agents[0]!, tokenCount: 700000, toolCount: 8 }]
+  fixture.run.agentCount = 1
+  const snapshot = { tokenCount: 12500, revision: 1 }
+  const payloads: unknown[] = []
+  fixture.input.fetch = async (request, init) => {
+    const path = decodeURIComponent(new URL(request instanceof Request ? request.url : request.toString()).pathname)
+    if (path === "/session") return Response.json([fixture.root, child])
+    if (path === "/session/usage") {
+      payloads.push(request instanceof Request ? await request.json() : JSON.parse(String(init?.body)))
+      return Response.json({ [child.id]: { tokenCount: snapshot.tokenCount, toolCount: 8 } })
+    }
+    if (kind === "static" && path === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+    if (kind === "static" && path === "/experimental/coordinator/state") return Response.json({
+      execution: { id: "context-run", label: "First run", status: "active", graphRevision: 1, createdAt: 1 },
+      tasks: [{ id: "context-task", title: "Inspect", phase: 1 }],
+      jobs: [{ id: child.id, taskID: "context-task", role: "worker", status: "running" }],
+    })
+    const response = await read(request, init)
+    if (path !== `/session/${child.id}/message`) return response
+    return Response.json([...(await response.json() as MessageBundle[]), ...[700000, 10000].map((input, index) => ({
+      info: { id: `context-${index}`, sessionID: child.id, role: "assistant", parentID: "child-prompt",
+        modelID: "test", providerID: "test", mode: "general", agent: "general", path: { cwd: fixture.root.directory, root: fixture.root.directory },
+        time: { created: 2 + index, completed: 3 + index }, cost: 0,
+        tokens: { input, output: 1000, reasoning: 500, cache: { read: 900, write: 100 } },
+      }, parts: [],
+    }))])
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 110, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("↓ 12.5k tokens"))
+    expect(fixture.requests.some((path) => path.includes(`${child.id}/message`))).toBe(false)
+    await press(harness, "\x1b[B")
+    await press(harness, "\x1b[B")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("12.5k tok") && text.includes("Phases"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT") && text.includes("12.5k tok"))
+    expect(harness.frame()).not.toContain("700.0k")
+    snapshot.tokenCount = 4500
+    snapshot.revision++
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: { type: "session.updated", properties: {
+      info: { ...child, time: { created: 1, updated: snapshot.revision } },
+    } } })
+    await waitFor(harness, (text) => text.includes("4.5k tok"))
+    for (let index = 0; index < 3; index++) await press(harness, "\x1b[D")
+    await waitFor(harness, (text) => text.includes("Message Stodex") && text.includes("↓ 4.5k tokens"))
+    expect(payloads.length).toBeGreaterThan(0)
+    expect(payloads.every((payload) => (payload as { mode?: string }).mode === "context")).toBe(true)
+  } finally { harness.cleanup() }
+}, 15000)
+
+test("Static Workflow keeps retries and restores counters without loading every child transcript", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const requests: string[] = []
+  const input: TuiInput = {
+    ...fixture.input,
+    fetch: async (request, init) => {
+      const path = decodeURIComponent(new URL(request instanceof Request ? request.url : request.toString()).pathname)
+      requests.push(path)
+      if (path === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      if (path === "/experimental/coordinator/state")
+        return Response.json({
+          execution: {
+            id: "static-retries",
+            status: "active",
+            label: "Static retries",
+            graphRevision: 1,
+            createdAt: Date.now() - 3000,
+          },
+          tasks: [{ id: "t-1", title: "Review", phase: 1 }],
+          jobs: [1, 2, 3].map((index) => ({
+            id: `First run-child-${index}`,
+            taskID: "t-1",
+            role: "worker",
+            status: index === 3 ? "completed" : "failed",
+            startedAt: Date.now() - 2000,
+            finishedAt: Date.now() - 1000,
+          })),
+        })
+      if (path === "/session/usage")
+        return Response.json(
+          Object.fromEntries(
+            [1, 2, 3].map((index) => [`First run-child-${index}`, { tokenCount: 12500, toolCount: 3 }]),
+          ),
+        )
+      return read(request, init)
+    },
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={input}>
+        <TuiApp input={input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    100,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("Static retries"))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("12.5k tok"))
+    expect(harness.frame().match(/○ Review/g)).toHaveLength(2)
+    expect(harness.frame()).toContain("✓ Review")
+    expect(harness.frame()).not.toContain("t-1")
+    expect(harness.frame()).not.toContain("worker #")
+    expect(requests.filter((path) => /First run-child-.*\/message$/.test(path))).toEqual([])
+    await press(harness, "\x1b[C")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    expect(harness.frame()).toContain("12.5k tok")
+    expect(requests.filter((path) => /First run-child-.*\/message$/.test(path))).toEqual([
+      "/api/session/First run-child-1/message",
+      "/session/First run-child-1/message",
+    ])
+    expect(requests.some((path) => path.includes("control"))).toBe(false)
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test("background updates cannot switch the Workflow being inspected", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const second = workflow("Second run")
+  const state = { runs: [fixture.run, second], fetches: 0 }
+  fixture.input.fetch = async (request, init) => {
+    const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+    if (pathname === "/experimental/dynamic-workflow/state") {
+      state.fetches++
+      return Response.json({ runs: state.runs, named: [] })
+    }
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    120,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    await press(harness, "\r")
+    const previousFetches = state.fetches
+    state.runs = [second, fixture.run]
+    fixture.events.emit?.({
+      directory: fixture.root.directory,
+      payload: {
+        type: "dynamic-workflow.updated",
+        properties: { directory: fixture.root.directory, runId: second.runId },
+      },
+    })
+    await waitFor(harness, () => state.fetches > previousFetches)
+    expect(harness.frame()).toContain("First run")
+    expect(harness.frame()).toContain("collapse")
+    expect(harness.frame()).not.toContain("Second run")
+    expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test("empty and changing run lists stay visible and stop uses the confirmed Agent identity", async () => {
+  const first = workflow("First")
+  const second = workflow("Second")
+  const killed: number[] = []
+  const model = { runs: [first, second], listeners: new Set<() => void>() }
+  function LivePanel() {
+    const runs = React.useSyncExternalStore(
+      (listener) => {
+        model.listeners.add(listener)
+        return () => {
+          model.listeners.delete(listener)
+        }
+      },
+      () => model.runs,
+    )
+    return (
+      <WorkflowsPanel
+        availableRows={24}
+        onDone={() => {}}
+        adapter={{
+          runs,
+          killAgent: (_run, id) => {
+            killed.push(id)
+            return true
+          },
+        }}
+      />
+    )
+  }
+  const harness = mount(<LivePanel />, 100, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("First"))
+    await press(harness, "\t")
+    expect(harness.frame()).toContain("Second")
+    await press(harness, "\r")
+    await press(harness, "x")
+    model.runs = [{ ...second, agents: second.agents.slice(1) }]
+    model.listeners.forEach((listener) => listener())
+    await press(harness, "\r")
+    expect(killed).toEqual([1])
+    model.runs = []
+    model.listeners.forEach((listener) => listener())
+    await waitFor(harness, (text) => text.includes("No active workflows"))
+    expect(harness.frame()).toContain("esc back")
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test("closing the panel cancels late refresh UI effects", async () => {
+  const refresh = Promise.withResolvers<void>()
+  const closed: Array<string | undefined> = []
+  function Host() {
+    const [visible, setVisible] = React.useState(true)
+    return visible ? (
+      <WorkflowsPanel
+        availableRows={20}
+        adapter={{ runs: [workflow("Refresh")], load: () => refresh.promise }}
+        onDone={(message) => {
+          closed.push(message)
+          setVisible(false)
+        }}
+      />
+    ) : (
+      <Box>
+        <Text>MAIN_AFTER_CLOSE</Text>
+      </Box>
+    )
+  }
+  const harness = mount(<Host />, 100, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("Refresh"))
+    await press(harness, "\x1b")
+    await waitFor(harness, (text) => text.includes("MAIN_AFTER_CLOSE"))
+    refresh.reject(new Error("late refresh failure"))
+    await Bun.sleep(100)
+    expect(closed).toEqual([undefined])
+    expect(harness.frame()).toContain("MAIN_AFTER_CLOSE")
+  } finally {
+    refresh.resolve()
+    harness.cleanup()
+  }
+})
+
+test("pause, restart and status filters retain the selected Agent identity", async () => {
+  const calls: unknown[] = []
+  const gate = Promise.withResolvers<void>()
+  function Host() {
+    const [run, setRun] = React.useState<RunProgress>(() => ({
+      ...workflow("Controls"),
+      agents: [
+        { id: 7, label: "Live Agent", phase: "Phase-1", status: "running", sessionId: "child-live" },
+        { id: 8, label: "Completed Agent", phase: "Phase-1", status: "done", resultKind: "ok" },
+        { id: 9, label: "Failed Agent", phase: "Phase-1", status: "done", resultKind: "dead" },
+        { id: 10, label: "Stopped Agent", phase: "Phase-1", status: "done", resultKind: "stopped" },
+      ],
+      agentCount: 4,
+    }))
+    return (
+      <WorkflowsPanel
+        onDone={(message) => calls.push(message)}
+        adapter={{
+          runs: [run],
+          pause: async (target) => {
+            calls.push(["pause", target.runId])
+            await gate.promise
+            setRun((value) => ({ ...value, status: value.status === "paused" ? "running" : "paused" }))
+          },
+          restartAgent: (id, agentId, sessionId) => {
+            calls.push(["restart", id, agentId, sessionId])
+          },
+        }}
+      />
+    )
+  }
+  const harness = mount(<Host />, 130, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("p pause"))
+    await press(harness, "p")
+    await press(harness, "p")
+    expect(calls).toEqual([["pause", "Controls"]])
+    gate.resolve()
+    await waitFor(harness, (text) => text.includes("p resume"))
+    await press(harness, "p")
+    await waitFor(harness, (text) => text.includes("p pause"))
+    await press(harness, "\r")
+    await press(harness, "r")
+    expect(calls.at(-1)).toEqual(["restart", "Controls", 7, "child-live"])
+    for (const label of ["Live Agent", "Completed Agent", "Failed Agent", "Stopped Agent"]) {
+      await press(harness, "f")
+      expect(harness.frame()).toContain(label)
+      if (label !== "Live Agent") {
+        await press(harness, "x")
+        expect(harness.frame()).not.toContain("Kill agent")
+      }
+      for (const other of ["Live Agent", "Completed Agent", "Failed Agent", "Stopped Agent"].filter(
+        (item) => item !== label,
+      ))
+        expect(harness.frame()).not.toContain(other)
+    }
+    await press(harness, "r")
+    expect(calls.filter((call) => Array.isArray(call) && call[0] === "restart")).toHaveLength(1)
+    await press(harness, "f")
+    expect(harness.frame()).toContain("Live Agent")
+  } finally {
+    gate.resolve()
+    harness.cleanup()
+  }
+})
+
+test("Static controls target the existing coordinator and surface rejected controls", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const controls: Array<Record<string, unknown>> = []
+  const state = { status: "active" }
+  fixture.input.fetch = async (request, init) => {
+    const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+    if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ runs: [], named: [] })
+    if (pathname === "/experimental/coordinator/state")
+      return Response.json({
+        execution: {
+          id: "static-controls",
+          status: state.status,
+          label: "Static controls",
+          graphRevision: 1,
+          createdAt: 1,
+        },
+        tasks: [{ id: "actual-task", title: "Inspect", phase: 1 }],
+        jobs: [{ id: "actual-child", taskID: "actual-task", role: "worker", status: "running", startedAt: 1 }],
+      })
+    if (pathname === "/experimental/coordinator/control") {
+      const value = request instanceof Request ? await request.json() : JSON.parse(String(init?.body))
+      controls.push(value)
+      if (value.action === "pause") state.status = "paused"
+      if (value.action === "resume") state.status = "active"
+      return Response.json(
+        value.action === "cancel_task" ? { ok: false, reason: "Task already completed" } : { ok: true },
+      )
+    }
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    130,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes("Static controls"))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("p pause"))
+    await press(harness, "p")
+    await waitFor(harness, (text) => text.includes("p resume"))
+    await press(harness, "p")
+    await waitFor(harness, (text) => text.includes("p pause"))
+    await press(harness, "\r")
+    await press(harness, "r")
+    await waitFor(harness, () => controls.some((item) => item.action === "retry_task"))
+    expect(controls[2]).toMatchObject({
+      action: "retry_task",
+      executionID: "static-controls",
+      taskID: "actual-task",
+      expectedJobID: "actual-child",
+    })
+    await press(harness, "x")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Task already completed"))
+    expect(controls.map((item) => item.action)).toEqual(["pause", "resume", "retry_task", "cancel_task"])
+    expect(controls[3]).toMatchObject({ expectedJobID: "actual-child" })
+    expect(fixture.requests.some((item) => item.includes("dynamic-workflow/control"))).toBe(false)
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test.each(["completed", "cancelled"])(
+  "a non-selected Static run remains inspectable after it is %s",
+  async (status) => {
+    const fixture = appFixture()
+    const read = fixture.input.fetch!
+    const snapshot = (id: string, label: string) => ({
+      execution: { id, label, status: "active", graphRevision: 1, createdAt: Date.now() - 50000 },
+      tasks: [{ id: `${id}-task`, title: `${label} task`, phase: 1 }],
+      jobs: [
+        {
+          id: `${id}-child`,
+          taskID: `${id}-task`,
+          role: "worker",
+          status: "running",
+          startedAt: Date.now() - 49000,
+          finishedAt: 0,
+        },
+      ],
+    })
+    const first = snapshot("static-first", "First Static")
+    const second = snapshot("static-second", "Second Static")
+    const fetches: string[] = []
+    fixture.input.fetch = async (request, init) => {
+      const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ runs: [], named: [] })
+      if (url.pathname === "/experimental/coordinator/state") {
+        const id = url.searchParams.get("executionID")
+        if (id) {
+          fetches.push(id)
+          return Response.json(id === first.execution.id ? first : second)
+        }
+        return Response.json({
+          ...second,
+          executions: first.execution.status === "active" ? [first, second] : [second],
+        })
+      }
+      return read(request, init)
+    }
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      130,
+      30,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("First Static") && text.includes("Second Static"))
+      first.execution.status = status
+      first.jobs[0]!.status = status
+      first.jobs[0]!.finishedAt = first.execution.createdAt + 42000
+      fixture.events.emit?.({
+        directory: fixture.root.directory,
+        payload: {
+          type: "coordinator.updated",
+          properties: { directory: fixture.root.directory, executionID: first.execution.id, status },
+        },
+      })
+      await waitFor(
+        harness,
+        (text) => text.includes(`${status === "completed" ? "✓" : "◯"} First Static`) && text.includes("42s"),
+      )
+      expect(fetches).toEqual([first.execution.id])
+      for (const key of "/workflow") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("h history"))
+      expect(harness.frame()).not.toContain("Phases")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("Second Static"))
+      expect(harness.frame()).not.toContain("First Static")
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("h history"))
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("Message Stodex"))
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[B")
+      await press(harness, "\x1b[B")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("First Static"))
+      expect(harness.frame()).not.toContain("x stop")
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+    } finally {
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+test.each(["completed", "killed"] as const)(
+  "the footer retains a %s run with frozen elapsed time and opens its own view",
+  async (status) => {
+    const colorLevel = chalk.level
+    chalk.level = 3
+    const fixture = appFixture()
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      130,
+      30,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("First run"))
+      fixture.run.status = status
+      fixture.run.updatedAt = fixture.run.startedAt + 42000
+      fixture.run.agents = fixture.run.agents.map((agent) => ({
+        ...agent,
+        status: "done",
+        resultKind: status === "completed" ? "ok" : "stopped",
+      }))
+      fixture.events.emit?.({
+        directory: fixture.root.directory,
+        payload: {
+          type: "dynamic-workflow.updated",
+          properties: { directory: fixture.root.directory, runId: fixture.run.runId },
+        },
+      })
+      await waitFor(
+        harness,
+        (text) => text.includes("42s") && text.includes(`${status === "completed" ? "✓" : "◯"} First run`),
+      )
+      const lines = harness.frame().split("\n")
+      const row = lines.findIndex((line) => line.includes(`${status === "completed" ? "✓" : "◯"} First run`))
+      const column = lines[row]!.indexOf(status === "completed" ? "✓" : "◯")
+      const cell = cellAt(harness.ink.frontFrame.screen, column, row)!
+      expect(JSON.stringify(harness.ink.stylePool.get(cell.styleId))).toContain(
+        status === "completed" ? "38;2;78;186;101" : "38;2;255;107;128",
+      )
+      expect(harness.frame()).not.toContain("Waiting for 1")
+      await press(harness, "\x1b[B")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("First run"))
+      expect(harness.frame()).toContain("42s")
+      if (status === "killed") expect(harness.frame()).not.toContain("✓ Phase-")
+      expect(harness.frame()).not.toContain("p pause")
+      expect(harness.frame()).not.toContain("x stop")
+      await press(harness, "\r")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes(status === "completed" ? "Completed" : "Stopped"))
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+    } finally {
+      harness.cleanup()
+      chalk.level = colorLevel
+    }
+  },
+  30000,
+)
+
+test.each(["static", "dynamic"] as const)("%s Workflow keeps its English name, phase, and Agent label separate from Chinese summary", async (kind) => {
+  const fixture = appFixture()
+  fixture.run.workflowName = "bilibili-recsys-design"
+  fixture.run.description = "调研 B站热搜数据与推荐系统方案，产出可落地设计"
+  fixture.run.runId = "wfr_internal_identifier"
+  fixture.run.agentCount = 1
+  fixture.run.declaredPhases = ["Research"]
+  fixture.run.agents = [{ ...fixture.run.agents[0]!, label: "research:hotsearch", phase: "Research" }]
+  const read = fixture.input.fetch!
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (kind === "static" && url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+    if (kind === "static" && url.pathname === "/experimental/coordinator/state") return Response.json({
+      execution: { id: fixture.run.runId, label: fixture.run.workflowName, description: fixture.run.description, status: "active", graphRevision: 1, createdAt: Date.now() },
+      tasks: [{ id: "internal-task-id", title: "research:hotsearch", phase: 1, phaseName: "Research" }],
+      jobs: [{ id: "First run-child-1", taskID: "internal-task-id", role: "worker", status: "running" }],
+    })
+    return read(request, init)
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 140, 30)
+  try {
+    await waitFor(harness, (text) => text.includes(fixture.run.workflowName))
+    expect(harness.frame()).toContain(fixture.run.description)
+    expect(harness.frame()).not.toContain(fixture.run.runId)
+    await Bun.write(`../../.tmp/workflow-naming-${kind}-footer.txt`, harness.frame())
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).toContain(`${fixture.run.workflowName}  ${fixture.run.description}`)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    expect(harness.frame()).toContain(fixture.run.description)
+    expect(harness.frame()).toContain("Research 0/1")
+    expect(harness.frame()).toContain("research:hotsearch")
+    expect(harness.frame()).not.toContain("Phase 1")
+    expect(harness.frame()).not.toContain(fixture.run.runId)
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    expect(harness.frame()).toContain("Research · 1 agents")
+    expect(harness.frame()).toContain("research:hotsearch")
+    await Bun.write(`../../.tmp/workflow-naming-${kind}-detail.txt`, harness.frame())
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test.each([
+  { name: "Review", display: "Review", second: "Review" },
+  { name: "All", display: "All", second: "Design" },
+  { name: 42, display: "Phase 0", second: "Design" },
+].flatMap((sample) => [false, true].map((all) => ({ ...sample, all }))))(
+  "Static phase IDs preserve filtering and navigation with display metadata %j",
+  async (sample) => {
+    const fixture = appFixture()
+    const read = fixture.input.fetch!
+    const phase = { name: sample.name }
+    fixture.input.fetch = async (request, init) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+      if (pathname === "/experimental/coordinator/state") return Response.json({
+        execution: { id: "phase-identities", label: "phase-identities", description: "Review phase identity", status: "active", graphRevision: 1, createdAt: fixture.run.startedAt },
+        tasks: [
+          { id: "source", title: "source-review", phase: 0, phaseName: phase.name },
+          { id: "result", title: "result-review", phase: 1, phaseName: sample.second },
+          ...(sample.all ? [{ id: "plan", title: "planning" }] : []),
+        ],
+        jobs: [
+          { id: "First run-child-1", taskID: "source", role: "worker", status: "running" },
+          { id: "First run-child-2", taskID: "result", role: "worker", status: "running" },
+          ...(sample.all ? [{ id: "planning-child", taskID: "plan", role: "architect", status: "running" }] : []),
+        ],
+      })
+      return read(request, init)
+    }
+    const harness = mount(
+      <ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider></ClaudeAppStateProvider>,
+      100,
+      28,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("phase-identities"))
+      await press(harness, "/workflow")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("h history"))
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases"))
+      if (sample.all) {
+        expect(harness.frame()).toContain("All · 3 agents")
+        expect(harness.frame()).toContain("source-review")
+        expect(harness.frame()).toContain("result-review")
+        expect(harness.frame()).toContain("planning")
+        await press(harness, "\x1b[B")
+      }
+      expect(harness.frame()).toContain(`${sample.display} · 1 agents`)
+      expect(harness.frame()).toContain(`${sample.display} 0/1`)
+      expect(harness.frame()).toContain(`${sample.second} 0/1`)
+      expect(harness.frame()).toContain("source-review")
+      expect(harness.frame()).not.toContain("result-review")
+      await Bun.write(`../../.tmp/workflow-phase-fix-${sample.display.replaceAll(" ", "-")}-${sample.all}.txt`, harness.frame())
+
+      await press(harness, "\x1b[C")
+      await press(harness, "\x1b[C")
+      await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+      expect(harness.frame()).toContain(`${sample.display} · 1 agents`)
+      expect(harness.frame()).toContain("source-review")
+      expect(harness.frame()).not.toContain("result-review")
+      await press(harness, "\x1b[D")
+      await press(harness, "\x1b[D")
+      expect(harness.frame()).toContain("Phases")
+
+      phase.name = "Renamed phase"
+      fixture.events.emit?.({
+        directory: fixture.root.directory,
+        payload: { type: "coordinator.updated", properties: { directory: fixture.root.directory, executionID: "phase-identities", status: "active" } },
+      })
+      await waitFor(harness, (text) => text.includes("Renamed phase · 1 agents"))
+      expect(harness.frame()).toContain("source-review")
+      expect(harness.frame()).not.toContain("result-review")
+      await press(harness, "\x1b[B")
+      expect(harness.frame()).toContain(`${sample.second} · 1 agents`)
+      expect(harness.frame()).toContain("result-review")
+      expect(harness.frame()).not.toContain("source-review")
+    } finally {
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+test.each([false, true])("/workflow opens the compact list and history stays on that list (fullscreen=%s)", async (fullscreen) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen ? "1" : "0"
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const finished = { ...fixture.run, runId: "finished-run", workflowName: "Finished research", status: "completed" }
+  const other = { ...fixture.run, runId: "other-run", workflowName: "Another active run" }
+  fixture.input.fetch = async (request, init) => {
+    const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+    if (path === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [fixture.run, other, finished] })
+    return read(request, init)
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 130, 30)
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).toContain("Workflows")
+    expect(harness.frame()).toContain("Another active run")
+    expect(harness.frame()).not.toContain("Finished research")
+    expect(harness.frame()).not.toContain("Phases")
+    await Bun.write(`../../.tmp/workflow-list-${fullscreen}.txt`, harness.frame())
+    await press(harness, "\x1b[B")
+    expect(harness.frame()).toContain("❯ Another active run")
+    await press(harness, "\x1b[C")
+    await waitFor(harness, (text) => text.includes("Phases") && text.includes("Another active run"))
+    expect(harness.frame()).not.toContain("h history")
+    await press(harness, "h")
+    expect(harness.frame()).toContain("Phases")
+    expect(harness.frame()).not.toContain("Workflow history")
+    await press(harness, "\x1b[D")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).toContain("❯ Another active run")
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("Workflow history") && text.includes("Finished research"))
+    expect(harness.frame()).not.toContain("Phases")
+    expect(harness.frame()).not.toContain("Another active run")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases") && text.includes("Finished research"))
+    await press(harness, "\x1b")
+    await waitFor(harness, (text) => text.includes("Workflow history") && text.includes("h active"))
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).not.toContain("Finished research")
+    await press(harness, "\x1b")
+    await waitFor(harness, (text) => text.includes("Message Stodex") && !text.includes("h history"))
+    expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+  } finally {
+    harness.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+}, 30000)
+
+test.each([48, 120])("Workflow list keeps both groups and scrolls the selected run into view at %s columns", async (columns) => {
+  const runs = Array.from({ length: 45 }, (_, index) => ({
+    ...workflow(`Run-${String(index + 1).padStart(2, "0")}`), kind: index < 2 ? "static" as const : "dynamic" as const,
+  }))
+  const harness = mount(<WorkflowsPanel onDone={() => {}} availableRows={22} adapter={{
+    runs, startAtList: true, loadHistory: async () => {},
+  }} />, columns, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("h history"))
+    expect(harness.frame()).toContain("Static · user-defined workflow")
+    expect(harness.frame()).toContain("Dynamic · model-generated workflow")
+    for (let index = 0; index < 44; index++) await press(harness, "\x1b[B", 10)
+    await waitFor(harness, (text) => text.includes("❯ Run-45"))
+    expect(harness.frame()).not.toContain("Run-01")
+    expect(harness.frame()).toContain("Esc to close")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases") && text.includes("Run-45"))
+    await press(harness, "\x1b[D")
+    await waitFor(harness, (text) => text.includes("❯ Run-45") && text.includes("h history"))
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("No workflow history"))
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("❯ Run-01"))
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test.each([
+  { legacy: false, retiring: false },
+  { legacy: true, retiring: false },
+  { legacy: false, retiring: true },
+])("a background refresh cannot discard a pending Static Workflow history response (%j)", async ({ legacy, retiring }) => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const response = Promise.withResolvers<Response>()
+  const requested = Promise.withResolvers<void>()
+  const retiredResponse = Promise.withResolvers<Response>()
+  const retiredRequested = Promise.withResolvers<void>()
+  const liveCommitted = Promise.withResolvers<void>()
+  const active = { execution: { id: "active-static", label: "Active Static", status: "active", graphRevision: 1, createdAt: 1 }, tasks: [], jobs: [] }
+  const historical = { ...active, execution: { ...active.execution, id: "old-static", label: "Historical Static", status: "completed" } }
+  const retired = { ...active, execution: { ...active.execution, id: "retiring-static", label: "Retiring Static" } }
+  let activeFetches = 0
+  let refreshing = false
+  function ObserveRefresh() {
+    const label = useAppState((state) => state.coordinator?.execution?.label)
+    React.useEffect(() => {
+      if (label === "Refreshed Static") liveCommitted.resolve()
+    }, [label])
+    return null
+  }
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname === "/experimental/coordinator/state") {
+      if (url.searchParams.get("executionID") === retired.execution.id) {
+        retiredRequested.resolve()
+        return retiredResponse.promise
+      }
+      if (url.searchParams.get("history") === "include") {
+        requested.resolve()
+        return response.promise
+      }
+      activeFetches++
+      const snapshot = refreshing ? { ...active, execution: { ...active.execution, label: "Refreshed Static" } } : active
+      return Response.json({ ...snapshot, ...(legacy ? {} : { executions: [snapshot, ...(!refreshing && retiring ? [retired] : [])] }) })
+    }
+    if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+    return read(request, init)
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <ObserveRefresh />
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 130, 30)
+  try {
+    await waitFor(harness, (text) => text.includes("Active Static"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "h")
+    await requested.promise
+    const before = activeFetches
+    refreshing = true
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "coordinator.updated", properties: { directory: fixture.root.directory, executionID: active.execution.id, status: "active" },
+    } })
+    await waitFor(harness, () => activeFetches > before)
+    if (retiring) await retiredRequested.promise
+    response.resolve(Response.json({ ...active, executions: [active, historical, ...(retiring ? [retired] : [])] }))
+    await waitFor(harness, (text) => text.includes("Historical Static"))
+    retiredResponse.resolve(Response.json({ ...retired, execution: { ...retired.execution, status: "completed" }, executions: [] }))
+    await liveCommitted.promise
+    await waitFor(harness, (text) => text.includes("Historical Static"))
+    expect(harness.frame()).not.toContain("Active Static")
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("Refreshed Static"))
+    expect(harness.frame()).not.toContain("Historical Static")
+  } finally {
+    response.resolve(Response.json({ ...active, executions: [active, historical] }))
+    retiredResponse.resolve(Response.json({ ...retired, executions: [] }))
+    harness.cleanup()
+  }
+}, 15000)
+
+test("an unselected Workflow footer expires while idle and a fresh session has no earlier history", async () => {
+  const fixture = appFixture()
+  const view = () => <ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>
+  const harness = mount(view(), 130, 30)
+  const clock = spyOn(Date, "now")
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    fixture.run.status = "completed"
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "dynamic-workflow.updated", properties: { directory: fixture.root.directory, runId: fixture.run.runId },
+    } })
+    await waitFor(harness, (text) => text.includes("✓ First run"))
+    clock.mockReturnValue(Date.now() + 31_000)
+    await waitFor(harness, (text) => text.includes("Message Stodex") && !text.includes("First run"))
+  } finally {
+    clock.mockRestore()
+    harness.cleanup()
+  }
+  fixture.root.id = "fresh-session"
+  fixture.input.args = { sessionID: fixture.root.id }
+  const fresh = mount(view(), 130, 30)
+  try {
+    await waitFor(fresh, (text) => text.includes("Message Stodex"))
+    for (const key of "/workflow") await press(fresh, key, 10)
+    await press(fresh, "\r")
+    await waitFor(fresh, (text) => text.includes("h history"))
+    expect(fresh.frame()).toContain("No active workflows in this session.")
+    expect(fresh.frame()).not.toContain("Phases")
+    await Bun.write("../../.tmp/workflow-list-empty.txt", fresh.frame())
+    await press(fresh, "\x1b[C")
+    await press(fresh, "\r")
+    expect(fresh.frame()).not.toContain("Phases")
+    await press(fresh, "h")
+    await waitFor(fresh, (text) => text.includes("No workflow history"))
+    expect(fresh.frame()).not.toContain("First run")
+    await press(fresh, "\x1b")
+    await waitFor(fresh, (text) => text.includes("Message Stodex") && !text.includes("h active"))
+  } finally {
+    fresh.cleanup()
+  }
+}, 30000)
+
+test.each(["dynamic", "static"] as const)("%s completed footer expires, stays pinned, and remains in session history", async (kind) => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const staticRun = {
+    execution: { id: fixture.run.runId, label: "First run", status: "active", graphRevision: 1, createdAt: fixture.run.startedAt },
+    tasks: [{ id: "task", title: "Finished task", phase: 1 }],
+    jobs: [{ id: "First run-child-1", taskID: "task", role: "worker", status: "running", startedAt: fixture.run.startedAt, finishedAt: 0 }],
+  }
+  const historyQueries: string[] = []
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname === "/experimental/coordinator/state" && kind === "static") {
+      if (url.searchParams.get("history")) historyQueries.push(url.searchParams.get("sessionID")!)
+      return Response.json({ ...staticRun, executions: [staticRun] })
+    }
+    if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: kind === "dynamic"
+      ? [fixture.run, { ...fixture.run, runId: "unrelated", workflowName: "OTHER_SESSION_HISTORY", hostSessionID: "other-session" }]
+      : [] })
+    return read(request, init)
+  }
+  const view = () => <ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>
+  const harness = mount(view(), 160, 30)
+  const clock = spyOn(Date, "now")
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    fixture.run.status = "completed"
+    staticRun.execution.status = "completed"
+    staticRun.jobs[0]!.status = "completed"
+    staticRun.jobs[0]!.finishedAt = Date.now()
+    fixture.run.agents = fixture.run.agents.map((agent) => ({ ...agent, status: "done", resultKind: "ok" }))
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: kind === "dynamic"
+      ? { type: "dynamic-workflow.updated", properties: { directory: fixture.root.directory, runId: fixture.run.runId } }
+      : { type: "coordinator.updated", properties: { directory: fixture.root.directory, executionID: fixture.run.runId, status: "completed" } } })
+    await waitFor(harness, (text) => text.includes("✓ First run"))
+    await press(harness, "\x1b[B")
+    clock.mockReturnValue(Date.now() + 60_000)
+    await Bun.sleep(1100)
+    expect(harness.frame()).toContain("✓ First run")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases") && text.includes("First run"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    await Bun.sleep(1100)
+    expect(harness.frame()).toContain("First run")
+    for (let index = 0; index < 3; index++) await press(harness, "\x1b[D")
+    await waitFor(harness, (text) => text.includes("Message Stodex") && !text.includes("First run"))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "h")
+    await waitFor(harness, (text) => text.includes("Workflow history") && text.includes("First run"))
+    expect(harness.frame()).not.toContain("x stop")
+    expect(harness.frame()).not.toContain("OTHER_SESSION_HISTORY")
+    if (kind === "static") expect(historyQueries).toContain(fixture.root.id)
+    expect(harness.frame()).not.toContain("Phases")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+  } finally {
+    clock.mockRestore()
+    harness.cleanup()
+  }
+  const resumed = mount(view(), 160, 30)
+  try {
+    await waitFor(resumed, (text) => text.includes("Message Stodex"))
+    expect(resumed.frame()).not.toContain("First run")
+    for (const key of "/workflow") await press(resumed, key, 10)
+    await press(resumed, "\r")
+    await waitFor(resumed, (text) => text.includes("h history"))
+    await press(resumed, "h")
+    await waitFor(resumed, (text) => text.includes("Workflow history") && text.includes("First run"))
+    expect(resumed.frame()).not.toContain("OTHER_SESSION_HISTORY")
+  } finally {
+    resumed.cleanup()
+  }
+}, 30000)
+
+test.each(["dynamic", "static"] as const)(
+  "%s save matches the scope/name dialog and emits a reusable command result",
+  async (kind) => {
+    const fixture = appFixture()
+    fixture.run.workflowName = "bilibili-recsys-design"
+    const read = fixture.input.fetch!
+    const writes: Array<{ runId: string; name: string; scope: string }> = []
+    const saved = Promise.withResolvers<void>()
+    const extension = kind === "dynamic" ? "js" : "json"
+    const folder = kind === "dynamic" ? "workflows" : "static-workflows"
+    fixture.input.fetch = async (request, init) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/path")
+        return Response.json({
+          home: "C:\\Users\\PC",
+          config: "C:\\Users\\PC\\.config\\stodex",
+          directory: fixture.root.directory,
+        })
+      if (kind === "static" && pathname === "/experimental/dynamic-workflow/state")
+        return Response.json({ runs: [], named: [] })
+      if (kind === "static" && pathname === "/experimental/coordinator/state")
+        return Response.json({
+          execution: {
+            id: "static-save",
+            label: fixture.run.workflowName,
+            status: "active",
+            createdAt: 1,
+            graphRevision: 1,
+          },
+          tasks: [{ id: "task", title: "Research", phase: 1 }],
+          jobs: [{ id: "First run-child-1", taskID: "task", role: "worker", status: "running", startedAt: 1 }],
+        })
+      if (pathname.endsWith("/save")) {
+        expect(pathname).toBe(`/experimental/${kind === "dynamic" ? "dynamic-workflow" : "coordinator"}/save`)
+        const payload = request instanceof Request ? await request.json() : JSON.parse(String(init?.body))
+        writes.push(payload)
+        await saved.promise
+        return Response.json({
+          ok: true,
+          path: `C:\\Users\\PC\\.config\\stodex\\${folder}\\${payload.name}.${extension}`,
+        })
+      }
+      return read(request, init)
+    }
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      130,
+      30,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes(fixture.run.workflowName))
+      for (const key of "/workflow") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("h history"))
+      expect(harness.frame()).not.toContain("Phases")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("s save"))
+      await press(harness, "\r")
+      await press(harness, "\r")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("collapse"))
+      await press(harness, "s")
+      await waitFor(harness, (text) => text.includes(`Save ${kind} workflow`))
+      expect(harness.frame()).toContain(`Project scope · .stodex/${folder}/bilibili-recsys-design.${extension}`)
+      expect(harness.frame()).toContain("Enter to save · Tab to toggle scope · Esc to cancel")
+      await press(harness, "\t")
+      await waitFor(harness, (text) => text.includes(`User scope · ~\\.config\\stodex\\${folder}`))
+      for (const key of "-copy") await press(harness, key, 10)
+      expect(harness.frame()).toContain("> bilibili-recsys-design-copy")
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("collapse"))
+      expect(writes).toEqual([])
+      await press(harness, "s")
+      await press(harness, "\t")
+      await press(harness, "\r", 0)
+      await press(harness, "\r", 0)
+      await waitFor(harness, (text) => text.includes("Saving…") && writes.length === 1)
+      expect(writes).toEqual([
+        {
+          runId: kind === "dynamic" ? fixture.run.runId : "static-save",
+          name: "bilibili-recsys-design",
+          scope: "personal",
+        },
+      ])
+      // The save can finish while a higher-priority permission temporarily replaces its form.
+      fixture.events.emit?.({
+        directory: fixture.root.directory,
+        payload: {
+          type: "permission.asked",
+          properties: {
+            id: "save-permission",
+            sessionID: fixture.root.id,
+            permission: "bash",
+            patterns: ["bun test"],
+            metadata: {},
+            always: [],
+          },
+        },
+      })
+      await waitFor(harness, (text) => text.includes("PowerShell command"))
+      saved.resolve()
+      await press(harness, "\r")
+      await waitFor(
+        harness,
+        (text) =>
+          text.replace(/\s+/g, " ").includes("Invoke as /bilibili-recsys-design") && text.includes("Message Stodex"),
+      )
+      expect(harness.frame()).toContain(`${kind === "dynamic" ? "Dynamic" : "Static"} workflow saved to`)
+      expect(harness.frame()).toContain("/workflow")
+      expect(harness.frame()).not.toContain("/workflows")
+      expect(harness.frame()).not.toContain(".claude")
+      expect(harness.frame()).toContain(
+        `C:\\Users\\PC\\.config\\stodex\\${folder}\\bilibili-recsys-design.${extension}`,
+      )
+      if (kind === "dynamic") expect(harness.frame()).toContain('workflow({name: "bilibili-recsys-design"})')
+      if (kind === "static") expect(harness.frame()).not.toContain("workflow({name:")
+      expect(writes).toHaveLength(1)
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+      await Bun.write(`../../.tmp/workflow-save-${kind}-result.txt`, harness.frame())
+    } finally {
+      saved.resolve()
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+test.each([
+  [100, 24],
+  [60, 18],
+])(
+  "Workflow save preserves a failed draft and allows an edited retry at %s×%s",
+  async (columns, rows) => {
+    const run = workflow("research")
+    const writes: string[] = []
+    const results: string[] = []
+    const harness = mount(
+      <WorkflowsPanel
+        availableRows={rows}
+        onDone={(message) => {
+          if (message) results.push(message)
+        }}
+        adapter={{
+          runs: [run],
+          save: {
+            paths: async () => ({ home: "C:\\Users\\PC", config: "D:\\StodexConfig" }),
+            write: async (input) => {
+              writes.push(input.name)
+              if (writes.length === 1) throw new Error("Workflow already exists")
+              return `D:\\project\\.stodex\\workflows\\${input.name}.js`
+            },
+          },
+        }}
+      />,
+      columns,
+      rows,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes("Phases"))
+      await press(harness, "s")
+      await waitFor(harness, (text) => text.includes("Save dynamic workflow"))
+      await press(harness, "\t")
+      await waitFor(harness, (text) => text.includes("User scope · D:\\StodexConfig"))
+      await press(harness, "\t")
+      expect(harness.frame()).toContain("Project scope")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Workflow already exists"))
+      expect(results).toEqual([])
+      expect(harness.frame()).toContain("> research")
+      // Editing arrow keys belong to the input, not the Workflow's nested navigation.
+      await press(harness, "\x1b[D")
+      await press(harness, "\x1b[C")
+      for (const key of "-new") await press(harness, key, 10)
+      expect(harness.frame()).toContain("> research-new")
+      expect(harness.frame()).not.toContain("already exists")
+      await press(harness, "\r")
+      await waitFor(harness, () => results.length === 1)
+      expect(writes).toEqual(["research", "research-new"])
+      expect(results[0]).toContain("Invoke as /research-new")
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+    } finally {
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+test.each(["help", "settings"])(
+  "save rejects the active command or alias /%s and allows renaming",
+  async (name) => {
+    const fixture = appFixture()
+    fixture.run.workflowName = name
+    const read = fixture.input.fetch!
+    const writes: string[] = []
+    fixture.input.fetch = async (request, init) => {
+      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (pathname === "/path")
+        return Response.json({
+          home: "C:\\Users\\PC",
+          config: "C:\\Users\\PC\\.config\\stodex",
+          directory: fixture.root.directory,
+        })
+      if (pathname.endsWith("/save")) {
+        const payload = request instanceof Request ? await request.json() : JSON.parse(String(init?.body))
+        writes.push(payload.name)
+        return Response.json({ ok: true, path: `D:\\project\\.stodex\\workflows\\${payload.name}.js` })
+      }
+      return read(request, init)
+    }
+    const harness = mount(
+      <ClaudeAppStateProvider>
+        <AppStateProvider input={fixture.input}>
+          <TuiApp input={fixture.input} onExit={() => {}} />
+        </AppStateProvider>
+      </ClaudeAppStateProvider>,
+      130,
+      30,
+    )
+    try {
+      await waitFor(harness, (text) => text.includes(`◯ ${name}`))
+      for (const key of "/workflow") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("h history"))
+      expect(harness.frame()).not.toContain("Phases")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases"))
+      await press(harness, "s")
+      await waitFor(harness, (text) => text.includes("Save dynamic workflow"))
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes(`Command /${name} already exists`))
+      expect(writes).toEqual([])
+      expect(harness.frame()).toContain(`> ${name}`)
+      for (const key of "-workflow") await press(harness, key, 10)
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.replace(/\s+/g, " ").includes(`Invoke as /${name}-workflow`))
+      expect(writes).toEqual([`${name}-workflow`])
+      expect(harness.frames.filter((frame) => !frame.trim())).toEqual([])
+    } finally {
+      harness.cleanup()
+    }
+  },
+  30000,
+)
+
+function appFixture(refresh?: Promise<void>) {
+  const root = {
+    id: "workflow-root",
+    slug: "workflow-root",
+    projectID: "project",
+    directory: "D:\\techCode",
+    title: "Workflow navigation",
+    version: "1",
+    time: { created: 1, updated: 1 },
+  }
+  const events: { emit?: (event: GlobalEvent) => void } = {}
+  const requests: string[] = []
+  const run = workflow("First run")
+  Object.assign(run, { hostSessionID: root.id })
+  const input: TuiInput = {
+    url: "http://stodex.test",
+    args: { sessionID: root.id },
+    config: TuiConfig.resolve({}, { terminalSuspend: false }),
+    events: {
+      subscribe: async (handler) => {
+        events.emit = handler
+        return () => {}
+      },
+    },
+    fetch: async (request) => {
+      const pathname = decodeURIComponent(
+        new URL(request instanceof Request ? request.url : request.toString()).pathname,
+      )
+      requests.push(pathname)
+      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+      if (pathname === "/session") return Response.json([root])
+      if (pathname.endsWith("/goal")) return Response.json(null)
+      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
+      if (pathname === `/api/session/${root.id}/shell`) return Response.json({ data: [] })
+      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        if (refresh && requests.filter((path) => path === pathname).length > 1) await refresh
+        return Response.json({ named: [], runs: [run] })
+      }
+      const child = pathname.match(/^\/session\/(First run-child-\d+)(\/message)?$/)
+      if (child && !child[2])
+        return Response.json({ ...root, id: child[1], parentID: root.id, title: "Child", agent: "general" })
+      if (child)
+        return Response.json([
+          {
+            info: {
+              id: "child-prompt",
+              sessionID: child[1],
+              role: "user",
+              time: { created: 1 },
+              agent: "general",
+              model: { providerID: "test", modelID: "test" },
+            },
+            parts: [
+              {
+                id: "child-text",
+                sessionID: child[1],
+                messageID: "child-prompt",
+                type: "text",
+                text: "REAL_CHILD_PROMPT\nSecond prompt line",
+              },
+            ],
+          },
+        ])
+      return Response.json([])
+    },
+  }
+  return { root, input, requests, events, run }
+}
 
 function workflow(name: string): RunProgress {
   return {
-    runId: name, workflowName: name, status: 'running', phases: [], declaredPhases: ['Phase-1', 'Phase-2', 'Phase-3', 'Phase-4'], currentPhase: null,
-    agents: Array.from({ length: 40 }, (_, index) => ({ id: index + 1, label: `Agent-${String(index + 1).padStart(2, '0')}`, phase: `Phase-${Math.floor(index / 10) + 1}`, status: 'running', sessionId: `${name}-child-${index + 1}` })),
-    agentCount: 40, startedAt: Date.now(), updatedAt: Date.now(),
-  };
+    runId: name,
+    workflowName: name,
+    status: "running",
+    phases: [],
+    declaredPhases: ["Phase-1", "Phase-2", "Phase-3", "Phase-4"],
+    currentPhase: null,
+    agents: Array.from({ length: 40 }, (_, index) => ({
+      id: index + 1,
+      label: `Agent-${String(index + 1).padStart(2, "0")}`,
+      phase: `Phase-${Math.floor(index / 10) + 1}`,
+      status: "running",
+      sessionId: `${name}-child-${index + 1}`,
+    })),
+    agentCount: 40,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  }
 }
 
 function mount(view: React.ReactNode, columns: number, rows: number) {
-  const stdout = Object.assign(new PassThrough(), { columns, rows, isTTY: true });
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin });
-  stdout.on('data', () => {});
-  const instance = renderSync(<ThemeProvider initialState="dark"><KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>{view}</KeybindingSetup></ThemeProvider>, { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false });
-  const ink = instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool; setAltScreenActive: (active: boolean) => void };
-  ink.setAltScreenActive(true);
-  return {
-    stdin, stdout, ink,
-    frame: () => {
-      const screen = ink.frontFrame.screen;
-      return Array.from({ length: screen.height }, (_, y) => Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? '').join('')).join('\n');
+  const stdout = Object.assign(new PassThrough(), { columns, rows, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  const frames: string[] = []
+  const writes: string[] = []
+  stdout.on("data", (chunk) => {
+    writes.push(String(chunk))
+  })
+  const frame = () => {
+    const screen = (
+      instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame } | undefined
+    )?.frontFrame.screen
+    if (!screen) return ""
+    return Array.from({ length: screen.height }, (_, y) =>
+      Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""),
+    ).join("\n")
+  }
+  const instance = renderSync(
+    <ThemeProvider initialState="dark">
+      <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
+        {view}
+      </KeybindingSetup>
+    </ThemeProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      onFrame: () => {
+        frames.push(frame())
+      },
     },
-    cleanup: () => { instance.unmount(); instance.cleanup(); },
-  };
+  )
+  const ink = instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as {
+    frontFrame: Frame
+    stylePool: StylePool
+    setAltScreenActive: (active: boolean) => void
+  }
+  ink.setAltScreenActive(true)
+  return {
+    stdin,
+    stdout,
+    ink,
+    frames,
+    writes,
+    frame,
+    cleanup: () => {
+      instance.unmount()
+      instance.cleanup()
+    },
+  }
 }
 
 async function press(harness: ReturnType<typeof mount>, key: string, delay = 100) {
-  harness.stdin.write(key); await Bun.sleep(delay);
+  harness.stdin.write(key)
+  await Bun.sleep(delay)
 }
 
 async function waitFor(harness: ReturnType<typeof mount>, check: (text: string) => boolean) {
   for (let index = 0; index < 80; index++) {
-    if (check(harness.frame())) return;
-    await Bun.sleep(50);
+    if (check(harness.frame())) {
+      await Bun.sleep(50)
+      return
+    }
+    await Bun.sleep(50)
   }
-  throw new Error(`Timed out waiting for frame:\n${harness.frame()}`);
+  throw new Error(`Timed out waiting for frame:\n${harness.frame()}\nOutput: ${harness.writes.join("").slice(-6000)}`)
 }

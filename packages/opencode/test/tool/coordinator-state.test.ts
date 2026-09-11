@@ -851,9 +851,11 @@ describe("coordinator task state", () => {
       { version: 11, id: "coordinator-workdir-v11" },
       { version: 12, id: "coordinator-resume-revision-v12" },
       { version: 13, id: "coordinator-run-concurrency-v13" },
+      { version: 14, id: "coordinator-description-v14" },
     ])
     expect(executionColumns.map((column) => column.name)).toContain("last_resumed_revision")
     expect(executionColumns.map((column) => column.name)).toContain("max_concurrency")
+    expect(executionColumns.map((column) => column.name)).toContain("description")
     expect(jobColumns.map((column) => column.name)).toEqual(
       expect.arrayContaining(["owner_epoch", "lease_expires_at", "provider_id"]),
     )
@@ -1003,7 +1005,7 @@ describe("coordinator task state", () => {
     database.query("INSERT INTO coordinator_schema(version, applied_at) VALUES (99, ?)").run(Date.now())
     database.close()
 
-    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 13")
+    expect(() => listCoordinatorExecutions(directory.path)).toThrow("newer than supported schema 14")
   })
 
   test("publishes task graphs with CAS and keeps active tasks across revisions", async () => {
@@ -1703,6 +1705,7 @@ describe("coordinator task state", () => {
       project_directory: directory.path,
       session_id: "main-notification-redelivery",
       mode: "ensure",
+      label: "code-review",
     })
     const graph: TaskGraph = { tasks: [{ id: "t-001", type: "lesson", title: "Notify", outputs: [] }] }
     const runtime = readTaskRuntime(execution, graph)
@@ -1743,7 +1746,7 @@ describe("coordinator task state", () => {
     expect(deliveries[1]?.text).toContain(`<task-id>${execution.id}</task-id>`)
     expect(deliveries[1]?.text).toContain("<task-type>local_workflow</task-type>")
     expect(deliveries[1]?.text).toContain("<status>completed</status>")
-    expect(deliveries[1]?.text).toContain(`Workflow "${execution.id}" completed successfully`)
+    expect(deliveries[1]?.text).toContain('Workflow "code-review" completed successfully')
     expect(deliveries[1]?.text).toContain("<result>completed</result>")
     expect(listCoordinatorOutbox(execution)).toHaveLength(0)
   })

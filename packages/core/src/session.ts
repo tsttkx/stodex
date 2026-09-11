@@ -227,6 +227,7 @@ export interface Interface {
     resume?: boolean
   }) => Effect.Effect<void, OperationUnavailableError>
   readonly compact: (input: CompactInput) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly tasks: (sessionID: SessionSchema.ID) => Effect.Effect<TaskList.Snapshot, NotFoundError>
   readonly clearCompletedTasks: (sessionID: SessionSchema.ID, listID: string) => Effect.Effect<boolean, NotFoundError>
@@ -313,6 +314,7 @@ const layer = Layer.effect(
             permission: rule.action,
             pattern: rule.resource,
             action: rule.effect,
+            ...(rule.origin ? { origin: rule.origin } : {}),
           })),
           metadata: input.metadata,
           time: { created: now, updated: now },
@@ -630,6 +632,7 @@ ${input.question}`,
       skill: Effect.fn("V2Session.skill")(function* () {
         return yield* new OperationUnavailableError({ operation: "skill" })
       }),
+      summarize: (sessionID) => result.get(sessionID).pipe(Effect.andThen(execution.summarize(sessionID))),
       switchAgent: Effect.fn("V2Session.switchAgent")(function* (input) {
         const session = yield* result.get(input.sessionID)
         yield* events.publish(

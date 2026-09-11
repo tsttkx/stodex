@@ -56,8 +56,10 @@ import type { LocalJSXCommandOnDone } from "../src-claude/types/command"
 import type { StodexCommand, StodexCommandHandler } from "./ccb-bridge"
 import { createClaudeCommandCatalog } from "./claude-command-catalog"
 import type { TuiInput } from "./types"
-import type { WorkflowPanelPage } from "./workflow/WorkflowsPanel"
 import { WorkflowNavigationContext } from "../src-ccb/workflow/panel/navigation"
+import { WorkflowStatusRows } from "./workflow/WorkflowStatusRows"
+import { useWorkflowUsage } from "./workflow/usage"
+import { retainWorkflowRows } from "./workflow/retention"
 import type { WorkflowNavigation } from "../src-ccb/workflow/panel/navigation"
 import { CoordinatorTaskPanel } from "./CoordinatorAgentStatus"
 import { BackgroundTaskStatus } from "./tasks/BackgroundTaskStatus"
@@ -125,15 +127,23 @@ type Screen = "prompt" | "transcript"
 // repin to bottom. The user is actively reading, not lost.
 const RECENT_SCROLL_REPIN_WINDOW_MS = 3_000
 
-export function TuiApp({
-  input,
-  keybindingWarnings = [],
-  onExit,
-}: {
+type TuiAppProps = {
   input: TuiInput
   keybindingWarnings?: KeybindingWarning[]
   onExit: () => void
-}) {
+}
+
+export function TuiApp(props: TuiAppProps) {
+  // Keep the committed screen visible while a Workflow navigation loads its
+  // panel. The boundary must outlive both the task dialog and fullscreen view.
+  return <React.Suspense fallback={null}><TuiAppView {...props} /></React.Suspense>
+}
+
+function TuiAppView({
+  input,
+  keybindingWarnings = [],
+  onExit,
+}: TuiAppProps) {
   const { columns, rows } = useTerminalSize()
   const titleDisabled = useMemo(() => isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE), [])
   const { setQuery: setHighlight, scanElement, setPositions } = useSearchHighlight()
@@ -159,6 +169,8 @@ export function TuiApp({
   const editorMode = useAppState((state) => state.editorMode)
   const [viewingAgentID, setViewingAgentID] = useState<string>()
   const [taskSelection, setTaskSelection] = useState<number>()
+  const [footerWorkflowID, setFooterWorkflowID] = useState<string>()
+  const [viewedWorkflowID, setViewedWorkflowID] = useState<string>()
   const [taskNow, setTaskNow] = useState(Date.now)
   const [stoppedAgentIDs, setStoppedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissedAgentIDs, setDismissedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
@@ -174,6 +186,7 @@ export function TuiApp({
     () => buildTaskViewModel(store.getState(), taskNow, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID),
     [
       dismissedAgentIDs,
+      sessionID,
       stoppedAgentIDs,
       store,
       taskCoordinator,
@@ -192,11 +205,31 @@ export function TuiApp({
     () => [...shells.filter((task) => task.status === "running"), ...taskView.dialogTasks],
     [shells, taskView.dialogTasks],
   )
+  const observedWorkflows = useRef({ sessionID, deadlines: new Map<string, number>() })
+  const retainedWorkflows = retainWorkflowRows(
+    taskView.workflows,
+    taskView.workflowHistory,
+    observedWorkflows.current.sessionID === sessionID ? observedWorkflows.current.deadlines : new Map(),
+    Date.now(),
+    [footerWorkflowID, viewedWorkflowID],
+  )
+  useLayoutEffect(() => {
+    observedWorkflows.current = { sessionID, deadlines: retainedWorkflows.deadlines }
+  })
+  const visibleWorkflows = retainedWorkflows.rows
+  const workflowUsage = useWorkflowUsage(visibleWorkflows.flatMap((task) =>
+    (task.sessionIDs ?? []).map((sessionId) => ({ sessionId, status: task.status, tokenCount: task.tokenCount })),
+  ))
+  const workflowRows = visibleWorkflows.map((task) => task.sessionIDs?.length && task.sessionIDs.every((id) => workflowUsage[id])
+    ? { ...task, tokenCount: task.sessionIDs.reduce((total, id) => total + workflowUsage[id]!.tokenCount, 0) }
+    : task)
   const viewedAgentTask = viewingAgentID
     ? taskView.agents.find((task) => task.id === viewingAgentID)
     : undefined
-  const minTaskSelection = backgroundDialogTasks.length > 0 ? -1 : 0
-  const hasTaskSelection = taskView.agents.length > 0 || backgroundDialogTasks.length > 0
+  const minTaskSelection = backgroundDialogTasks.length > 0 ? -1 : taskView.agents.length > 0 ? 0 : 1
+  const maxTaskSelection = taskView.agents.length + workflowRows.length
+  const hasTaskSelection = taskView.agents.length > 0 || backgroundDialogTasks.length > 0 || workflowRows.length > 0
+  const [selectedWorkflowID, setSelectedWorkflowID] = useState<string>()
   const loading = useAppState((state) => state.loading)
   const startupError = useAppState((state) => state.startupError)
   const error = useAppState((state) => state.error)
@@ -293,8 +326,13 @@ export function TuiApp({
     return () => { active = false }
   }, [loading, startupError, actions.getMcpProject])
   const workflowNavigation = useRef<WorkflowNavigation | undefined>(undefined)
+  const [workflowSaving, setWorkflowSaving] = useState(false)
+  const [workflowListing, setWorkflowListing] = useState(true)
   useEffect(() => {
-    if (overlay !== "workflow") workflowNavigation.current = undefined
+    if (overlay !== "workflow") {
+      workflowNavigation.current = undefined
+      setViewedWorkflowID(undefined)
+    }
   }, [overlay])
   const [permissionStickyFooter, setPermissionStickyFooter] = useState<React.ReactNode>(null)
   const [messageSelectorPreselect, setMessageSelectorPreselect] = useState<import("./state").MessageBundle>()
@@ -308,9 +346,8 @@ export function TuiApp({
   const [ideMode, setIdeMode] = useState<"connect" | "open">("connect")
   const [teams, setTeams] = useState<import("./state").TeamInfo[]>()
   const [sessionDiff, setSessionDiff] = useState<import("@opencode-ai/sdk/v2").SnapshotFileDiff[]>()
-  const [workflowPage, setWorkflowPage] = useState<WorkflowPanelPage>("list")
+  const [workflowReturnTo, setWorkflowReturnTo] = useState<"main" | "backgroundTasks">("main")
   const [selectedWorkflow, setSelectedWorkflow] = useState(0)
-  const [selectedWorkflowAgent, setSelectedWorkflowAgent] = useState(0)
   const [screen, setScreen] = useState<Screen>("prompt")
   // CCB disables the virtual transcript path through this process-wide
   // escape hatch. Keep the same mount-time decision for Ctrl+O.
@@ -689,7 +726,7 @@ export function TuiApp({
         name: "tasks",
         description: "List and manage background tasks",
         run: () => {
-          setTaskSelection(undefined)
+          selectTask(undefined)
           setOverlay("backgroundTasks")
         },
       },
@@ -697,10 +734,14 @@ export function TuiApp({
         name: "workflow",
         description: "Open Static and Dynamic Workflows",
         run: () => {
-          setWorkflowPage("list")
-          setSelectedWorkflow(0)
-          setSelectedWorkflowAgent(0)
-          setOverlay("workflow")
+          React.startTransition(() => {
+            setWorkflowReturnTo("main")
+            selectTask(undefined)
+            setSelectedWorkflowID(undefined)
+            setWorkflowListing(true)
+            setSelectedWorkflow(0)
+            setOverlay("workflow")
+          })
         },
       },
       {
@@ -1325,12 +1366,19 @@ export function TuiApp({
     () => createClaudeCommandCatalog(commandHandlers),
     [commandHandlers],
   )
+  const reservedWorkflowCommandNames = useMemo(
+    () => new Set(
+      promptCommands.filter((command) => command.kind !== "workflow")
+        .flatMap((command) => [command.name, ...(command.aliases ?? [])]),
+    ),
+    [promptCommands],
+  )
 
   useEffect(() => {
-    if (taskView.agents.length === 0 && taskView.dialogTasks.length === 0) return
+    if (taskView.agents.length === 0 && taskView.dialogTasks.length === 0 && workflowRows.length === 0) return
     const interval = setInterval(() => setTaskNow(Date.now()), 1000)
     return () => clearInterval(interval)
-  }, [taskView.agents.length, taskView.dialogTasks.length])
+  }, [taskView.agents.length, taskView.dialogTasks.length, workflowRows.length])
   useEffect(() => {
     if (!prompt.trim()) return
     const timer = setTimeout(() => setIsPromptInputActive(false), 1_500)
@@ -1338,16 +1386,21 @@ export function TuiApp({
   }, [prompt])
   useEffect(() => {
     if (taskSelection === undefined) return
+    const workflowIndex = workflowRows.findIndex((task) => task.id === footerWorkflowID)
+    if (workflowIndex >= 0) {
+      setTaskSelection(taskView.agents.length + workflowIndex + 1)
+      return
+    }
     if (!hasTaskSelection) {
-      setTaskSelection(undefined)
+      selectTask(undefined)
       return
     }
     if (taskSelection < minTaskSelection) {
-      setTaskSelection(minTaskSelection)
+      selectTask(minTaskSelection)
       return
     }
-    if (taskSelection > taskView.agents.length) setTaskSelection(taskView.agents.length)
-  }, [hasTaskSelection, minTaskSelection, taskSelection, taskView.agents.length])
+    if (taskSelection > maxTaskSelection) selectTask(maxTaskSelection)
+  }, [hasTaskSelection, minTaskSelection, maxTaskSelection, taskSelection, footerWorkflowID, workflowRows, taskView.agents.length])
   const viewMain = useCallback(() => {
     setCursor(null)
     setViewingAgentID(undefined)
@@ -1511,7 +1564,7 @@ export function TuiApp({
     (character, key, event) => {
       if (key.shift && (key.upArrow || key.downArrow) && backgroundDialogTasks.length > 0) {
         event.stopImmediatePropagation()
-        setTaskSelection(undefined)
+        selectTask(undefined)
         setOverlay("backgroundTasks")
         return
       }
@@ -1519,21 +1572,21 @@ export function TuiApp({
         if (key.upArrow) {
           event.stopImmediatePropagation()
           if (taskSelection <= minTaskSelection) {
-            setTaskSelection(undefined)
+            selectTask(undefined)
             return
           }
-          setTaskSelection((value) => (value ?? minTaskSelection) - 1)
+          selectTask(taskSelection === 1 && taskView.agents.length === 0 ? minTaskSelection : taskSelection - 1)
           return
         }
         if (key.downArrow) {
           event.stopImmediatePropagation()
-          setTaskSelection((value) => Math.min(taskView.agents.length, (value ?? minTaskSelection) + 1))
+          selectTask(Math.min(maxTaskSelection, taskSelection === -1 && taskView.agents.length === 0 ? 1 : taskSelection + 1))
           return
         }
-        if (key.return) {
+        if (key.return || key.rightArrow) {
           event.stopImmediatePropagation()
           if (taskSelection === -1) {
-            setTaskSelection(undefined)
+            selectTask(undefined)
             setOverlay("backgroundTasks")
             return
           }
@@ -1543,11 +1596,13 @@ export function TuiApp({
           }
           const task = taskView.agents[taskSelection - 1]
           if (task) viewAgent(task.id)
+          const workflow = workflowRows[taskSelection - taskView.agents.length - 1]
+          if (workflow) openWorkflow(workflow)
           return
         }
         if (key.escape) {
           event.stopImmediatePropagation()
-          setTaskSelection(undefined)
+          selectTask(undefined)
           return
         }
         if (character === "x" && taskSelection >= 1) {
@@ -1556,7 +1611,7 @@ export function TuiApp({
           if (!task) return
           if (task.id === viewingAgentID) {
             setPrompt("x")
-            setTaskSelection(undefined)
+            selectTask(undefined)
             return
           }
           stopAgent(task)
@@ -1604,8 +1659,8 @@ export function TuiApp({
     <AnimatedTerminalTitle
       key="terminal-title"
       title={session?.title || "Stodex"}
-      busy={showBusySpinner}
-      waiting={Boolean(permission || question || pendingSnapshot || overlay)}
+      busy={showBusySpinner || backgroundDialogTasks.some((task) => task.status === "running")}
+      waiting={Boolean(permission || question || pendingSnapshot || (overlay && overlay !== "workflow" && overlay !== "backgroundTasks"))}
       disabled={titleDisabled}
     />
   )
@@ -1746,14 +1801,32 @@ export function TuiApp({
   ) : undefined
   const closeOverlay = () => {
     setOverlay(undefined)
+    setWorkflowSaving(false)
     setMessageSelectorPreselect(undefined)
     setAddDirPath(undefined)
     setBtwQuestion(undefined)
     setIdeMode("connect")
     setMcpArgs(undefined)
     mcpStartup.current = false
-    setWorkflowPage("list")
+    setWorkflowReturnTo("main")
+    setSelectedWorkflowID(undefined)
     activeCommandRef.current = undefined
+  }
+  function openWorkflow(task: LocalWorkflowTask) {
+    const index = taskView.workflows.findIndex(workflow => workflow.id === task.id)
+    React.startTransition(() => {
+      selectTask(undefined)
+      setSelectedWorkflow(Math.max(0, index))
+      setSelectedWorkflowID(task.id)
+      setViewedWorkflowID(task.id)
+      setWorkflowListing(false)
+      setWorkflowReturnTo(overlay === "backgroundTasks" ? "backgroundTasks" : "main")
+      setOverlay("workflow")
+    })
+  }
+  function selectTask(value: number | undefined) {
+    setTaskSelection(value)
+    setFooterWorkflowID(value === undefined ? undefined : workflowRows[value - taskView.agents.length - 1]?.id)
   }
   const finishCommandOverlay: LocalJSXCommandOnDone = (message, options) => {
     const command = activeCommandRef.current
@@ -1774,6 +1847,8 @@ export function TuiApp({
         const { LOCAL_COMMAND_STDOUT_TAG } = await import("../src-claude/constants/xml")
         const { createCommandInputMessage, formatCommandInputTags } = await import("../src-claude/utils/uiMessages")
         const { escapeXml } = await import("../src-claude/utils/xml")
+        // Save confirmations contain literal paths; Markdown must not consume Windows backslashes.
+        const output = command.name === "workflow" ? message.replace(/[\\`*_{}\[\]()#+.!|>-]/g, "\\$&") : message
         setLocalCommandOutputs((current) => [
           ...current,
           {
@@ -1781,7 +1856,7 @@ export function TuiApp({
             afterMessageID,
             messages: [
               createCommandInputMessage(formatCommandInputTags(command.name, options?.displayArgs ?? command.arguments)),
-              createCommandInputMessage(`<${LOCAL_COMMAND_STDOUT_TAG}>${escapeXml(message)}</${LOCAL_COMMAND_STDOUT_TAG}>`),
+              createCommandInputMessage(`<${LOCAL_COMMAND_STDOUT_TAG}>${escapeXml(output)}</${LOCAL_COMMAND_STDOUT_TAG}>`),
             ],
           },
         ])
@@ -1810,13 +1885,7 @@ export function TuiApp({
         onStopAgent={stopAgent}
         onStopWorkflow={stopWorkflow}
         onStopDream={stopDream}
-        onOpenWorkflow={(task) => {
-          const index = taskView.workflows.findIndex((workflow) => workflow.id === task.id)
-          setSelectedWorkflow(Math.max(0, index))
-          setSelectedWorkflowAgent(0)
-          setWorkflowPage("detail")
-          setOverlay("workflow")
-        }}
+        onOpenWorkflow={openWorkflow}
       />
     ) : overlay === "rewind" ? (
       <MessageSelector
@@ -1831,21 +1900,35 @@ export function TuiApp({
         }}
         onClose={closeOverlay}
       />
+    ) : overlay === "workflow" ? (
+      <WorkflowNavigationContext.Provider value={workflowNavigation}>
+        <WorkflowPanel
+          onListOpenChange={setWorkflowListing}
+          onViewingWorkflowChange={setViewedWorkflowID}
+          onSaveOpenChange={setWorkflowSaving}
+          reservedCommandNames={reservedWorkflowCommandNames}
+          onBackToBackgroundTasks={workflowReturnTo === "backgroundTasks" ? () => {
+            setWorkflowReturnTo("main")
+            setOverlay("backgroundTasks")
+          } : undefined}
+          selectedWorkflow={selectedWorkflow}
+          selectedWorkflowID={selectedWorkflowID}
+          onDone={(message, options) => {
+            if (options?.display === "system") {
+              activeCommandRef.current = { name: "workflow", arguments: "" }
+              finishCommandOverlay(message, options)
+              return
+            }
+            if (message) store.setState(state => ({ ...state, error: message }))
+            closeOverlay()
+          }}
+        />
+      </WorkflowNavigationContext.Provider>
     ) : overlay ? (
-      <WorkflowNavigationContext.Provider value={workflowNavigation}><React.Suspense fallback={null}><OverlayView
+      <React.Suspense fallback={null}><OverlayView
         overlay={overlay}
         close={closeOverlay}
         setPrompt={setPrompt}
-        workflowPage={workflowPage}
-        setWorkflowPage={setWorkflowPage}
-        onWorkflowBackToBackgroundTasks={() => {
-          setWorkflowPage("list")
-          setOverlay("backgroundTasks")
-        }}
-        selectedWorkflow={selectedWorkflow}
-        setSelectedWorkflow={setSelectedWorkflow}
-        selectedWorkflowAgent={selectedWorkflowAgent}
-        setSelectedWorkflowAgent={setSelectedWorkflowAgent}
         directory={input.directory ?? process.cwd()}
         configDirectory={configDirectory}
         hooksConfig={hooksConfig}
@@ -1881,7 +1964,7 @@ export function TuiApp({
         onSyntaxHighlightingChange={input.saveSyntaxHighlightingDisabled}
         helpCommands={promptCommands}
         version={input.version}
-      /></React.Suspense></WorkflowNavigationContext.Provider>
+      /></React.Suspense>
     ) : undefined
   const snapshotView = pendingSnapshot && mainAgent?.memory ? (
     <SnapshotUpdateDialog
@@ -1898,7 +1981,7 @@ export function TuiApp({
     />
   ) : undefined
   const modal = !permissionApproval && !questionDialog ? snapshotView ?? overlayView : undefined
-  const workflowFullscreen = overlay === "workflow" && workflowPage !== "list"
+  const workflowFullscreen = overlay === "workflow" && !workflowSaving && !workflowListing
 
   if (workflowFullscreen && !permissionApproval && !questionDialog) {
     return (
@@ -1938,6 +2021,11 @@ export function TuiApp({
   )
   const mainBottom = (
     <>
+            {!busy && !viewingAgentID && taskView.workflows.some(task => task.status === "running") ? (
+              <Box paddingX={2} marginTop={1}>
+                <Text dimColor>✻ Waiting for {taskView.workflows.filter(task => task.status === "running").length} {taskView.workflows.every(task => task.workflowKind === "dynamic") ? "dynamic " : ""}workflow{taskView.workflows.filter(task => task.status === "running").length === 1 ? "" : "s"} to finish</Text>
+              </Box>
+            ) : null}
             {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
@@ -1982,7 +2070,7 @@ export function TuiApp({
                     tasksSelected={taskSelection === -1}
                     showTodos={showTodos}
                     onOpenTasks={() => {
-                      setTaskSelection(undefined)
+                      selectTask(undefined)
                       setOverlay("backgroundTasks")
                     }}
                     onOpenAgent={viewAgent}
@@ -2004,13 +2092,18 @@ export function TuiApp({
                     onViewMain={viewMain}
                     onViewAgent={viewAgent}
                   />
+                  <WorkflowStatusRows
+                    tasks={workflowRows}
+                    selectedID={footerWorkflowID}
+                    onOpen={openWorkflow}
+                  />
                 </>
               }
               searchFiles={actions.searchFiles}
               history={promptHistory}
               onChange={(value) => {
                 setPrompt(value)
-                setTaskSelection(undefined)
+                selectTask(undefined)
               }}
               onSubmit={(value, delivery = "steer") => {
                 repinTranscript()
@@ -2053,7 +2146,7 @@ export function TuiApp({
               onVimModeChange={setVimMode}
               promptBorderColor={sessionPromptColor(viewedSession?.metadata) ?? (viewedAgentTask ? "cyan_FOR_SUBAGENTS_ONLY" : "promptBorder")}
               onDownFromEmpty={() => {
-                if (hasTaskSelection) setTaskSelection(minTaskSelection)
+                if (hasTaskSelection) selectTask(minTaskSelection)
               }}
               hasSuppressedDialogs={hasSuppressedDialogs}
             />}
@@ -2311,7 +2404,7 @@ function StatusLineInner({
   const mode = permissionModeDisplay[permissionMode]
   const hasBackgroundTasks = backgroundTasks.length > 0
   const primaryItemCount = 1 + (hasBackgroundTasks ? 1 : 0)
-  const shouldShowModeHint = child || primaryItemCount < 2
+  const shouldShowModeHint = child || primaryItemCount < 2 || backgroundTasks.some(task => task.type === "local_workflow")
   const modePart = (
     <Text color={mode.color}>
       {mode.symbol ? `${mode.symbol} ` : ""}{mode.title.toLowerCase()} on
@@ -2561,13 +2654,6 @@ function OverlayView({
   overlay,
   close,
   setPrompt,
-  workflowPage,
-  setWorkflowPage,
-  onWorkflowBackToBackgroundTasks,
-  selectedWorkflow,
-  setSelectedWorkflow,
-  selectedWorkflowAgent,
-  setSelectedWorkflowAgent,
   directory,
   configDirectory,
   hooksConfig,
@@ -2607,13 +2693,6 @@ function OverlayView({
   overlay: Overlay | "goal"
   close: () => void
   setPrompt: (value: string) => void
-  workflowPage: WorkflowPanelPage
-  setWorkflowPage: (page: WorkflowPanelPage) => void
-  onWorkflowBackToBackgroundTasks: () => void
-  selectedWorkflow: number
-  setSelectedWorkflow: React.Dispatch<React.SetStateAction<number>>
-  selectedWorkflowAgent: number
-  setSelectedWorkflowAgent: React.Dispatch<React.SetStateAction<number>>
   directory: string
   configDirectory: string
   hooksConfig: ConfigData | undefined
@@ -2862,20 +2941,6 @@ function OverlayView({
           close()
           queueMicrotask(() => void actions.openSession(sessionID))
         }}
-      />
-    )
-  }
-  if (overlay === "workflow") {
-    return (
-      <WorkflowPanel
-        page={workflowPage}
-        setPage={setWorkflowPage}
-        onBackToBackgroundTasks={onWorkflowBackToBackgroundTasks}
-        selectedWorkflow={selectedWorkflow}
-        setSelectedWorkflow={setSelectedWorkflow}
-        selectedAgent={selectedWorkflowAgent}
-        setSelectedAgent={setSelectedWorkflowAgent}
-        onDone={close}
       />
     )
   }

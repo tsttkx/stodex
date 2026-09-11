@@ -132,6 +132,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             type: "user",
             metadata: event.metadata,
             text: event.data.prompt.text,
+            subtask: event.data.prompt.subtask,
             files: event.data.prompt.files,
             agents: event.data.prompt.agents,
             additionalDirectories: event.data.prompt.additionalDirectories,

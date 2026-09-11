@@ -14,6 +14,7 @@ import type {
   CoordinatorState,
   DynamicWorkflowControlPayload,
   DynamicWorkflowState,
+  WorkflowSavePayload,
   GlobalEvent,
   Message,
   Model,
@@ -155,8 +156,10 @@ export type DynamicWorkflowAgent = {
 
 export type DynamicWorkflowRun = {
   runId: string
+  hostSessionID?: string
   workflowName: string
   status: "running" | "completed" | "failed" | "killed"
+  paused?: boolean
   phases: Array<{ title: string; status: "running" | "done" }>
   declaredPhases: string[]
   currentPhase: string | null
@@ -189,6 +192,7 @@ export type AppState = {
   showRecaps: boolean
   showTurnDuration: boolean
   sessions: Session[]
+  recentActivity?: { sessionID: string; prompt: string }[]
   dreamSessions: Session[]
   messages: Record<string, MessageBundle[]>
   todos: Record<string, Todo[]>
@@ -277,8 +281,11 @@ type AppActions = {
   rejectQuestion: (request: QuestionRequest) => Promise<void>
   coordinatorControl: (payload: Omit<CoordinatorControlPayload, "sessionID">) => Promise<void>
   refreshCoordinator: () => Promise<void>
+  loadWorkflowHistory: () => Promise<void>
   refreshDynamicWorkflow: () => Promise<void>
   dynamicWorkflowControl: (payload: DynamicWorkflowControlPayload) => Promise<void>
+  saveWorkflow: (kind: "static" | "dynamic", payload: WorkflowSavePayload) => Promise<string>
+  getWorkflowSavePaths: () => Promise<{ home: string; config: string }>
   getMemoryPanelData: () => Promise<MemoryPanelData>
   refreshMemoryPanelData: () => Promise<MemoryPanelData>
   getContextData: (input: { sessionID?: string; terminalWidth?: number }) => Promise<ContextData>
@@ -442,20 +449,74 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const refreshCoordinator = useCallback(
-    async (target = store.getState().sessionID) => {
+    async (target = store.getState().sessionID, history?: "include") => {
       if (!target) {
         coordinatorRefreshVersion.current++
         store.setState((current) => ({ ...current, coordinator: undefined }))
         return
       }
       const version = ++coordinatorRefreshVersion.current
-      const result = await client.experimental.coordinator.state({ sessionID: target }).catch(() => undefined)
+      const result = await client.experimental.coordinator.state({ sessionID: target, history }).catch(() => undefined)
+      const data = result?.data
+      if (!data) return
+      const previous = store.getState().sessionID === target ? store.getState().coordinator : undefined
+      const known = [
+        ...(previous?.executions ?? []),
+        ...(previous?.execution && !previous.executions?.some((run) => run.execution.id === previous.execution?.id)
+          ? [{ execution: previous.execution, tasks: previous.tasks, jobs: previous.jobs }]
+          : []),
+      ]
+      const currentIDs = new Set((data.executions ?? []).map((run) => run.execution.id))
+      if (data.execution) currentIDs.add(data.execution.id)
+      // The API lists active runs. Resolve only runs that disappeared so their observed terminal footer remains inspectable.
+      const retired = await Promise.all(
+        known.filter((run) => !currentIDs.has(run.execution.id)).map(async (run) => {
+          if (!["active", "pausing", "paused"].includes(run.execution.status)) return run
+          const latest = await client.experimental.coordinator.state({ executionID: run.execution.id }).catch(() => undefined)
+          if (!latest?.data) return run
+          return latest.data.execution
+            ? { execution: latest.data.execution, tasks: latest.data.tasks, jobs: latest.data.jobs }
+            : undefined
+        }),
+      )
       store.setState((current) => {
-        if (coordinatorRefreshVersion.current !== version || current.sessionID !== target) return current
+        if (current.sessionID !== target) return current
+        if (coordinatorRefreshVersion.current !== version) {
+          if (history !== "include") return current
+          // A newer live refresh owns active state, but must not discard the
+          // terminal history explicitly requested by the user.
+          const latest = [
+            ...(current.coordinator?.executions ?? []),
+            ...(current.coordinator?.execution && !current.coordinator.executions?.some((run) => run.execution.id === current.coordinator?.execution?.id)
+              ? [{ execution: current.coordinator.execution, tasks: current.coordinator.tasks, jobs: current.coordinator.jobs }]
+              : []),
+          ]
+          const known = new Set(latest.map((run) => run.execution.id))
+          const historical = (data.executions ?? []).filter((run) =>
+            !known.has(run.execution.id) && !["active", "pausing", "paused"].includes(run.execution.status),
+          )
+          if (!historical.length) return current
+          return {
+            ...current,
+            coordinator: {
+              tasks: [],
+              jobs: [],
+              ...current.coordinator,
+              executions: [...latest, ...historical],
+            },
+          }
+        }
+        const executions = [...(data.executions ?? []), ...retired.filter((run) => run !== undefined)]
+        // History can arrive while retired runs are being resolved above.
+        const ids = new Set(executions.map((run) => run.execution.id))
+        const historical = (current.coordinator?.executions ?? []).filter((run) =>
+          !ids.has(run.execution.id) && !["active", "pausing", "paused"].includes(run.execution.status),
+        )
         return {
           ...current,
-          coordinator:
-            result?.data && (result.data.execution || result.data.executions?.length) ? result.data : undefined,
+          coordinator: data.execution || executions.length || historical.length
+            ? { ...data, executions: [...executions, ...historical] }
+            : undefined,
         }
       })
     },
@@ -511,7 +572,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           if (sessionMessageLoads.current.get(target) !== request) return
           loadedSessionMessages.current.add(target)
           const session = store.getState().sessions.find((item) => item.id === target)
-          const remote = items.legacy ?? adaptSessionMessages(items.projected, session)
+          const remote = mergeSessionHistory(items, session)
           const boundary = sessionDurableBoundaryReconciliations.current.get(target)
           if (
             boundary &&
@@ -543,7 +604,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               ...current,
               messages: {
                 ...current.messages,
-                [target]: mergeSessionMessages(remote, current.messages[target] ?? [], items.legacy === undefined),
+                [target]: mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0),
               },
               pendingInputs,
               hookActivities: {
@@ -891,7 +952,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         const current = store.getState().messages[session.id]
         if (current) return current
         const messages = await loadSessionMessageHistory(client, input, session.id, session.directory)
-        return messages.legacy ?? adaptSessionMessages(messages.projected, session)
+        return mergeSessionHistory(messages, session)
       },
       dataDirectory: path.join(paths.data.config, "usage-data"),
     }
@@ -935,7 +996,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       const messages =
         current ??
         (await loadSessionMessageHistory(client, input, session.id, session.directory).then(
-          (history) => history.legacy ?? adaptSessionMessages(history.projected, session),
+          (history) => mergeSessionHistory(history, session),
         ))
       const firstPrompt = messages
         .filter((message) => message.info.role === "user")
@@ -974,7 +1035,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     const entries: TimestampedHistoryEntry[] = []
     for (const session of sessions.toSorted((left, right) => right.time.updated - left.time.updated)) {
       const cached = store.getState().messages[session.id]
-      const messages = cached ?? await loadSessionMessageHistory(client, input, session.id, session.directory).then((history) => history.legacy ?? adaptSessionMessages(history.projected, session))
+      const messages = cached ?? await loadSessionMessageHistory(client, input, session.id, session.directory).then((history) => mergeSessionHistory(history, session))
       for (const message of messages.toReversed()) {
         if (message.info.role !== "user") continue
         for (const part of message.parts) {
@@ -1254,6 +1315,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     permissionBootstrapEvents.current.clear()
     questionBootstrapEvents.current.clear()
     const load = bootstrap(client)
+    void load.recentActivity
+      .then((result) => {
+        if (controller.signal.aborted) return
+        store.setState((current) => ({ ...current, recentActivity: result.data ?? [] }))
+      })
+      .catch(() => undefined)
     void load.commands
       .then((result) => {
         if (controller.signal.aborted) return
@@ -2270,13 +2337,14 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         void permission
           .then(() =>
             client.session.command({
+              runtime: "v2",
               sessionID: target,
               command: command.name,
               arguments: text.slice(first.length).trimStart(),
               agent: agent.name,
               model: `${model.providerID}/${model.modelID}`,
               variant,
-            }),
+            }, { throwOnError: true }),
           )
           .catch((error) => store.setState((state) => ({ ...state, error: errorMessage(error) })))
         return
@@ -2352,7 +2420,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               { throwOnError: true },
             )
           }
-          const result = await client.v2.session.prompt(
+          await client.v2.session.prompt(
             {
               sessionID: target,
               id: messageID,
@@ -2361,29 +2429,6 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             },
             { throwOnError: true },
           )
-          if (Array.isArray(result.data)) {
-            const { createOpencodeClient } = await import("@opencode-ai/sdk")
-            await createOpencodeClient({
-              baseUrl: input.url,
-              directory: input.directory,
-              fetch: input.fetch,
-              headers: input.headers,
-            }).session.prompt({
-              path: { id: target },
-              query: input.directory ? { directory: input.directory } : undefined,
-              body: {
-                messageID,
-                agent: agent.name,
-                model: { providerID: model.providerID, modelID: model.modelID },
-                ...(system ? { system } : {}),
-                parts: [{ id: partID, type: "text", text }],
-              },
-            })
-            store.setState((state) => ({
-              ...state,
-              pendingInputs: removePendingInput(state.pendingInputs, target, messageID),
-            }))
-          }
           const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
           replies.add(messageID)
           sessionReplyReconciliations.current.set(target, replies)
@@ -2650,9 +2695,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const coordinatorControl = useCallback(
     async (payload: Omit<CoordinatorControlPayload, "sessionID">) => {
-      await client.experimental.coordinator.control({
+      const result = await client.experimental.coordinator.control({
         coordinatorControlPayload: { ...payload, sessionID: store.getState().sessionID },
-      })
+      }, { throwOnError: true })
+      if (!result.data?.ok) throw new Error(result.data?.reason ?? "Static Workflow control failed")
       await refreshCoordinator()
     },
     [client, refreshCoordinator, store],
@@ -2660,10 +2706,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const dynamicWorkflowControl = useCallback(
     async (payload: DynamicWorkflowControlPayload) => {
-      await client.experimental.dynamicWorkflow.control(
+      const result = await client.experimental.dynamicWorkflow.control(
         { dynamicWorkflowControlPayload: payload },
         { throwOnError: true },
       )
+      if (!result.data?.ok) throw new Error(result.data?.reason ?? "Dynamic Workflow control failed")
       await refreshDynamicWorkflow()
     },
     [client, refreshDynamicWorkflow],
@@ -2767,10 +2814,24 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       rejectQuestion,
       coordinatorControl,
       refreshCoordinator,
+      loadWorkflowHistory: () => refreshCoordinator(store.getState().sessionID, "include"),
       refreshDynamicWorkflow,
       dynamicWorkflowControl,
+      saveWorkflow: async (kind, payload) => {
+        const result = kind === "static"
+          ? await client.experimental.coordinator.save({ workflowSavePayload: payload }, { throwOnError: true })
+          : await client.experimental.dynamicWorkflow.save({ workflowSavePayload: payload }, { throwOnError: true })
+        if (!result.data?.ok || !result.data.path) throw new Error(result.data?.reason ?? "Workflow save failed")
+        // Keep command completion current without treating a refresh failure as a failed file save.
+        void refreshCommands().catch(() => undefined)
+        return result.data.path
+      },
+      getWorkflowSavePaths: async () => {
+        const result = await client.path.get({}, { throwOnError: true })
+        return { home: result.data.home, config: result.data.config }
+      },
       getSessionUsage: async (sessionIDs) => {
-        const result = await client.session.usage({ sessionIDs }, { throwOnError: true })
+        const result = await client.session.usage({ sessionIDs, mode: "context" }, { throwOnError: true })
         return result.data ?? {}
       },
       getMemoryPanelData,
@@ -2924,13 +2985,20 @@ async function loadSessionMessageHistory(
     projected.push(...(result.data?.data ?? []))
     cursor = result.data?.cursor?.next
   } while (cursor)
-  // Older sessions can still have durable legacy messages while their V2
-  // projection is valid but empty. Preserve the existing legacy boundary for
-  // those sessions instead of showing an empty transcript.
-  if (projected.length === 0) {
-    return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory) }
-  }
-  return { projected, legacy: undefined }
+  // Local commands and notifications may be projected before an older chat
+  // has any V2 conversation rows. Both stores can therefore contain history.
+  return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory) }
+}
+
+export function mergeSessionHistory(
+  history: { projected: SessionMessage[]; legacy?: MessageBundle[] },
+  session: Session | undefined,
+) {
+  const projected = adaptSessionMessages(history.projected, session)
+  if (!history.legacy?.length) return projected
+  const ids = new Set(history.projected.map((message) => message.id))
+  return [...history.legacy.filter((message) => !ids.has(message.info.id)), ...projected]
+    .sort((a, b) => a.info.time.created - b.info.time.created)
 }
 
 function isMessageBundle(value: unknown): value is MessageBundle {
@@ -3153,10 +3221,10 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
     // auto-memory. Match Claude's hidden meta messages at this display boundary;
     // durable history and the provider's system messages remain intact.
     if (message.type === "system") return []
-    if (message.type === "user") {
+    if (message.type === "user" || (message.type === "synthetic" && message.metadata?.displayRole === "user")) {
       const info: Message = {
         id: message.id,
-        sessionID: session?.id ?? "",
+        sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
         role: "user",
         time: message.time,
         agent: session?.agent ?? "general",
@@ -3169,9 +3237,13 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
           messageID: info.id,
           type: "text",
           text: message.text,
+          synthetic:
+            message.type === "synthetic" &&
+            message.metadata?.memoryCommandOutput !== true &&
+            message.metadata?.taskNotification !== true,
           metadata: message.metadata,
         },
-        ...(message.files ?? []).map((file, index) => ({
+        ...(message.type === "user" ? message.files ?? [] : []).map((file, index) => ({
           id: `${message.id}:file:${index}`,
           sessionID: info.sessionID,
           messageID: info.id,
@@ -3198,8 +3270,10 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         id: message.id,
         sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
         role: "assistant",
-        time: message.time,
-        parentID: "",
+        time: message.metadata?.memoryCommandOutput === true
+          ? { ...message.time, completed: message.time.created }
+          : message.time,
+        parentID: typeof message.metadata?.parentID === "string" ? message.metadata.parentID : "",
         modelID: fallbackModel.modelID,
         providerID: fallbackModel.providerID,
         mode: "",
@@ -3218,8 +3292,13 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
               messageID: info.id,
               type: "text",
               text,
-              synthetic: message.type === "synthetic",
-              metadata: { ...message.metadata, claudeType: message.type === "synthetic" ? "synthetic" : "system" },
+              synthetic: message.type === "synthetic" && message.metadata?.memoryCommandOutput !== true,
+              metadata: {
+                ...message.metadata,
+                ...(message.metadata?.memoryCommandOutput === true
+                  ? {}
+                  : { claudeType: message.type === "synthetic" ? "synthetic" : "system" }),
+              },
             },
           ],
         },

@@ -96,7 +96,7 @@ function validateMeta(value: unknown): WorkflowMeta {
   }
   const record = value as Record<string, unknown>
   if (typeof record.name !== "string" || typeof record.description !== "string") {
-    throw new ScriptError("meta must include string name and description")
+    throw new ScriptError('meta must include string name and description. Use export const meta = { name: "my-workflow", description: "What this workflow does" }; the outer tool description does not fill meta.description.')
   }
   return record as WorkflowMeta
 }
@@ -248,7 +248,7 @@ function callHook(hooks: WorkflowHooks, hook: WorkerHook, args: unknown[]) {
     const prompt = args[0]
     const options = args[1]
     if (typeof prompt !== "string") {
-      return Promise.reject(new ScriptError("agent() requires a string prompt"))
+      return Promise.reject(new ScriptError("agent() requires a string prompt as its first argument. Use agent(prompt, { agentType: 'general', label: 'Task' }); agent({ prompt, ... }) is not supported."))
     }
     if (options !== undefined && (typeof options !== "object" || options === null || Array.isArray(options))) {
       return Promise.reject(

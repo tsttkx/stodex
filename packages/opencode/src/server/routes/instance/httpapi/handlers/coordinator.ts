@@ -2,7 +2,7 @@ import fs from "fs"
 import path from "path"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import * as InstanceState from "@/effect/instance-state"
+import { InstanceState } from "@/effect/instance-state"
 import {
   cancelCoordinatorExecution,
   cancelCoordinatorTask,
@@ -24,6 +24,7 @@ import {
 } from "@/tool/coordinator-state"
 import { InstanceHttpApi } from "../api"
 import type { CoordinatorState } from "../groups/coordinator"
+import { Command } from "@/command"
 
 type Snapshot = Schema.Schema.Type<typeof CoordinatorState>
 type RunSnapshot = Snapshot["executions"][number]
@@ -65,10 +66,12 @@ function displayTitle(task: { id: string; title?: string; label?: string; descri
  * coordinator-state 的 withDatabase 会按需建库建目录，没有 coordinator.sqlite 的
  * 项目（绝大多数）必须在触库前短路返回空，否则 TUI 打开任何项目都会撒一个 .stodex。
  */
-export function readCoordinatorSnapshot(directory: string, sessionID?: string, executionID?: string): Snapshot {
+export function readCoordinatorSnapshot(directory: string, sessionID?: string, executionID?: string, history?: "include"): Snapshot {
   if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return EMPTY
   const execution = resolveTarget(directory, sessionID, executionID)
-  const executions = activeExecutions(directory, sessionID, executionID).map(readExecutionSnapshot)
+  const executions = (history === "include" && !executionID
+    ? listCoordinatorExecutions(directory, sessionID)
+    : activeExecutions(directory, sessionID, executionID)).map(readExecutionSnapshot)
   const selected = execution
     ? (executions.find((item) => item.execution.id === execution.id) ?? readExecutionSnapshot(execution))
     : undefined
@@ -83,6 +86,7 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
     id: execution.id,
     status: execution.status,
     ...(execution.label ? { label: execution.label } : {}),
+    ...(execution.description ? { description: execution.description } : {}),
     createdAt: execution.created_at,
     graphRevision: execution.graph_revision,
   }
@@ -96,6 +100,7 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
       if (!taskRuntime) return []
       const dispatch = taskDispatch(taskRuntime)
       const blocked = taskBlockedReason(taskRuntime)
+      const phaseName = graph?.phases?.find((phase) => phase.id === task.phase)?.name
       return [
         {
           id: task.id,
@@ -106,6 +111,8 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
           reviewEscalated: taskRuntime.review_escalated === true,
           ...(task.review_mode ? { reviewMode: task.review_mode } : {}),
           ...(task.phase !== undefined ? { phase: task.phase } : {}),
+          // Legacy task graphs did not validate phase names. Keep their IDs usable in the UI.
+          ...(typeof phaseName === "string" && phaseName.trim() ? { phaseName: phaseName.trim() } : {}),
           dependencies: (task.dependencies ?? []).map((item) => (typeof item === "string" ? item : item.task_id)),
           ...(blocked ? { blockedReason: blocked.slice(0, 2000) } : {}),
           ...(taskRuntime.state.kind === "blocked" && taskRuntime.state.code
@@ -171,7 +178,14 @@ type ControlOutcome = { ok: boolean; status?: string; reason?: string }
  */
 function runControl(
   execution: CoordinatorExecution,
-  input: { action: string; taskID?: string; clarification?: string; reason?: string; allowUnchanged?: boolean },
+  input: {
+    action: string
+    taskID?: string
+    expectedJobID?: string
+    clarification?: string
+    reason?: string
+    allowUnchanged?: boolean
+  },
 ): ControlOutcome {
   const taskAction = (result: { ok: boolean; state?: string; reason?: string }): ControlOutcome => ({
     ok: result.ok,
@@ -181,10 +195,10 @@ function runControl(
   switch (input.action) {
     case "retry_task":
       if (!input.taskID) return { ok: false, reason: "retry_task 需要 taskID" }
-      return taskAction(retryCoordinatorTask(execution, input.taskID, input.clarification))
+      return taskAction(retryCoordinatorTask(execution, input.taskID, input.clarification, input.expectedJobID))
     case "cancel_task":
       if (!input.taskID) return { ok: false, reason: "cancel_task 需要 taskID" }
-      return taskAction(cancelCoordinatorTask(execution, input.taskID, input.reason))
+      return taskAction(cancelCoordinatorTask(execution, input.taskID, input.reason, input.expectedJobID))
     case "clarify_task":
       if (!input.taskID) return { ok: false, reason: "clarify_task 需要 taskID" }
       return taskAction(clarifyCoordinatorTask(execution, input.taskID, input.clarification ?? ""))
@@ -209,39 +223,58 @@ function runControl(
 }
 
 export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordinator", (handlers) =>
-  handlers
-    .handle("state", (ctx) =>
-      Effect.gen(function* () {
-        const directory = (yield* InstanceState.context).directory
-        return yield* Effect.try({
-          try: () => readCoordinatorSnapshot(directory, ctx.query.sessionID, ctx.query.executionID),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("coordinator state snapshot failed", { directory, error: error.message }).pipe(
-              Effect.as(EMPTY),
+  Effect.gen(function* () {
+    const commands = yield* Command.Service
+    return handlers
+      .handle("save", (ctx) =>
+        Effect.gen(function* () {
+          const conflict = yield* commands.workflowNameConflict(ctx.payload.name)
+          if (conflict) return { ok: false, reason: conflict }
+          const { saveWorkflow } = yield* Effect.promise(() => import("@/dynamic-workflow/save"))
+          const directory = (yield* InstanceState.context).directory
+          const result = yield* Effect.tryPromise({
+            try: async () => ({ ok: true, ...(await saveWorkflow(directory, { ...ctx.payload, kind: "static" })) }),
+            catch: (cause) => new Error(String(cause)),
+          }).pipe(Effect.catch((error) => Effect.succeed({ ok: false, reason: error.message })))
+          if (result.ok) yield* commands.refresh(ctx.payload.scope)
+          return result
+        }),
+      )
+      .handle("state", (ctx) =>
+        Effect.gen(function* () {
+          const directory = (yield* InstanceState.context).directory
+          return yield* Effect.try({
+            try: () => readCoordinatorSnapshot(directory, ctx.query.sessionID, ctx.query.executionID, ctx.query.history),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("coordinator state snapshot failed", { directory, error: error.message }).pipe(
+                Effect.as(EMPTY),
+              ),
             ),
-          ),
-        )
-      }),
-    )
-    .handle("control", (ctx) =>
-      Effect.gen(function* () {
-        const directory = (yield* InstanceState.context).directory
-        return yield* Effect.try({
-          try: (): ControlOutcome => {
-            const execution = resolveTarget(directory, ctx.payload.sessionID, ctx.payload.executionID)
-            if (!execution) {
-              // 拒绝理由要区分三种 null 来源，否则「会话未绑定」被报成「执行不存在」误导排查（审查实锤）
-              if (ctx.payload.executionID) return { ok: false, reason: `执行实例 ${ctx.payload.executionID} 不存在` }
-              if (ctx.payload.sessionID)
-                return { ok: false, reason: "该会话未绑定协调器执行——请在启动流水线的会话里操作，或改传 executionID" }
-              return { ok: false, reason: "当前项目没有协调器执行实例" }
-            }
-            return runControl(execution, ctx.payload)
-          },
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        }).pipe(Effect.catch((error) => Effect.succeed({ ok: false, reason: error.message } satisfies ControlOutcome)))
-      }),
-    ),
+          )
+        }),
+      )
+      .handle("control", (ctx) =>
+        Effect.gen(function* () {
+          const directory = (yield* InstanceState.context).directory
+          return yield* Effect.try({
+            try: (): ControlOutcome => {
+              const execution = resolveTarget(directory, ctx.payload.sessionID, ctx.payload.executionID)
+              if (!execution) {
+                // 拒绝理由要区分三种 null 来源，否则「会话未绑定」被报成「执行不存在」误导排查（审查实锤）
+                if (ctx.payload.executionID) return { ok: false, reason: `执行实例 ${ctx.payload.executionID} 不存在` }
+                if (ctx.payload.sessionID)
+                  return { ok: false, reason: "该会话未绑定协调器执行——请在启动流水线的会话里操作，或改传 executionID" }
+                return { ok: false, reason: "当前项目没有协调器执行实例" }
+              }
+              return runControl(execution, ctx.payload)
+            },
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          }).pipe(
+            Effect.catch((error) => Effect.succeed({ ok: false, reason: error.message } satisfies ControlOutcome)),
+          )
+        }),
+      )
+  }),
 )

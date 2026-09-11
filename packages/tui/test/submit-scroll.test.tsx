@@ -17,6 +17,7 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
   const store = createStore<AppState>({
     loading: false, commandsLoading: false, sessionID: "submit-session", permissionMode: "default", editorMode: "normal",
     sessions: [], dreamSessions: [], messages: {}, todos: {}, status: {}, liveActivity: {}, hookActivities: {}, pendingInputs: {},
+    recentActivity: [{ sessionID: "recent", prompt: "FIRST_REAL_USER_MESSAGE\nSECOND_LINE_HIDDEN" }],
     providers: [], models: [], agents: [], commands: [], skills: [], permissions: [], questions: [], ideConnections: {},
     notifications: { current: null, queue: [] },
   })
@@ -55,6 +56,9 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
     if (columns >= 70) {
       expect(screen()).toContain("Tips for getting started")
       expect(screen()).toContain("Recent activity")
+      expect(screen()).toContain("FIRST_REAL_USER_MESSAGE")
+      expect(screen()).not.toContain("SECOND_LINE_HIDDEN")
+      expect(screen()).not.toContain("session_memory")
     }
     expect(screen()).not.toContain("Claude Code")
   } finally {

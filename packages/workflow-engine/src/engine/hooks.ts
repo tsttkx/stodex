@@ -57,6 +57,7 @@ export function makeHooks(
   }
 
   const agent: WorkflowHooks['agent'] = async (prompt, opts = {}) => {
+    await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
     const r = ctx.resources
     if (r.agentCountBox.value >= MAX_TOTAL_AGENTS) {
       throw new WorkflowError(
@@ -105,6 +106,7 @@ export function makeHooks(
       throw new WorkflowAbortedError()
     }
     try {
+      await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
       if (ctx.signal.aborted) throw new WorkflowAbortedError()
       const pending = ctx.ports.taskRegistrar.pendingAction(ctx.runId)
       if (pending?.kind === 'skip') {
@@ -166,6 +168,7 @@ export function makeHooks(
       const adapter = registry ? registry.resolve(params) : null
       let consumedOutputTokens = 0
       const invokeBackend = async (): Promise<AgentRunResult> => {
+        await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
         const maxTokens = reservation!.maxTokens === undefined
           ? params.maxTokens
           : Math.max(1, reservation!.maxTokens - consumedOutputTokens)
@@ -191,6 +194,7 @@ export function makeHooks(
         result = await invokeBackend()
         if (
           result.kind === 'dead' &&
+          result.reason !== 'stopped' &&
           (reservation.maxTokens === undefined || consumedOutputTokens < reservation.maxTokens)
         ) {
           const detailStr =
@@ -231,6 +235,7 @@ export function makeHooks(
       ctx.journal.push(entry)
       ctx.journalIndex++
       await ctx.ports.journalStore.append(ctx.runId, entry)
+      await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
       return resultToOutput(result, label ?? `#${agentId}`)
     } finally {
       reservation?.release()
@@ -327,6 +332,7 @@ export function makeHooks(
 function resultToOutput(result: AgentRunResult, label: string): unknown {
   if (result.kind === 'ok') return result.output
   if (result.kind === 'skipped') return null
+  if (result.reason === 'stopped') return null
   const reason = result.reason ?? 'unknown'
   const detail =
     typeof result.detail === 'string' && result.detail.length > 0

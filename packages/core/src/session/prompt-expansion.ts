@@ -48,6 +48,7 @@ export const resolveExplicit = (input: PromptInput.Prompt) => {
   })
   return Prompt.make({
     text: input.text,
+    ...(input.subtask === undefined ? {} : { subtask: input.subtask }),
     ...(files === undefined ? {} : { files }),
     ...(input.agents === undefined ? {} : { agents: input.agents }),
     ...(input.additionalDirectories === undefined
@@ -104,6 +105,7 @@ export const resolve = Effect.fn("PromptExpansion.resolve")(function* (
   ]
   return Prompt.make({
     text,
+    ...(input.subtask === undefined ? {} : { subtask: input.subtask }),
     ...(explicitFiles.length + expanded.files.length + expanded.resources.length === 0
       ? {}
       : { files: [...explicitFiles, ...expanded.files, ...expanded.resources] }),

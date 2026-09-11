@@ -890,7 +890,7 @@ test("explicit child steer keeps the host session and does not inject its permis
   let state: AppState | undefined
   const input: TuiInput = {
     url: "http://stodex.test",
-    args: { sessionID: root.id },
+    args: { sessionID: root.id, auto: true },
     config: TuiConfig.resolve({}, { terminalSuspend: false }),
     events: { subscribe: async () => () => {} },
     fetch: async (request, init) => {
@@ -930,7 +930,19 @@ test("explicit child steer keeps the host session and does not inject its permis
       if (url.pathname === `/session/${root.id}/message` || url.pathname === `/session/${root.id}/todo`) {
         return Response.json([])
       }
-      if (url.pathname === `/session/${child.id}/message` && value.method === "POST") return Response.json({})
+      if (url.pathname === `/api/session/${child.id}/prompt` && value.method === "POST") {
+        const body = await value.clone().json()
+        return Response.json({
+          data: {
+            admittedSeq: 1,
+            id: body.id,
+            sessionID: child.id,
+            prompt: body.prompt,
+            delivery: body.delivery,
+            timeCreated: Date.now(),
+          },
+        })
+      }
       if (url.pathname === `/session/${root.id}` && value.method === "PATCH") return Response.json(root)
       if (url.pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
       if (url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
@@ -968,25 +980,37 @@ test("explicit child steer keeps the host session and does not inject its permis
     await send?.("STEER_CHILD", child.id)
     await waitFor(() =>
       requests.some(
-        (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",
+        (request) => new URL(request.url).pathname === `/api/session/${child.id}/prompt` && request.method === "POST",
       ),
     )
 
     expect(state?.sessionID).toBe(root.id)
+    expect(state?.permissionMode).toBe("auto")
+    expect(state?.sessions.find((session) => session.id === child.id)?.agent).toBe("explore")
     expect(
       requests.some(
         (request) => new URL(request.url).pathname === `/session/${child.id}` && request.method === "PATCH",
       ),
     ).toBe(false)
     const prompt = requests.find(
-      (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",
+      (request) => new URL(request.url).pathname === `/api/session/${child.id}/prompt` && request.method === "POST",
     )
     const body = await prompt?.json()
-    expect(body).toMatchObject({
-      agent: "explore",
-      parts: [{ text: "STEER_CHILD" }],
+    expect(body).toEqual({
+      id: expect.any(String),
+      delivery: "steer",
+      prompt: { text: "STEER_CHILD" },
     })
-    expect(body?.system).toBeUndefined()
+    expect(
+      requests.filter(
+        (request) => request.method === "POST" && new URL(request.url).pathname.startsWith("/api/session/"),
+      ),
+    ).toEqual([prompt!])
+    expect(
+      requests.some(
+        (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",
+      ),
+    ).toBe(false)
   } finally {
     instance.unmount()
     instance.cleanup()

@@ -78,7 +78,7 @@ function executeOutbox(
   }
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
   const status: TaskNotificationStatus = payload.status === "cancelled" ? "killed" : payload.status
-  const name = execution.label ?? execution.id
+  const name = execution.label ?? "Static Workflow"
   const summary =
     payload.summary ??
     (payload.notification_id === `${execution.id}:completed`

@@ -188,6 +188,7 @@ describe("Claude Task tools", () => {
               prompt: "Inspect the parser",
               subagent_type: "general",
               run_in_background: true,
+              name: "parser-review",
             },
           },
         })
@@ -196,10 +197,10 @@ describe("Claude Task tools", () => {
         expect(launched.result).toEqual({
           type: "text",
           value:
-            "Async agent launched successfully.\n" +
+            'Agent "parser-review" launched successfully.\n' +
             "agentId: ses_child (internal ID - do not mention to user. Use SendMessage with to: 'ses_child' to continue this agent.)\n" +
             "The agent is working in the background. You will be notified automatically when it completes.\n" +
-            "Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.",
+            "Refer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.",
         })
       }).pipe(Effect.scoped, Effect.provide(layer)),
     )

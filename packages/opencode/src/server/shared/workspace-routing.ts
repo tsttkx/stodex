@@ -18,7 +18,7 @@ export function isLocalWorkspaceRoute(method: string, path: string) {
 }
 
 export function getWorkspaceRouteSessionID(url: URL) {
-  if (url.pathname === "/session/status" || url.pathname === "/session/usage") return null
+  if (["/session/status", "/session/usage", "/session/recent-activity"].includes(url.pathname)) return null
 
   const id =
     url.pathname.match(/^\/session\/([^/]+)(?:\/|$)/)?.[1] ??

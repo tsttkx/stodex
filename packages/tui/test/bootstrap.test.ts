@@ -6,6 +6,7 @@ test("bootstrap prioritizes core data and loads skills independently of slow MCP
   const providers = Promise.withResolvers<void>()
   const requested = Promise.withResolvers<void>()
   const commands = Promise.withResolvers<void>()
+  const activity = Promise.withResolvers<void>()
   const requests: URL[] = []
   const server = Bun.serve({
     port: 0,
@@ -21,6 +22,10 @@ test("bootstrap prioritizes core data and loads skills independently of slow MCP
         await commands.promise
         return Response.json([])
       }
+      if (url.pathname === "/session/recent-activity") {
+        await activity.promise
+        return Response.json([{ sessionID: "recent", prompt: "First real prompt" }])
+      }
       if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
       return Response.json(url.pathname === "/session/status" ? {} : [])
     },
@@ -28,17 +33,20 @@ test("bootstrap prioritizes core data and loads skills independently of slow MCP
   try {
     const load = bootstrap(createOpencodeClient({ baseUrl: server.url.toString() }))
     await requested.promise
-    expect(requests.some((url) => url.pathname === "/command" || url.pathname === "/api/skill")).toBe(false)
+    expect(requests.some((url) => ["/command", "/api/skill", "/session/recent-activity"].includes(url.pathname))).toBe(false)
     providers.resolve()
     const core = await load.core
     expect(core[0].data?.providers).toEqual([])
     expect(requests.find((url) => url.pathname === "/session")?.searchParams.get("includeForkTranscript")).toBe("false")
     expect((await load.skills).data?.data).toEqual([])
+    activity.resolve()
+    expect((await load.recentActivity).data).toEqual([{ sessionID: "recent", prompt: "First real prompt" }])
     commands.resolve()
     expect((await load.commands).data).toEqual([])
   } finally {
     providers.resolve()
     commands.resolve()
+    activity.resolve()
     server.stop(true)
   }
 })

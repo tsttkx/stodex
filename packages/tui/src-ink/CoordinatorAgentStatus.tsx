@@ -121,7 +121,7 @@ function AgentLine({ task, name, isSelected, isViewed, onClick }: AgentLineProps
 
   const highlighted = isSelected || hover;
   const prefix = highlighted ? figures.pointer + ' ' : '  ';
-  const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
+  const bullet = task.status === 'completed' || isViewed ? BLACK_CIRCLE : figures.circle;
   const dim = !highlighted && !isViewed;
 
   // Keep the description on the left and reserve the right edge for usage.
@@ -136,7 +136,7 @@ function AgentLine({ task, name, isSelected, isViewed, onClick }: AgentLineProps
     <Box width="100%" flexDirection="row" paddingRight={2}>
       <Box flexGrow={1} flexShrink={1}>
         <Text dimColor={dim} bold={isViewed} wrap="truncate-end">
-          {prefix}{bullet}{' '}{truncated}
+          {prefix}<Text color={task.status === 'completed' ? 'success' : undefined}>{bullet}</Text>{' '}{truncated}
         </Text>
       </Box>
       <Box flexShrink={0}>

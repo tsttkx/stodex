@@ -1,5 +1,6 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -9,6 +10,11 @@ import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionCommandV2 } from "@/session/command-v2"
+import { SessionMessageCompat } from "@/session/message-compat"
+import { LegacySessionHistory } from "@opencode-ai/core/session/legacy-history"
+import { Database } from "@opencode-ai/core/database/database"
+import { content } from "@/memory/session-memory"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
@@ -50,6 +56,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
   Effect.gen(function* () {
     const session = yield* Session.Service
     const sessionV2 = yield* SessionV2.Service
+    const database = yield* Database.Service
+    const locations = yield* LocationServiceMap.Service
     const goals = yield* SessionGoal.Service
     const shareSvc = yield* SessionShare.Service
     const promptSvc = yield* SessionPrompt.Service
@@ -334,7 +342,25 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* requireSession(ctx.params.sessionID)
       return yield* promptSvc
-        .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
+        .command({ ...ctx.payload, sessionID: ctx.params.sessionID }, ctx.payload.runtime === "v2" ? {
+          model: (sessionID) => SessionCommandV2.model(sessionID, sessionV2, locations),
+          prompt: (input) => SessionCommandV2.prompt(input, { current: sessionV2 }),
+          result: (input) => SessionCommandV2.result(input, { events, current: sessionV2 }).pipe(
+            Effect.tap(() => session.touch(input.sessionID)),
+          ),
+          messages: (sessionID) => Effect.gen(function* () {
+            const id = SessionV2.ID.make(sessionID)
+            return [
+              ...yield* LegacySessionHistory.load(database.db, id),
+              ...SessionMessageCompat.messages(yield* sessionV2.messages({ sessionID: id, order: "asc" }), yield* sessionV2.get(id)),
+            ]
+          }).pipe(Effect.orDie),
+          summary: (input) => Effect.gen(function* () {
+            yield* sessionV2.summarize(SessionV2.ID.make(input.sessionID))
+            const instance = yield* InstanceState.context
+            return { success: true, content: yield* Effect.promise(() => content({ instance, sessionID: input.sessionID })) }
+          }).pipe(Effect.catch((error) => Effect.succeed({ success: false, error: String(error) }))),
+        } : undefined)
         .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
     })
 
@@ -426,7 +452,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     return handlers
       .handle("list", list)
-      .handle("usage", (ctx) => session.usage(ctx.payload.sessionIDs))
+      .handle("recentActivity", () => session.recentActivity())
+      .handle("usage", (ctx) => session.usage(ctx.payload.sessionIDs, ctx.payload.mode))
       .handle("status", status)
       .handle("get", get)
       .handle("children", children)

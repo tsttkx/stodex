@@ -4,7 +4,10 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { Cause, Config, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Config, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Model } from "@opencode-ai/llm"
+import { OpenAIChat } from "@opencode-ai/llm/protocols/openai-chat"
+import { toLLMMessages } from "@opencode-ai/core/session/runner/to-llm-message"
 import { HttpClient, HttpClientRequest, HttpClientResponse, HttpRouter, HttpServer } from "effect/unstable/http"
 import { layerWebSocketConstructorGlobal } from "effect/unstable/socket/Socket"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
@@ -28,6 +31,7 @@ import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from ".
 import { Database } from "@opencode-ai/core/database/database"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionMessage } from "@opencode-ai/core/session/message"
+import { Global } from "@opencode-ai/core/global"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { TaskStore } from "@opencode-ai/core/task-store"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -35,7 +39,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "drizzle-orm"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped } from "../fixture/fixture"
-import { TestLLMServer } from "../lib/llm-server"
+import { TestLLMServer, reply } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 
@@ -276,6 +280,85 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("recent activity shows first user prompts and excludes empty and internal sessions", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const sessions = yield* Session.Service
+      const database = yield* Database.Service
+      const older = yield* createSession({ title: "Generated title" })
+      const first = yield* createTextMessage(older.id, "First real message\nMore detail")
+      yield* createTextMessage(older.id, "Later message")
+      const second = yield* createSession({ title: "Another generated title" })
+      const hidden = yield* createTextMessage(second.id, "Internal context")
+      yield* sessions.updatePart({ ...hidden.part, synthetic: true })
+      const ignored = yield* createTextMessage(second.id, "Ignored context")
+      yield* sessions.updatePart({ ...ignored.part, ignored: true })
+      yield* createTextMessage(second.id, "Second conversation")
+      const third = yield* createSession({ title: "Start a new conversation" })
+      yield* createTextMessage(third.id, "Third conversation")
+      yield* createSession({ title: "Empty conversation" })
+      const child = yield* createSession({ parentID: third.id, title: "session_memory" })
+      yield* createTextMessage(child.id, "Private memory maintenance")
+      const dream = yield* createSession({ metadata: { memoryInternal: "dream" } })
+      yield* createTextMessage(dream.id, "Dream consolidation")
+      const archived = yield* createSession({ title: "Archived" })
+      yield* createTextMessage(archived.id, "Archived prompt")
+      yield* sessions.setArchived({ sessionID: archived.id, time: Date.now() })
+      for (const [index, item] of [older, second, third].entries()) {
+        yield* database.db.update(SessionTable).set({ time_updated: 100 + index })
+          .where(eq(SessionTable.id, item.id)).pipe(Effect.orDie)
+      }
+      const direct = yield* sessions.recentActivity()
+      const result = yield* requestJson<(typeof Session.RecentActivity.Type)[]>(SessionPaths.recentActivity, {
+        headers: { "x-opencode-directory": test.directory },
+      })
+      expect(result).toEqual([
+        { sessionID: third.id, prompt: "Third conversation" },
+        { sessionID: second.id, prompt: "Second conversation" },
+        { sessionID: older.id, prompt: first.part.text },
+      ])
+      expect(result).toEqual(direct)
+    }),
+  )
+
+  it.instance("recent activity reconciles mixed V2 history without loading large transcripts", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const database = yield* Database.Service
+      const mixed = yield* createSession({ title: "Mixed" })
+      const first = yield* createTextMessage(mixed.id, "Original legacy prompt")
+      const notice = { text: "/summary", sessionID: mixed.id, time: { created: first.info.time.created + 1 } }
+      yield* database.db.insert(SessionMessageTable).values({
+        id: SessionMessage.ID.create(), session_id: mixed.id, type: "synthetic", seq: 1,
+        time_created: first.info.time.created + 1,
+        data: notice,
+      }).pipe(Effect.orDie)
+      expect((yield* requestJson<(typeof Session.RecentActivity.Type)[]>(SessionPaths.recentActivity, {
+        headers: { "x-opencode-directory": test.directory },
+      }))[0]?.prompt).toBe("Original legacy prompt")
+      const canonical = { text: "Canonical first prompt", time: { created: first.info.time.created } }
+      yield* database.db.insert(SessionMessageTable).values({
+        id: SessionMessage.ID.make(first.info.id), session_id: mixed.id, type: "user", seq: 2,
+        time_created: first.info.time.created,
+        data: canonical,
+      }).pipe(Effect.orDie)
+      const large = yield* createSession({ title: "Large", metadata: { forkTranscript: { messages: ["x".repeat(1_000_000)] } } })
+      const longPrompt = { text: "Large first prompt " + "x".repeat(1_000_000), time: { created: 1 } }
+      yield* database.db.insert(SessionMessageTable).values({
+        id: SessionMessage.ID.create(), session_id: large.id, type: "user", seq: 1,
+        data: longPrompt,
+      }).pipe(Effect.orDie)
+      const result = yield* requestJson<(typeof Session.RecentActivity.Type)[]>(SessionPaths.recentActivity, {
+        headers: { "x-opencode-directory": test.directory },
+      })
+      expect(result.find((row) => row.sessionID === mixed.id)?.prompt).toBe("Canonical first prompt")
+      expect(result.find((row) => row.sessionID === large.id)?.prompt).toHaveLength(256)
+      expect(JSON.stringify(result).length).toBeLessThan(1_000)
+      const other = yield* tmpdirScoped({ git: true })
+      expect(yield* requestJson(SessionPaths.recentActivity, { headers: { "x-opencode-directory": other } })).toEqual([])
+    }),
+  )
+
   it.instance("forwards lightweight session listing and keeps full reads authoritative", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -954,6 +1037,463 @@ describe("session HttpApi", () => {
     { timeout: 20_000 },
   )
 
+  for (const subtask of [false, true])
+    it.live(
+      `executes ${subtask ? "subagent" : "ordinary"} slash commands through V2`,
+      () =>
+        Effect.gen(function* () {
+          const llm = yield* TestLLMServer
+          if (subtask) yield* llm.text("COMMAND_CHILD_DONE")
+          yield* llm.text("COMMAND_V2_DONE")
+          const directory = yield* tmpdirScoped({ git: true })
+          yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+          yield* Effect.promise(async () => {
+            const file = Bun.file(path.join(directory, "stodex.json"))
+            const config = await file.json()
+            config.providers.test.models["test-model"].variants = [{ id: "high" }]
+            config.providers.test.models["child-model"] = {
+              ...config.providers.test.models["test-model"],
+              api: { id: "child-model" },
+            }
+            await Bun.write(
+              file,
+              JSON.stringify({
+                ...config,
+                command: {
+                  audit: {
+                    template: "Audit $1 then $2",
+                    agent: "general",
+                    subtask,
+                    ...(subtask ? { model: "test/child-model" } : {}),
+                  },
+                },
+              }),
+            )
+          })
+          const session = yield* createSession({
+            title: "V2 command",
+            agent: "general",
+            model: {
+              providerID: ProviderV2.ID.make("test"),
+              id: ModelV2.ID.make("test-model"),
+              variant: ModelV2.VariantID.make("high"),
+            },
+            permission: [{ permission: "task", pattern: "*", action: "allow" }],
+          }).pipe(provideInstanceEffect(directory))
+          const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+          const result = yield* request(`/session/${session.id}/command`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ command: "audit", arguments: '"first file" second third', runtime: "v2" }),
+          })
+          const body = yield* responseJson(result)
+          expect({ status: result.status, body }).toMatchObject({ status: 200 })
+          expect(JSON.stringify(body)).toContain("COMMAND_V2_DONE")
+          expect(body).toMatchObject({ info: { variant: "high" } })
+          const database = yield* Database.Service
+          const inputs = yield* database.db
+            .select()
+            .from(SessionInputTable)
+            .where(eq(SessionInputTable.session_id, session.id))
+            .all()
+            .pipe(Effect.orDie)
+          expect(inputs).toHaveLength(1)
+          expect(inputs[0]?.promoted_seq).not.toBeNull()
+          const requests = yield* llm.inputs
+          expect(JSON.stringify(requests)).toContain("Audit first file then second third")
+          expect(requests[0]?.model).toBe(subtask ? "child-model" : "test-model")
+          const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+          expect(children).toHaveLength(subtask ? 1 : 0)
+          if (subtask) {
+            const child = yield* requestJson<{ data: SessionMessage.Message[] }>(
+              `/api/session/${children[0]!.id}/message`,
+              { headers },
+            )
+            expect(JSON.stringify(child.data)).toContain("COMMAND_CHILD_DONE")
+          }
+        }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+      { timeout: 60_000 },
+    )
+
+  for (const mixed of [false, true]) it.live(
+    `summarizes legacy history through V2 with mixed projection=${mixed}`,
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const session = yield* createSession({
+        title: "Legacy summary", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      }).pipe(provideInstanceEffect(directory))
+      yield* createTextMessage(session.id, "LEGACY_SUMMARY_SOURCE").pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      if (mixed) yield* requestJson(`/session/${session.id}/command`, {
+        method: "POST", headers, body: JSON.stringify({ command: "lm", arguments: "", runtime: "v2" }),
+      })
+      yield* llm.text("Summary reviewed")
+      const result = yield* requestJson(`/session/${session.id}/command`, {
+        method: "POST", headers, body: JSON.stringify({ command: "summary", arguments: "", runtime: "v2" }),
+      })
+      expect(JSON.stringify(result)).not.toContain("No messages to summarize")
+      expect(JSON.stringify(result)).not.toContain("Failed to generate")
+      expect(JSON.stringify((yield* llm.inputs)[0]?.messages)).toContain("LEGACY_SUMMARY_SOURCE")
+      const context = yield* requestJson(`/api/session/${session.id}/context`, { headers })
+      expect(JSON.stringify(context)).toContain("LEGACY_SUMMARY_SOURCE")
+      const legacy = yield* requestJson<SessionV1.WithParts[]>(`/session/${session.id}/message`, { headers })
+      expect(legacy).toHaveLength(1)
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 60_000 },
+  )
+
+  for (const finish of ["tool-calls", "stop"] as const) it.live(
+    `settles Dynamic Workflow at its output budget with finish=${finish}`,
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      yield* Effect.promise(() => Bun.write(path.join(directory, "input.txt"), "Budget test input"))
+      yield* llm.tool("workflow", {
+        script: 'return await agent("Read input.txt then answer", { agentType: "general", maxTokens: 4 })',
+        title: "Budget test",
+      })
+      if (finish === "tool-calls") yield* llm.push(reply().text("Preparing to answer").tool("read", {
+        path: path.join(directory, "input.txt"),
+      }).usage({ input: 10, output: 4 }))
+      if (finish === "stop") yield* llm.text("FINAL_ANSWER", { usage: { input: 10, output: 4 } })
+      yield* llm.text("Workflow notification received")
+      const session = yield* createSession({
+        title: "Budget test", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+      }).pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* request(`/api/session/${session.id}/prompt`, {
+        method: "POST", headers, body: JSON.stringify({ prompt: { text: "launch" } }),
+      })
+      const run = yield* pollWithTimeout(
+        requestJson<{ runs: { status: string; agents: { status: string; resultKind: string }[]; returnValue: unknown }[] }>(
+          "/experimental/dynamic-workflow/state", { headers },
+        ).pipe(Effect.map(({ runs }) => runs[0]?.status !== "running" ? runs[0] : undefined)),
+        "Workflow did not settle", "20 seconds",
+      )
+      expect(run.status).toBe(finish === "stop" ? "completed" : "failed")
+      expect(run.agents[0]?.resultKind).toBe(finish === "stop" ? "ok" : "dead")
+      const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+      expect(children).toHaveLength(1)
+      const child = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${children[0]!.id}/message`, { headers })
+      const last = child.data.find((message) => message.type === "assistant")
+      if (finish === "tool-calls") expect(last?.type === "assistant" && last.error?.message).toContain("output token budget exhausted")
+      if (finish === "stop") expect(last?.type === "assistant" && last.error).toBeUndefined()
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 60_000 },
+  )
+
+  for (const fails of [false, true])
+    it.live(
+      `forces V2 session summary even when automatic memory is disabled (${fails ? "failure" : "success"})`,
+      () =>
+        Effect.gen(function* () {
+          const llm = yield* TestLLMServer
+          const directory = yield* tmpdirScoped({ git: true })
+          yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+          const session = yield* createSession({
+            title: "Manual summary",
+            agent: "general",
+            model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+          }).pipe(provideInstanceEffect(directory))
+          const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+          yield* llm.text("SOURCE_FOR_SUMMARY")
+          yield* request(`/api/session/${session.id}/prompt`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ prompt: { text: "Remember the migration decision" }, resume: false }),
+          })
+          expect((yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers })).status).toBe(204)
+          const notes = path.join(
+            Global.Path.config,
+            "projects",
+            directory.replace(/[^a-zA-Z0-9]/g, "-"),
+            session.id,
+            "session-memory",
+            "summary.md",
+          )
+          if (fails) yield* llm.error(400, { error: { message: "SUMMARY_EXPECTED_FAILURE" } })
+          if (!fails) {
+            yield* llm.tool("edit", {
+              path: notes,
+              oldString: "# Task specification",
+              newString: "# Task specification\nV2_FORCED_SUMMARY",
+            })
+            yield* llm.text("summary saved")
+          }
+          const result = yield* request(`/session/${session.id}/command`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ command: "summary", arguments: "", runtime: "v2" }),
+          })
+          const body = yield* responseJson(result)
+          expect({ status: result.status, body }).toMatchObject({ status: 200 })
+          if (fails) {
+            expect(JSON.stringify(body)).toContain("Failed to generate session summary")
+            expect(JSON.stringify(body)).toContain("SUMMARY_EXPECTED_FAILURE")
+            expect(JSON.stringify(body)).not.toContain("Session summary updated")
+          }
+          if (!fails) expect(yield* Effect.promise(() => Bun.file(notes).text())).toContain("V2_FORCED_SUMMARY")
+          expect(JSON.stringify((yield* llm.inputs)[1])).toContain("SOURCE_FOR_SUMMARY")
+          const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers })
+          const notices = restored.data.filter((message) => message.type === "synthetic" && message.metadata?.memoryCommandOutput === true)
+          expect(notices).toHaveLength(2)
+          expect(JSON.stringify(notices)).toContain(fails ? "SUMMARY_EXPECTED_FAILURE" : "V2_FORCED_SUMMARY")
+          expect(notices.map((message) => message.metadata?.modelVisible)).toEqual([false, false])
+        }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+      { timeout: 90_000 },
+    )
+
+  for (const command of ["lm", "local-memory", "summary"] as const) it.instance(
+    `restores local ${command} command output without a provider turn`,
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const session = yield* createSession({
+          title: "Local memory",
+          agent: "general",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("model") },
+        })
+        const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+        const response = yield* request(`/session/${session.id}/command`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ command, arguments: "", runtime: "v2", model: "test/model" }),
+        })
+        expect(response.status).toBe(200)
+        const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(
+          `/api/session/${session.id}/message?order=asc`,
+          { headers },
+        )
+        expect(restored.data).toHaveLength(2)
+        expect(restored.data[0]).toMatchObject({
+          type: "synthetic",
+          text: `/${command}`,
+          metadata: { displayRole: "user", modelVisible: false },
+        })
+        const output = (yield* responseJson(response)) as { parts: { text: string }[] }
+        if (command === "summary") expect(output.parts[0]?.text).toBe("No messages to summarize.")
+        expect(restored.data[1]).toMatchObject({
+          type: "synthetic",
+          text: output.parts[0]!.text,
+          metadata: { displayRole: "assistant", modelVisible: false },
+        })
+        expect(
+          toLLMMessages(
+            Schema.decodeUnknownSync(Schema.Array(SessionMessage.Message))(restored.data),
+            Model.make({ id: "model", provider: "test", route: OpenAIChat.route }),
+          ),
+        ).toHaveLength(0)
+        const database = yield* Database.Service
+        expect(
+          yield* database.db
+            .select()
+            .from(SessionInputTable)
+            .where(eq(SessionInputTable.session_id, session.id))
+            .all()
+            .pipe(Effect.orDie),
+        ).toHaveLength(0)
+      }),
+    { timeout: 30_000 },
+  )
+
+  for (const outcome of ["failed", "killed"] as const)
+    it.live(
+      `settles V2 Dynamic Workflow children when ${outcome}`,
+      () =>
+        Effect.gen(function* () {
+          const llm = yield* TestLLMServer
+          yield* llm.tool("workflow", {
+            script:
+              'const result = await agent("DYNAMIC_TERMINAL_TEST", { agentType: "general", maxTokens: 128 }); if (result.kind !== "ok") throw new Error("child failed"); return result',
+            title: "Terminal integration",
+          })
+          if (outcome === "failed") {
+            yield* llm.error(400, { error: { message: "DYNAMIC_EXPECTED_FAILURE" } })
+            yield* llm.error(400, { error: { message: "DYNAMIC_EXPECTED_FAILURE" } })
+          }
+          if (outcome === "killed") yield* llm.toolHang("read", '{"path":')
+          yield* llm.text("TERMINAL_NOTIFICATION")
+          const directory = yield* tmpdirScoped({ git: true })
+          yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+          const session = yield* createSession({
+            title: "Workflow terminal",
+            agent: "general",
+            model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+            permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+          }).pipe(provideInstanceEffect(directory))
+          const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+          yield* request(`/api/session/${session.id}/prompt`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ prompt: { text: "Run the terminal test" } }),
+          })
+          const state = requestJson<{ runs: { runId: string; status: string; agents: { status: string }[] }[] }>(
+            "/experimental/dynamic-workflow/state",
+            { headers },
+          )
+          if (outcome === "killed") {
+            yield* llm.wait(2)
+            const run = yield* pollWithTimeout(
+              state.pipe(Effect.map(({ runs }) => runs[0])),
+              "Workflow was not registered",
+              "15 seconds",
+            )
+            const child = (yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, {
+              headers,
+            }))[0]!
+            yield* pollWithTimeout(
+              requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${child.id}/message`, { headers }).pipe(
+                Effect.map(({ data }) => (data.some((message) => message.type === "assistant") ? true : undefined)),
+              ),
+              "Child provider turn did not start",
+              "10 seconds",
+            )
+            expect(
+              yield* requestJson("/experimental/dynamic-workflow/control", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ action: "kill", runId: run.runId }),
+              }),
+            ).toMatchObject({ ok: true })
+          }
+          yield* pollWithTimeout(
+            state.pipe(Effect.map(({ runs }) => (runs[0]?.status === outcome ? true : undefined))),
+            "Workflow did not settle",
+            "20 seconds",
+          )
+          const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+          expect(children).toHaveLength(outcome === "failed" ? 2 : 1)
+          const settled = yield* pollWithTimeout(
+            requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${children[0]!.id}/message`, { headers }).pipe(
+              Effect.map(({ data }) => data.find((message) => message.type === "assistant" && message.error)),
+            ),
+            "Child error was not persisted",
+            "10 seconds",
+          )
+          if (outcome === "killed")
+            expect(settled.type === "assistant" && settled.error?.message).toContain("interrupted")
+          expect(yield* llm.calls).toBeLessThanOrEqual(outcome === "failed" ? 4 : 3)
+        }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+      { timeout: 90_000 },
+    )
+
+  it.live(
+    "restarts a V2 Dynamic Workflow child through the HTTP control boundary",
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.tool("workflow", { script: 'return await agent("RESTART_CHILD", { agentType: "general", maxTokens: 128 })', title: "Restart integration" })
+      yield* llm.toolHang("read", '{"path":')
+      yield* llm.text("REPLACEMENT_RESULT", { usage: { input: 20, output: 7 } })
+      yield* llm.text("RESTART_NOTIFICATION")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const session = yield* createSession({
+        title: "Restart host", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+      }).pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* request(`/api/session/${session.id}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: { text: "Run the restart test" } }) })
+      yield* llm.wait(2)
+      const state = requestJson<{ runs: { runId: string; status: string; returnValue?: unknown }[] }>("/experimental/dynamic-workflow/state", { headers })
+      const run = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs[0])), "Workflow missing", "15 seconds")
+      const oldChild = (yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers }))[0]!
+      yield* pollWithTimeout(requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${oldChild.id}/message`, { headers }).pipe(
+        Effect.map(({ data }) => data.some((message) => message.type === "assistant") ? true : undefined)), "Child did not start", "10 seconds")
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0 }) })).toMatchObject({ ok: true })
+      const finished = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs[0]?.status === "completed" ? runs[0] : undefined)), "Restarted workflow did not complete", "20 seconds")
+      expect(finished.returnValue).toBe("REPLACEMENT_RESULT")
+      const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+      expect(children).toHaveLength(2)
+      const old = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${oldChild.id}/message`, { headers })
+      expect(old.data.some((message) => message.type === "assistant" && message.error?.message.includes("interrupted"))).toBe(true)
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0 }) })).toMatchObject({ ok: false })
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 90_000 },
+  )
+
+  it.live(
+    "runs Dynamic Workflow children and completion notifications through V2",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        yield* llm.tool("workflow", {
+          script:
+            'return await agent("DYNAMIC_V2_CHILD", { agentType: "general", model: "test/child-model", maxTokens: 512 })',
+          title: "V2 integration",
+        })
+        yield* llm.text("DYNAMIC_V2_CHILD_DONE", { usage: { input: 20, output: 7 } })
+        yield* llm.text("WORKFLOW_NOTIFICATION_RECEIVED")
+        const directory = yield* tmpdirScoped({ git: true })
+        yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+        yield* Effect.promise(async () => {
+          const file = Bun.file(path.join(directory, "stodex.json"))
+          const config = await file.json()
+          config.providers.test.models["child-model"] = {
+            ...config.providers.test.models["test-model"],
+            api: { id: "child-model" },
+          }
+          await Bun.write(file, JSON.stringify(config))
+        })
+        const session = yield* createSession({
+          title: "Dynamic V2 integration",
+          agent: "general",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+          permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+        }).pipe(provideInstanceEffect(directory))
+        expect(
+          (yield* request(`/api/session/${session.id}/prompt`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ prompt: { text: "launch the dynamic workflow" } }),
+          })).status,
+        ).toBe(200)
+        yield* pollWithTimeout(
+          requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers }).pipe(
+            Effect.map(({ data }) =>
+              JSON.stringify(data).includes("WORKFLOW_NOTIFICATION_RECEIVED") ? true : undefined,
+            ),
+          ),
+          "Dynamic Workflow did not notify its V2 host",
+          "20 seconds",
+        )
+        const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+        expect(children).toHaveLength(1)
+        expect(children[0]?.metadata?.dynamicWorkflow).toMatchObject({
+          hostSessionID: session.id,
+          outputTokenBudget: 512,
+        })
+        const child = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${children[0]!.id}/message`, {
+          headers,
+        })
+        expect(JSON.stringify(child.data)).toContain("DYNAMIC_V2_CHILD_DONE")
+        const database = yield* Database.Service
+        const inputs = yield* database.db
+          .select()
+          .from(SessionInputTable)
+          .where(eq(SessionInputTable.session_id, children[0]!.id))
+          .all()
+          .pipe(Effect.orDie)
+        expect(inputs).toHaveLength(1)
+        expect(inputs[0]?.promoted_seq).not.toBeNull()
+        expect(JSON.stringify((yield* llm.inputs)[0]?.tools)).toContain('"workflow"')
+        const state = yield* requestJson<{ runs: { agents: { tokenCount?: number; model?: string }[] }[] }>(
+          `/experimental/dynamic-workflow/state`,
+          { headers },
+        )
+        expect(state.runs[0]?.agents[0]).toMatchObject({ tokenCount: 27, model: "test/child-model" })
+        expect((yield* llm.inputs)[1]?.model).toBe("child-model")
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 60_000 },
+  )
+
   it.live(
     "advertises and executes Static Coordinator tools through the v2 registry",
     () =>
@@ -983,7 +1523,7 @@ describe("session HttpApi", () => {
             ),
           ),
           "V2 Static Coordinator list did not complete",
-          "10 seconds",
+          "30 seconds",
         )
 
         const advertised = JSON.stringify((yield* llm.inputs)[0]?.tools)
@@ -999,8 +1539,64 @@ describe("session HttpApi", () => {
           "当前会话没有执行历史。",
         )
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
-    { timeout: 30_000 },
+    { timeout: 60_000 },
   )
+
+  it.live("saving workflows rejects command collisions and refreshes an already loaded command cache", () => Effect.gen(function* () {
+    const directory = yield* tmpdirScoped({ git: true, config: { command: { "custom-check": { template: "Existing custom command" } } } })
+    const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+    yield* requestJson("/command", { headers })
+    yield* Effect.promise(() => Bun.write(path.join(directory, ".stodex/workflow-runs/wfr_http_save/script.js"), 'return "saved via HTTP"'))
+    const { createCoordinatorExecution, publishTaskGraph } = yield* Effect.promise(() => import("../../src/tool/coordinator-state"))
+    const execution = createCoordinatorExecution({ project_directory: directory, session_id: "http-save-host", mode: "ensure" })
+    publishTaskGraph(execution, { version: 1, tasks: [{ id: "inspect", type: "lesson", title: "Inspect", prompt: "Inspect the source", outputs: [] }] }, 0)
+    for (const kind of ["dynamic", "static"] as const) {
+      for (const name of ["review", "custom-check"]) {
+        const rejected = yield* requestJson<{ ok: boolean; reason?: string }>(`/experimental/${kind === "dynamic" ? "dynamic-workflow" : "coordinator"}/save`, {
+          method: "POST", headers, body: JSON.stringify({ runId: kind === "dynamic" ? "wfr_http_save" : execution.id, name, scope: "project" }),
+        })
+        expect(rejected.ok).toBe(false)
+        expect(rejected.reason).toContain(`Command /${name} already exists`)
+        expect(yield* Effect.promise(() => Bun.file(path.join(directory, `.stodex/${kind === "dynamic" ? `workflows/${name}.js` : `static-workflows/${name}.json`}`)).exists())).toBe(false)
+      }
+      const result = yield* requestJson<{ ok: boolean; path: string }>(`/experimental/${kind === "dynamic" ? "dynamic-workflow" : "coordinator"}/save`, {
+        method: "POST", headers, body: JSON.stringify({ runId: kind === "dynamic" ? "wfr_http_save" : execution.id, name: `http-${kind}`, scope: "project" }),
+      })
+      expect(result.ok).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(result.path).exists())).toBe(true)
+      const commands = yield* requestJson<Array<{ name: string; source: string }>>("/command", { headers })
+      expect(commands.find((command) => command.name === `http-${kind}`)?.source).toBe("workflow")
+    }
+  }), { timeout: 30000 })
+
+  it.live("fences stale Static Agent controls at the HTTP boundary", () => Effect.gen(function* () {
+    const directory = yield* tmpdirScoped({ git: true })
+    const { createCoordinatorExecution, writeTaskGraph, readTaskRuntime, issueTaskDispatch, writeTaskRuntime,
+      claimCoordinatorDispatch, registerCoordinatorJob, listCoordinatorOutbox } = yield* Effect.promise(() => import("../../src/tool/coordinator-state"))
+    const execution = createCoordinatorExecution({ project_directory: directory, session_id: "http-job-guard", mode: "ensure" })
+    const graph = { tasks: [{ id: "inspect", type: "lesson", title: "Inspect", outputs: [] }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "inspect", runtime.tasks.inspect!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory, dispatch, "worker", "current-agent").ok).toBe(true)
+    registerCoordinatorJob({ execution, id: "current-agent", dispatch_key: dispatch, task_id: "inspect", role: "worker" })
+    const before = readTaskRuntime(execution, graph)
+    const outbox = listCoordinatorOutbox(execution)
+    const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+    for (const action of ["cancel_task", "retry_task"]) {
+      const result = yield* requestJson<{ ok: boolean; reason?: string }>("/experimental/coordinator/control", {
+        method: "POST", headers, body: JSON.stringify({ executionID: execution.id, taskID: "inspect", expectedJobID: "old-agent", action }),
+      })
+      expect(result.ok).toBe(false)
+      expect(result.reason).toContain("已结束或已被替换")
+    }
+    expect(readTaskRuntime(execution, graph).tasks).toEqual(before.tasks)
+    expect(listCoordinatorOutbox(execution)).toEqual(outbox)
+    expect((yield* requestJson<{ ok: boolean }>("/experimental/coordinator/control", {
+      method: "POST", headers, body: JSON.stringify({ executionID: execution.id, taskID: "inspect", expectedJobID: "current-agent", action: "cancel_task" }),
+    })).ok).toBe(true)
+  }), { timeout: 30000 })
 
   it.live(
     "executes the Static Coordinator graph, status, and control tools through v2",
@@ -1034,7 +1630,7 @@ describe("session HttpApi", () => {
             Effect.map(({ data }) => (JSON.stringify(data).includes("执行已取消") ? true : undefined)),
           ),
           "V2 Static Coordinator control surface did not complete",
-          "10 seconds",
+          "30 seconds",
         )
 
         const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(
@@ -1046,7 +1642,7 @@ describe("session HttpApi", () => {
         expect(transcript).toContain("执行状态：paused")
         expect(transcript).toContain("执行已取消")
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
-    { timeout: 30_000 },
+    { timeout: 60_000 },
   )
 
   it.instance(

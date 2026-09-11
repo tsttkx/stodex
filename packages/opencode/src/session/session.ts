@@ -22,6 +22,7 @@ import { getTableColumns } from "drizzle-orm"
 import { and } from "drizzle-orm"
 import { gte } from "drizzle-orm"
 import { isNull } from "drizzle-orm"
+import { isNotNull } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { like } from "drizzle-orm"
 import { sql } from "drizzle-orm"
@@ -415,8 +416,11 @@ export class BusyError extends Schema.TaggedErrorClass<BusyError>()("SessionBusy
 
 export type NotFound = NotFoundError
 
+export const RecentActivity = Schema.Struct({ sessionID: SessionID, prompt: Schema.String })
+
 export interface Interface {
-  readonly usage: (sessionIDs: readonly SessionID[]) => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
+  readonly recentActivity: () => Effect.Effect<(typeof RecentActivity.Type)[]>
+  readonly usage: (sessionIDs: readonly SessionID[], mode?: "context") => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
   readonly list: (input?: ListInput) => Effect.Effect<Info[]>
   readonly listGlobal: (input?: GlobalListInput) => Effect.Effect<GlobalInfo[]>
   readonly create: (input?: {
@@ -560,16 +564,85 @@ const layer: Layer.Layer<
       })
     })
 
-    const usage = Effect.fn("Session.usage")(function* (sessionIDs: readonly SessionID[]) {
+    const recentActivity = Effect.fn("Session.recentActivity")(function* () {
+      const ctx = yield* InstanceState.context
+      // Select only the first visible user text from each store. Tool output and
+      // fork transcripts must not be loaded just to paint the welcome screen.
+      const candidates = db.select({
+        sessionID: SessionTable.id,
+        updated: SessionTable.time_updated,
+        prompt: sql<string | null>`(select text from (
+          select * from (select substr(json_extract(${SessionMessageTable}."data", '$.text'), 1, 256) as text,
+            ${SessionMessageTable}."time_created" as created, ${SessionMessageTable}."id" as id, 0 as priority
+            from ${SessionMessageTable}
+            where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
+              and ${SessionMessageTable}."type" = 'user'
+              and trim(json_extract(${SessionMessageTable}."data", '$.text'), char(9, 10, 13, 32)) != ''
+            order by ${SessionMessageTable}."time_created", ${SessionMessageTable}."id" limit 1)
+          union all
+          select * from (select substr(json_extract(${PartTable}."data", '$.text'), 1, 256) as text,
+            ${MessageTable}."time_created" as created, ${MessageTable}."id" as id, 1 as priority
+            from ${MessageTable} join ${PartTable} on ${PartTable}."message_id" = ${MessageTable}."id"
+            where ${MessageTable}."session_id" = ${SessionTable}."id"
+              and json_extract(${MessageTable}."data", '$.role') = 'user'
+              and json_extract(${PartTable}."data", '$.type') = 'text'
+              and coalesce(json_extract(${PartTable}."data", '$.synthetic'), 0) != 1
+              and coalesce(json_extract(${PartTable}."data", '$.ignored'), 0) != 1
+              and coalesce(json_extract(${PartTable}."data", '$.metadata.taskNotification'), 0) != 1
+              and coalesce(json_extract(${PartTable}."data", '$.metadata.memoryCommandOutput'), 0) != 1
+              and trim(json_extract(${PartTable}."data", '$.text'), char(9, 10, 13, 32)) != ''
+              and not exists (select 1 from ${SessionMessageTable}
+                where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
+                  and ${SessionMessageTable}."id" = ${MessageTable}."id")
+            order by ${MessageTable}."time_created", ${MessageTable}."id", ${PartTable}."id" limit 1)
+        ) order by created, id, priority limit 1)`.as("prompt"),
+      }).from(SessionTable).where(and(
+        eq(SessionTable.project_id, ctx.project.id),
+        eq(SessionTable.directory, ctx.directory),
+        isNull(SessionTable.parent_id),
+        isNull(SessionTable.time_archived),
+        sql`json_extract(${SessionTable.metadata}, '$.memoryInternal') is null`,
+      )).as("recent_activity")
+      const rows = yield* db.select({ sessionID: candidates.sessionID, prompt: candidates.prompt })
+        .from(candidates).where(isNotNull(candidates.prompt))
+        .orderBy(desc(candidates.updated), desc(candidates.sessionID)).limit(3).all().pipe(Effect.orDie)
+      return rows.flatMap((row) => row.prompt === null ? [] : [{ sessionID: row.sessionID, prompt: row.prompt }])
+    })
+
+    const usage = Effect.fn("Session.usage")(function* (sessionIDs: readonly SessionID[], mode?: "context") {
       if (sessionIDs.length === 0) return {}
       const ctx = yield* InstanceState.context
       // Aggregate in SQLite: the panel must never transfer every child's tool output
       // just to restore counters. Prefer the V2 projection when both stores exist.
+      // Context mode skips unfinished zero-usage stubs; it never uses cumulative
+      // Session ledger counters, which remain the default accounting response.
       // Qualify correlated columns explicitly: Drizzle strips column prefixes in
       // select expressions, which would bind them to the inner table/json_each.
       const rows = yield* db.select({
         id: SessionTable.id,
-        tokenCount: sql<number>`case when exists (
+        tokenCount: mode === "context" ? sql<number>`coalesce((select
+          coalesce(json_extract(recent.data, '$.tokens.input'), 0)
+          + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
+          + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
+          + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
+          + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0)
+          from (
+            select ${SessionMessageTable}."data" as data, ${SessionMessageTable}."seq" as ordinal
+            from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
+              and ${SessionMessageTable}."type" = 'assistant'
+            union all
+            select ${MessageTable}."data" as data, ${MessageTable}."time_created" as ordinal
+            from ${MessageTable} where ${MessageTable}."session_id" = ${SessionTable}."id"
+              and json_extract(${MessageTable}."data", '$.role') = 'assistant'
+              and not exists (select 1 from ${SessionMessageTable}
+                where ${SessionMessageTable}."session_id" = ${SessionTable}."id")
+          ) as recent
+          where coalesce(json_extract(recent.data, '$.tokens.input'), 0)
+            + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
+            + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
+            + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
+            + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0) > 0
+          order by recent.ordinal desc limit 1), 0)` : sql<number>`case when exists (
           select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
         ) then ${SessionTable}."tokens_input" + ${SessionTable}."tokens_output" + ${SessionTable}."tokens_reasoning"
           + ${SessionTable}."tokens_cache_read" + ${SessionTable}."tokens_cache_write"
@@ -969,6 +1042,7 @@ const layer: Layer.Layer<
     })
 
     return Service.of({
+      recentActivity,
       usage,
       list,
       listGlobal,

@@ -2199,29 +2199,30 @@ export const RunCommand = effectCmd({
               durationMs: 0,
             }
           })
-          const permissionEvents = args.command
-            ? undefined
-            : await client.v2.event.subscribe({ signal: permissionEventController.signal })
-          const permissionsCompleted = permissionEvents
-            ? loopV2Permissions(client, permissionEvents)
-            : Promise.resolve()
-          if (permissionEvents) await permissionReady
-          if (permissionEvents) {
+          const permissionEvents = await client.v2.event.subscribe({ signal: permissionEventController.signal })
+          const permissionsCompleted = loopV2Permissions(client, permissionEvents)
+          await permissionReady
+          {
             const pending = await client.v2.session.permission.list({ sessionID })
             if (pending.error) throw new Error(formatRunError(pending.error))
             await Promise.all((pending.data?.data ?? []).map((request) => answerV2Permission(client, request)))
           }
-          async function finish(resumeV2 = false) {
+          async function finish(resumeV2 = false, command?: Awaited<ReturnType<typeof client.session.command>>["data"]) {
             const executed = resumeV2 ? await client.v2.session.resume({ sessionID }) : undefined
-            const context = resumeV2 ? await client.v2.session.context({ sessionID }) : undefined
-            const terminal = finalAssistant(context?.data?.data)
+            const context = await client.v2.session.context({ sessionID })
+            const terminal = command
+              ? command.info.role === "assistant" ? {
+                id: command.info.id, model: command.info.modelID,
+                text: command.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"),
+              } : undefined
+              : finalAssistant(context?.data?.data)
             const limit = executionLimit(context?.data?.data)
-            if (resumeV2 && terminal && !executed?.error) {
+            if (terminal && !executed?.error && context?.data?.data.some((message) => message.type === "assistant" && message.id === terminal.id)) {
               await Promise.race([waitForV2Step(terminal.id), completed.then(() => undefined)])
             }
             permissionEventController.abort()
             await permissionsCompleted
-            if (resumeV2) eventController.abort()
+            eventController.abort()
             const summary = await completed
             if (executed?.error && !summary.error) {
               summary.error = formatRunError(executed.error)
@@ -2264,12 +2265,13 @@ export const RunCommand = effectCmd({
                 subtype: limit?.subtype,
               })
             }
-            if (resumeV2) await client.v2.session.wait({ sessionID })
+            await client.v2.session.wait({ sessionID })
             return summary
           }
 
           if (args.command) {
             const result = await client.session.command({
+              runtime: "v2",
               sessionID,
               agent,
               model: args.model,
@@ -2292,7 +2294,7 @@ export const RunCommand = effectCmd({
               process.exitCode = 1
               return
             }
-            await finish()
+            await finish(false, result.data)
             return
           }
 

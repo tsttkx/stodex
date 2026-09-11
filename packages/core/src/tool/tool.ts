@@ -8,6 +8,8 @@ import type { SessionMessage } from "../session/message"
 import type { SessionSchema } from "../session/schema"
 import { PermissionV2 } from "../permission"
 import type { BackgroundJob } from "../background-job"
+import type { ModelV2 } from "../model"
+import type { Permission } from "@opencode-ai/schema/permission"
 
 export interface Context {
   readonly sessionID: SessionSchema.ID
@@ -49,6 +51,11 @@ export type SpawnInput = {
   readonly agent?: AgentV2.ID
   readonly runInBackground?: boolean
   readonly maxTurns?: number
+  /** Trusted application adapters may constrain a fork without exposing these options to model tool input. */
+  readonly model?: ModelV2.Ref
+  readonly permissions?: Permission.Ruleset
+  readonly metadata?: Readonly<Record<string, unknown>>
+  readonly maxOutputTokens?: number
 }
 
 export type SpawnResult =
@@ -195,6 +202,10 @@ export function make<
           config.execute(input, context).pipe(
             Effect.mapError((error) => {
               // Claude utils/messages.ts: keep human rejection distinct from policy denial.
+              if (error instanceof PermissionV2.CorrectedError && error.source === "classifier") return new ToolFailure({
+                message: error.feedback,
+                metadata: { kind: "permission_denied", source: "classifier" },
+              })
               if (error instanceof PermissionV2.CorrectedError) return new ToolFailure({
                 message: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n" + error.feedback,
                 metadata: { kind: "permission_denied", source: "user", feedback: error.feedback },

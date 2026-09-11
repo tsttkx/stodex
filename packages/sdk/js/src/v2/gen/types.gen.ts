@@ -178,6 +178,7 @@ export type PermissionRule = {
   permission: string
   pattern: string
   action: PermissionAction
+  origin?: "mode"
 }
 
 export type PermissionRuleset = Array<PermissionRule>
@@ -655,6 +656,7 @@ export type Part =
 
 export type Prompt = {
   text: string
+  subtask?: PromptSubtask
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   additionalDirectories?: Array<string>
@@ -2351,10 +2353,23 @@ export type Provider = {
   }
 }
 
+export type WorkflowSavePayload = {
+  runId: string
+  name: string
+  scope: "project" | "personal"
+}
+
+export type WorkflowSaveOutcome = {
+  ok: boolean
+  path?: string
+  reason?: string
+}
+
 export type CoordinatorExecutionSnapshot = {
   id: string
   status: string
   label?: string
+  description?: string
   createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   graphRevision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
@@ -2368,6 +2383,7 @@ export type CoordinatorTaskSnapshot = {
   reviewEscalated: boolean
   reviewMode?: string
   phase?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  phaseName?: string
   dependencies: Array<string>
   blockedReason?: string
   blockedCode?:
@@ -2411,6 +2427,7 @@ export type CoordinatorControlPayload = {
   executionID?: string
   action: "retry_task" | "cancel_task" | "clarify_task" | "pause" | "resume" | "cancel_execution"
   taskID?: string
+  expectedJobID?: string
   clarification?: string
   reason?: string
   allowUnchanged?: boolean
@@ -2438,8 +2455,10 @@ export type DynamicWorkflowAgentProgress = {
 
 export type DynamicWorkflowRunProgress = {
   runId: string
+  hostSessionID?: string
   workflowName: string
   status: "running" | "completed" | "failed" | "killed"
+  paused?: boolean
   phases: Array<{
     title: string
     status: "running" | "done"
@@ -2461,7 +2480,7 @@ export type DynamicWorkflowState = {
 }
 
 export type DynamicWorkflowControlPayload = {
-  action: "kill" | "kill_agent"
+  action: "kill" | "kill_agent" | "restart_agent" | "pause" | "resume"
   runId: string
   agentId?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
@@ -3097,6 +3116,7 @@ export type SessionNotFoundError = {
 
 export type PromptInput = {
   text: string
+  subtask?: PromptSubtask
   files?: Array<PromptInputFileAttachment>
   agents?: Array<PromptAgentAttachment>
   additionalDirectories?: Array<string>
@@ -3480,6 +3500,14 @@ export type ModelRef = {
 export type LocationRef = {
   directory: string
   workspaceID?: string
+}
+
+export type PromptSubtask = {
+  agent: string
+  description: string
+  prompt: string
+  model?: ModelRef
+  command?: string
 }
 
 export type PromptSource = {
@@ -4505,6 +4533,7 @@ export type PermissionV2Rule = {
   action: string
   resource: string
   effect: PermissionV2Effect
+  origin?: "mode"
 }
 
 export type PermissionV2Ruleset = Array<PermissionV2Rule>
@@ -4682,6 +4711,7 @@ export type SessionMessageUser = {
     created: number
   }
   text: string
+  subtask?: PromptSubtask
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   additionalDirectories?: Array<string>
@@ -8998,6 +9028,36 @@ export type ConfigReloadPluginsResponses = {
 
 export type ConfigReloadPluginsResponse = ConfigReloadPluginsResponses[keyof ConfigReloadPluginsResponses]
 
+export type ExperimentalCoordinatorSaveData = {
+  body?: WorkflowSavePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/coordinator/save"
+}
+
+export type ExperimentalCoordinatorSaveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalCoordinatorSaveError =
+  ExperimentalCoordinatorSaveErrors[keyof ExperimentalCoordinatorSaveErrors]
+
+export type ExperimentalCoordinatorSaveResponses = {
+  /**
+   * WorkflowSaveOutcome
+   */
+  200: WorkflowSaveOutcome
+}
+
+export type ExperimentalCoordinatorSaveResponse =
+  ExperimentalCoordinatorSaveResponses[keyof ExperimentalCoordinatorSaveResponses]
+
 export type ExperimentalCoordinatorStateData = {
   body?: never
   path?: never
@@ -9006,6 +9066,7 @@ export type ExperimentalCoordinatorStateData = {
     workspace?: string
     sessionID?: string
     executionID?: string
+    history?: "include"
   }
   url: "/experimental/coordinator/state"
 }
@@ -9059,6 +9120,36 @@ export type ExperimentalCoordinatorControlResponses = {
 
 export type ExperimentalCoordinatorControlResponse =
   ExperimentalCoordinatorControlResponses[keyof ExperimentalCoordinatorControlResponses]
+
+export type ExperimentalDynamicWorkflowSaveData = {
+  body?: WorkflowSavePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/dynamic-workflow/save"
+}
+
+export type ExperimentalDynamicWorkflowSaveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalDynamicWorkflowSaveError =
+  ExperimentalDynamicWorkflowSaveErrors[keyof ExperimentalDynamicWorkflowSaveErrors]
+
+export type ExperimentalDynamicWorkflowSaveResponses = {
+  /**
+   * WorkflowSaveOutcome
+   */
+  200: WorkflowSaveOutcome
+}
+
+export type ExperimentalDynamicWorkflowSaveResponse =
+  ExperimentalDynamicWorkflowSaveResponses[keyof ExperimentalDynamicWorkflowSaveResponses]
 
 export type ExperimentalDynamicWorkflowStateData = {
   body?: never
@@ -11519,6 +11610,37 @@ export type SessionCreateResponses = {
 
 export type SessionCreateResponse = SessionCreateResponses[keyof SessionCreateResponses]
 
+export type SessionRecentActivityData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/recent-activity"
+}
+
+export type SessionRecentActivityErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SessionRecentActivityError = SessionRecentActivityErrors[keyof SessionRecentActivityErrors]
+
+export type SessionRecentActivityResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    sessionID: string
+    prompt: string
+  }>
+}
+
+export type SessionRecentActivityResponse = SessionRecentActivityResponses[keyof SessionRecentActivityResponses]
+
 export type SessionStatusData = {
   body?: never
   path?: never
@@ -11552,6 +11674,7 @@ export type SessionStatusResponse = SessionStatusResponses[keyof SessionStatusRe
 export type SessionUsageData = {
   body?: {
     sessionIDs: Array<string>
+    mode?: "context"
   }
   path?: never
   query?: {
@@ -12246,6 +12369,7 @@ export type SessionCommandData = {
       url: string
       source?: FilePartSource
     }>
+    runtime?: "v2"
   }
   path: {
     sessionID: string

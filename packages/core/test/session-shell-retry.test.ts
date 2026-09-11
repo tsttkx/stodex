@@ -28,6 +28,7 @@ const execution = Layer.effect(
   Effect.gen(function* () {
     const events = yield* EventV2.Service
     return SessionExecution.Service.of({
+      summarize: () => Effect.die("unused"),
       active: Effect.succeed(new Set()),
       resume: () => Effect.void,
       wait: () => Effect.void,

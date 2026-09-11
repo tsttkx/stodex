@@ -4,15 +4,40 @@ Provide the script inline via "script", or reference a named workflow via "name"
 
 Use "resumeFromRunId" to resume a prior run — completed agent() calls replay from the journal instantly.
 
+Give every Workflow a short English name in lowercase kebab-case, such as "bilibili-recsys-design", in meta.name. Put the independent one-sentence summary in meta.description, in Chinese or English according to the conversation. Do not put a Chinese task sentence in the name or replace the name with a run ID. If you supply the outer title, use the same English name; use description for the invocation summary. Report progress, completion, failure, or stopping using this name and each subagent's short, meaningful label. Run IDs, session IDs, and agent IDs are internal tool-control identifiers, not display names; do not list them in ordinary replies unless the user asks for identifiers or diagnostics.
+
+Before authoring a script, load the ultracode skill if it is not already in context. Plan the complete requested outcome in the script: declare its known stages in meta.phases and assign every agent to its actual stage using phase(title) or options.phase. This lets the panel show pending stages before their agents start. Do not leave a multi-stage plan in the default All group. Fan out independent work with parallel()/pipeline(); keep a sequential dependency only when the next task needs that result. Give prerequisite discovery/scouting a specific deliverable and completion condition so it hands off once the downstream work can begin, instead of doing the downstream research itself. A single currently running scout does not mean the entire workflow has only one planned task. Never invent agent counts or display phases that the script does not execute.
+Use short English phase titles (Research, Design, Critique) and meaningful English agent labels (research:hotsearch, research:stack). Keep phase titles identical in meta.phases, phase(), and options.phase. Task prompts, descriptions, and results follow the conversation's language; using English names does not require translating the body text.
+
 Concurrency: default is 3 (hard ceiling 16). OMIT maxConcurrency to use 3. To set maxConcurrency to ANY value other than 3, you MUST first ask the user via the question tool — propose 3 / 6 / 9 (or other tiers matching the fan-out width) with 3 marked "(Recommended)". The ONLY exception: the user has ALREADY specified a concurrency number in this session ("use 6", "maxConcurrency 9") — then honor it without re-asking. Never silently raise concurrency above 3 just because the workflow fans out; 3 is the recommended default.
 
 Script execution model (common pitfalls — getting these wrong is the #1 cause of script errors): the script is the body of an isolated async function — NOT an ESM module, and TypeScript is NOT transpiled. Therefore:
 - Do NOT use import — agent, parallel, pipeline, phase, log, workflow, args, and budget are injected as parameters; reference them directly.
 - Do NOT use TS type annotations, interface, enum, as, or generics — the engine does not transpile, so even a .ts file with type syntax fails to parse.
-- Keep EXACTLY ONE export const meta = {...} (plain literal) and remove every other export / export default.
+- Keep EXACTLY ONE export const meta = { name: "...", description: "..." } (plain literal). Both name and description are required strings inside meta; the outer tool's description does not fill meta.description. Remove every other export / export default.
 - Return the result with a top-level return.
 Prefer .js / .mjs. See /ultracode for the full CCB playbook and quality patterns.
+
+Injected agent API: await agent(prompt, options). The FIRST argument is the task prompt STRING, and the optional SECOND argument is an options object: { agentType, label, phase, model, schema, allowedTools, maxTokens }. Do NOT call agent({ prompt, ... }) or agent(agentType, prompt). Use ordinary agentType values such as general, explore or plan. Omit model to inherit the host model. Without schema, agent() returns final text; with a JSON Schema, it returns the validated object. It can return null on failure or skip; check this before passing the result to dependent stages or declaring success.
+
+Complete executable script example (JSON-encode this source as the tool's script value):
+```js
+export const meta = {
+  name: "implement-and-review",
+  description: "Implement the approved task and review the changes",
+  phases: [{ title: "Implement" }, { title: "Review" }]
+}
+phase("Implement")
+const implementation = await agent(args.task, { agentType: "general", label: "Implementation" })
+if (implementation === null) throw new Error("Implementation did not complete")
+phase("Review")
+const review = await agent("Review and validate the changes for: " + args.task + "\nImplementation result:\n" + implementation, { agentType: "general", label: "Review" })
+if (review === null) throw new Error("Review did not complete")
+return { implementation, review }
+```
+For this example provide args as { "task": "the user-approved task and target directory" }. parallel() takes an array of async functions, e.g. parallel([() => agent("task A"), () => agent("task B")]); it does not take agent option objects or already-started promises. phase(title) marks progress and does not execute a callback.
 
 This tool launches Dynamic Workflow only. It is never the Static Workflow entry point. Task difficulty alone does not authorize either Workflow: preserve CCB's explicit opt-in rule. Use ordinary task agents for complex or parallel subtasks unless the user explicitly asks for workflow orchestration. A generic request to use a workflow selects Dynamic Workflow; Static Workflow requires an explicit Static Workflow request.
 
 Static Workflow is the existing Stodex coordinator state machine, not a JavaScript file or named Dynamic Workflow. Start it with coordinator_execution, then make one visible task call with subagent_type="coordinator" and the exact returned execution_id. The coordinator owns intake/architect planning and coordinator_control resume. Never disguise a Dynamic Workflow as Static by changing its name, title, description, or script path.
+Use the same naming convention for Static Workflow: a short English lowercase kebab-case label plus a separate description in the conversation's language.

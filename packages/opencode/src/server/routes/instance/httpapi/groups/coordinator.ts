@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { WorkflowSavePayload, WorkflowSaveOutcome } from "./dynamic-workflow"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
@@ -14,6 +15,8 @@ export const CoordinatorStateQuery = Schema.Struct({
   sessionID: Schema.optional(Schema.String),
   /** 直接指定执行实例（优先于 sessionID）。 */
   executionID: Schema.optional(Schema.String),
+  /** Include persisted terminal runs for the Workflow history browser. */
+  history: Schema.optional(Schema.Literal("include")),
 })
 
 export const CoordinatorTaskSnapshot = Schema.Struct({
@@ -27,6 +30,7 @@ export const CoordinatorTaskSnapshot = Schema.Struct({
   reviewEscalated: Schema.Boolean,
   reviewMode: Schema.optional(Schema.String),
   phase: Schema.optional(Schema.Number),
+  phaseName: Schema.optional(Schema.String),
   dependencies: Schema.Array(Schema.String),
   blockedReason: Schema.optional(Schema.String),
   /** blocked 的机器可判定原因；旧执行中的普通 blocked 可能省略。 */
@@ -60,6 +64,7 @@ export const CoordinatorExecutionSnapshot = Schema.Struct({
   id: Schema.String,
   status: Schema.String,
   label: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
   createdAt: Schema.Number,
   graphRevision: Schema.Number,
 }).annotate({ identifier: "CoordinatorExecutionSnapshot" })
@@ -76,7 +81,7 @@ export const CoordinatorState = Schema.Struct({
   execution: Schema.optional(CoordinatorExecutionSnapshot),
   tasks: Schema.Array(CoordinatorTaskSnapshot),
   jobs: Schema.Array(CoordinatorJobSnapshot),
-  /** 当前查询范围内全部可见的活跃 Static Workflow，顺序与 execution 历史一致（最新优先）。 */
+  /** 当前范围的 Static Workflow，默认仅活跃，history=include 时包含历史；最新优先。 */
   executions: Schema.Array(CoordinatorRunSnapshot),
 }).annotate({ identifier: "CoordinatorState" })
 
@@ -87,6 +92,8 @@ export const CoordinatorControlPayload = Schema.Struct({
   executionID: Schema.optional(Schema.String),
   action: Schema.Literals(["retry_task", "cancel_task", "clarify_task", "pause", "resume", "cancel_execution"]),
   taskID: Schema.optional(Schema.String),
+  /** UI Agent controls apply only while this exact job is the task's active dispatch. */
+  expectedJobID: Schema.optional(Schema.String),
   /** clarify_task 的用户答复，或 retry_task 的可选补充说明。 */
   clarification: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
@@ -103,6 +110,11 @@ export const CoordinatorControlOutcome = Schema.Struct({
 
 export const CoordinatorApi = HttpApi.make("coordinator").add(
   HttpApiGroup.make("coordinator")
+    .add(HttpApiEndpoint.post("save", "/experimental/coordinator/save", {
+      query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
+      payload: WorkflowSavePayload,
+      success: WorkflowSaveOutcome,
+    }).annotateMerge(OpenApi.annotations({ identifier: "experimental.coordinator.save", summary: "Save the Static Workflow task graph for reuse" })))
     .add(
       HttpApiEndpoint.get("state", "/experimental/coordinator/state", {
         query: CoordinatorStateQuery,

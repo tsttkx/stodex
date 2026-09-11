@@ -57,6 +57,19 @@ test("extractMeta returns null when no meta and body unchanged", () => {
   expect(body).toBe(src)
 })
 
+test("missing meta description explains the required nested fields", () => {
+  expect(() => parseScript("export const meta = { name: 'mvp', version: '1.0.0' }; return 1"))
+    .toThrow("the outer tool description does not fill meta.description")
+})
+
+test("object-form agent arguments fail with a correction before invoking the host", async () => {
+  const calls: string[] = []
+  const parsed = parseScript("return agent({ prompt: 'build the MVP', model: 'test' })")
+  await expect(parsed.execute({ ...stubHooks, agent: async (prompt) => { calls.push(prompt); return "unexpected" } }, {}, {}))
+    .rejects.toThrow("Use agent(prompt,")
+  expect(calls).toEqual([])
+})
+
 test("extractMeta rejects non-plain literals (variable references)", () => {
   const src = `const x = 1\nexport const meta = { name: 'x', description: y }\nreturn 1`
   expect(() => extractMeta(src)).toThrow(ScriptError)

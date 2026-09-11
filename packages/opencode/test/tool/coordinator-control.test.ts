@@ -408,6 +408,33 @@ describe("coordinator execution control", () => {
     expect(refused.reason).toContain("不能直接取消")
   })
 
+  test.each(["cancel", "retry"] as const)("a delayed %s of a replaced Agent leaves the new dispatch untouched", async (action) => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: `stale-${action}`, mode: "ensure" })
+    const graph = graphOf(["task"])
+    writeTaskGraph(execution, graph)
+    const register = (id: string) => {
+      const runtime = readTaskRuntime(execution, graph)
+      const dispatch = issueTaskDispatch(execution.id, "task", runtime.tasks.task!, "worker")
+      writeTaskRuntime(execution, runtime)
+      expect(claimCoordinatorDispatch(directory.path, dispatch, "worker", id).ok).toBe(true)
+      return registerCoordinatorJob({ execution, id, dispatch_key: dispatch, task_id: "task", role: "worker" })
+    }
+    const old = register("old-agent")
+    finishCoordinatorJob(execution, "old-agent", "cancelled", "replaced", old.owner_epoch)
+    expect(cancelCoordinatorTask(execution, "task", undefined, "old-agent").ok).toBe(false)
+    expect(retryCoordinatorTask(execution, "task", undefined, "old-agent").ok).toBe(false)
+    expect(retryCoordinatorTask(execution, "task").ok).toBe(true)
+    register("new-agent")
+    const before = readTaskRuntime(execution, graph)
+    const outbox = listCoordinatorOutbox(execution)
+    const control = action === "cancel" ? cancelCoordinatorTask : retryCoordinatorTask
+    expect(control(execution, "task", undefined, "old-agent")).toMatchObject({ ok: false, killed: 0 })
+    expect(readTaskRuntime(execution, graph)).toEqual(before)
+    expect(listCoordinatorOutbox(execution)).toEqual(outbox)
+    expect(control(execution, "task", undefined, "new-agent")).toMatchObject({ ok: true, killed: 1 })
+  })
+
   test("retry_task requeues with rework accounting and protects review-pending artifacts", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({

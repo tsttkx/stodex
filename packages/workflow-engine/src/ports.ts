@@ -86,6 +86,8 @@ export type TaskRegistrar = {
   killAgent?(runId: string, agentId: number): boolean
   /** Returns the current pending skip/retry action, or null. */
   pendingAction(runId: string): { kind: 'skip' | 'retry' } | null
+  /** Cooperative pause gate; cancellation must also release pending waiters. */
+  waitUntilResumed?(runId: string, signal: AbortSignal): Promise<void>
 }
 
 /** Journal persistence. */

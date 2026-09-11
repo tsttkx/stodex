@@ -1,4 +1,5 @@
 import type { PermissionRuleset } from "@opencode-ai/sdk/v2"
+import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
 import { PAUSE_ICON } from "../src-claude/constants/figures.js"
 
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | "dontAsk"
@@ -41,43 +42,38 @@ export function nextPermissionMode(mode: PermissionMode): PermissionMode {
 export function permissionModeRules(mode: PermissionMode, hasPlanAgent = true): PermissionRuleset {
   if (mode === "default") {
     return [
-      { permission: "edit", pattern: "*", action: "ask" },
-      { permission: "bash", pattern: "*", action: "ask" },
-      { permission: "external_directory", pattern: "*", action: "ask" },
-      { permission: "workflow.start", pattern: "*", action: "ask" },
+      { permission: "edit", pattern: "*", action: "ask", origin: "mode" },
+      { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
+      { permission: "external_directory", pattern: "*", action: "ask", origin: "mode" },
+      { permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" },
     ]
   }
   if (mode === "acceptEdits") {
     return [
-      { permission: "edit", pattern: "*", action: "allow" },
-      { permission: "bash", pattern: "*", action: "ask" },
-      { permission: "external_directory", pattern: "*", action: "ask" },
-      { permission: "workflow.start", pattern: "*", action: "ask" },
+      { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
+      { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
+      { permission: "external_directory", pattern: "*", action: "ask", origin: "mode" },
+      { permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" },
     ]
   }
   if (mode === "plan") {
     return [
-      { permission: "bash", pattern: "*", action: "deny" },
-      { permission: "external_directory", pattern: "*", action: "deny" },
-      { permission: "coordinator_execution", pattern: "*", action: "deny" },
-      { permission: "coordinator_graph", pattern: "*", action: "deny" },
-      { permission: "coordinator_tick", pattern: "*", action: "deny" },
-      { permission: "coordinator_control", pattern: "*", action: "deny" },
-      { permission: "coordinator_operations", pattern: "*", action: "deny" },
-      { permission: "workflow.start", pattern: "*", action: "deny" },
-      ...(hasPlanAgent ? [] : [{ permission: "edit", pattern: "*", action: "deny" as const }]),
+      { permission: "bash", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "external_directory", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "coordinator_execution", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "coordinator_graph", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "coordinator_tick", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "coordinator_control", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "coordinator_operations", pattern: "*", action: "deny", origin: "mode" },
+      { permission: "workflow.start", pattern: "*", action: "deny", origin: "mode" },
+      ...(hasPlanAgent ? [] : [{ permission: "edit", pattern: "*", action: "deny" as const, origin: "mode" as const }]),
     ]
   }
-  if (mode === "dontAsk") return [{ permission: "*", pattern: "*", action: "deny" }]
-  if (mode === "bypassPermissions") return [{ permission: "*", pattern: "*", action: "allow" }]
+  if (mode === "dontAsk") return [{ permission: "*", pattern: "*", action: "deny", origin: "mode" }]
+  if (mode === "bypassPermissions") return [{ permission: "*", pattern: "*", action: "allow", origin: "mode" }]
   // The backend applies CCB's classifier to these ask rules when the session
   // metadata identifies Auto Mode.
-  return [
-    { permission: "edit", pattern: "*", action: "allow" },
-    { permission: "bash", pattern: "*", action: "ask" },
-    { permission: "external_directory", pattern: "*", action: "ask" },
-    { permission: "workflow.start", pattern: "*", action: "ask" },
-  ]
+  return PermissionModeRules.autoRules.map((rule) => ({ permission: rule.action, pattern: rule.resource, action: rule.effect, origin: rule.origin }))
 }
 
 export function withPermissionModeRules(
@@ -90,6 +86,7 @@ export function withPermissionModeRules(
 }
 
 function stripPermissionModeRules(base: PermissionRuleset): PermissionRuleset {
+  if (base.some((rule) => rule.origin === "mode")) return base.filter((rule) => rule.origin !== "mode")
   const blocks = [
     permissionModeRules("plan", false),
     permissionModeRules("plan"),

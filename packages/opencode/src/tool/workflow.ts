@@ -19,7 +19,7 @@ import {
   isDynamicWorkflowInteractive,
 } from "@/dynamic-workflow/permission"
 
-const Parameters = Schema.Struct({
+export const Parameters = Schema.Struct({
   script: Schema.optional(Schema.String).annotate({ description: "Self-contained JavaScript workflow source" }),
   name: Schema.optional(Schema.String).annotate({
     description: `Named workflow from ${WORKFLOW_DIR_NAME}`,
@@ -28,7 +28,10 @@ const Parameters = Schema.Struct({
   args: Schema.optional(Schema.Unknown).annotate({ description: "JSON value exposed to the script as args" }),
   resumeFromRunId: Schema.optional(Schema.String).annotate({ description: "Resume a previous run from its journal" }),
   description: Schema.optional(Schema.String).annotate({ description: "Short invocation description" }),
-  title: Schema.optional(Schema.String).annotate({ description: "Progress panel title" }),
+  title: Schema.optional(Schema.String).annotate({
+    description:
+      "English Workflow name for legacy scripts without meta.name. For scripts with meta, use the same name; put the summary in description.",
+  }),
   maxConcurrency: Schema.optional(Schema.Number).annotate({
     description: "Maximum concurrent agent calls, from 1 to 16. Defaults to 3",
   }),
@@ -63,7 +66,6 @@ export const WorkflowTool = Tool.define(
             try: () => runtime.prepare(params as WorkflowInput),
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           })
-          const source = params.name ?? params.scriptPath ?? "inline"
           const session = yield* sessions.get(ctx.sessionID)
           const interactive = isDynamicWorkflowInteractive(flags.client, prepared.grantKey, session.permission ?? [])
           if (
@@ -85,7 +87,7 @@ export const WorkflowTool = Tool.define(
               patterns: [prepared.grantKey],
               always: [prepared.grantKey],
               metadata: {
-                description: params.description ?? params.title ?? source,
+                description: prepared.description ?? prepared.workflowName,
                 approvalScope: DYNAMIC_WORKFLOW_APPROVAL_SCOPE,
                 approvalSessionID: ctx.sessionID,
                 dynamicWorkflow: true,
@@ -97,9 +99,11 @@ export const WorkflowTool = Tool.define(
             })
           }
           const ops = ctx.extra?.promptOps as TaskPromptOps | undefined
-          if (!ops) return yield* Effect.fail(new Error("WorkflowTool requires promptOps in ctx.extra"))
+          const adapted = ctx.extra?.workflowHost as Pick<DynamicWorkflowHost, "task" | "notifyFinished"> | undefined
+          if (!ops && !adapted)
+            return yield* Effect.fail(new Error("WorkflowTool requires a session execution boundary"))
           const host: DynamicWorkflowHost = {
-            task,
+            task: adapted?.task ?? task,
             bridge,
             context: ctx,
             sessions,
@@ -115,10 +119,11 @@ export const WorkflowTool = Tool.define(
               )
             },
             notifyFinished(run, message) {
+              if (adapted) return adapted.notifyFinished(run, message)
               bridge.fork(
                 notifyDynamicWorkflowMainAgent({
                   sessions,
-                  ops,
+                  ops: ops!,
                   sessionID: ctx.sessionID,
                   agent: ctx.agent,
                   message,
@@ -139,13 +144,19 @@ export const WorkflowTool = Tool.define(
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           })
           return {
-            title: params.description ?? params.title ?? `Dynamic Workflow: ${source}`,
-            metadata: { runId: result.runId, scriptPath: result.scriptPath, sessionTurnBoundary: true },
+            title: prepared.workflowName,
+            metadata: {
+              runId: result.runId,
+              workflowName: prepared.workflowName,
+              description: prepared.description,
+              scriptPath: result.scriptPath,
+              sessionTurnBoundary: true,
+            },
             output: [
-              "Dynamic Workflow started in the background.",
-              `run_id: ${result.runId}`,
-              `workflow: ${params.name ?? params.title ?? "workflow"}`,
-              `script: ${result.scriptPath ?? `<inline run ${result.runId}>`}`,
+              `Dynamic Workflow "${prepared.workflowName}" started in the background.`,
+              `workflow: ${prepared.workflowName}`,
+              `run_id: ${result.runId} (internal control ID; refer to the workflow by its name when replying to the user)`,
+              `script: ${result.scriptPath ?? "inline script"}`,
               "",
               "Completion will be reported automatically. Do not poll or wait; yield control to the user now.",
               "Use /workflow for live progress and controls.",
@@ -155,6 +166,8 @@ export const WorkflowTool = Tool.define(
     }
   }),
 )
+
+export type WorkflowDefinition = Tool.InferDef<typeof WorkflowTool>
 
 export function isStaticWorkflowLabel(value: string | undefined) {
   return value ? /^(?:static(?:\s+workflow)?|静态(?:工作流)?)(?:\s|[:：·]|$)/i.test(value.trim()) : false

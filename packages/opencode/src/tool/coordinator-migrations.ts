@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import type { CoordinatorDatabase } from "./coordinator-database"
 
-export const COORDINATOR_SCHEMA_VERSION = 13
+export const COORDINATOR_SCHEMA_VERSION = 14
 
 /** @internal Exported for migration compatibility tests. */
 export const coordinatorMigrations = [
@@ -507,6 +507,11 @@ export const coordinatorMigrations = [
       ALTER TABLE coordinator_execution ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 3
         CHECK(max_concurrency BETWEEN 1 AND 16);
     `,
+  },
+  {
+    version: 14,
+    id: "coordinator-description-v14",
+    sql: `ALTER TABLE coordinator_execution ADD COLUMN description TEXT;`,
   },
 ] as const
 

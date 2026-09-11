@@ -1050,7 +1050,11 @@ test("the Claude HelpV2 UI renders general, default, and custom command tabs", a
   }
 }, 20_000)
 
-test("V2 provider failures refresh the transcript and render the API error", async () => {
+test.each([
+  "HTTP 400: Model is unavailable",
+  "OpenAI Responses stream ended before a completion event was received.",
+  "gateway_concurrency_limit: Concurrency limit exceeded for user, please retry later",
+])("V2 provider failures refresh the transcript and render the API error: %s", async (message) => {
   const current = session("provider-error", "Provider error")
   const fallback = agentsFetch()
   let subscribed = false
@@ -1085,7 +1089,7 @@ test("V2 provider failures refresh the transcript and render the API error", asy
                     model: { providerID: "test", id: "model" },
                     content: [],
                     finish: "error",
-                    error: { type: "unknown", message: "HTTP 400: Model is unavailable" },
+                    error: { type: "unknown", message },
                     time: { created: Date.now(), completed: Date.now() },
                   },
                 ],
@@ -1106,12 +1110,12 @@ test("V2 provider failures refresh the transcript and render the API error", asy
           timestamp: Date.now(),
           sessionID: current.id,
           assistantMessageID: "msg_provider_error",
-          error: { type: "unknown", message: "HTTP 400: Model is unavailable" },
+          error: { type: "unknown", message },
         },
       },
     })
     await waitFor(() => messageLoads >= 2)
-    await waitFor(() => frontScreen(harness).includes("HTTP 400: Model is unavailable"))
+    await waitFor(() => frontScreen(harness).includes(message))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()

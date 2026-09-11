@@ -21,6 +21,7 @@ export function bootstrap(client: Client) {
   ])
   return {
     core,
+    recentActivity: core.then(() => client.session.recentActivity({}, { throwOnError: true })),
     // MCP prompts and skill discovery must not compete with initial model and
     // permission loading in the worker. They remain independent of each other.
     commands: core.then(() => client.command.list({}, { throwOnError: true })),

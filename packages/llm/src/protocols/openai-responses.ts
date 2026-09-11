@@ -201,7 +201,7 @@ const OpenAIResponsesStreamItem = Schema.Struct({
 type OpenAIResponsesStreamItem = Schema.Schema.Type<typeof OpenAIResponsesStreamItem>
 
 // OpenAI Responses surfaces provider failures in two related shapes. The
-// streaming `error` event carries the details at the top level
+// streaming `error` event carries the details at the top level or under error
 // (`{ type: "error", code, message, param, sequence_number }`), while
 // `response.failed` carries them under `response.error`. We capture both so
 // the parser can surface a useful provider-error message in either path.
@@ -232,10 +232,12 @@ const OpenAIResponsesEvent = Schema.Struct({
   code: Schema.optional(Schema.String),
   message: Schema.optional(Schema.String),
   param: Schema.optional(Schema.String),
+  error: optionalNull(OpenAIResponsesErrorPayload),
 })
 type OpenAIResponsesEvent = Schema.Schema.Type<typeof OpenAIResponsesEvent>
 
 interface ParserState {
+  readonly terminal: boolean
   readonly tools: ToolStream.State<string>
   readonly hasFunctionCall: boolean
   readonly lifecycle: Lifecycle.State
@@ -931,7 +933,7 @@ const onResponseFinish = (state: ParserState, event: OpenAIResponsesEvent): Step
           })
         : undefined,
   })
-  return [{ ...state, lifecycle }, events]
+  return [{ ...state, lifecycle, terminal: true }, events]
 }
 
 // Build a single human-readable message from whatever the provider supplied.
@@ -940,15 +942,14 @@ const onResponseFinish = (state: ParserState, event: OpenAIResponsesEvent): Step
 // the bare message — production rate limits and context-length failures used
 // to be indistinguishable from generic stream drops.
 const providerErrorMessage = (event: OpenAIResponsesEvent, fallback: string): string => {
-  const nested = event.response?.error ?? undefined
-  const message = event.message || nested?.message || undefined
-  const code = event.code || nested?.code || undefined
+  const message = event.message || event.error?.message || event.response?.error?.message || undefined
+  const code = event.code || event.error?.code || event.response?.error?.code || undefined
   if (message && code) return `${code}: ${message}`
   return message || code || fallback
 }
 
 const providerError = (event: OpenAIResponsesEvent, fallback: string) => {
-  const code = event.code || event.response?.error?.code || undefined
+  const code = event.code || event.error?.code || event.response?.error?.code || undefined
   const message = providerErrorMessage(event, fallback)
   return LLMEvent.providerError({
     message,
@@ -957,12 +958,12 @@ const providerError = (event: OpenAIResponsesEvent, fallback: string) => {
 }
 
 const onResponseFailed = (state: ParserState, event: OpenAIResponsesEvent): StepResult => [
-  state,
+  { ...state, terminal: true },
   [providerError(event, "OpenAI Responses response failed")],
 ]
 
 const onError = (state: ParserState, event: OpenAIResponsesEvent): StepResult => [
-  state,
+  { ...state, terminal: true },
   [providerError(event, "OpenAI Responses stream error")],
 ]
 
@@ -1011,6 +1012,7 @@ export const protocol = Protocol.make({
   stream: {
     event: Protocol.jsonEvent(OpenAIResponsesEvent),
     initial: (request) => ({
+      terminal: false,
       hasFunctionCall: false,
       tools: ToolStream.empty<string>(),
       lifecycle: Lifecycle.initial(),
@@ -1019,6 +1021,14 @@ export const protocol = Protocol.make({
     }),
     step,
     terminal: (event) => TERMINAL_TYPES.has(event.type),
+    onHalt: (state) =>
+      state.terminal
+        ? NO_EVENTS
+        : [
+            LLMEvent.providerError({
+              message: "OpenAI Responses stream ended before a completion event was received.",
+            }),
+          ],
   },
 })
 

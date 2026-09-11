@@ -22,6 +22,7 @@ it.instance("session usage sums legacy turns and counts tools without exposing t
   const info = yield* sessions.create({})
   yield* insertLegacy(info.id)
   expect(yield* sessions.usage([info.id])).toEqual({ [info.id]: { tokenCount: 360, toolCount: 2 } })
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 160, toolCount: 2 } })
 }))
 
 it.instance("session usage reads cumulative V2 counters and counts projected tools", () => Effect.gen(function* () {
@@ -29,6 +30,7 @@ it.instance("session usage reads cumulative V2 counters and counts projected too
   const info = yield* sessions.create({})
   yield* insertProjected(info.id)
   expect(yield* sessions.usage([info.id])).toEqual({ [info.id]: { tokenCount: 1500, toolCount: 2 } })
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 5, toolCount: 2 } })
 }))
 
 it.instance("session usage prefers V2 without double counting legacy rows", () => Effect.gen(function* () {
@@ -37,6 +39,7 @@ it.instance("session usage prefers V2 without double counting legacy rows", () =
   yield* insertLegacy(info.id)
   yield* insertProjected(info.id)
   expect(yield* sessions.usage([info.id, info.id])).toEqual({ [info.id]: { tokenCount: 1500, toolCount: 2 } })
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 5, toolCount: 2 } })
 }))
 
 it.instance("session usage handles missing and empty sessions in a mixed batch", () => Effect.gen(function* () {
@@ -48,11 +51,29 @@ it.instance("session usage handles missing and empty sessions in a mixed batch",
   yield* insertProjected(projected.id)
   expect(yield* sessions.usage([])).toEqual({})
   expect(yield* sessions.usage([SessionID.make("ses_missing_usage")])).toEqual({})
+  expect(yield* sessions.usage([empty.id], "context")).toEqual({ [empty.id]: { tokenCount: 0, toolCount: 0 } })
   expect(yield* sessions.usage([populated.id, projected.id, SessionID.make("ses_missing_usage"), empty.id])).toEqual({
     [populated.id]: { tokenCount: 360, toolCount: 2 },
     [projected.id]: { tokenCount: 1500, toolCount: 2 },
     [empty.id]: { tokenCount: 0, toolCount: 0 },
   })
+}))
+
+it.instance("context usage follows a smaller settled turn and ignores an empty streaming stub without changing accounting", () => Effect.gen(function* () {
+  const sessions = yield* Session.Service
+  const database = yield* Database.Service
+  const info = yield* sessions.create({})
+  yield* insertProjected(info.id)
+  const messageID = MessageID.ascending()
+  const data = (input: number) => JSON.stringify({ content: [], tokens: { input, output: 2, reasoning: 3, cache: { read: 10, write: 20 } } })
+  yield* database.db.run(sql`insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values
+    (${messageID}, ${info.id}, 'assistant', 4, 4, 4, ${data(1000)}),
+    (${MessageID.ascending()}, ${info.id}, 'assistant', 5, 5, 5, ${JSON.stringify({ content: [], tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } })})`)
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 1035, toolCount: 2 } })
+  yield* database.db.run(sql`update session_message set data = ${data(100)} where id = ${messageID}`)
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 135, toolCount: 2 } })
+  expect(yield* sessions.usage([info.id], "context")).toEqual({ [info.id]: { tokenCount: 135, toolCount: 2 } })
+  expect(yield* sessions.usage([info.id])).toEqual({ [info.id]: { tokenCount: 1500, toolCount: 2 } })
 }))
 
 it.instance("session usage excludes sessions owned by another project", () => Effect.gen(function* () {

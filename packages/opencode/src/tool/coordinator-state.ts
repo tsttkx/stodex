@@ -278,6 +278,7 @@ export interface CoordinatorExecution {
   directory: string
   root_session_id: string
   label?: string
+  description?: string
   created_at: number
   status: CoordinatorExecutionStatus
   legacy: boolean
@@ -508,6 +509,7 @@ export function createCoordinatorExecution(input: {
   session_id: string
   mode: "ensure" | "new"
   label?: string
+  description?: string
   allow_parallel?: boolean
   /** true = 创建即 paused（硬确认门闸）：蓝图发布不会自动执行，用户确认后 resume 才启动调度。工具入口一律为 true。 */
   start_paused?: boolean
@@ -538,6 +540,7 @@ export function createCoordinatorExecution(input: {
         directory: "",
         root_session_id: input.session_id,
         ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
+        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
         created_at: Date.now(),
         status: input.start_paused ? "paused" : "active",
         legacy: false,
@@ -552,13 +555,14 @@ export function createCoordinatorExecution(input: {
       database
         .statement(
           "INSERT INTO coordinator_execution " +
-            "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, root_session_id, label, description, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           created.id,
           created.root_session_id,
           created.label ?? null,
+          created.description ?? null,
           created.created_at,
           created.status,
           0,
@@ -579,6 +583,7 @@ export function importLegacyCoordinatorExecution(input: {
   project_directory: string
   session_id: string
   label?: string
+  description?: string
   allow_parallel?: boolean
   start_paused?: boolean
   max_concurrency?: number
@@ -607,6 +612,7 @@ export function importLegacyCoordinatorExecution(input: {
     directory: "",
     root_session_id: input.session_id,
     ...(input.label?.trim() ? { label: input.label.trim().slice(0, 160) } : {}),
+    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
     created_at: Date.now(),
     status: input.start_paused ? "paused" : "active",
     legacy: true,
@@ -639,6 +645,7 @@ export function importLegacyCoordinatorExecution(input: {
       execution_id: created.id,
       root_session_id: created.root_session_id,
       label: created.label,
+      description: created.description,
       created_at: new Date(created.created_at).toISOString(),
       status: created.status,
       review_protocol: created.review_protocol,
@@ -664,13 +671,14 @@ export function importLegacyCoordinatorExecution(input: {
           database
             .statement(
               "INSERT INTO coordinator_execution " +
-                "(id, root_session_id, label, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
-                "VALUES (?, ?, ?, ?, ?, 1, 'text', 'legacy', ?)",
+                "(id, root_session_id, label, description, created_at, status, legacy, review_protocol, context_protocol, max_concurrency) " +
+                "VALUES (?, ?, ?, ?, ?, ?, 1, 'text', 'legacy', ?)",
             )
             .run(
               created.id,
               created.root_session_id,
               created.label ?? null,
+              created.description ?? null,
               created.created_at,
               created.status,
               created.max_concurrency,
@@ -702,7 +710,7 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
     const rows = sessionID
       ? database
           .statement(
-            "SELECT DISTINCT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, " +
+            "SELECT DISTINCT e.id, e.root_session_id, e.label, e.description, e.created_at, e.status, e.legacy, " +
               "e.graph_revision, e.last_resumed_revision, e.graph_hash, e.control_epoch, e.max_concurrency, e.review_protocol, e.context_protocol " +
               "FROM coordinator_execution e JOIN coordinator_session_execution_history h ON h.execution_id = e.id " +
               "WHERE h.session_id = ? ORDER BY e.created_at DESC",
@@ -710,7 +718,7 @@ export function listCoordinatorExecutions(projectDir: string, sessionID?: string
           .all<ExecutionRow>(sessionID)
       : database
           .statement(
-            "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
+            "SELECT id, root_session_id, label, description, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
               "max_concurrency, review_protocol, context_protocol " +
               "FROM coordinator_execution ORDER BY created_at DESC",
           )
@@ -1102,11 +1110,29 @@ function requestTaskJobCancellations(database: CoordinatorDatabase, executionID:
     .all<{ id: string }>(executionID, taskID)
 }
 
+function isCurrentTaskJob(
+  database: CoordinatorDatabase,
+  executionID: string,
+  taskID: string,
+  task: TaskRuntime,
+  jobID: string,
+) {
+  if (!("job_id" in task.state) || task.state.job_id !== jobID) return false
+  return Boolean(
+    database
+      .statement(
+        "SELECT id FROM coordinator_job WHERE execution_id = ? AND task_id = ? AND id = ? AND status IN ('claimed', 'running')",
+      )
+      .get<{ id: string }>(executionID, taskID, jobID),
+  )
+}
+
 /** cancel_task：终止单个 DAG 节点（终态，不再自动执行）。completed 不可取消——作废已完成产物走蓝图替代任务。 */
 export function cancelCoordinatorTask(
   execution: CoordinatorExecution,
   taskID: string,
   reason?: string,
+  expectedJobID?: string,
 ): CoordinatorTaskControlResult {
   const graph = readTaskGraph(execution)
   const result = withDatabase(execution.project_directory, (database) =>
@@ -1122,6 +1148,9 @@ export function cancelCoordinatorTask(
         (graph ? migrateRuntime(graph, execution) : null)
       const task = runtime?.tasks[taskID]
       if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      // Check inside the mutation transaction so a delayed UI action cannot cancel a replacement Agent.
+      if (expectedJobID && !isCurrentTaskJob(database, execution.id, taskID, task, expectedJobID))
+        return taskControlFailure("所选 Agent 已结束或已被替换，请刷新后再操作")
       if (task.state.kind === "cancelled") return { ok: true, state: "cancelled", killed: 0 }
       if (task.state.kind === "completed") {
         return taskControlFailure(
@@ -1148,6 +1177,7 @@ export function retryCoordinatorTask(
   execution: CoordinatorExecution,
   taskID: string,
   clarification?: string,
+  expectedJobID?: string,
 ): CoordinatorTaskControlResult {
   const graph = readTaskGraph(execution)
   const result = withDatabase(execution.project_directory, (database) =>
@@ -1163,6 +1193,8 @@ export function retryCoordinatorTask(
         (graph ? migrateRuntime(graph, execution) : null)
       const task = runtime?.tasks[taskID]
       if (!runtime || !task) return taskControlFailure(`任务 ${taskID} 不存在于运行时`)
+      if (expectedJobID && !isCurrentTaskJob(database, execution.id, taskID, task, expectedJobID))
+        return taskControlFailure("所选 Agent 已结束或已被替换，请刷新后再操作")
       if (task.state.kind === "completed") return taskControlFailure(`任务 ${taskID} 已完成，绝不重做`)
       if (task.state.kind === "cancelled") {
         return taskControlFailure(`任务 ${taskID} 已取消（终态）；要恢复它请让 architect 发布替代任务`)
@@ -3698,6 +3730,7 @@ function ensureExecutionDirectory(execution: CoordinatorExecution) {
       execution_id: execution.id,
       root_session_id: execution.root_session_id,
       label: execution.label,
+      description: execution.description,
       created_at: new Date(execution.created_at).toISOString(),
       status: execution.status,
       review_protocol: execution.review_protocol,
@@ -3927,6 +3960,7 @@ type ExecutionRow = {
   id: string
   root_session_id: string
   label: string | null
+  description: string | null
   created_at: number
   status: CoordinatorExecution["status"]
   legacy: number
@@ -4028,7 +4062,7 @@ function orphanExpiredJobs(
 function executionForSession(database: CoordinatorDatabase, projectDir: string, sessionID: string) {
   const row = database
     .statement(
-      "SELECT e.id, e.root_session_id, e.label, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
+      "SELECT e.id, e.root_session_id, e.label, e.description, e.created_at, e.status, e.legacy, e.graph_revision, e.graph_hash, " +
         "e.last_resumed_revision, e.control_epoch, e.max_concurrency, e.review_protocol, e.context_protocol " +
         "FROM coordinator_session_binding b JOIN coordinator_execution e ON e.id = b.execution_id " +
         "WHERE b.session_id = ?",
@@ -4040,7 +4074,7 @@ function executionForSession(database: CoordinatorDatabase, projectDir: string, 
 function executionByID(database: CoordinatorDatabase, projectDir: string, executionID: string) {
   const row = database
     .statement(
-      "SELECT id, root_session_id, label, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
+      "SELECT id, root_session_id, label, description, created_at, status, legacy, graph_revision, last_resumed_revision, graph_hash, control_epoch, " +
         "max_concurrency, review_protocol, context_protocol " +
         "FROM coordinator_execution WHERE id = ?",
     )
@@ -4055,6 +4089,7 @@ function executionFromRow(projectDir: string, row: ExecutionRow): CoordinatorExe
     directory: executionDirectory(projectDir, row.id),
     root_session_id: row.root_session_id,
     ...(row.label ? { label: row.label } : {}),
+    ...(row.description ? { description: row.description } : {}),
     created_at: row.created_at,
     status: row.status,
     legacy: row.legacy === 1,

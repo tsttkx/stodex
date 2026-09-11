@@ -86,8 +86,18 @@ export const AgentAttachment = Schema.Struct({
 }).annotate({ identifier: "Prompt.AgentAttachment" })
 
 export interface Prompt extends Schema.Schema.Type<typeof Prompt> {}
+export interface Subtask extends Schema.Schema.Type<typeof Subtask> {}
+export const Subtask = Schema.Struct({
+  agent: Schema.String,
+  description: Schema.String,
+  prompt: Schema.String,
+  model: Model.Ref.pipe(optional),
+  command: Schema.String.pipe(optional),
+}).annotate({ identifier: "Prompt.Subtask" })
+
 export const Prompt = Schema.Struct({
   text: Schema.String,
+  subtask: Subtask.pipe(optional),
   files: Schema.Array(FileAttachment).pipe(optional),
   agents: Schema.Array(AgentAttachment).pipe(optional),
   additionalDirectories: Schema.Array(Schema.String).pipe(optional),
@@ -105,6 +115,7 @@ export const Prompt = Schema.Struct({
         input: Pick<
           Prompt,
           | "text"
+          | "subtask"
           | "files"
           | "agents"
           | "additionalDirectories"
@@ -117,6 +128,7 @@ export const Prompt = Schema.Struct({
       ) =>
         schema.make({
           text: input.text,
+          ...(input.subtask === undefined ? {} : { subtask: input.subtask }),
           ...(input.files === undefined ? {} : { files: input.files }),
           ...(input.agents === undefined ? {} : { agents: input.agents }),
           ...(input.additionalDirectories === undefined

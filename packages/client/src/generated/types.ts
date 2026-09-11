@@ -145,6 +145,7 @@ export type AgentsListOutput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: "mode"
     }>
     readonly hooks?: {
       readonly PreToolUse?: ReadonlyArray<{
@@ -1581,6 +1582,13 @@ export type SessionsPromptInput = {
     readonly id?: string | null
     readonly prompt: {
       readonly text: string
+      readonly subtask?: {
+        readonly agent: string
+        readonly description: string
+        readonly prompt: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly command?: string
+      }
       readonly files?: ReadonlyArray<{
         readonly uri: string
         readonly name?: string
@@ -1621,6 +1629,13 @@ export type SessionsPromptInput = {
     readonly id?: string | null
     readonly prompt: {
       readonly text: string
+      readonly subtask?: {
+        readonly agent: string
+        readonly description: string
+        readonly prompt: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly command?: string
+      }
       readonly files?: ReadonlyArray<{
         readonly uri: string
         readonly name?: string
@@ -1661,6 +1676,13 @@ export type SessionsPromptInput = {
     readonly id?: string | null
     readonly prompt: {
       readonly text: string
+      readonly subtask?: {
+        readonly agent: string
+        readonly description: string
+        readonly prompt: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly command?: string
+      }
       readonly files?: ReadonlyArray<{
         readonly uri: string
         readonly name?: string
@@ -1701,6 +1723,13 @@ export type SessionsPromptInput = {
     readonly id?: string | null
     readonly prompt: {
       readonly text: string
+      readonly subtask?: {
+        readonly agent: string
+        readonly description: string
+        readonly prompt: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly command?: string
+      }
       readonly files?: ReadonlyArray<{
         readonly uri: string
         readonly name?: string
@@ -1746,6 +1775,13 @@ export type SessionsPromptOutput = {
     readonly sessionID: string
     readonly prompt: {
       readonly text: string
+      readonly subtask?: {
+        readonly agent: string
+        readonly description: string
+        readonly prompt: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly command?: string
+      }
       readonly files?: ReadonlyArray<{
         readonly uri: string
         readonly mime: string
@@ -1855,6 +1891,13 @@ export type SessionsContextOutput = {
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
         readonly text: string
+        readonly subtask?: {
+          readonly agent: string
+          readonly description: string
+          readonly prompt: string
+          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+          readonly command?: string
+        }
         readonly files?: ReadonlyArray<{
           readonly uri: string
           readonly mime: string
@@ -2226,6 +2269,13 @@ export type SessionsHistoryOutput = {
           readonly messageID: string
           readonly prompt: {
             readonly text: string
+            readonly subtask?: {
+              readonly agent: string
+              readonly description: string
+              readonly prompt: string
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+              readonly command?: string
+            }
             readonly files?: ReadonlyArray<{
               readonly uri: string
               readonly mime: string
@@ -2279,6 +2329,13 @@ export type SessionsHistoryOutput = {
           readonly messageID: string
           readonly prompt: {
             readonly text: string
+            readonly subtask?: {
+              readonly agent: string
+              readonly description: string
+              readonly prompt: string
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+              readonly command?: string
+            }
             readonly files?: ReadonlyArray<{
               readonly uri: string
               readonly mime: string
@@ -2787,6 +2844,13 @@ export type SessionsEventsOutput =
         readonly messageID: string
         readonly prompt: {
           readonly text: string
+          readonly subtask?: {
+            readonly agent: string
+            readonly description: string
+            readonly prompt: string
+            readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+            readonly command?: string
+          }
           readonly files?: ReadonlyArray<{
             readonly uri: string
             readonly mime: string
@@ -2840,6 +2904,13 @@ export type SessionsEventsOutput =
         readonly messageID: string
         readonly prompt: {
           readonly text: string
+          readonly subtask?: {
+            readonly agent: string
+            readonly description: string
+            readonly prompt: string
+            readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+            readonly command?: string
+          }
           readonly files?: ReadonlyArray<{
             readonly uri: string
             readonly mime: string
@@ -3296,6 +3367,13 @@ export type SessionsMessageOutput = {
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
         readonly text: string
+        readonly subtask?: {
+          readonly agent: string
+          readonly description: string
+          readonly prompt: string
+          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+          readonly command?: string
+        }
         readonly files?: ReadonlyArray<{
           readonly uri: string
           readonly mime: string
@@ -3508,6 +3586,13 @@ export type MessagesListOutput = {
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
         readonly text: string
+        readonly subtask?: {
+          readonly agent: string
+          readonly description: string
+          readonly prompt: string
+          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+          readonly command?: string
+        }
         readonly files?: ReadonlyArray<{
           readonly uri: string
           readonly mime: string

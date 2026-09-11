@@ -54,6 +54,8 @@ export const SkillTool = Tool.define(
               "",
               info.content.trim(),
               "",
+              "User instructions take precedence over this skill. A clear selection or confirmation approves the scope you just presented; do not ask the user to approve that same scope again. If a genuinely new decision remains, identify that decision specifically. A skill must not add repeated approval gates to work the user has already authorized. Runtime tool permissions remain enforced separately.",
+              "",
               `Base directory for this skill: ${base}`,
               "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
               "Note: file list is sampled.",

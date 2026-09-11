@@ -14,9 +14,8 @@ export function Welcome({ version = packageInfo.version, directory }: { version?
     return value === "default" ? undefined : value
   })
   const sessionDirectory = useAppState((state) => selectSession(state)?.directory)
-  const sessions = useAppState((state) => state.sessions)
+  const activities = useAppState((state) => state.recentActivity)
   const cwd = directory ?? sessionDirectory ?? process.cwd()
-  const activities = sessions.filter(session => session.directory === cwd).slice(0, 3)
   const layoutMode = getLayoutMode(columns)
   const dimensions = calculateLayoutDimensions(columns, layoutMode, Math.min(32, Math.floor(columns * 0.3)))
   const textWidth = layoutMode === "horizontal" ? dimensions.rightWidth : Math.max(1, columns - 4)
@@ -43,7 +42,7 @@ export function Welcome({ version = packageInfo.version, directory }: { version?
             <Text>Run /terminal-setup to configure your terminal.</Text>
             <Box flexDirection="column" borderStyle="single" borderColor={accent} borderDimColor borderBottom={false} borderLeft={false} borderRight={false} minHeight={5}>
               <Text bold color={accent}>Recent activity</Text>
-              {activities.length ? activities.map(session => <Text key={session.id}>{truncateToWidth(session.title, textWidth)}</Text>) : <Text dimColor>No recent activity</Text>}
+              {activities?.length ? activities.map(activity => <Text key={activity.sessionID}>{truncateToWidth(activity.prompt.trim().split(/\r?\n/)[0] ?? "", textWidth)}</Text>) : <Text dimColor>No recent activity</Text>}
             </Box>
             <Box flexDirection="column" borderStyle="single" borderColor={accent} borderDimColor borderBottom={false} borderLeft={false} borderRight={false}>
               <Text>{truncateToWidth(modelLine, textWidth)}</Text>

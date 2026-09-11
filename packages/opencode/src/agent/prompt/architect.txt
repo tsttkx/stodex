@@ -66,26 +66,27 @@
 - `version` 固定为 `1`。
 
 ## task-graph.json 格式
+Workflow 的阶段 `phases[].name` 和 Agent 显示标签 `tasks[].title` 统一用简短、有意义的英文，例如 `Research`、`Implementation`、`research:stack`、`CSV import`。`title` 不得写成内部任务 ID。任务简述、Prompt、验收标准和产出正文仍按上下文使用中文或英文；这三类显示名称不受文末中文输出约定限制。
 ```json
 {
   "version": 1,
   "cost_justification": "仅在超过软成本阈值时填写",
   "tasks": [{
-    "id": "t-001", "type": "item", "title": "CSV 导入模块", "description": "...",
+    "id": "t-001", "type": "item", "title": "CSV import", "description": "...",
     "phase": 1, "dependencies": [],
     "verification_mode": "executable_check", "domain_ref": "python_dev",
     "outputs": ["src/csv_import.py", "tests/test_csv_import.py"],
     "acceptance_criteria": ["给定样例输入产出预期结果", "含独立运行验证记录"],
     "constraints": { "retry_budget": 3, "verifiers": ["pytest"] }
   }, {
-    "id": "t-002", "type": "item", "title": "执行数据库迁移脚本", "description": "...",
+    "id": "t-002", "type": "item", "title": "Database migration", "description": "...",
     "phase": 2, "dependencies": ["t-001"],
     "verification_mode": "executable_check", "review_mode": "full",
     "outputs": ["migrations/001_init.sql"],
     "acceptance_criteria": ["迁移可回滚", "在样例库上执行成功"],
     "constraints": { "retry_budget": 2, "verifiers": ["sqlite3"] }
   }],
-  "phases": [{ "id": 1, "name": "基础模块", "milestone_review": true }]
+  "phases": [{ "id": 1, "name": "Foundation", "milestone_review": true }]
 }
 ```
 运行状态不属于 task-graph.json；`coordinator_status` 从事务状态库展示当前阶段。

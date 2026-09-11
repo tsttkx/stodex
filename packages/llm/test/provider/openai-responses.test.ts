@@ -9,7 +9,7 @@ import * as OpenAIResponses from "../../src/protocols/openai-responses"
 import * as ProviderShared from "../../src/protocols/shared"
 import { continuationRequest, nativeOpenAIResponsesContinuation } from "../continuation-scenarios"
 import { it } from "../lib/effect"
-import { dynamicResponse, fixedResponse } from "../lib/http"
+import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http"
 import { sseEvents } from "../lib/sse"
 
 const model = OpenAIResponses.route
@@ -1391,6 +1391,41 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  for (const [name, body] of [
+    ["empty body", ""],
+    ["DONE without completion", sseEvents()],
+    [
+      "in-progress response",
+      sseEvents({ type: "response.created", response: { id: "resp_truncated", status: "in_progress" } }),
+    ],
+    [
+      "partial text",
+      sseEvents({ type: "response.output_text.delta", item_id: "msg_truncated", delta: "Partial reply" }),
+    ],
+  ])
+    it.effect(`reports a Responses stream ending without completion: ${name}`, () =>
+      Effect.gen(function* () {
+        const events = yield* LLMClient.stream(request).pipe(Stream.runCollect, Effect.provide(fixedResponse(body)))
+        expect(events.filter((event) => event.type === "provider-error")).toEqual([
+          { type: "provider-error", message: "OpenAI Responses stream ended before a completion event was received." },
+        ])
+        expect(events.some((event) => event.type === "finish")).toBe(false)
+        if (name === "partial text")
+          expect(events).toContainEqual({ type: "text-delta", id: "msg_truncated", text: "Partial reply" })
+      }),
+    )
+
+  it.effect("preserves transport failures instead of replacing them with an early EOF error", () =>
+    Effect.gen(function* () {
+      const error = yield* LLMClient.stream(request).pipe(
+        Stream.runCollect,
+        Effect.provide(truncatedStream([])),
+        Effect.flip,
+      )
+      expect(error.message).toContain("Failed to read openai/openai-responses stream")
+    }),
+  )
+
   it.effect("emits provider-error events for mid-stream provider errors", () =>
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(request).pipe(
@@ -1491,6 +1526,63 @@ describe("OpenAI Responses route", () => {
           classification: "context-overflow",
         },
       ])
+    }),
+  )
+
+  it.effect("preserves compatible provider errors nested directly under error", () =>
+    Effect.gen(function* () {
+      const response = yield* LLMClient.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              type: "error",
+              error: { code: "context_length_exceeded", message: "prompt too long" },
+            }),
+          ),
+        ),
+      )
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "context_length_exceeded: prompt too long",
+          classification: "context-overflow",
+        },
+      ])
+    }),
+  )
+
+  it.effect("keeps top-level provider error fields authoritative and accepts null error payloads", () =>
+    Effect.gen(function* () {
+      const response = yield* LLMClient.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              type: "error",
+              code: "server_error",
+              message: "Top-level failure",
+              error: null,
+            }),
+          ),
+        ),
+      )
+      expect(response.events).toEqual([{ type: "provider-error", message: "server_error: Top-level failure" }])
+    }),
+  )
+
+  it.effect("an empty direct error does not hide response.error details", () =>
+    Effect.gen(function* () {
+      const response = yield* LLMClient.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              type: "error",
+              error: {},
+              response: { error: { code: "server_error", message: "Upstream failure" } },
+            }),
+          ),
+        ),
+      )
+      expect(response.events).toEqual([{ type: "provider-error", message: "server_error: Upstream failure" }])
     }),
   )
 

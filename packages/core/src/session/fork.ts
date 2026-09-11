@@ -35,6 +35,7 @@ export type Input = {
   readonly teamMemberName?: string
   readonly agent?: AgentV2.ID
   readonly permissions?: Permission.Ruleset
+  readonly model?: ModelV2.Ref
   readonly maxOutputTokensOverride?: number
   readonly maxTurns?: number
   readonly fallbackModel?: ModelV2.Ref
@@ -89,13 +90,14 @@ export const run = Effect.fn("SessionFork.run")(function* (
     parentID: input.parent.id,
     title: input.forkLabel,
     agent: input.agent ?? input.parent.agent,
-    model: input.parent.model,
+    model: input.model ?? input.parent.model,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     permission: permissions.map((rule) => ({
       permission: rule.action,
       pattern: rule.resource,
       action: rule.effect,
+      ...(rule.origin ? { origin: rule.origin } : {}),
     })),
     metadata: {
       ...input.metadata,

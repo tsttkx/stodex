@@ -70,7 +70,10 @@ export const SummarizePayload = Schema.Struct({
   auto: Schema.optional(Schema.Boolean),
 })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))
-export const CommandPayload = Schema.Struct(Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]))
+export const CommandPayload = Schema.Struct({
+  ...Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]),
+  runtime: Schema.optional(Schema.Literal("v2")),
+})
 export const SideQuestionPayload = Schema.Struct({
   question: Schema.String,
   maxOutputTokens: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -83,6 +86,7 @@ export const PermissionResponsePayload = Schema.Struct({
 
 export const SessionPaths = {
   list: root,
+  recentActivity: `${root}/recent-activity`,
   status: `${root}/status`,
   get: `${root}/:sessionID`,
   children: `${root}/:sessionID/children`,
@@ -133,6 +137,10 @@ export const SessionApi = HttpApi.make("session")
             description: "Get a list of all OpenCode sessions, sorted by most recently updated.",
           }),
         ),
+        HttpApiEndpoint.get("recentActivity", SessionPaths.recentActivity, {
+          query: WorkspaceRoutingQuery,
+          success: Schema.Array(Session.RecentActivity),
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.recentActivity", summary: "Read first user prompts for recent conversations" })),
         HttpApiEndpoint.get("status", SessionPaths.status, {
           query: WorkspaceRoutingQuery,
           success: described(StatusMap, "Get session status"),
@@ -146,9 +154,12 @@ export const SessionApi = HttpApi.make("session")
         ),
         HttpApiEndpoint.post("usage", `${root}/usage`, {
           query: WorkspaceRoutingQuery,
-          payload: Schema.Struct({ sessionIDs: Schema.Array(SessionID).check(Schema.isMaxLength(100)) }),
+          payload: Schema.Struct({
+            sessionIDs: Schema.Array(SessionID).check(Schema.isMaxLength(100)),
+            mode: Schema.optional(Schema.Literal("context")),
+          }),
           success: Schema.Record(Schema.String, Schema.Struct({ tokenCount: Schema.Finite, toolCount: Schema.Finite })),
-        }).annotateMerge(OpenApi.annotations({ identifier: "session.usage", summary: "Read cumulative session usage without transcripts" })),
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.usage", summary: "Read session usage without transcripts; context mode returns the latest measured turn" })),
         HttpApiEndpoint.get("get", SessionPaths.get, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,

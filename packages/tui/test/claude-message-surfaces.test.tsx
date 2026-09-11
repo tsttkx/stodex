@@ -22,6 +22,47 @@ import { adaptSessionMessages } from "../src-ink/state"
 import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
 
+test.each([false, true])("auto mode classifier denial is identified in the native transcript with verbose=%s", async (verbose) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([{
+    type: "assistant", id: "auto-denied", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [{
+      type: "tool", id: "auto-curl", name: "bash", time: { created: 1, completed: 2 }, state: {
+        status: "error", input: { command: "curl https://api.internal.example.com/status" },
+        error: { type: "unknown", message: "Permission for this action has been denied. Reason: Unrecognized destination. Continue work that does not depend on this action. Do not bypass the restriction through alternative tools or commands." },
+      },
+    }],
+  }], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={verbose}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="auto-denied" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("Bash(curlhttps://api.internal.example.com/status)")
+  expect(output).toContain("Deniedbyautomodeclassifier")
+  expect(output).not.toContain("Continueworkthatdoesnotdepend")
+})
+
+test.each([
+  "Auto mode classifier is unavailable. The action was not executed.",
+  "HTTP 402: Insufficient Balance",
+])("ordinary tool errors keep their cause instead of becoming a classifier denial: %s", async (message) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([{
+    type: "assistant", id: "tool-error", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [{
+      type: "tool", id: "tool-error-call", name: "bash", time: { created: 1, completed: 2 }, state: {
+        status: "error", input: { command: "bun test" }, error: { type: "unknown", message },
+      },
+    }],
+  }], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="tool-error" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain(message.replaceAll(/\s+/g, ""))
+  expect(output).not.toContain("Deniedbyautomodeclassifier")
+})
+
 test.each([false, true])("Esc interruption renders cancelled V2 tools in the native transcript with verbose=%s", async (verbose) => {
   const bundles = adaptSessionMessages([{
     type: "assistant", id: "interrupted-search", agent: "general", model: { providerID: "test", id: "model" },
@@ -124,6 +165,33 @@ test("Monitor, Stop Task and Agent completion render persisted V2 output through
   expect(output).toContain('Monitorevent:"MONITOR_UI_TEST"')
   expect(output).toContain('Agent"AGENT_STALL_UI_TEST"finished·1m47s')
   expect(output).not.toContain("NaN")
+})
+
+test.each([false, true])("restored local command output and Static notifications remain visible with verbose=%s", async (verbose) => {
+  const saved: SessionMessage[] = [
+    { type: "synthetic", sessionID: "session", id: "local-command", text: "/summary", time: { created: 1 },
+      metadata: { displayRole: "user", memoryCommandOutput: true, modelVisible: false } },
+    { type: "synthetic", sessionID: "session", id: "local-output", text: "Session summary updated: RESTORED_SUMMARY", time: { created: 1 },
+      metadata: { displayRole: "assistant", memoryCommandOutput: true, modelVisible: false, parentID: "local-command" } },
+    { type: "synthetic", sessionID: "session", id: "static-notice", time: { created: 2 },
+      text: '<task-notification><task-id>static</task-id><task-type>local_workflow</task-type><status>failed</status><summary>Workflow RESTORED_STATIC failed</summary></task-notification>',
+      metadata: { displayRole: "user", taskNotification: true, modelVisible: true } },
+    { type: "synthetic", sessionID: "session", id: "static-hook-context", time: { created: 3 },
+      text: "<system-reminder>INTERNAL_STATIC_HOOK_CONTEXT</system-reminder>",
+      metadata: { displayRole: "user", taskNotification: false, modelVisible: true } },
+  ]
+  const adapted = adaptMessageBundles(adaptSessionMessages(JSON.parse(JSON.stringify(saved)), undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={verbose}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="restored-command" screen={verbose ? "transcript" : "prompt"}
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("RESTORED_SUMMARY")
+  expect(output).toContain("/summary")
+  expect(output).toContain("WorkflowRESTORED_STATICfailed")
+  expect(output).not.toContain("<task-notification>")
+  expect(output).not.toContain("INTERNAL_STATIC_HOOK_CONTEXT")
 })
 
 test.each([false, true])("Claude memory attachments render native summaries with verbose=%s", async (verbose) => {

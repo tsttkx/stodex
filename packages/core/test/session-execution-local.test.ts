@@ -44,6 +44,7 @@ describe("SessionExecutionLocal async admission wake", () => {
           const runner = Layer.succeed(
             SessionRunner.Service,
             SessionRunner.Service.of({
+              summarize: () => Effect.die("unused"),
               cacheSafeParams: () => Effect.die("unused"),
               contextRequest: () => Effect.succeed(undefined),
               drainMemoryExtraction: () => Effect.void,
@@ -115,6 +116,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
@@ -184,6 +186,78 @@ describe("SessionExecutionLocal async admission wake", () => {
     }),
   )
 
+  it("serializes manual summary after active provider work", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const summarized = yield* Deferred.make<void>()
+      const calls: string[] = []
+      let runs = 0
+      const runner = Layer.succeed(
+        SessionRunner.Service,
+        SessionRunner.Service.of({
+          cacheSafeParams: () => Effect.die("unused"),
+          contextRequest: () => Effect.succeed(undefined),
+          drainMemoryExtraction: () => Effect.void,
+          compact: () => Effect.die("unused"),
+          summarize: () =>
+            Effect.sync(() => calls.push("summary")).pipe(
+              Effect.andThen(Deferred.succeed(summarized, undefined)),
+              Effect.asVoid,
+            ),
+          releaseCacheSafeParams: () => Effect.void,
+          query: () => Effect.die("unused"),
+          run: (input) =>
+            Effect.sync(() => {
+              runs++
+              calls.push(`run:${input.force}`)
+              return runs
+            }).pipe(
+              Effect.flatMap((run) =>
+                run === 1 ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate))) : Effect.void,
+              ),
+            ),
+        }),
+      )
+      const location = { directory: AbsolutePath.make("/project") }
+      const map = Layer.succeed(LocationServiceMap.Service, {
+        get: () => runner,
+      } as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>)
+      const store = Layer.succeed(
+        SessionStore.Service,
+        SessionStore.Service.of({
+          get: () =>
+            Effect.succeed({
+              id: sessionID,
+              projectID: "global",
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+              title: "manual summary",
+              location,
+            } as SessionV2.Info),
+        } as unknown as SessionStore.Interface),
+      )
+      const layer = AppNodeBuilder.build(SessionExecutionLocal.node, [
+        [EventV2.node, events],
+        [SessionStore.node, store],
+        [LocationServiceMap.node, map],
+      ])
+
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        const running = yield* execution.resume(sessionID).pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        const summarizing = yield* execution.summarize(sessionID).pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        expect(yield* Deferred.isDone(summarized)).toBeFalse()
+
+        yield* Deferred.succeed(gate, undefined)
+        yield* Effect.all([Fiber.join(running), Fiber.join(summarizing)])
+        expect(calls).toEqual(["run:true", "summary"])
+      }).pipe(Effect.provide(layer), Effect.scoped)
+    }))
+
   it("drains Claude memory extraction only when the caller waits after the main response", () =>
     Effect.gen(function* () {
       const drainStarted = yield* Deferred.make<void>()
@@ -192,6 +266,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () =>
@@ -232,6 +307,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
@@ -281,6 +357,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
@@ -344,6 +421,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
@@ -404,6 +482,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
@@ -536,6 +615,7 @@ it(
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"),
           cacheSafeParams: () => Effect.die("unused"),
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,

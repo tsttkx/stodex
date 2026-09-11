@@ -58,13 +58,13 @@ export const make = Effect.gen(function* () {
     searchHint: "delegate work to a subagent",
     input: Input,
     output: Output,
-    toModelOutput: ({ output }) => [
+    toModelOutput: ({ input, output }) => [
       {
         type: "text" as const,
         text:
           output.status === "completed"
             ? output.content.map((part) => part.text).join("\n") || "(Subagent completed but returned no output.)"
-            : `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nBriefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
+            : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
       },
     ],
     execute: (input, context) =>

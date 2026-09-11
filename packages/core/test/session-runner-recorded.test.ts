@@ -102,6 +102,7 @@ const execution = Layer.effect(
       drain: (sessionID, force) => sessionRunner.run({ sessionID, force }),
     })
     return SessionExecution.Service.of({
+      summarize: () => Effect.die("unused"),
       active: coordinator.active,
       compact: sessionRunner.compact,
       shell: () => Effect.die("unused"),

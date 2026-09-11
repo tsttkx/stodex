@@ -82,12 +82,13 @@ type State = {
   builtin: Tool.Def[]
   task: TaskDef
   read: ReadDef
+  workflow: Tool.InferDef<typeof WorkflowTool>
 }
 
 export interface Interface {
   readonly ids: () => Effect.Effect<string[]>
   readonly all: () => Effect.Effect<Tool.Def[]>
-  readonly named: () => Effect.Effect<{ task: TaskDef; read: ReadDef }>
+  readonly named: () => Effect.Effect<{ task: TaskDef; read: ReadDef; workflow: Tool.InferDef<typeof WorkflowTool> }>
   readonly tools: (model: {
     providerID: ProviderV2.ID
     modelID: ModelV2.ID
@@ -297,6 +298,7 @@ const layer = Layer.effect(
           ],
           task: tool.task,
           read: tool.read,
+          workflow: tool.workflow,
         }
       }),
     )
@@ -395,7 +397,7 @@ const layer = Layer.effect(
 
     const named: Interface["named"] = Effect.fn("ToolRegistry.named")(function* () {
       const s = yield* InstanceState.get(state)
-      return { task: s.task, read: s.read }
+      return { task: s.task, read: s.read, workflow: s.workflow }
     })
 
     return Service.of({ ids, all, named, tools })

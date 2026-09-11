@@ -31,6 +31,7 @@ const builtIns = Layer.effectDiscard(
       "  Project MCP configuration: .mcp.json in the working directory and its parent directories",
       "  Stodex settings and permissions: settings.json and settings.local.json in the Stodex configuration directories",
       "  Use these Stodex configuration locations when giving configuration advice. Other applications' config files are not Stodex defaults.",
+      "  In replies, refer to Workflows and subagents by their existing names, titles or labels. Internal run, execution, session and agent IDs are for tool control, not display names; show them only when the user asks for identifiers or diagnostics.",
       "</env>",
     ].join("\n")
     const context = SystemContext.combine([

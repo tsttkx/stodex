@@ -16,6 +16,7 @@ export type RunWorkflowOptions = {
   args?: unknown
   runId: string
   workflowName?: string
+  description?: string
   ports: WorkflowPorts
   host: HostHandle
   signal: AbortSignal
@@ -78,7 +79,10 @@ export async function runWorkflow(
     type: 'run_started',
     runId: opts.runId,
     workflowName,
-    meta: parsed.meta,
+    meta:
+      opts.description === undefined
+        ? parsed.meta
+        : { ...parsed.meta, name: workflowName, description: opts.description },
   })
 
   // Sub-workflows share resources, while nesting depth remains local to each concurrent call chain.
@@ -123,6 +127,7 @@ export async function runWorkflow(
       ctx.resources.budget,
       ctx.signal,
     )
+    await ports.taskRegistrar.waitUntilResumed?.(opts.runId, ctx.signal)
     result = { status: 'completed', returnValue }
   } catch (e) {
     controller.abort()

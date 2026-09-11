@@ -39,6 +39,10 @@ export function BackgroundTaskStatus({
     )
   }
   if (tasks.length === 0) return null
+  if (tasks.some(task => task.type === "local_workflow")) {
+    const count = tasks.reduce((total, task) => total + (task.type === "local_workflow" ? task.agentCount : task.type === "local_agent" ? 1 : 0), 0)
+    return <Box onClick={() => onOpenDialog()}><Text color={selected ? "permission" : "subtle"}>← {count} agent{count === 1 ? "" : "s"}</Text></Box>
+  }
   return (
     <>
       <SummaryPill selected={selected} onClick={() => onOpenDialog()}>{pillLabel(tasks)}</SummaryPill>
