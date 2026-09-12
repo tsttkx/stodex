@@ -1104,7 +1104,9 @@
       },
       "devDependencies": {
         "@astrojs/check": "0.9.6",
+        "@opencode-ai/sdk": "workspace:*",
         "@playwright/test": "catalog:",
+        "@types/bun": "catalog:",
         "@types/node": "catalog:",
         "opencode": "workspace:*",
         "typescript": "catalog:",

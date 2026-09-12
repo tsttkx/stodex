@@ -39,7 +39,9 @@
     "vscode-languageserver-types": "3.17.5"
   },
   "devDependencies": {
+    "@opencode-ai/sdk": "workspace:*",
     "@playwright/test": "catalog:",
+    "@types/bun": "catalog:",
     "opencode": "workspace:*",
     "@types/node": "catalog:",
     "@astrojs/check": "0.9.6",
