@@ -1,8 +1,10 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
-import * as React from 'react';
+import React from 'react';
 import type { SettingSource } from 'src/utils/settings/constants.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../ink.js';
 import type { ResolvedAgent } from '../../tools/AgentTool/agentDisplay.js';
 import { AGENT_SOURCE_GROUPS, compareAgentsByName, getOverrideSourceLabel, resolveAgentModelDisplay } from '../../tools/AgentTool/agentDisplay.js';
@@ -20,7 +22,44 @@ type Props = {
   changes?: string[];
 };
 export function AgentsList(t0: Props): React.ReactNode {
-  const $ = _c(96);
+  const $ = c(96) as unknown[] & {
+  1: (ResolvedAgent[]);
+  3: (() => React.JSX.Element);
+  7: ((agent_0: ResolvedAgent) => React.JSX.Element);
+  10: ResolvedAgent[];
+  15: (() => void);
+  16: React.DependencyList;
+  22: ((e: KeyboardEvent) => void);
+  25: ((t9?: string) => React.JSX.Element);
+  27: ((title_0: string, groupAgents: ResolvedAgent[]) => React.JSX.Element | null);
+  29: (string);
+  41: typeof Box | undefined;
+  42: typeof Dialog | undefined;
+  43: React.ComponentProps<typeof Box>['flexDirection'];
+  44: (number | undefined);
+  45: (boolean | undefined);
+  46: (((e: KeyboardEvent) => void) | undefined);
+  47: (React.JSX.Element | undefined);
+  48: (React.JSX.Element | undefined);
+  49: (string | undefined);
+  50: (string | undefined);
+  51: (() => void) | undefined;
+  52: (boolean | undefined);
+  54: React.JSX.Element | typeof EARLY_RETURN_SENTINEL;
+  53: (false | React.JSX.Element | undefined);
+  57: (React.JSX.Element | undefined);
+  58: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  59: (React.JSX.Element);
+  60: (React.JSX.Element);
+  64: (false | React.JSX.Element);
+  68: (React.JSX.Element);
+  72: (React.JSX.Element);
+  74: (number);
+  76: (false | React.JSX.Element | undefined);
+  79: (React.JSX.Element | undefined);
+  87: (React.JSX.Element);
+  95: (React.JSX.Element);
+};
   const {
     source,
     agents,
@@ -52,7 +91,7 @@ export function AgentsList(t0: Props): React.ReactNode {
   const renderCreateNewOption = t2;
   let t3;
   if ($[4] !== isCreateNewSelected || $[5] !== selectedAgent?.agentType || $[6] !== selectedAgent?.source) {
-    t3 = agent_0 => {
+    t3 = (agent_0: ResolvedAgent) => {
       const isBuiltIn = agent_0.source === "built-in";
       const isSelected = !isBuiltIn && !isCreateNewSelected && selectedAgent?.agentType === agent_0.agentType && selectedAgent?.source === agent_0.source;
       const {
@@ -120,7 +159,7 @@ export function AgentsList(t0: Props): React.ReactNode {
   React.useEffect(t5, t6);
   let t7;
   if ($[17] !== isCreateNewSelected || $[18] !== onCreateNew || $[19] !== onSelect || $[20] !== selectableAgentsInOrder || $[21] !== selectedAgent) {
-    t7 = e => {
+    t7 = (e: KeyboardEvent) => {
       if (e.key === "return") {
         e.preventDefault();
         if (isCreateNewSelected && onCreateNew) {
@@ -143,7 +182,7 @@ export function AgentsList(t0: Props): React.ReactNode {
       }
       let currentPosition = 0;
       if (!isCreateNewSelected && selectedAgent) {
-        const agentIndex = selectableAgentsInOrder.findIndex((a_1: (BaseAgentDefinition & { getSystemPrompt: () => string; source: SettingSource; filename?: string; baseDir?: string; } & { overriddenBy?: AgentSource; }) | (BaseAgentDefinition & { getSystemPrompt: () => string; source: "plugin"; filename?: string; plugin: string; } & { overriddenBy?: AgentSource; })) => a_1.agentType === selectedAgent.agentType && a_1.source === selectedAgent.source);
+        const agentIndex = selectableAgentsInOrder.findIndex((a_1: ResolvedAgent) => a_1.agentType === selectedAgent.agentType && a_1.source === selectedAgent.source);
         if (agentIndex >= 0) {
           currentPosition = hasCreateOption ? agentIndex + 1 : agentIndex;
         }
@@ -173,7 +212,7 @@ export function AgentsList(t0: Props): React.ReactNode {
   const handleKeyDown = t7;
   let t8;
   if ($[23] !== renderAgent || $[24] !== sortedAgents) {
-    t8 = t9 => {
+    t8 = (t9?: string) => {
       const title = t9 === undefined ? "Built-in (always available):" : t9;
       const builtInAgents = sortedAgents.filter(_temp4);
       return <Box flexDirection="column" marginBottom={1} paddingLeft={2}><Text bold={true} dimColor={true}>{title}</Text>{builtInAgents.map(renderAgent)}</Box>;
@@ -187,7 +226,7 @@ export function AgentsList(t0: Props): React.ReactNode {
   const renderBuiltInAgentsSection = t8;
   let t9;
   if ($[26] !== renderAgent) {
-    t9 = (title_0, groupAgents) => {
+    t9 = (title_0: string, groupAgents: ResolvedAgent[]) => {
       if (!groupAgents.length) {
         return null;
       }
@@ -209,9 +248,10 @@ export function AgentsList(t0: Props): React.ReactNode {
     t10 = $[29];
   }
   const sourceTitle = t10;
-  let T0;
-  let T1;
-  let t11;
+  // These slots are read for rendering only after the cached early-return branch.
+  let T0!: typeof Box;
+  let T1!: typeof Dialog;
+  let t11: React.ComponentProps<typeof Box>['flexDirection'];
   let t12;
   let t13;
   let t14;
@@ -219,12 +259,12 @@ export function AgentsList(t0: Props): React.ReactNode {
   let t16;
   let t17;
   let t18;
-  let t19;
+  let t19!: () => void;
   let t20;
   let t21;
   let t22;
   if ($[30] !== changes || $[31] !== handleKeyDown || $[32] !== onBack || $[33] !== onCreateNew || $[34] !== renderAgent || $[35] !== renderAgentGroup || $[36] !== renderBuiltInAgentsSection || $[37] !== renderCreateNewOption || $[38] !== sortedAgents || $[39] !== source || $[40] !== sourceTitle) {
-    t22 = Symbol.for("react.early_return_sentinel");
+    t22 = EARLY_RETURN_SENTINEL;
     bb1: {
       const builtInAgents_0 = sortedAgents.filter(_temp5);
       const hasNoAgents = !sortedAgents.length || source !== "built-in" && !sortedAgents.some(_temp6);
@@ -241,7 +281,7 @@ export function AgentsList(t0: Props): React.ReactNode {
         let t24;
         let t25;
         let t26;
-        if ($[58] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[58] === MEMO_CACHE_SENTINEL) {
           t24 = <Text dimColor={true}>No agents found. Create specialized subagents that Claude can delegate to.</Text>;
           t25 = <Text dimColor={true}>Each subagent has its own context window, custom system prompt, and specific tools.</Text>;
           t26 = <Text dimColor={true}>Try creating: Code Reviewer, Code Simplifier, Security Reviewer, Tech Lead, or UX Reviewer.</Text>;
@@ -353,8 +393,8 @@ export function AgentsList(t0: Props): React.ReactNode {
     $[53] = t21;
     $[54] = t22;
   } else {
-    T0 = $[41];
-    T1 = $[42];
+    T0 = $[41]!;
+    T1 = $[42]!;
     t11 = $[43];
     t12 = $[44];
     t13 = $[45];
@@ -363,12 +403,12 @@ export function AgentsList(t0: Props): React.ReactNode {
     t16 = $[48];
     t17 = $[49];
     t18 = $[50];
-    t19 = $[51];
+    t19 = $[51]!;
     t20 = $[52];
     t21 = $[53];
     t22 = $[54];
   }
-  if (t22 !== Symbol.for("react.early_return_sentinel")) {
+  if (t22 !== EARLY_RETURN_SENTINEL) {
     return t22;
   }
   let t23;
@@ -401,10 +441,10 @@ export function AgentsList(t0: Props): React.ReactNode {
   }
   return t24;
 }
-function _temp1(a_9) {
+function _temp1(a_9: ResolvedAgent) {
   return a_9.source === "built-in";
 }
-function _temp0(a_8) {
+function _temp0(a_8: ResolvedAgent) {
   return a_8.source !== "built-in";
 }
 function _temp9(g_0: import("../../tools/AgentTool/agentDisplay.js").AgentSourceGroup) {
@@ -413,22 +453,22 @@ function _temp9(g_0: import("../../tools/AgentTool/agentDisplay.js").AgentSource
 function _temp8(a_6: ResolvedAgent) {
   return !a_6.overriddenBy;
 }
-function _temp7(a_5) {
+function _temp7(a_5: ResolvedAgent) {
   return a_5.source === "built-in";
 }
-function _temp6(a_4) {
+function _temp6(a_4: ResolvedAgent) {
   return a_4.source !== "built-in";
 }
-function _temp5(a_3) {
+function _temp5(a_3: ResolvedAgent) {
   return a_3.source === "built-in";
 }
-function _temp4(a_2) {
+function _temp4(a_2: ResolvedAgent) {
   return a_2.source === "built-in";
 }
 function _temp3(g: import("../../tools/AgentTool/agentDisplay.js").AgentSourceGroup) {
   return g.source !== "built-in";
 }
-function _temp2(a) {
+function _temp2(a: ResolvedAgent) {
   return a.source !== "built-in";
 }
 function _temp(agent: ResolvedAgent) {

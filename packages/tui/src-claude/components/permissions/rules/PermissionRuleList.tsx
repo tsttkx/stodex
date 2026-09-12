@@ -1,8 +1,9 @@
 import type { AppState } from '../../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import chalk from 'chalk';
 import figures from 'figures';
-import * as React from 'react';
+import React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState, useSetAppState } from 'src/state/AppState.js';
 import { applyPermissionUpdate, persistPermissionUpdate } from 'src/utils/permissions/PermissionUpdate.js';
@@ -11,7 +12,7 @@ import type { CommandResultDisplay } from '../../../types/command.js';
 import { Select } from '../../../components/CustomSelect/select.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { useSearchInput } from '../../../hooks/useSearchInput.js';
-import type { KeyboardEvent } from '../../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text, useTerminalFocus } from '../../../ink.js';
 import { useKeybinding } from '../../../keybindings/useKeybinding.js';
 import { type AutoModeDenial, getAutoModeDenials } from '../../../utils/autoModeDenials.js';
@@ -36,7 +37,10 @@ type RuleSourceTextProps = {
   rule: PermissionRule;
 };
 function RuleSourceText(t0: RuleSourceTextProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: (string);
+  3: (React.JSX.Element);
+};
   const {
     rule
   } = t0;
@@ -78,7 +82,27 @@ function RuleDetails(t0: {
   onDelete: () => void
   onCancel: () => void
 }): React.ReactNode {
-  const $ = _c(42);
+  const $ = c(42) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  2: (string);
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  17: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  19: (React.JSX.Element);
+  22: (React.JSX.Element);
+  24: (string);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  30: ((_: string) => void);
+  31: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  34: (React.JSX.Element);
+  38: (React.JSX.Element);
+  41: (React.JSX.Element);
+};
   const {
     rule,
     onDelete,
@@ -86,7 +110,7 @@ function RuleDetails(t0: {
   } = t0;
   const exitState = useExitOnCtrlCDWithKeybindings();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       context: "Confirmation"
     };
@@ -150,14 +174,14 @@ function RuleDetails(t0: {
   const footer = t7;
   if (rule.source === "policySettings") {
     let t8;
-    if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[16] === MEMO_CACHE_SENTINEL) {
       t8 = <Text bold={true} color="permission">Rule details</Text>;
       $[16] = t8;
     } else {
       t8 = $[16];
     }
     let t9;
-    if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[17] === MEMO_CACHE_SENTINEL) {
       t9 = <Text italic={true}>This rule is configured by managed settings and cannot be modified.{"\n"}Contact your system administrator for more information.</Text>;
       $[17] = t9;
     } else {
@@ -199,7 +223,7 @@ function RuleDetails(t0: {
     t9 = $[26];
   }
   let t10;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t10 = <Text>Are you sure you want to delete this permission rule?</Text>;
     $[27] = t10;
   } else {
@@ -215,7 +239,7 @@ function RuleDetails(t0: {
     t11 = $[30];
   }
   let t12;
-  if ($[31] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[31] === MEMO_CACHE_SENTINEL) {
     t12 = [{
       label: "Yes",
       value: "yes"
@@ -271,7 +295,15 @@ type RulesTabContentProps = {
 
 // Component for rendering rules tab content with full width support
 function RulesTabContent(props: RulesTabContentProps): React.ReactNode {
-  const $ = _c(26);
+  const $ = c(26) as unknown[] & {
+  3: (() => void);
+  4: ((boolean | (() => void))[]);
+  7: (() => void);
+  8: ((boolean | ((focused: boolean) => void) | undefined)[]);
+  14: (React.JSX.Element);
+  22: (React.JSX.Element);
+  25: (React.JSX.Element);
+};
   const {
     options,
     searchQuery,
@@ -371,7 +403,22 @@ function PermissionRulesTab(t0: {
   getRulesOptions: (tab: TabType, query?: string) => { options: Option[] }
   handleToolSelect: (value: string, tab: TabType) => void
 } & Omit<RulesTabContentProps, 'options' | 'onSelect'>): React.ReactNode {
-  const $ = _c(27);
+  const $ = c(27) as unknown[] & {
+  1: ((props: RulesTabContentProps) => React.ReactNode);
+  2: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("@anthropic/ink").BoxProps>) => React.ReactNode);
+  3: ((value: string, tab: TabType) => void);
+  4: ({ onCancel: () => void; isSearchMode: boolean; onHeaderFocusChange?: ((focused: boolean) => void) | undefined; cursorOffset?: number | undefined; isFocused: boolean; searchQuery: string; lastFocusedRuleKey: string | undefined; });
+  5: ({ options: Option[]; });
+  6: React.ComponentProps<typeof Box>['flexDirection'];
+  7: (number | undefined);
+  8: (React.JSX.Element);
+  9: ("allow" | "deny" | "ask");
+  10: ({ allow: string; ask: string; deny: string; }) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  15: ((v: string) => void);
+  20: (React.JSX.Element);
+  26: (React.JSX.Element);
+};
   let T0;
   let T1;
   let handleToolSelect;
@@ -392,10 +439,10 @@ function PermissionRulesTab(t0: {
     handleToolSelect = t6;
     rulesProps = t7;
     T1 = Box;
-    t2 = "column";
+    t2 = "column" as const;
     t3 = tab === "allow" ? 0 : undefined;
     let t8;
-    if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[10] === MEMO_CACHE_SENTINEL) {
       t8 = {
         allow: "Claude Code won't ask before using allowed tools.",
         ask: "Claude Code will always ask for confirmation before using these tools.",
@@ -480,14 +527,61 @@ type Props = {
   onRetryDenials?: (commands: string[]) => void;
 };
 export function PermissionRuleList(t0: Props): React.ReactNode {
-  const $ = _c(113);
+  const $ = c(113) as unknown[] & {
+  2: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[] } | typeof MEMO_CACHE_SENTINEL;
+  0: (readonly AutoModeDenial[]) | typeof MEMO_CACHE_SENTINEL;
+  1: ([]) | typeof MEMO_CACHE_SENTINEL;
+  3: ((s_0: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[]; }) => void) | typeof MEMO_CACHE_SENTINEL;
+  4: ((focused: boolean) => void) | typeof MEMO_CACHE_SENTINEL;
+  6: (Map<string, PermissionRule>);
+  8: (Map<string, PermissionRule>);
+  10: (Map<string, PermissionRule>);
+  14: ((tab: TabType, t7?: string) => { options: Option[]; rulesByKey: Map<string, PermissionRule>; });
+  15: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  17: ({ isActive: boolean; onExit: () => void; });
+  21: ((e: KeyboardEvent) => void);
+  23: ((selectedValue: string, tab_0: TabType) => void);
+  24: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  25: ((ruleValue: PermissionRuleValue, ruleBehavior: PermissionBehavior) => void) | typeof MEMO_CACHE_SENTINEL;
+  26: ((rules: PermissionRule[], unreachable: UnreachableRule[] | undefined) => void) | typeof MEMO_CACHE_SENTINEL;
+  27: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  28: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  29: ((path: string) => void) | typeof MEMO_CACHE_SENTINEL;
+  33: (() => void);
+  35: ({ context: string; isActive: boolean; });
+  40: (() => void);
+  41: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  44: (React.JSX.Element);
+  46: (React.JSX.Element);
+  48: (PermissionRuleValue[]);
+  50: ((toolPermissionContext_1: AppState["toolPermissionContext"]) => void);
+  55: (React.JSX.Element);
+  58: ((path_0: string, remember?: boolean) => void);
+  59: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  62: (React.JSX.Element);
+  64: (() => void);
+  65: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  67: ((toolPermissionContext_2: AppState["toolPermissionContext"]) => void);
+  72: (React.JSX.Element);
+  81: ({ searchQuery: string; isSearchMode: boolean; isFocused: boolean; onCancel: () => void; lastFocusedRuleKey: string | undefined; cursorOffset: number; getRulesOptions: (tab: TabType, t7?: string) => { options: Option[]; rulesByKey: Map<string, PermissionRule>; }; handleToolSelect: (selectedValue: string, tab_0: TabType) => void; onHeaderFocusChange: (focused: boolean) => void; });
+  82: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  84: (React.JSX.Element);
+  86: (React.JSX.Element);
+  88: (React.JSX.Element);
+  89: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  92: (React.JSX.Element);
+  100: (React.JSX.Element);
+  106: (React.JSX.Element);
+  109: (React.JSX.Element);
+  112: (React.JSX.Element);
+};
   const {
     onExit,
     initialTab,
     onRetryDenials
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getAutoModeDenials();
     $[0] = t1;
   } else {
@@ -496,7 +590,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const hasDenials = t1.length > 0;
   const defaultTab: TabType = initialTab ?? (hasDenials ? "recent" : "allow");
   let t2: [];
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = [];
     $[1] = t2;
   } else {
@@ -506,8 +600,8 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const toolPermissionContext = useAppState(_temp);
   const setAppState = useSetAppState();
   const isTerminalFocused = useTerminalFocus();
-  let t3;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  let t3: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[] };
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t3 = {
       approved: new Set(),
       retry: new Set(),
@@ -523,7 +617,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     denials: readonly AutoModeDenial[]
   }>(t3);
   let t4;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t4 = (s_0: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[]; }) => {
       denialStateRef.current = s_0;
     };
@@ -544,7 +638,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const [isSearchMode, setIsSearchMode] = useState(false);
   const [headerFocused, setHeaderFocused] = useState(true);
   let t5;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t5 = (focused: boolean) => {
       setHeaderFocused(focused);
     };
@@ -553,9 +647,9 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     t5 = $[4];
   }
   const handleHeaderFocusChange = t5;
-  let map;
+  let map: Map<string, PermissionRule>;
   if ($[5] !== toolPermissionContext) {
-    map = new Map();
+    map = new Map<string, PermissionRule>();
     getAllowRules(toolPermissionContext).forEach(rule => {
       map.set(jsonStringify(rule), rule);
     });
@@ -565,9 +659,9 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     map = $[6];
   }
   const allowRulesByKey = map;
-  let map_0;
+  let map_0: Map<string, PermissionRule>;
   if ($[7] !== toolPermissionContext) {
-    map_0 = new Map();
+    map_0 = new Map<string, PermissionRule>();
     getDenyRules(toolPermissionContext).forEach(rule_0 => {
       map_0.set(jsonStringify(rule_0), rule_0);
     });
@@ -577,9 +671,9 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     map_0 = $[8];
   }
   const denyRulesByKey = map_0;
-  let map_1;
+  let map_1: Map<string, PermissionRule>;
   if ($[9] !== toolPermissionContext) {
-    map_1 = new Map();
+    map_1 = new Map<string, PermissionRule>();
     getAskRules(toolPermissionContext).forEach(rule_1 => {
       map_1.set(jsonStringify(rule_1), rule_1);
     });
@@ -591,7 +685,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const askRulesByKey = map_1;
   let t6;
   if ($[11] !== allowRulesByKey || $[12] !== askRulesByKey || $[13] !== denyRulesByKey) {
-    t6 = (tab, t7) => {
+    t6 = (tab: TabType, t7?: string) => {
       const query = t7 === undefined ? "" : t7;
       const rulesByKey = (() => {
         switch (tab) {
@@ -610,7 +704,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
           case "workspace":
           case "recent":
             {
-              return new Map();
+              return new Map<string, PermissionRule>();
             }
         }
       })();
@@ -662,7 +756,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const isSearchModeActive = !selectedRule && !addingRuleToTab && !validatedRule && !isAddingWorkspaceDirectory && !removingDirectory;
   const t7 = isSearchModeActive && isSearchMode;
   let t8;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t8 = () => {
       setIsSearchMode(false);
     };
@@ -688,7 +782,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   } = useSearchInput(t9);
   let t10;
   if ($[18] !== isSearchMode || $[19] !== isSearchModeActive || $[20] !== setSearchQuery) {
-    t10 = e => {
+    t10 = (e: KeyboardEvent) => {
       if (!isSearchModeActive) {
         return;
       }
@@ -720,7 +814,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const handleKeyDown = t10;
   let t11;
   if ($[22] !== getRulesOptions) {
-    t11 = (selectedValue, tab_0) => {
+    t11 = (selectedValue: string, tab_0: TabType) => {
       const {
         rulesByKey: rulesByKey_0
       } = getRulesOptions(tab_0);
@@ -739,7 +833,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleToolSelect = t11;
   let t12;
-  if ($[24] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[24] === MEMO_CACHE_SENTINEL) {
     t12 = () => {
       setAddingRuleToTab(null);
     };
@@ -749,7 +843,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleRuleInputCancel = t12;
   let t13;
-  if ($[25] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[25] === MEMO_CACHE_SENTINEL) {
     t13 = (ruleValue: PermissionRuleValue, ruleBehavior: PermissionBehavior) => {
       setValidatedRule({
         ruleValue,
@@ -763,7 +857,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleRuleInputSubmit = t13;
   let t14;
-  if ($[26] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[26] === MEMO_CACHE_SENTINEL) {
     t14 = (rules: PermissionRule[], unreachable: UnreachableRule[] | undefined) => {
       setValidatedRule(null);
       for (const rule_3 of rules) {
@@ -782,7 +876,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleAddRulesSuccess = t14;
   let t15;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t15 = () => {
       setValidatedRule(null);
     };
@@ -792,7 +886,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleAddRuleCancel = t15;
   let t16;
-  if ($[28] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[28] === MEMO_CACHE_SENTINEL) {
     t16 = () => setIsAddingWorkspaceDirectory(true);
     $[28] = t16;
   } else {
@@ -800,7 +894,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const handleRequestAddDirectory = t16;
   let t17;
-  if ($[29] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[29] === MEMO_CACHE_SENTINEL) {
     t17 = (path: string) => setRemovingDirectory(path);
     $[29] = t17;
   } else {
@@ -811,7 +905,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   if ($[30] !== changes || $[31] !== onExit || $[32] !== onRetryDenials) {
     t18 = () => {
       const s_1 = denialStateRef.current;
-      const denialsFor = set => Array.from(set).map((idx: number) => s_1.denials[idx]).filter(_temp2);
+      const denialsFor = (set: Set<number>) => Array.from(set).map((idx: number) => s_1.denials[idx]).filter(_temp2);
       const retryDenials = denialsFor(s_1.retry);
       if (retryDenials.length > 0) {
         const commands = retryDenials.map(_temp3);
@@ -900,7 +994,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const handleDeleteRule = t21;
   if (selectedRule) {
     let t22;
-    if ($[41] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[41] === MEMO_CACHE_SENTINEL) {
       t22 = () => setSelectedRule(undefined);
       $[41] = t22;
     } else {
@@ -939,7 +1033,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     }
     let t23;
     if ($[49] !== setAppState) {
-      t23 = toolPermissionContext_1 => {
+      t23 = (toolPermissionContext_1: AppState['toolPermissionContext']) => {
         setAppState(prev_3 => ({
           ...prev_3,
           toolPermissionContext: toolPermissionContext_1
@@ -966,7 +1060,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   if (isAddingWorkspaceDirectory) {
     let t22;
     if ($[56] !== setAppState || $[57] !== toolPermissionContext) {
-      t22 = (path_0, remember) => {
+      t22 = (path_0: string, remember?: boolean) => {
         const destination: PermissionUpdateDestination = remember ? "localSettings" : "session";
         const permissionUpdate = {
           type: "addDirectories" as const,
@@ -991,7 +1085,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
       t22 = $[58];
     }
     let t23;
-    if ($[59] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[59] === MEMO_CACHE_SENTINEL) {
       t23 = () => setIsAddingWorkspaceDirectory(false);
       $[59] = t23;
     } else {
@@ -1021,7 +1115,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
       t22 = $[64];
     }
     let t23;
-    if ($[65] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[65] === MEMO_CACHE_SENTINEL) {
       t23 = () => setRemovingDirectory(null);
       $[65] = t23;
     } else {
@@ -1029,7 +1123,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     }
     let t24;
     if ($[66] !== setAppState) {
-      t24 = toolPermissionContext_2 => {
+      t24 = (toolPermissionContext_2: AppState['toolPermissionContext']) => {
         setAppState(prev_7 => ({
           ...prev_7,
           toolPermissionContext: toolPermissionContext_2
@@ -1082,7 +1176,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const isHidden = !!selectedRule || !!addingRuleToTab || !!validatedRule || isAddingWorkspaceDirectory || !!removingDirectory;
   const t23 = !isSearchMode;
   let t24;
-  if ($[82] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[82] === MEMO_CACHE_SENTINEL) {
     t24 = <Tab id="recent" title="Recently denied"><RecentDenialsTab onHeaderFocusChange={handleHeaderFocusChange} onStateChange={handleDenialStateChange} /></Tab>;
     $[82] = t24;
   } else {
@@ -1113,7 +1207,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     t27 = $[88];
   }
   let t28;
-  if ($[89] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[89] === MEMO_CACHE_SENTINEL) {
     t28 = <Text>Claude Code can read files in the workspace, and make edits when auto-accept edits is on.</Text>;
     $[89] = t28;
   } else {
