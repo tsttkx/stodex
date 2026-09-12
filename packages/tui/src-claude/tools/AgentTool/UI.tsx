@@ -17,7 +17,7 @@ import { ToolUseLoader } from '../../components/ToolUseLoader.js';
 import { Box, Text } from '../../ink.js';
 import { getDumpPromptsPath } from '../../services/api/dumpPrompts.js';
 import { findToolByName, type Tools } from '../../Tool.js';
-import type { AssistantMessage, Message, ProgressMessage } from '../../types/message.js';
+import type { Message, ProgressMessage } from '../../types/message.js';
 import type { AgentToolProgress } from '../../types/tools.js';
 import { count } from '../../utils/array.js';
 import { getSearchOrReadFromContent, getSearchReadSummaryText } from '../../utils/collapseReadSearch.js';
@@ -27,6 +27,7 @@ import { buildSubagentLookups, createAssistantMessage, EMPTY_LOOKUPS } from '../
 import type { ModelAlias } from '../../utils/model/aliases.js';
 import { getMainLoopModel, parseUserSpecifiedModel, renderModelName } from '../../utils/model/model.js';
 import type { Theme, ThemeName } from '../../utils/theme.js';
+import { getTokenCountFromUsage, getTokenUsage } from '../../utils/tokens.js';
 import type { outputSchema, Progress, RemoteLaunchedOutput } from './AgentTool.js';
 import { inputSchema } from './inputSchema.js';
 import { getAgentColor } from './agentColorManager.js';
@@ -48,11 +49,15 @@ function hasProgressMessage(data: Progress): data is AgentToolProgress {
     msg.message != null && Array.isArray(msg.message.content);
 }
 
-function agentContextTokens(usage: AssistantMessage['message']['usage']): number | null {
-  if (!usage) return null;
-  const counts = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens, usage.output_tokens]
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
-  return counts.length ? counts.reduce((total, value) => total + value, 0) : null;
+function agentContextTokens(progressMessages: ProgressMessage<Progress>[]): number | null {
+  // Streaming and synthetic messages must not replace the last complete context snapshot.
+  for (let index = progressMessages.length - 1; index >= 0; index--) {
+    const data = progressMessages[index].data;
+    if (!hasProgressMessage(data)) continue;
+    const usage = getTokenUsage(data.message);
+    if (usage) return getTokenCountFromUsage(usage);
+  }
+  return null;
 }
 
 /**
@@ -424,15 +429,9 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
       const message = msg.data.message;
       return message.message.content.some(content => content.type === 'tool_use');
     });
-    const latestAssistant = progressMessages.findLast((msg): msg is ProgressMessage<AgentToolProgress> => hasProgressMessage(msg.data) && msg.data.message.type === 'assistant');
-    let tokens = null;
-    if (latestAssistant?.data.message.type === 'assistant') {
-      const usage = latestAssistant.data.message.message.usage;
-      tokens = agentContextTokens(usage);
-    }
     return {
       toolUseCount,
-      tokens
+      tokens: agentContextTokens(progressMessages)
     };
   };
   if (shouldUseCondensedMode) {
@@ -578,15 +577,9 @@ function calculateAgentStats(progressMessages: ProgressMessage<Progress>[]): {
     const message = msg.data.message;
     return message.type === 'user' && message.message.content.some(content => content.type === 'tool_result');
   });
-  const latestAssistant = progressMessages.findLast((msg): msg is ProgressMessage<AgentToolProgress> => hasProgressMessage(msg.data) && msg.data.message.type === 'assistant');
-  let tokens = null;
-  if (latestAssistant?.data.message.type === 'assistant') {
-    const usage = latestAssistant.data.message.message.usage;
-    tokens = agentContextTokens(usage);
-  }
   return {
     toolUseCount,
-    tokens
+    tokens: agentContextTokens(progressMessages)
   };
 }
 export function renderGroupedAgentToolUse(toolUses: Array<{

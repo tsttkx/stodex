@@ -1,5 +1,4 @@
-import type { ContentBlock, ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-type BetaContentBlock = ContentBlock | ToolResultBlockParam;
+import type { ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { ConfigurableShortcutHint } from 'src/components/ConfigurableShortcutHint.js';
 import { CtrlOToExpand, SubAgentProvider } from 'src/components/CtrlOToExpand.js';
@@ -25,11 +24,12 @@ import { buildSubagentLookups, createAssistantMessage, EMPTY_LOOKUPS } from 'src
 import type { ModelAlias } from 'src/utils/model/aliases.js';
 import { getMainLoopModel, parseUserSpecifiedModel, renderModelName } from 'src/utils/model/model.js';
 import type { Theme, ThemeName } from 'src/utils/theme.js';
+import { getTokenCountFromUsage, getTokenUsage } from 'src/utils/tokens.js';
 import type { outputSchema, Progress, RemoteLaunchedOutput } from './AgentTool.js';
 import { inputSchema } from './AgentTool.js';
 import { getAgentColor } from './agentColorManager.js';
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js';
-import { BetaUsage } from '@anthropic-ai/sdk/resources/beta.mjs';
+import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta.mjs';
 
 const MAX_PROGRESS_MESSAGES_TO_SHOW = 3;
 
@@ -39,11 +39,24 @@ const MAX_PROGRESS_MESSAGES_TO_SHOW = 3;
  * sub-agents) lack this field and must be skipped by UI helpers.
  */
 function hasProgressMessage(data: Progress): data is AgentToolProgress {
-  if (!('message' in data)) {
+  if (!data || typeof data !== 'object' || !('message' in data)) {
     return false;
   }
-  const msg = (data as AgentToolProgress).message;
-  return msg != null && typeof msg === 'object' && 'type' in msg;
+  const msg = data.message;
+  return msg != null && typeof msg === 'object' &&
+    (msg.type === 'assistant' || msg.type === 'user') &&
+    msg.message != null && Array.isArray(msg.message.content);
+}
+
+function agentContextTokens(progressMessages: ProgressMessage<Progress>[]): number | null {
+  // Streaming and synthetic messages must not replace the last complete context snapshot.
+  for (let index = progressMessages.length - 1; index >= 0; index--) {
+    const data = progressMessages[index].data;
+    if (!hasProgressMessage(data)) continue;
+    const usage = getTokenUsage(data.message);
+    if (usage) return getTokenCountFromUsage(usage);
+  }
+  return null;
 }
 
 /**
@@ -497,25 +510,10 @@ export function renderToolUseProgressMessage(
         return false;
       }
       const message = msg.data.message;
-      return message.message.content.some((content: BetaContentBlock) => content.type === 'tool_use');
+      return message.message.content.some(content => content.type === 'tool_use');
     });
 
-    const latestAssistant = progressMessages.findLast(
-      (msg): msg is ProgressMessage<AgentToolProgress> =>
-        hasProgressMessage(msg.data) && msg.data.message.type === 'assistant',
-    );
-
-    let tokens = null;
-    if (latestAssistant?.data.message.type === 'assistant') {
-      const usage = latestAssistant.data.message.message.usage;
-      tokens =
-        (usage.cache_creation_input_tokens ?? 0) +
-        (usage.cache_read_input_tokens ?? 0) +
-        usage.input_tokens +
-        usage.output_tokens;
-    }
-
-    return { toolUseCount, tokens };
+    return { toolUseCount, tokens: agentContextTokens(progressMessages) };
   };
 
   if (shouldUseCondensedMode) {
@@ -562,7 +560,7 @@ export function renderToolUseProgressMessage(
     if (!hasProgressMessage(data)) {
       return false;
     }
-    return data.message.message.content.some((content: BetaContentBlock) => content.type === 'tool_use');
+    return data.message.message.content.some(content => content.type === 'tool_use');
   });
 
   const firstData = progressMessages[0]?.data;
@@ -720,26 +718,11 @@ function calculateAgentStats(progressMessages: ProgressMessage<Progress>[]): {
     const message = msg.data.message;
     return (
       message.type === 'user' &&
-      message.message.content.some((content: BetaContentBlock) => content.type === 'tool_result')
+      message.message.content.some(content => content.type === 'tool_result')
     );
   });
 
-  const latestAssistant = progressMessages.findLast(
-    (msg): msg is ProgressMessage<AgentToolProgress> =>
-      hasProgressMessage(msg.data) && msg.data.message.type === 'assistant',
-  );
-
-  let tokens = null;
-  if (latestAssistant?.data.message.type === 'assistant') {
-    const usage = latestAssistant.data.message.message.usage;
-    tokens =
-      (usage.cache_creation_input_tokens ?? 0) +
-      (usage.cache_read_input_tokens ?? 0) +
-      usage.input_tokens +
-      usage.output_tokens;
-  }
-
-  return { toolUseCount, tokens };
+  return { toolUseCount, tokens: agentContextTokens(progressMessages) };
 }
 
 export function renderGroupedAgentToolUse(
@@ -959,12 +942,12 @@ export function extractLastToolInfo(progressMessages: ProgressMessage<Progress>[
       return false;
     }
     const message = msg.data.message;
-    return message.type === 'user' && message.message.content.some((c: BetaContentBlock) => c.type === 'tool_result');
+    return message.type === 'user' && message.message.content.some(c => c.type === 'tool_result');
   });
 
   if (lastToolResult?.data.message.type === 'user') {
     const toolResultBlock = lastToolResult.data.message.message.content.find(
-      (c: BetaContentBlock) => c.type === 'tool_result',
+      c => c.type === 'tool_result',
     );
 
     if (toolResultBlock?.type === 'tool_result') {

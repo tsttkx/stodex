@@ -70,12 +70,13 @@ test.each([
   { usage: undefined, tokens: null },
   { usage: {}, tokens: null },
   { usage: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 30, output_tokens: 4 }, tokens: 154 },
-  { usage: { output_tokens: 12 }, tokens: 12 },
+  { usage: { output_tokens: 12 }, tokens: null },
   { usage: { input_tokens: 0, output_tokens: 0 }, tokens: 0 },
-  { usage: { input_tokens: "invalid", cache_read_input_tokens: -10, output_tokens: 8 }, tokens: 8 },
+  { usage: { input_tokens: "invalid", cache_read_input_tokens: -10, output_tokens: 8 }, tokens: null },
   { usage: { input_tokens: Number.NaN, output_tokens: Number.POSITIVE_INFINITY }, tokens: null },
 ])("Agent progress renders before usage arrives and validates reported counts: %j", async ({ usage, tokens }) => {
   const message = createAssistantMessage({ content: "AGENT_ACTIVITY" })
+  message.message.model = "test-model"
   message.message.usage = usage
   const progress: ProgressMessage<Progress>[] = [{
     type: "progress", uuid: randomUUID(),
@@ -96,7 +97,42 @@ test.each([
   if (tokens !== null) expect(grouped).toContain(`${tokens}tokens`)
   if (tokens !== null && tokens > 0) expect(condensed).toContain(`${tokens}tokens`)
   if (!tokens) expect(condensed).not.toContain("tokens")
+  if (tokens === null) expect(grouped).not.toContain("tokens")
   expect(condensed).not.toContain("uses0")
+})
+
+test.each([
+  { usage: undefined, tokens: 154 },
+  { usage: { output_tokens: 12 }, tokens: 154 },
+  { usage: { input_tokens: "100", output_tokens: 12 }, tokens: 154 },
+  { usage: { input_tokens: 100, output_tokens: 12, cache_read_input_tokens: -10 }, tokens: 154 },
+  { usage: { input_tokens: 0, output_tokens: 0 }, tokens: 0 },
+  { usage: { input_tokens: 20, output_tokens: 4 }, tokens: 24 },
+])("Agent progress retains the last complete context without accumulating responses: %j", async ({ usage, tokens }) => {
+  const earlier = createAssistantMessage({ content: "PREVIOUS_RESPONSE" })
+  earlier.message.model = "test-model"
+  earlier.message.usage = { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 30, output_tokens: 4 }
+  const latest = createAssistantMessage({ content: "CURRENT_RESPONSE" })
+  latest.message.model = "test-model"
+  latest.message.usage = usage
+  const synthetic = createAssistantMessage({ content: "LOCAL_STATUS" })
+  synthetic.message.usage = { input_tokens: 0, output_tokens: 0 }
+  const progress: ProgressMessage<Progress>[] = [earlier, earlier, latest, synthetic].map(message => ({
+    type: "progress", uuid: randomUUID(),
+    data: { type: "agent_progress", agentId: "research", prompt: "Review the task", message },
+  }))
+  const condensed = await renderText(<ClaudeAppStateProvider>
+    {renderToolUseProgressMessage(progress, { tools: presentationTools, verbose: false, terminalSize: { columns: 100, rows: 5 } })}
+  </ClaudeAppStateProvider>)
+  const grouped = await renderText(<ClaudeAppStateProvider>
+    {renderGroupedAgentToolUse([{
+      param: { type: "tool_use", id: "research", name: "Agent", input: { description: "research", prompt: "Review the task", subagent_type: "general-purpose" } },
+      isResolved: false, isError: false, isInProgress: true, progressMessages: progress,
+    }], { tools: presentationTools, shouldAnimate: false })}
+  </ClaudeAppStateProvider>)
+  expect(grouped).toContain(`${tokens}tokens`)
+  if (tokens) expect(condensed).toContain(`${tokens}tokens`)
+  if (!tokens) expect(condensed).not.toContain("tokens")
 })
 
 test.each([null, {}, { type: "assistant" }, { type: "assistant", message: {} }, { type: "user", message: { content: "not normalized" } }])(
