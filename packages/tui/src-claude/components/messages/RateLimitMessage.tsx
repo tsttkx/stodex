@@ -52,8 +52,8 @@ type RateLimitMessageProps = {
 };
 export function RateLimitMessage(t0: RateLimitMessageProps): React.ReactNode {
   const $ = c(16) as unknown[] & {
-  0: (null) | typeof MEMO_CACHE_SENTINEL;
-  1: (null) | typeof MEMO_CACHE_SENTINEL;
+  0: ReturnType<typeof getSubscriptionType> | typeof MEMO_CACHE_SENTINEL;
+  1: ReturnType<typeof getRateLimitTier> | typeof MEMO_CACHE_SENTINEL;
   2: (boolean) | typeof MEMO_CACHE_SENTINEL;
   5: (() => void);
   6: ((false | (() => void) | undefined)[]);

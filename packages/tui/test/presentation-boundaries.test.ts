@@ -7,7 +7,21 @@ import {
   getApiKeyFromApiKeyHelper,
   getAuthTokenSource,
   isAnthropicAuthEnabled,
+  getClaudeAIOAuthTokens,
+  getClaudeAIOAuthTokensAsync,
+  getOauthAccountInfo,
+  getAccountInformation,
+  getSubscriptionType,
+  getRateLimitTier,
+  refreshAndGetAwsCredentials,
+  saveOAuthTokensIfNeeded,
+  validateForceLoginOrg,
+  handleOAuth401Error,
+  checkAndRefreshOAuthTokenIfNeeded,
 } from "../src-claude/utils/auth"
+import { OAuthService } from "../src-claude/services/oauth"
+import { installOAuthTokens } from "../src-claude/stodex/oauth"
+import { getAnthropicClient } from "../src-claude/services/api/client"
 import {
   extractSkillName,
   extractToolInputForTelemetry,
@@ -32,6 +46,38 @@ test("presentation auth reports absent credentials in the shape consumed by stat
   })).toEqual({ key: null, source: "none" })
   expect(await getApiKeyFromApiKeyHelper(false)).toBeNull()
   expect(await getApiKeyFromApiKeyHelper(true)).toBeNull()
+  expect(getClaudeAIOAuthTokens()).toBeNull()
+  expect(await getClaudeAIOAuthTokensAsync()).toBeNull()
+  expect(getOauthAccountInfo()).toBeUndefined()
+  expect(getAccountInformation()).toBeUndefined()
+  expect(getSubscriptionType()).toBeNull()
+  expect(getRateLimitTier()).toBeNull()
+  expect(await refreshAndGetAwsCredentials()).toBeNull()
+  expect(await handleOAuth401Error("rejected-token")).toBe(false)
+  expect(await checkAndRefreshOAuthTokenIfNeeded(1, true)).toBe(false)
+})
+
+test("disabled OAuth returns explicit failure without reading tokens or starting login", async () => {
+  const message = "Anthropic OAuth is not available in Stodex"
+  const tokens = {
+    get accessToken(): never { throw new Error("Must not read tokens") },
+    get refreshToken(): never { throw new Error("Must not read tokens") },
+    get expiresAt(): never { throw new Error("Must not read tokens") },
+    get scopes(): never { throw new Error("Must not read tokens") },
+    get subscriptionType(): never { throw new Error("Must not read tokens") },
+    get rateLimitTier(): never { throw new Error("Must not read tokens") },
+  }
+  expect(saveOAuthTokensIfNeeded(tokens)).toEqual({ success: false, warning: message })
+  expect(await validateForceLoginOrg()).toEqual({ valid: false, message })
+  const service = new OAuthService()
+  await expect(service.startOAuthFlow(async () => {
+    throw new Error("Must not start login")
+  }, {
+    get loginWithClaudeAi(): never { throw new Error("Must not inspect login options") },
+  })).rejects.toThrow(message)
+  await expect(installOAuthTokens(tokens)).rejects.toThrow(message)
+  service.cleanup()
+  expect(getClaudeAIOAuthTokens()).toBeNull()
 })
 
 test("presentation telemetry stays disabled and never reads or serializes tool inputs", () => {
@@ -66,6 +112,7 @@ test("copied provider calls still fail locally before reading request options", 
     },
   }
   const error = "Claude official API services are disabled in Stodex"
+  await expect(getAnthropicClient(options)).rejects.toThrow(error)
   await expect(queryHaiku(options)).rejects.toThrow(error)
   await expect(queryModelWithoutStreaming(options)).rejects.toThrow(error)
   await expect(queryWithModel(options)).rejects.toThrow(error)

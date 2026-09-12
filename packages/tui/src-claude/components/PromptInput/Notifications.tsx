@@ -60,7 +60,7 @@ export function Notifications(t0: Props): ReactNode {
   4: ({ percentLeft: number; isAboveWarningThreshold: boolean; isAboveErrorThreshold: boolean; isAboveAutoCompactThreshold: boolean; isAtBlockingLimit: boolean; });
   6: (() => () => void);
   7: (((content: Notification) => void)[]);
-  8: (null) | typeof MEMO_CACHE_SENTINEL;
+  8: ReturnType<typeof getSubscriptionType> | typeof MEMO_CACHE_SENTINEL;
   9: (string | undefined) | typeof MEMO_CACHE_SENTINEL;
   13: ((string | boolean | ((content: Notification) => void) | ((key: string) => void) | undefined)[]);
   14: (() => void);
