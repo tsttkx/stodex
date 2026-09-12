@@ -1,6 +1,7 @@
 import type { ScrollBoxHandle } from '@anthropic/ink'
 import { c } from '../../../ink/src/core/compiler-runtime.js';
 import { useContext } from 'react';
+import type { RefObject } from 'react';
 import { ModalContext } from '@anthropic/ink';
 export { ModalContext } from '@anthropic/ink';
 

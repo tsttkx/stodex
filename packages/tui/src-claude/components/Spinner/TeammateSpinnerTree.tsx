@@ -1,4 +1,4 @@
-import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
+import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js'
 import type { AppState } from '../../state/AppStateStore.js'
 import { c } from '../../../../ink/src/core/compiler-runtime.js';
 const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
