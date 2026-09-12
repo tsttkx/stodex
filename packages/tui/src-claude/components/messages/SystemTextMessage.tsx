@@ -1,7 +1,8 @@
 import type { StopHookInfo } from '../../types/message.js'
 import { TurnCompletionMessage, TurnRecapMessage } from "../../../src-ink/turn-recap"
 import { GoalCompletionMessage, type GoalCompletion } from "../../../src-ink/goal-completion"
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { Box, Text, type TextProps } from '../../ink.js';
 import { feature } from 'bun:bundle';
@@ -37,7 +38,27 @@ type Props = {
   isTranscriptMode?: boolean;
 };
 export function SystemTextMessage(t0: Props): React.ReactNode {
-  const $ = _c(51);
+  const $ = c(51) as unknown[] & {
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  17: (React.JSX.Element);
+  20: (React.JSX.Element);
+  22: (React.JSX.Element);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  28: (React.JSX.Element);
+  30: (string);
+  32: (React.JSX.Element);
+  36: (React.JSX.Element);
+  39: (React.JSX.Element);
+  44: (React.JSX.Element);
+  50: (React.JSX.Element);
+};
   const {
     message,
     addMargin,
@@ -75,7 +96,7 @@ export function SystemTextMessage(t0: Props): React.ReactNode {
   if (message.subtype === "away_summary") {
     const t1 = addMargin ? 1 : 0;
     let t2;
-    if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[6] === MEMO_CACHE_SENTINEL) {
       t2 = <Box minWidth={2}><Text dimColor={true}>{REFERENCE_MARK}</Text></Box>;
       $[6] = t2;
     } else {
@@ -105,7 +126,7 @@ export function SystemTextMessage(t0: Props): React.ReactNode {
     const t1 = addMargin ? 1 : 0;
     let t2;
     let t3;
-    if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[13] === MEMO_CACHE_SENTINEL) {
       t2 = <Box minWidth={2}><Text color="error">{BLACK_CIRCLE}</Text></Box>;
       t3 = <Text dimColor={true}>All background agents stopped</Text>;
       $[13] = t2;
@@ -166,7 +187,7 @@ export function SystemTextMessage(t0: Props): React.ReactNode {
     const t1 = addMargin ? 1 : 0;
     let t2;
     let t3;
-    if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[27] === MEMO_CACHE_SENTINEL) {
       t2 = <Text dimColor={true}>{TEARDROP_ASTERISK} </Text>;
       t3 = <Text>Allowed </Text>;
       $[27] = t2;
@@ -260,7 +281,22 @@ function StopHookSummaryMessage(t0: {
   verbose: boolean
   isTranscriptMode?: boolean
 }): React.ReactNode {
-  const $ = _c(47);
+  const $ = c(47) as unknown[] & {
+  2: (number);
+  4: (string);
+  9: (React.JSX.Element);
+  12: (false | React.JSX.Element[] | undefined);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  21: (false | React.JSX.Element);
+  27: (React.JSX.Element);
+  30: (false | React.JSX.Element[]);
+  33: (false | "" | React.JSX.Element | undefined);
+  36: (false | React.JSX.Element[]);
+  42: (React.JSX.Element);
+  46: (React.JSX.Element);
+};
   const {
     message,
     addMargin,
@@ -337,7 +373,7 @@ function StopHookSummaryMessage(t0: {
   }
   const t3 = addMargin ? 1 : 0;
   let t4;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[16] === MEMO_CACHE_SENTINEL) {
     t4 = <Box minWidth={2}><Text>{BLACK_CIRCLE}</Text></Box>;
     $[16] = t4;
   } else {
@@ -444,7 +480,13 @@ function SystemTextMessageInner(t0: {
   color?: TextProps['color']
   dimColor?: boolean
 }): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  3: (false | React.JSX.Element);
+  5: (string);
+  9: (React.JSX.Element);
+  12: (React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     content,
     addMargin,
@@ -512,7 +554,15 @@ function TurnDurationMessage(t0: {
   message: SystemTurnDurationMessage
   addMargin: boolean
 }): React.ReactNode {
-  const $ = _c(17);
+  const $ = c(17) as unknown[] & {
+  1: (() => string | null);
+  2: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  4: (string);
+  7: (string);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  16: (React.JSX.Element);
+};
   const {
     message,
     addMargin
@@ -534,7 +584,7 @@ function TurnDurationMessage(t0: {
   }
   const [backgroundTaskSummary] = useState(t1);
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = getGlobalConfig().showTurnDuration ?? true;
     $[2] = t2;
   } else {
@@ -578,7 +628,7 @@ function TurnDurationMessage(t0: {
   }
   const t5 = addMargin ? 1 : 0;
   let t6;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t6 = <Box minWidth={2}><Text dimColor={true}>{TEARDROP_ASTERISK}</Text></Box>;
     $[8] = t6;
   } else {
@@ -615,7 +665,14 @@ function MemorySavedMessage(t0: {
   message: SystemMemorySavedMessage
   addMargin: boolean
 }): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+  1: ({ segment: string; count: number; } | null);
+  4: ((string | null | undefined)[]);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  10: (React.JSX.Element[]);
+  15: (React.JSX.Element);
+};
   const {
     message,
     addMargin
@@ -648,7 +705,7 @@ function MemorySavedMessage(t0: {
   const parts = t4;
   const t5 = addMargin ? 1 : 0;
   let t6;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t6 = <Box minWidth={2}><Text dimColor={true}>{BLACK_CIRCLE}</Text></Box>;
     $[5] = t6;
   } else {
@@ -690,7 +747,15 @@ function _temp5(p: string) {
   return <MemoryFileRow key={p} path={p} />;
 }
 function MemoryFileRow(t0: { path: string }): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+  1: (() => undefined);
+  2: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  3: (() => void);
+  5: (string);
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+};
   const {
     path
   } = t0;
@@ -705,7 +770,7 @@ function MemoryFileRow(t0: { path: string }): React.ReactNode {
   }
   let t2;
   let t3;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = () => setHover(true);
     t3 = () => setHover(false);
     $[2] = t2;
@@ -757,7 +822,11 @@ function ThinkingMessage(t0: {
   message: SystemThinkingMessage
   addMargin: boolean
 }): React.ReactNode {
-  const $ = _c(7);
+  const $ = c(7) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     message,
     addMargin
@@ -765,7 +834,7 @@ function ThinkingMessage(t0: {
   const bg = useSelectedMessageBg();
   const t1 = addMargin ? 1 : 0;
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = <Box minWidth={2}><Text dimColor={true}>{TEARDROP_ASTERISK}</Text></Box>;
     $[0] = t2;
   } else {
@@ -795,7 +864,14 @@ function BridgeStatusMessage(t0: {
   message: SystemBridgeStatusMessage
   addMargin: boolean
 }): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element);
+  5: ("" | React.JSX.Element | undefined);
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+};
   const {
     message,
     addMargin
@@ -803,14 +879,14 @@ function BridgeStatusMessage(t0: {
   const bg = useSelectedMessageBg();
   const t1 = addMargin ? 1 : 0;
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = <Box minWidth={2} />;
     $[0] = t2;
   } else {
     t2 = $[0];
   }
   let t3;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t3 = <Text><ThemedText color="suggestion">/remote-control</ThemedText> is active. Code in CLI or at</Text>;
     $[1] = t3;
   } else {

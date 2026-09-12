@@ -5,6 +5,7 @@ import type { UUID } from 'crypto'
 import type {
   ContentBlock,
   ContentBlockParam,
+  ToolUseBlockParam,
 } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { APIError } from '@anthropic-ai/sdk'
@@ -42,7 +43,6 @@ type MessageBase = {
   message?: {
     role?: string
     id?: string
-    content?: MessageContent
     usage?: BetaUsage | Record<string, unknown>
     [key: string]: unknown
   }
@@ -97,10 +97,10 @@ export type SystemMessage =
   | (SystemMessageBase & { subtype: 'goal_completed'; goalCompletion: GoalCompletion })
 export type UserMessage = MessageBase & {
   type: 'user'
-  message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
+  message: NonNullable<MessageBase['message']> & { content: string | TypedMessageContent }
   imagePasteIds?: number[]
 }
-export type NormalizedUserMessage = UserMessage
+export type NormalizedUserMessage = UserMessage & { message: { content: TypedMessageContent } }
 export type RequestStartEvent = { type: string; [key: string]: unknown }
 export type StreamEvent = { type: string; [key: string]: unknown }
 // Stodex's display-only compaction marker does not carry the provider's replay metadata.
@@ -130,8 +130,10 @@ export type SystemFileSnapshotMessage = SystemMessageBase & {
   content: string
   snapshotFiles: { key: string; path: string; content: string }[]
 }
-export type NormalizedAssistantMessage<T = unknown> = AssistantMessage
-export type NormalizedMessage = Message
+export type NormalizedAssistantMessage<T extends ContentItem = ContentItem> = AssistantMessage & {
+  message: { content: T[] }
+}
+export type NormalizedMessage = Exclude<Message, UserMessage> | NormalizedUserMessage
 export type PartialCompactDirection = string
 
 export type StopHookInfo = {
@@ -198,12 +200,12 @@ export type SystemStopHookSummaryMessage = SystemMessageBase & {
 export type GroupedToolUseMessage = MessageBase & {
   type: 'grouped_tool_use'
   toolName: string
-  messages: NormalizedAssistantMessage[]
+  messages: NormalizedAssistantMessage<ToolUseBlockParam>[]
   results: NormalizedUserMessage[]
   displayMessage: NormalizedAssistantMessage | NormalizedUserMessage
 }
 
-export type CollapsibleMessage = AssistantMessage | UserMessage | GroupedToolUseMessage
+export type CollapsibleMessage = AssistantMessage | NormalizedUserMessage | GroupedToolUseMessage
 export type HookResultMessage = Message
 
 export type CommitKind = string
@@ -247,7 +249,7 @@ export type CollapsedReadSearchGroup = {
 
 export type RenderableMessage =
   | AssistantMessage
-  | UserMessage
+  | NormalizedUserMessage
   | (Message & { type: 'system' })
   | (Message & { type: 'attachment'; attachment: { type: string; [key: string]: unknown } })
   | (Message & { type: 'progress' })

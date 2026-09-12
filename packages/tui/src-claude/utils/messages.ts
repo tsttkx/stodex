@@ -752,7 +752,7 @@ export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
   // This flag is set to true once we encounter a message with multiple content blocks,
   // and remains true for all subsequent messages in the normalization process.
   let isNewChain = false
-  return messages.flatMap(message => {
+  return messages.flatMap<NormalizedMessage>(message => {
     if (!message) return []
     switch (message.type) {
       case 'assistant': {

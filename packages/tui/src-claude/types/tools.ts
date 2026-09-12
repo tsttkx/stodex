@@ -1,4 +1,4 @@
-import type { AssistantMessage, UserMessage } from './message.js'
+import type { AssistantMessage, NormalizedUserMessage } from './message.js'
 import type { SearchProgress } from '../../src-ccb/_packages/builtin-tools/src/tools/WebSearchTool/adapters/types.js'
 
 /** Progress from custom tools retains its own payload at the rendering boundary. */
@@ -20,7 +20,7 @@ export type ShellProgress = BashProgress | PowerShellProgress
 
 export type AgentToolProgress = {
   type: 'agent_progress'
-  message: AssistantMessage | UserMessage
+  message: AssistantMessage | NormalizedUserMessage
   prompt: string
   agentId: string
 }

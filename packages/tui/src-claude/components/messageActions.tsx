@@ -169,7 +169,7 @@ export const MESSAGE_ACTIONS = [action({
   key: 'enter',
   label: 'edit',
   types: ['user'],
-  run: (m: UserMessage, c: MessageActionCaps) => void c.edit(m)
+  run: (m, c) => void c.edit(m)
 }), action({
   key: 'c',
   label: 'copy',

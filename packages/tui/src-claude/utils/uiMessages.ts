@@ -61,9 +61,7 @@ export function isClassifierDenial(content: string): boolean {
 
 export function isSyntheticMessage(message: Message): boolean {
   return (
-    message.type !== 'progress' &&
-    message.type !== 'attachment' &&
-    message.type !== 'system' &&
+    (message.type === 'assistant' || message.type === 'user') &&
     Array.isArray(message.message?.content) &&
     message.message.content[0]?.type === 'text' &&
     SYNTHETIC_MESSAGES.has(message.message.content[0].text)
@@ -180,6 +178,7 @@ export function isNotEmptyMessage(message: Message): boolean {
   ) {
     return true
   }
+  if (message.type !== 'assistant' && message.type !== 'user') return false
   if (typeof message.message?.content === 'string') {
     return message.message.content.trim().length > 0
   }
@@ -202,7 +201,7 @@ export function deriveUUID(parentUUID: UUID, index: number): UUID {
 
 export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
   let isNewChain = false
-  return messages.flatMap(message => {
+  return messages.flatMap<NormalizedMessage>(message => {
     if (message.type === 'assistant') {
       const content = Array.isArray(message.message.content)
         ? message.message.content
