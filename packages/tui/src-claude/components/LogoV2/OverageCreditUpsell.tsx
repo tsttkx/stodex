@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import * as React from 'react';
 import { useState } from 'react';
 import { Text } from '../../ink.js';
@@ -83,15 +84,20 @@ type Props = {
   twoLine?: boolean;
 };
 export function OverageCreditUpsell(t0: Props): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  2: (React.JSX.Element | undefined);
+  3: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  5: (string);
+  7: (React.JSX.Element);
+};
   const {
     maxWidth,
     twoLine
   } = t0;
   let t1;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== maxWidth || $[1] !== twoLine) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb0: {
       const info = getCachedOverageCreditGrant();
       if (!info) {
@@ -137,7 +143,7 @@ export function OverageCreditUpsell(t0: Props): React.ReactNode {
     t1 = $[2];
     t2 = $[3];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   return t1;

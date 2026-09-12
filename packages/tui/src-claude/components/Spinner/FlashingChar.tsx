@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import * as React from 'react';
 import { Text, useTheme } from '../../ink.js';
 import { getTheme, type Theme } from '../../utils/theme.js';
@@ -10,7 +11,10 @@ type Props = {
   shimmerColor: keyof Theme;
 };
 export function FlashingChar(t0: Props): React.ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  5: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  8: (React.JSX.Element);
+};
   const {
     char,
     flashOpacity,
@@ -18,9 +22,9 @@ export function FlashingChar(t0: Props): React.ReactNode {
     shimmerColor
   } = t0;
   const [themeName] = useTheme();
-  let t1;
+  let t1: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== char || $[1] !== flashOpacity || $[2] !== messageColor || $[3] !== shimmerColor || $[4] !== themeName) {
-    t1 = Symbol.for("react.early_return_sentinel");
+    t1 = EARLY_RETURN_SENTINEL;
     bb0: {
       const theme = getTheme(themeName);
       const baseColorStr = theme[messageColor];
@@ -42,7 +46,7 @@ export function FlashingChar(t0: Props): React.ReactNode {
   } else {
     t1 = $[5];
   }
-  if (t1 !== Symbol.for("react.early_return_sentinel")) {
+  if (t1 !== EARLY_RETURN_SENTINEL) {
     return t1;
   }
   const shouldUseShimmer = flashOpacity > 0.5;

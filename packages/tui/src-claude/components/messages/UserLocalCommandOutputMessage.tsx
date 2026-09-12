@@ -1,4 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import * as React from 'react';
 import { DIAMOND_FILLED, DIAMOND_OPEN } from '../../constants/figures.js';
 import { NO_CONTENT_MESSAGE } from '../../constants/messages.js';
@@ -10,20 +12,24 @@ type Props = {
   content: string;
 };
 export function UserLocalCommandOutputMessage(t0: Props): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: React.ReactNode[] | undefined;
+  2: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     content
   } = t0;
-  let lines: React.ReactNode[];
-  let t1;
+  let lines: React.ReactNode[] | undefined;
+  let t1: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== content) {
-    t1 = Symbol.for("react.early_return_sentinel");
+    t1 = EARLY_RETURN_SENTINEL;
     bb0: {
       const stdout = extractTag(content, "local-command-stdout");
       const stderr = extractTag(content, "local-command-stderr");
       if (!stdout && !stderr) {
         let t2;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse><Text dimColor={true}>{NO_CONTENT_MESSAGE}</Text></MessageResponse>;
           $[3] = t2;
         } else {
@@ -47,13 +53,17 @@ export function UserLocalCommandOutputMessage(t0: Props): React.ReactNode {
     lines = $[1];
     t1 = $[2];
   }
-  if (t1 !== Symbol.for("react.early_return_sentinel")) {
+  if (t1 !== EARLY_RETURN_SENTINEL) {
     return t1;
   }
   return lines;
 }
 function IndentedContent(t0: { children: string }): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  1: (React.JSX.Element);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+};
   const {
     children
   } = t0;
@@ -69,7 +79,7 @@ function IndentedContent(t0: { children: string }): React.ReactNode {
     return t1;
   }
   let t1;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t1 = <Text dimColor={true}>{"  \u23BF  "}</Text>;
     $[2] = t1;
   } else {
@@ -88,7 +98,17 @@ function IndentedContent(t0: { children: string }): React.ReactNode {
 function CloudLaunchContent(t0: {
   children: string
 }): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  1: (string);
+  2: (string);
+  3: (string);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+  9: ("" | React.JSX.Element);
+  13: (React.JSX.Element);
+  15: ("" | React.JSX.Element);
+  18: (React.JSX.Element);
+};
   const {
     children
   } = t0;

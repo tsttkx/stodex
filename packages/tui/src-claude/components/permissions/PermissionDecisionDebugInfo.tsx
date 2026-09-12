@@ -1,6 +1,8 @@
 import type { PermissionRuleValue } from '../../utils/permissions/PermissionRule.js'
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
 import figures from 'figures';
@@ -49,7 +51,12 @@ function decisionReasonDisplayString(decisionReason: PermissionDecisionReason & 
   }
 }
 function PermissionDecisionInfoItem(t0: PermissionDecisionInfoItemProps): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  2: (() => React.ReactNode);
+  4: ("" | React.JSX.Element | undefined);
+  6: (React.ReactNode);
+  9: (React.JSX.Element);
+};
   const {
     title,
     decisionReason
@@ -110,19 +117,31 @@ function PermissionDecisionInfoItem(t0: PermissionDecisionInfoItemProps): React.
 function SuggestedRules(t0: {
   suggestions: PermissionUpdate[] | undefined
 }): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  1: (React.NamedExoticComponent<{ children: string; dimColor?: boolean; }> | undefined);
+  2: ((({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode) | undefined);
+  3: (string | undefined);
+  4: (React.JSX.Element | undefined);
+  5: (string | undefined);
+  6: (string | undefined);
+  7: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     suggestions
   } = t0;
-  let T0;
-  let T1;
-  let t1;
+  // The early-return sentinel guards the component slots on both cache paths.
+  let T0!: typeof Ansi;
+  let T1!: typeof Text;
+  let t1!: string;
   let t2;
   let t3;
   let t4;
-  let t5;
+  let t5: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== suggestions) {
-    t5 = Symbol.for("react.early_return_sentinel");
+    t5 = EARLY_RETURN_SENTINEL;
     bb0: {
       const rules = extractRules(suggestions);
       if (rules.length === 0) {
@@ -130,7 +149,7 @@ function SuggestedRules(t0: {
         break bb0;
       }
       T1 = Text;
-      if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[8] === MEMO_CACHE_SENTINEL) {
         t2 = <Text dimColor={true}>{"  "}⎿{"  "}</Text>;
         $[8] = t2;
       } else {
@@ -150,15 +169,15 @@ function SuggestedRules(t0: {
     $[6] = t4;
     $[7] = t5;
   } else {
-    T0 = $[1];
-    T1 = $[2];
-    t1 = $[3];
+    T0 = $[1]!;
+    T1 = $[2]!;
+    t1 = $[3]!;
     t2 = $[4];
     t3 = $[5];
     t4 = $[6];
     t5 = $[7];
   }
-  if (t5 !== Symbol.for("react.early_return_sentinel")) {
+  if (t5 !== EARLY_RETURN_SENTINEL) {
     return t5;
   }
   let t6;
@@ -215,20 +234,35 @@ function SuggestionDisplay(t0: {
   suggestions: PermissionUpdate[] | undefined
   width: number
 }): React.ReactNode {
-  const $ = _c(22);
+  const $ = c(22) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: React.JSX.Element;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element);
+  8: (React.JSX.Element | undefined);
+  9: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  19: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  21: (React.JSX.Element);
+};
   const {
     suggestions,
     width
   } = t0;
   if (!suggestions || suggestions.length === 0) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <Text dimColor={true}>Suggestions </Text>;
       $[0] = t1;
     } else {
       t1 = $[0];
     }
-    let t2;
+    let t2: React.JSX.Element;
     if ($[1] !== width) {
       t2 = <Box justifyContent="flex-end" minWidth={width}>{t1}</Box>;
       $[1] = width;
@@ -237,7 +271,7 @@ function SuggestionDisplay(t0: {
       t2 = $[2];
     }
     let t3;
-    if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[3] === MEMO_CACHE_SENTINEL) {
       t3 = <Text>None</Text>;
       $[3] = t3;
     } else {
@@ -254,16 +288,16 @@ function SuggestionDisplay(t0: {
     return t4;
   }
   let t1;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[6] !== suggestions || $[7] !== width) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb0: {
       const rules = extractRules(suggestions);
       const directories = extractDirectories(suggestions);
       const mode = extractMode(suggestions);
       if (rules.length === 0 && directories.length === 0 && !mode) {
         let t3;
-        if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[10] === MEMO_CACHE_SENTINEL) {
           t3 = <Text dimColor={true}>Suggestion </Text>;
           $[10] = t3;
         } else {
@@ -278,7 +312,7 @@ function SuggestionDisplay(t0: {
           t4 = $[12];
         }
         let t5;
-        if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[13] === MEMO_CACHE_SENTINEL) {
           t5 = <Text>None</Text>;
           $[13] = t5;
         } else {
@@ -296,7 +330,7 @@ function SuggestionDisplay(t0: {
         break bb0;
       }
       let t3;
-      if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[16] === MEMO_CACHE_SENTINEL) {
         t3 = <Text dimColor={true}>Suggestions </Text>;
         $[16] = t3;
       } else {
@@ -311,7 +345,7 @@ function SuggestionDisplay(t0: {
         t4 = $[18];
       }
       let t5;
-      if ($[19] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[19] === MEMO_CACHE_SENTINEL) {
         t5 = <Text> </Text>;
         $[19] = t5;
       } else {
@@ -335,7 +369,7 @@ function SuggestionDisplay(t0: {
     t1 = $[8];
     t2 = $[9];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   return t1;
@@ -347,7 +381,18 @@ function _temp2(rule: PermissionRuleValue, index: number) {
   return <Text key={index}>{figures.bullet} {permissionRuleValueToString(rule)}</Text>;
 }
 export function PermissionDecisionDebugInfo(t0: Props): React.ReactNode {
-  const $ = _c(25);
+  const $ = c(25) as unknown[] & {
+  3: (UnreachableRule[]);
+  5: ((u_0: UnreachableRule) => boolean);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  11: (false | React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  16: (React.JSX.Element);
+  18: (false | React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     permissionResult,
     toolName
@@ -390,7 +435,7 @@ export function PermissionDecisionDebugInfo(t0: Props): React.ReactNode {
   }
   const unreachableRules = t1;
   let t2;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t2 = <Box justifyContent="flex-end" minWidth={10}><Text dimColor={true}>Behavior </Text></Box>;
     $[6] = t2;
   } else {
@@ -414,7 +459,7 @@ export function PermissionDecisionDebugInfo(t0: Props): React.ReactNode {
     t4 = $[11];
   }
   let t5;
-  if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[12] === MEMO_CACHE_SENTINEL) {
     t5 = <Box justifyContent="flex-end" minWidth={10}><Text dimColor={true}>Reason </Text></Box>;
     $[12] = t5;
   } else {

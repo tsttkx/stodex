@@ -1,5 +1,7 @@
 import type { KeybindingWarning } from '../keybindings/validate.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import React from 'react';
 import { Box, Text } from '../ink.js';
 import { getCachedKeybindingWarnings, getKeybindingsPath, isKeybindingCustomizationEnabled } from '../keybindings/loadUserBindings.js';
@@ -12,14 +14,17 @@ import { getCachedKeybindingWarnings, getKeybindingsPath, isKeybindingCustomizat
  * Only shown when keybinding customization is enabled (ant users + feature gate).
  */
 export function KeybindingWarnings(): React.ReactNode {
-  const $ = _c(2);
+  const $ = c(2) as unknown[] & {
+  0: (React.JSX.Element | undefined) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+};
   if (!isKeybindingCustomizationEnabled()) {
     return null;
   }
   let t0;
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
-    t1 = Symbol.for("react.early_return_sentinel");
+  let t1: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
+  if ($[0] === MEMO_CACHE_SENTINEL) {
+    t1 = EARLY_RETURN_SENTINEL;
     bb0: {
       const warnings = getCachedKeybindingWarnings();
       if (warnings.length === 0) {
@@ -36,7 +41,7 @@ export function KeybindingWarnings(): React.ReactNode {
     t0 = $[0];
     t1 = $[1];
   }
-  if (t1 !== Symbol.for("react.early_return_sentinel")) {
+  if (t1 !== EARLY_RETURN_SENTINEL) {
     return t1;
   }
   return t0;

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { REFRESH_ARROW } from '../../constants/figures.js';
@@ -59,7 +60,14 @@ function formatUri(uri: string): string {
   return uri;
 }
 export function UserResourceUpdateMessage(t0: Props): React.ReactNode {
-  const $ = _c(12);
+  const $ = c(12) as unknown[] & {
+  2: ((({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode) | undefined);
+  3: 'column' | undefined;
+  4: (number | undefined);
+  5: (React.JSX.Element[] | undefined);
+  6: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  11: (React.JSX.Element);
+};
   const {
     addMargin,
     param: t1
@@ -67,13 +75,14 @@ export function UserResourceUpdateMessage(t0: Props): React.ReactNode {
   const {
     text
   } = t1;
-  let T0;
-  let t2;
+  // The early-return sentinel guards this component slot on both cache paths.
+  let T0!: typeof Box;
+  let t2: 'column' | undefined;
   let t3;
   let t4;
-  let t5;
+  let t5: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== addMargin || $[1] !== text) {
-    t5 = Symbol.for("react.early_return_sentinel");
+    t5 = EARLY_RETURN_SENTINEL;
     bb0: {
       const updates = parseUpdates(text);
       if (updates.length === 0) {
@@ -93,13 +102,13 @@ export function UserResourceUpdateMessage(t0: Props): React.ReactNode {
     $[5] = t4;
     $[6] = t5;
   } else {
-    T0 = $[2];
+    T0 = $[2]!;
     t2 = $[3];
     t3 = $[4];
     t4 = $[5];
     t5 = $[6];
   }
-  if (t5 !== Symbol.for("react.early_return_sentinel")) {
+  if (t5 !== EARLY_RETURN_SENTINEL) {
     return t5;
   }
   let t6;

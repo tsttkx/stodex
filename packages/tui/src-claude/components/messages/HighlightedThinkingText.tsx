@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { useContext } from 'react';
@@ -13,7 +14,21 @@ type Props = {
   timestamp?: string;
 };
 export function HighlightedThinkingText(t0: Props): React.ReactNode {
-  const $ = _c(31);
+  const $ = c(31) as unknown[] & {
+  1: string;
+  3: (React.JSX.Element);
+  5: (React.JSX.Element | null);
+  8: (React.JSX.Element);
+  11: (React.JSX.Element);
+  14: (React.JSX.Element);
+  17: React.ReactNode[] | undefined;
+  18: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  20: (React.JSX.Element);
+  22: (React.JSX.Element);
+  25: (React.JSX.Element);
+  27: (React.JSX.Element);
+  30: (React.JSX.Element);
+};
   const {
     text,
     useBriefLayout,
@@ -23,7 +38,7 @@ export function HighlightedThinkingText(t0: Props): React.ReactNode {
   const isSelected = useContext(MessageActionsSelectedContext);
   const pointerColor = isSelected ? "suggestion" : "subtle";
   if (useBriefLayout) {
-    let t1;
+    let t1: string;
     if ($[0] !== timestamp) {
       t1 = timestamp ? formatBriefTimestamp(timestamp) : "";
       $[0] = timestamp;
@@ -79,10 +94,10 @@ export function HighlightedThinkingText(t0: Props): React.ReactNode {
     }
     return t8;
   }
-  let parts: React.ReactNode[];
-  let t1;
+  let parts: React.ReactNode[] | undefined;
+  let t1: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[15] !== pointerColor || $[16] !== text) {
-    t1 = Symbol.for("react.early_return_sentinel");
+    t1 = EARLY_RETURN_SENTINEL;
     bb0: {
       const triggers = isUltrathinkEnabled() ? findThinkingTriggerPositions(text) : [];
       if (triggers.length === 0) {
@@ -137,7 +152,7 @@ export function HighlightedThinkingText(t0: Props): React.ReactNode {
     parts = $[17];
     t1 = $[18];
   }
-  if (t1 !== Symbol.for("react.early_return_sentinel")) {
+  if (t1 !== EARLY_RETURN_SENTINEL) {
     return t1;
   }
   let t2;

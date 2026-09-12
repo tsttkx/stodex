@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import React, { Children, isValidElement } from 'react';
 import { Text } from '../../ink.js';
 type Props = {
@@ -35,14 +36,18 @@ type Props = {
  *
  */
 export function Byline(t0: Props): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  1: (React.JSX.Element[] | undefined);
+  2: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  4: (React.JSX.Element);
+};
   const {
     children
   } = t0;
   let t1;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== children) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb0: {
       const validChildren = Children.toArray(children);
       if (validChildren.length === 0) {
@@ -58,7 +63,7 @@ export function Byline(t0: Props): React.ReactNode {
     t1 = $[1];
     t2 = $[2];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   let t3;

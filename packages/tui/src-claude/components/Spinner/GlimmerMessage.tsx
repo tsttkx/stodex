@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import * as React from 'react';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Text, useTheme } from '../../ink.js';
@@ -21,7 +22,35 @@ const ERROR_RED = {
   b: 63
 };
 export function GlimmerMessage(t0: Props): React.ReactNode {
-  const $ = _c(75);
+  const $ = c(75) as unknown[] & {
+  7: (number);
+  8: ({ segment: string; width: number; }[]);
+  9: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  11: ({ segment: string; width: number }[]);
+  13: (number);
+  16: ({ segments: { segment: string; width: number; }[]; messageWidth: number; });
+  18: (React.JSX.Element);
+  21: (React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+  28: (React.JSX.Element);
+  31: (React.JSX.Element);
+  34: (React.JSX.Element);
+  36: (React.JSX.Element);
+  39: (React.JSX.Element);
+  42: (React.JSX.Element);
+  44: (React.JSX.Element);
+  47: (React.JSX.Element);
+  55: (string);
+  56: (string);
+  57: (string);
+  58: (number);
+  61: ("" | React.JSX.Element);
+  64: (React.JSX.Element);
+  67: ("" | React.JSX.Element);
+  69: (React.JSX.Element);
+  74: (React.JSX.Element);
+};
   const {
     message,
     mode,
@@ -35,9 +64,9 @@ export function GlimmerMessage(t0: Props): React.ReactNode {
   const [themeName] = useTheme();
   let messageWidth;
   let segments;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== flashOpacity || $[1] !== message || $[2] !== messageColor || $[3] !== mode || $[4] !== shimmerColor || $[5] !== stalledIntensity || $[6] !== themeName) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb0: {
       const theme = getTheme(themeName);
       let segs: { segment: string; width: number }[];
@@ -205,7 +234,7 @@ export function GlimmerMessage(t0: Props): React.ReactNode {
     segments = $[8];
     t2 = $[9];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   const shimmerStart = glimmerIndex - 1;

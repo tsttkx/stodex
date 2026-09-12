@@ -1,6 +1,7 @@
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { Box, Text, type TextProps } from '../../ink.js';
@@ -21,7 +22,26 @@ type Props = {
   leaderIdleText?: string;
 };
 export function TeammateSpinnerTree(t0: Props): React.ReactNode {
-  const $ = _c(61);
+  const $ = c(61) as unknown[] & {
+  9: ((({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode) | undefined);
+  10: (boolean | undefined);
+  11: 'column' | undefined;
+  12: (number | undefined);
+  13: (React.JSX.Element | undefined);
+  14: (React.JSX.Element[] | undefined);
+  15: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  19: (React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+  29: (false | "" | React.JSX.Element | undefined);
+  33: (false | "" | React.JSX.Element | undefined);
+  36: (false | React.JSX.Element);
+  38: (false | React.JSX.Element | undefined);
+  41: (false | React.JSX.Element | undefined);
+  50: (React.JSX.Element);
+  53: (false | React.JSX.Element | undefined);
+  60: (React.JSX.Element);
+};
   const {
     selectedIndex,
     isInSelectionMode,
@@ -33,15 +53,16 @@ export function TeammateSpinnerTree(t0: Props): React.ReactNode {
   const tasks = useAppState(_temp);
   const viewingAgentTaskId = useAppState(_temp2);
   const showTeammateMessagePreview = useAppState(_temp3);
-  let T0;
-  let isHideSelected;
-  let t1;
+  // These slots are used only after the early-return sentinel has been checked.
+  let T0!: typeof Box;
+  let isHideSelected!: boolean;
+  let t1: 'column' | undefined;
   let t2;
   let t3;
   let t4;
-  let t5;
+  let t5: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== allIdle || $[1] !== isInSelectionMode || $[2] !== leaderIdleText || $[3] !== leaderTokenCount || $[4] !== leaderVerb || $[5] !== selectedIndex || $[6] !== showTeammateMessagePreview || $[7] !== tasks || $[8] !== viewingAgentTaskId) {
-    t5 = Symbol.for("react.early_return_sentinel");
+    t5 = EARLY_RETURN_SENTINEL;
     bb0: {
       const teammateTasks = getRunningTeammatesSorted(tasks);
       if (teammateTasks.length === 0) {
@@ -167,15 +188,15 @@ export function TeammateSpinnerTree(t0: Props): React.ReactNode {
     $[14] = t4;
     $[15] = t5;
   } else {
-    T0 = $[9];
-    isHideSelected = $[10];
+    T0 = $[9]!;
+    isHideSelected = $[10]!;
     t1 = $[11];
     t2 = $[12];
     t3 = $[13];
     t4 = $[14];
     t5 = $[15];
   }
-  if (t5 !== Symbol.for("react.early_return_sentinel")) {
+  if (t5 !== EARLY_RETURN_SENTINEL) {
     return t5;
   }
   let t6;
@@ -212,7 +233,13 @@ function _temp(s: AppState) {
   return s.tasks;
 }
 function HideRow(t0: { isSelected: boolean }): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  3: (React.JSX.Element);
+  7: (React.JSX.Element);
+  10: (React.JSX.Element);
+  12: (false | React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     isSelected
   } = t0;

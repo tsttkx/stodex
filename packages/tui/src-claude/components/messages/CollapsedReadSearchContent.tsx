@@ -2,7 +2,8 @@ import type { AssistantMessage } from '../../types/message.js'
 import type { ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CommitKind } from '../../types/message.js'
 import type { StopHookInfo } from '../../types/message.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import { feature } from 'bun:bundle';
 import { basename } from 'path';
 import React, { useRef } from 'react';
@@ -48,7 +49,14 @@ function VerboseToolUse(t0: Pick<Props, 'tools' | 'lookups' | 'inProgressToolUse
   content: ToolUseBlockParam;
   theme: ThemeName;
 }): React.ReactNode {
-  const $ = _c(24);
+  const $ = c(24) as unknown[] & {
+  9: (React.JSX.Element | undefined);
+  10: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  13: (boolean);
+  16: (boolean);
+  19: (boolean);
+  23: (React.JSX.Element);
+};
   const {
     content,
     tools,
@@ -59,9 +67,9 @@ function VerboseToolUse(t0: Pick<Props, 'tools' | 'lookups' | 'inProgressToolUse
   } = t0;
   const bg = useSelectedMessageBg();
   let t1;
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== bg || $[1] !== content.id || $[2] !== content.input || $[3] !== content.name || $[4] !== inProgressToolUseIDs || $[5] !== lookups || $[6] !== shouldAnimate || $[7] !== theme || $[8] !== tools) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb0: {
       const tool = findToolByName(tools, content.name) ?? findToolByName(replPresentationTools, content.name);
       if (!tool) {
@@ -142,7 +150,7 @@ function VerboseToolUse(t0: Pick<Props, 'tools' | 'lookups' | 'inProgressToolUse
     t1 = $[9];
     t2 = $[10];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   return t1;

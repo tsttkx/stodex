@@ -1,4 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { CHANNEL_ARROW } from '../../constants/figures.js';
@@ -24,7 +26,23 @@ function displayServerName(name: string): string {
 }
 const TRUNCATE_AT = 60;
 export function UserChannelMessage(t0: Props): React.ReactNode {
-  const $ = _c(29);
+  const $ = c(29) as unknown[] & {
+  2: ((({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode) | undefined);
+  3: ((({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode) | undefined);
+  4: ((({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode) | undefined);
+  5: (boolean | undefined);
+  6: (string | undefined);
+  7: (React.JSX.Element | undefined);
+  8: (string | undefined);
+  9: (number | undefined);
+  10: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  11: (string | undefined);
+  12: (string | undefined);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  24: (React.JSX.Element);
+  28: (React.JSX.Element);
+};
   const {
     addMargin,
     param: t1
@@ -32,19 +50,20 @@ export function UserChannelMessage(t0: Props): React.ReactNode {
   const {
     text
   } = t1;
-  let T0;
-  let T1;
-  let T2;
+  // The early-return sentinel guards the component slots on both cache paths.
+  let T0!: typeof Text;
+  let T1!: typeof Text;
+  let T2!: typeof Box;
   let t2;
   let t3;
   let t4;
   let t5;
   let t6;
-  let t7;
+  let t7: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   let truncated;
   let user;
   if ($[0] !== addMargin || $[1] !== text) {
-    t7 = Symbol.for("react.early_return_sentinel");
+    t7 = EARLY_RETURN_SENTINEL;
     bb0: {
       const m = CHANNEL_RE.exec(text);
       if (!m) {
@@ -58,7 +77,7 @@ export function UserChannelMessage(t0: Props): React.ReactNode {
       T2 = Box;
       t6 = addMargin ? 1 : 0;
       T1 = Text;
-      if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[13] === MEMO_CACHE_SENTINEL) {
         t4 = <Text color="suggestion">{CHANNEL_ARROW}</Text>;
         $[13] = t4;
       } else {
@@ -83,9 +102,9 @@ export function UserChannelMessage(t0: Props): React.ReactNode {
     $[11] = truncated;
     $[12] = user;
   } else {
-    T0 = $[2];
-    T1 = $[3];
-    T2 = $[4];
+    T0 = $[2]!;
+    T1 = $[3]!;
+    T2 = $[4]!;
     t2 = $[5];
     t3 = $[6];
     t4 = $[7];
@@ -95,7 +114,7 @@ export function UserChannelMessage(t0: Props): React.ReactNode {
     truncated = $[11];
     user = $[12];
   }
-  if (t7 !== Symbol.for("react.early_return_sentinel")) {
+  if (t7 !== EARLY_RETURN_SENTINEL) {
     return t7;
   }
   const t8 = user ? ` \u00b7 ${user}` : "";

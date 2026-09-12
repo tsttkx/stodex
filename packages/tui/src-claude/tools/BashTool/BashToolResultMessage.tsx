@@ -1,4 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import React from 'react';
 import { removeSandboxViolationTags } from 'src/utils/sandbox/sandbox-ui-utils.js';
 import { KeyboardShortcutHint } from '../../components/design-system/KeyboardShortcutHint.js';
@@ -64,7 +66,21 @@ function extractCwdResetWarning(stderr: string): {
   };
 }
 export default function BashToolResultMessage(t0: Props): React.ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+  4: ((({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode) | undefined);
+  5: (string | null);
+  6: (string);
+  7: 'column' | undefined;
+  8: (React.JSX.Element | null | undefined);
+  9: (React.JSX.Element | null | undefined);
+  10: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element | null);
+  16: (React.JSX.Element | null);
+  23: (React.JSX.Element | null);
+  25: (0 | React.JSX.Element | undefined);
+  33: (React.JSX.Element);
+};
   const {
     content: t1,
     verbose,
@@ -80,15 +96,16 @@ export default function BashToolResultMessage(t0: Props): React.ReactNode {
   } = t1;
   const stdout = t2 === undefined ? "" : t2;
   const stdErrWithViolations = t3 === undefined ? "" : t3;
-  let T0;
+  // The early-return sentinel guards this component slot on both cache paths.
+  let T0!: typeof Box;
   let cwdResetWarning;
   let stderr;
-  let t4;
+  let t4: 'column' | undefined;
   let t5;
   let t6;
-  let t7;
+  let t7: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== isImage || $[1] !== stdErrWithViolations || $[2] !== stdout || $[3] !== verbose) {
-    t7 = Symbol.for("react.early_return_sentinel");
+    t7 = EARLY_RETURN_SENTINEL;
     bb0: {
       const {
         cleanedStderr: stderrWithoutViolations
@@ -99,7 +116,7 @@ export default function BashToolResultMessage(t0: Props): React.ReactNode {
       } = extractCwdResetWarning(stderrWithoutViolations));
       if (isImage) {
         let t8;
-        if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[11] === MEMO_CACHE_SENTINEL) {
           t8 = <MessageResponse height={1}><Text dimColor={true}>[Image data detected and sent to Claude]</Text></MessageResponse>;
           $[11] = t8;
         } else {
@@ -132,7 +149,7 @@ export default function BashToolResultMessage(t0: Props): React.ReactNode {
     $[9] = t6;
     $[10] = t7;
   } else {
-    T0 = $[4];
+    T0 = $[4]!;
     cwdResetWarning = $[5];
     stderr = $[6];
     t4 = $[7];
@@ -140,7 +157,7 @@ export default function BashToolResultMessage(t0: Props): React.ReactNode {
     t6 = $[9];
     t7 = $[10];
   }
-  if (t7 !== Symbol.for("react.early_return_sentinel")) {
+  if (t7 !== EARLY_RETURN_SENTINEL) {
     return t7;
   }
   let t8;
