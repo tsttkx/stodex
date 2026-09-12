@@ -1,7 +1,7 @@
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
 import type { UUID } from 'crypto'
 import type React from 'react'
-import type { PermissionResult } from '../../src-ccb/entrypoints/sdk/coreTypes.generated.js'
+import type { PermissionResult } from '../../src-ccb/entrypoints/sdk/coreTypes.js'
 import type { Key } from '../ink.js'
 import type { PastedContent } from '../utils/config.js'
 import type { ImageDimensions } from '../utils/imageResizer.js'
