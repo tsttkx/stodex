@@ -4,6 +4,7 @@
  * in Claude Code's lifecycle.
  */
 import { basename } from 'path'
+import { stopFailureDetails } from './hooks/stopFailureInput.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { pathExists } from './file.js'
 import { wrapSpawn } from './ShellCommand.js'
@@ -3609,12 +3610,10 @@ export async function executeStopFailureHooks(
   // Some createAssistantAPIErrorMessage call sites omit `error` (e.g.
   // image-size at errors.ts:431). Default to 'unknown' so matcher filtering
   // at getMatchingHooks:1525 always applies.
-  const error = lastMessage.error ?? 'unknown'
   const hookInput: StopFailureHookInput = {
     ...createBaseHookInput(undefined, undefined, toolUseContext),
     hook_event_name: 'StopFailure',
-    error,
-    error_details: lastMessage.errorDetails,
+    ...stopFailureDetails(lastMessage),
     last_assistant_message: lastAssistantText,
   }
 
@@ -3622,7 +3621,7 @@ export async function executeStopFailureHooks(
     getAppState: toolUseContext?.getAppState,
     hookInput,
     timeoutMs,
-    matchQuery: error,
+    matchQuery: hookInput.error,
   })
 }
 
