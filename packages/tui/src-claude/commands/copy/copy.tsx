@@ -1,5 +1,5 @@
 import type { GlobalConfig } from '../../utils/config.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import { mkdir, writeFile } from 'fs/promises';
 import { marked, type Tokens } from 'marked';
 import { tmpdir } from 'os';
@@ -11,7 +11,7 @@ import { Select } from '../../components/CustomSelect/select.js';
 import { Byline } from '../../components/design-system/Byline.js';
 import { KeyboardShortcutHint } from '../../components/design-system/KeyboardShortcutHint.js';
 import { Pane } from '../../components/design-system/Pane.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { setClipboard } from '../../ink/termio/osc.js';
 import { Box, Text } from '../../ink.js';
@@ -118,8 +118,23 @@ type PickerProps = {
   }) => void;
 };
 type PickerSelection = number | 'full' | 'always';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 function CopyPicker(t0: PickerProps): React.ReactNode {
-  const $ = _c(33);
+  const $ = c(33) as unknown[] & {
+    1: OptionWithDescription<'full'>;
+    4: OptionWithDescription<PickerSelection>[];
+    5: OptionWithDescription<'always'> | typeof MEMO_CACHE_SENTINEL;
+    8: (selected: PickerSelection) => { text: string; filename: string; blockIndex?: number };
+    13: (selected: PickerSelection) => Promise<void>;
+    18: (event: KeyboardEvent) => void;
+    19: React.ReactNode | typeof MEMO_CACHE_SENTINEL;
+    20: ((value: PickerSelection) => void) | typeof MEMO_CACHE_SENTINEL;
+    22: (selected: PickerSelection) => void;
+    24: () => void;
+    28: React.ReactNode;
+    29: React.ReactNode | typeof MEMO_CACHE_SENTINEL;
+    32: React.ReactNode;
+  };
   const {
     fullText,
     codeBlocks,
@@ -143,7 +158,7 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
   let t3;
   if ($[2] !== codeBlocks || $[3] !== t2) {
     let t4;
-    if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[5] === MEMO_CACHE_SENTINEL) {
       t4 = {
         label: "Always copy full response",
         value: "always" as const,
@@ -257,14 +272,14 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
   }
   const handleKeyDown = t6;
   let t7;
-  if ($[19] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[19] === MEMO_CACHE_SENTINEL) {
     t7 = <Text dimColor={true}>Select content to copy:</Text>;
     $[19] = t7;
   } else {
     t7 = $[19];
   }
   let t8;
-  if ($[20] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[20] === MEMO_CACHE_SENTINEL) {
     t8 = (value: PickerSelection) => {
       focusedRef.current = value;
     };
@@ -274,7 +289,7 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
   }
   let t9;
   if ($[21] !== handleSelect) {
-    t9 = selected_2 => {
+    t9 = (selected_2: PickerSelection) => {
       handleSelect(selected_2);
     };
     $[21] = handleSelect;
@@ -305,7 +320,7 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
     t11 = $[28];
   }
   let t12;
-  if ($[29] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[29] === MEMO_CACHE_SENTINEL) {
     t12 = <Text dimColor={true}><Byline><KeyboardShortcutHint shortcut="enter" action="copy" /><KeyboardShortcutHint shortcut="w" action="write to file" /><KeyboardShortcutHint shortcut="esc" action="cancel" /></Byline></Text>;
     $[29] = t12;
   } else {
