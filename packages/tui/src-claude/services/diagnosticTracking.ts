@@ -25,7 +25,7 @@ export class DiagnosticTrackingService {
   async shutdown(): Promise<void> {}
   reset(): void {}
   async ensureFileOpened(): Promise<void> {}
-  async beforeFileEdited(): Promise<void> {}
+  async beforeFileEdited(_filePath: string): Promise<void> {}
   async getNewDiagnostics(): Promise<DiagnosticFile[]> {
     return []
   }

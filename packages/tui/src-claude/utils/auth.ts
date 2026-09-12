@@ -3,23 +3,28 @@
  * names because they are part of the upstream component graph, but Stodex
  * never reads account credentials, OAuth state, billing, or provider tokens.
  */
-export type ApiKeySource = 'none' | 'env' | 'config' | 'helper'
+export type ApiKeySource = 'none' | 'ANTHROPIC_API_KEY' | 'apiKeyHelper' | '/login managed key'
 export type OAuthTokens = Record<string, unknown>
 export type AccountInfo = Record<string, unknown>
 
 export function isAnthropicAuthEnabled(): boolean { return false }
-export function getAuthTokenSource(): null { return null }
+export function getAuthTokenSource(): {
+  source: 'none' | 'apiKeyHelper' | 'ANTHROPIC_AUTH_TOKEN' | 'CLAUDE_CODE_OAUTH_TOKEN' | 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' | 'CCR_OAUTH_TOKEN_FILE' | 'claude.ai'
+  hasToken: boolean
+} { return { source: 'none', hasToken: false } }
 export function getAnthropicApiKey(): null { return null }
 export function hasAnthropicApiKeyAuth(): boolean { return false }
-export function getAnthropicApiKeyWithSource(): { apiKey: null; source: 'none' } {
-  return { apiKey: null, source: 'none' }
+export function getAnthropicApiKeyWithSource(
+  _opts?: { skipRetrievingKeyFromApiKeyHelper?: boolean },
+): { key: string | null; source: ApiKeySource } {
+  return { key: null, source: 'none' }
 }
 export function getConfiguredApiKeyHelper(): undefined { return undefined }
 export function isAwsAuthRefreshFromProjectSettings(): boolean { return false }
 export function isAwsCredentialExportFromProjectSettings(): boolean { return false }
 export function calculateApiKeyHelperTTL(): number { return 0 }
 export function getApiKeyHelperElapsedMs(): number { return 0 }
-export async function getApiKeyFromApiKeyHelper(): Promise<null> { return null }
+export async function getApiKeyFromApiKeyHelper(_isNonInteractiveSession: boolean): Promise<null> { return null }
 export function getApiKeyFromApiKeyHelperCached(): null { return null }
 export function clearApiKeyHelperCache(): void {}
 export function prefetchApiKeyFromApiKeyHelperIfSafe(): void {}

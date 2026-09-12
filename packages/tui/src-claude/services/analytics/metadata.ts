@@ -14,20 +14,27 @@ export function isAnalyticsToolDetailsLoggingEnabled(): boolean {
   return false
 }
 
-export function mcpToolDetailsForAnalytics(): Record<string, never> {
+export function mcpToolDetailsForAnalytics(
+  _toolName: string,
+  _mcpServerType: string | undefined,
+  _mcpServerBaseUrl: string | undefined,
+): Record<string, never> {
   return {}
 }
 
-export function extractMcpToolDetails(_toolName: string): undefined {
+export function extractMcpToolDetails(_toolName: string): {
+  serverName: AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+  mcpToolName: AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+} | undefined {
   return undefined
 }
 
-export function extractSkillName(): undefined {
+export function extractSkillName(_toolName: string, _input: unknown): undefined {
   return undefined
 }
 
-export function extractToolInputForTelemetry(): Record<string, never> {
-  return {}
+export function extractToolInputForTelemetry(_input: unknown): string | undefined {
+  return undefined
 }
 
 export function getFileExtensionForAnalytics(
@@ -39,7 +46,10 @@ export function getFileExtensionForAnalytics(
   return name.slice(index + 1).toLowerCase() as never
 }
 
-export function getFileExtensionsFromBashCommand(): undefined {
+export function getFileExtensionsFromBashCommand(
+  _command: string,
+  _simulatedSedEditFilePath?: string,
+): undefined {
   return undefined
 }
 
