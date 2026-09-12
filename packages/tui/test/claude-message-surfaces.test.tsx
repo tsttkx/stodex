@@ -29,6 +29,55 @@ import { MessageModel } from "../src-claude/components/MessageModel"
 import { MessageTimestamp } from "../src-claude/components/MessageTimestamp"
 import { buildMessageLookups } from "../src-claude/utils/uiMessages"
 import type { CollapsedReadSearchGroup, ProgressMessage } from "../src-claude/types/message"
+import { renderGroupedAgentToolUse, renderToolUseProgressMessage } from "../src-claude/tools/AgentTool/UI"
+import type { Progress } from "../src-claude/tools/AgentTool/AgentTool"
+
+test.each([
+  { usage: undefined, tokens: null },
+  { usage: {}, tokens: null },
+  { usage: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 30, output_tokens: 4 }, tokens: 154 },
+  { usage: { output_tokens: 12 }, tokens: 12 },
+  { usage: { input_tokens: 0, output_tokens: 0 }, tokens: 0 },
+  { usage: { input_tokens: "invalid", cache_read_input_tokens: -10, output_tokens: 8 }, tokens: 8 },
+  { usage: { input_tokens: Number.NaN, output_tokens: Number.POSITIVE_INFINITY }, tokens: null },
+])("Agent progress renders before usage arrives and validates reported counts: %j", async ({ usage, tokens }) => {
+  const message = createAssistantMessage({ content: "AGENT_ACTIVITY" })
+  message.message.usage = usage
+  const progress: ProgressMessage<Progress>[] = [{
+    type: "progress", uuid: randomUUID(),
+    data: { type: "agent_progress", agentId: "research", prompt: "Review the task", message },
+  }]
+  const condensed = await renderText(<ClaudeAppStateProvider>
+    {renderToolUseProgressMessage(progress, { tools: presentationTools, verbose: false, terminalSize: { columns: 100, rows: 5 } })}
+  </ClaudeAppStateProvider>)
+  const grouped = await renderText(<ClaudeAppStateProvider>
+    {renderGroupedAgentToolUse([{
+      param: { type: "tool_use", id: "research", name: "Agent", input: { description: "research", prompt: "Review the task", subagent_type: "general-purpose" } },
+      isResolved: false, isError: false, isInProgress: true, progressMessages: progress,
+    }], { tools: presentationTools, shouldAnimate: false })}
+  </ClaudeAppStateProvider>)
+  expect(condensed).toContain("Inprogress")
+  expect(grouped).toContain("research")
+  expect(condensed + grouped).not.toMatch(/NaN|Infinity|TypeError|Errorrendering|undefined/)
+  if (tokens !== null) expect(grouped).toContain(`${tokens}tokens`)
+  if (tokens !== null && tokens > 0) expect(condensed).toContain(`${tokens}tokens`)
+  if (!tokens) expect(condensed).not.toContain("tokens")
+  expect(condensed).not.toContain("uses0")
+})
+
+test.each([null, {}, { type: "assistant" }, { type: "assistant", message: {} }, { type: "user", message: { content: "not normalized" } }])(
+  "Agent progress skips an incomplete nested message without hiding subsequent activity: %j", async (message) => {
+    const progress = [
+      { type: "progress", uuid: randomUUID(), data: { type: "agent_progress", message } },
+      { type: "progress", uuid: randomUUID(), data: { type: "agent_progress", agentId: "research", prompt: "Review", message: createAssistantMessage({ content: "VALID_AGENT_ACTIVITY" }) } },
+    ] as ProgressMessage<Progress>[]
+    const output = await renderText(<ClaudeAppStateProvider>
+      {renderToolUseProgressMessage(progress, { tools: presentationTools, verbose: false })}
+    </ClaudeAppStateProvider>)
+    expect(output).toContain("VALID_AGENT_ACTIVITY")
+    expect(output).not.toMatch(/TypeError|Errorrendering/)
+  },
+)
 
 test("the same completed tool result updates immediately when diff folding changes", async () => {
   const assistant = createAssistantMessage({ content: [{ type: "tool_use", id: "edit-toggle", name: "Edit", input: { file_path: "src/demo.ts", old_string: "DIFF_OLD", new_string: "DIFF_NEW" } }] })
