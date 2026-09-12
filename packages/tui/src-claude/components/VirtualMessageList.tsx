@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import type { ClickEvent } from '@anthropic/ink'
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import type { RefObject } from 'react';
 import * as React from 'react';
 import { useCallback, useContext, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react';
@@ -193,7 +194,15 @@ type VirtualItemProps = {
 // STALE closure on bail (wrong selection highlight, stale verbose). Including
 // renderItem in the comparator defeats memo since it's fresh each render.
 function VirtualItem(t0: VirtualItemProps): React.ReactNode {
-  const $ = _c(30);
+  const $ = c(30) as unknown[] & {
+  2: ((el: DOMElement | null) => void);
+  6: (((e: ClickEvent) => void) | undefined);
+  10: ((() => void) | undefined);
+  14: ((() => void) | undefined);
+  18: (React.ReactNode);
+  21: (React.JSX.Element);
+  29: (React.JSX.Element);
+};
   const {
     itemKey: k,
     msg,
@@ -220,7 +229,7 @@ function VirtualItem(t0: VirtualItemProps): React.ReactNode {
   const t3 = expanded ? 1 : undefined;
   let t4;
   if ($[3] !== clickable || $[4] !== msg || $[5] !== onClickK) {
-    t4 = clickable ? e => onClickK(msg, e.cellIsBlank) : undefined;
+    t4 = clickable ? (e: ClickEvent) => onClickK(msg, e.cellIsBlank) : undefined;
     $[3] = clickable;
     $[4] = msg;
     $[5] = onClickK;
@@ -537,7 +546,7 @@ export function VirtualMessageList({
   // Dep is ONLY seekGen — effect doesn't re-run on random renders
   // (onSearchMatchesChange churn during incsearch).
   const [seekGen, setSeekGen] = useState(0);
-  const bumpSeek = useCallback(() => setSeekGen(g => g + 1), []);
+  const bumpSeek = useCallback(() => setSeekGen((g: number) => g + 1), []);
   useEffect(() => {
     const req = scanRequestRef.current;
     if (!req) return;
@@ -855,7 +864,7 @@ export function VirtualMessageList({
     handlersRef.current.setHoveredKey(k);
   }, []);
   const onLeaveK = useCallback((k: string) => {
-    handlersRef.current.setHoveredKey(prev => prev === k ? null : prev);
+    handlersRef.current.setHoveredKey((prev: string | null) => prev === k ? null : prev);
   }, []);
   return <>
       <Box ref={spacerRef} height={topSpacer} flexShrink={0} />

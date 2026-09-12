@@ -80,7 +80,7 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
   } else {
     t4 = $[4];
   }
-  let result;
+  let result: OptionWithDescription<string>[];
   if ($[5] !== hostname) {
     result = [t4];
     if (showAlwaysAllowOptions) {

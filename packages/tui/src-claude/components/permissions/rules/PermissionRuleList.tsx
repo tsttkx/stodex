@@ -207,7 +207,7 @@ function RuleDetails(t0: {
   }
   let t11;
   if ($[28] !== onCancel || $[29] !== onDelete) {
-    t11 = _ => _ === "yes" ? onDelete() : onCancel();
+    t11 = (_: string) => _ === "yes" ? onDelete() : onCancel();
     $[28] = onCancel;
     $[29] = onDelete;
     $[30] = t11;
@@ -438,7 +438,7 @@ function PermissionRulesTab(t0: {
   }
   let t5;
   if ($[13] !== handleToolSelect || $[14] !== tab) {
-    t5 = v => handleToolSelect(v, tab);
+    t5 = (v: string) => handleToolSelect(v, tab);
     $[13] = handleToolSelect;
     $[14] = tab;
     $[15] = t5;
@@ -494,7 +494,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     t1 = $[0];
   }
   const hasDenials = t1.length > 0;
-  const defaultTab = initialTab ?? (hasDenials ? "recent" : "allow");
+  const defaultTab: TabType = initialTab ?? (hasDenials ? "recent" : "allow");
   let t2;
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = [];
@@ -524,7 +524,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }>(t3);
   let t4;
   if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
-    t4 = s_0 => {
+    t4 = (s_0: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[]; }) => {
       denialStateRef.current = s_0;
     };
     $[3] = t4;
@@ -545,7 +545,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const [headerFocused, setHeaderFocused] = useState(true);
   let t5;
   if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
-    t5 = focused => {
+    t5 = (focused: boolean) => {
       setHeaderFocused(focused);
     };
     $[4] = t5;
@@ -614,7 +614,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
             }
         }
       })();
-      const options = [];
+      const options: Option[] = [];
       if (tab !== "workspace" && tab !== "recent" && !query) {
         options.push({
           label: `Add a new rule${figures.ellipsis}`,
@@ -767,12 +767,12 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     t14 = (rules: PermissionRule[], unreachable: UnreachableRule[] | undefined) => {
       setValidatedRule(null);
       for (const rule_3 of rules) {
-        setChanges(prev => [...prev, `Added ${rule_3.ruleBehavior} rule ${chalk.bold(permissionRuleValueToString(rule_3.ruleValue))}`]);
+        setChanges((prev: string[]) => [...prev, `Added ${rule_3.ruleBehavior} rule ${chalk.bold(permissionRuleValueToString(rule_3.ruleValue))}`]);
       }
       if (unreachable && unreachable.length > 0) {
         for (const u of unreachable) {
           const severity = u.shadowType === "deny" ? "blocked" : "shadowed";
-          setChanges(prev_0 => [...prev_0, chalk.yellow(`${figures.warning} Warning: ${permissionRuleValueToString(u.rule.ruleValue)} is ${severity}`), chalk.dim(`  ${u.reason}`), chalk.dim(`  Fix: ${u.fix}`)]);
+          setChanges((prev_0: string[]) => [...prev_0, chalk.yellow(`${figures.warning} Warning: ${permissionRuleValueToString(u.rule.ruleValue)} is ${severity}`), chalk.dim(`  ${u.reason}`), chalk.dim(`  Fix: ${u.fix}`)]);
         }
       }
     };
@@ -801,7 +801,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   const handleRequestAddDirectory = t16;
   let t17;
   if ($[29] === Symbol.for("react.memo_cache_sentinel")) {
-    t17 = path => setRemovingDirectory(path);
+    t17 = (path: string) => setRemovingDirectory(path);
     $[29] = t17;
   } else {
     t17 = $[29];
@@ -811,7 +811,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   if ($[30] !== changes || $[31] !== onExit || $[32] !== onRetryDenials) {
     t18 = () => {
       const s_1 = denialStateRef.current;
-      const denialsFor = set => Array.from(set).map(idx => s_1.denials[idx]).filter(_temp2);
+      const denialsFor = set => Array.from(set).map((idx: number) => s_1.denials[idx]).filter(_temp2);
       const retryDenials = denialsFor(s_1.retry);
       if (retryDenials.length > 0) {
         const commands = retryDenials.map(_temp3);
@@ -865,7 +865,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
       const selectedKey = jsonStringify(selectedRule);
       const ruleKeys = options_0.filter(_temp5).map(_temp6);
       const currentIndex = ruleKeys.indexOf(selectedKey);
-      let nextFocusKey;
+      let nextFocusKey: string | undefined;
       if (currentIndex !== -1) {
         if (currentIndex < ruleKeys.length - 1) {
           nextFocusKey = ruleKeys[currentIndex + 1];
@@ -886,7 +886,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
           }));
         }
       });
-      setChanges(prev_2 => [...prev_2, `Deleted ${selectedRule.ruleBehavior} rule ${chalk.bold(permissionRuleValueToString(selectedRule.ruleValue))}`]);
+      setChanges((prev_2: string[]) => [...prev_2, `Deleted ${selectedRule.ruleBehavior} rule ${chalk.bold(permissionRuleValueToString(selectedRule.ruleValue))}`]);
       setSelectedRule(undefined);
     };
     $[36] = getRulesOptions;
@@ -967,21 +967,21 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     let t22;
     if ($[56] !== setAppState || $[57] !== toolPermissionContext) {
       t22 = (path_0, remember) => {
-        const destination = remember ? "localSettings" : "session";
+        const destination: PermissionUpdateDestination = remember ? "localSettings" : "session";
         const permissionUpdate = {
           type: "addDirectories" as const,
           directories: [path_0],
           destination
         };
         const updatedContext = applyPermissionUpdate(toolPermissionContext, permissionUpdate);
-        setAppState(prev_4 => ({
+        setAppState((prev_4: AppState) => ({
           ...prev_4,
           toolPermissionContext: updatedContext
         }));
         if (remember) {
           persistPermissionUpdate(permissionUpdate);
         }
-        setChanges(prev_5 => [...prev_5, `Added directory ${chalk.bold(path_0)} to workspace${remember ? " and saved to local settings" : " for this session"}`]);
+        setChanges((prev_5: string[]) => [...prev_5, `Added directory ${chalk.bold(path_0)} to workspace${remember ? " and saved to local settings" : " for this session"}`]);
         setIsAddingWorkspaceDirectory(false);
       };
       $[56] = setAppState;
@@ -1012,7 +1012,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
     let t22;
     if ($[63] !== removingDirectory) {
       t22 = () => {
-        setChanges(prev_6 => [...prev_6, `Removed directory ${chalk.bold(removingDirectory)} from workspace`]);
+        setChanges((prev_6: string[]) => [...prev_6, `Removed directory ${chalk.bold(removingDirectory)} from workspace`]);
         setRemovingDirectory(null);
       };
       $[63] = removingDirectory;

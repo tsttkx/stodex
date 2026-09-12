@@ -50,7 +50,7 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   let t3;
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = () => {
-      (outputStyles ? Promise.resolve(outputStyles) : getAllOutputStyles(getCwd())).then(allStyles => {
+      (outputStyles ? Promise.resolve(outputStyles) : getAllOutputStyles(getCwd())).then((allStyles: { [styleName: string]: OutputStyleConfig | null; }) => {
         const options = mapConfigsToOptions(allStyles);
         setStyleOptions(options);
         setIsLoading(false);
@@ -70,7 +70,7 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   useEffect(t2, t3);
   let t4;
   if ($[3] !== onComplete) {
-    t4 = style => {
+    t4 = (style: string) => {
       const outputStyle = style as OutputStyle;
       onComplete(outputStyle);
     };

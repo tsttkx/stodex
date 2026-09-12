@@ -145,11 +145,14 @@ export function AgentsMenu(t0: Props): React.ReactNode {
   } else {
     t10 = $[24];
   }
-  const agentsBySource = t10;
+  const agentsBySource: Record<
+    SettingSource | 'all' | 'built-in' | 'plugin',
+    AgentDefinition[]
+  > = t10;
   let t11;
   if ($[25] === Symbol.for("react.memo_cache_sentinel")) {
-    t11 = message => {
-      setChanges(prev => [...prev, message]);
+    t11 = (message: string) => {
+      setChanges((prev: string[]) => [...prev, message]);
       setModeState({
         mode: "list-agents",
         source: "all"
@@ -167,7 +170,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
       try {
         await deleteAgentFromFile(agent);
         setAppState(state => {
-          const allAgents_0 = state.agentDefinitions.allAgents.filter(a_6 => !(a_6.agentType === agent.agentType && a_6.source === agent.source));
+          const allAgents_0 = state.agentDefinitions.allAgents.filter((a_6: AgentDefinition) => !(a_6.agentType === agent.agentType && a_6.source === agent.source));
           return {
             ...state,
             agentDefinitions: {
@@ -177,7 +180,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
             }
           };
         });
-        setChanges(prev_0 => [...prev_0, `Deleted agent: ${chalk.bold(agent.agentType)}`]);
+        setChanges((prev_0: string[]) => [...prev_0, `Deleted agent: ${chalk.bold(agent.agentType)}`]);
         setModeState({
           mode: "list-agents",
           source: "all"
@@ -216,7 +219,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t14 = $[33];
         }
         const allResolved = t14;
-        const resolvedAgents = allResolved;
+        const resolvedAgents: ResolvedAgent[] = allResolved;
         let t15;
         if ($[34] !== changes || $[35] !== onExit) {
           t15 = () => {
@@ -713,7 +716,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         let t16;
         let t17;
         if ($[142] !== modeState.previousMode) {
-          t16 = message_0 => {
+          t16 = (message_0: string) => {
             handleAgentCreated(message_0);
             setModeState(modeState.previousMode);
           };

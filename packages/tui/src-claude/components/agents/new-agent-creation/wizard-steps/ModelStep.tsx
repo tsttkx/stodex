@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { ConfigurableShortcutHint } from '../../../ConfigurableShortcutHint.js';
 import { Byline } from '../../../design-system/Byline.js';
@@ -8,16 +9,20 @@ import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import { ModelSelector } from '../../ModelSelector.js';
 import type { AgentWizardData } from '../types.js';
 export function ModelStep(): ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  2: ((model: string | undefined) => void);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
     updateWizardData,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   let t0;
   if ($[0] !== goNext || $[1] !== updateWizardData) {
-    t0 = model => {
+    t0 = (model: string | undefined) => {
       updateWizardData({
         selectedModel: model
       });
@@ -31,7 +36,7 @@ export function ModelStep(): ReactNode {
   }
   const handleComplete = t0;
   let t1;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t1 = <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" /></Byline>;
     $[3] = t1;
   } else {

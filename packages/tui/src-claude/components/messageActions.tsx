@@ -1,3 +1,4 @@
+import type { CollapsibleMessage } from '../types/message.js'
 import type { UserMessage } from '../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import figures from 'figures';
@@ -158,7 +159,7 @@ function action<const T extends NavigableType, const K extends string>(a: {
 }
 export const MESSAGE_ACTIONS = [action({
   key: 'enter',
-  label: s => s.expanded ? 'collapse' : 'expand',
+  label: (s: MessageActionsState) => s.expanded ? 'collapse' : 'expand',
   types: ['grouped_tool_use', 'collapsed_read_search', 'attachment', 'system'],
   stays: true,
   // Empty — `stays` handled inline by dispatch.
@@ -176,9 +177,9 @@ export const MESSAGE_ACTIONS = [action({
 }), action({
   key: 'p',
   // `!` safe: applies() guarantees toolName ∈ PRIMARY_INPUT.
-  label: s => `copy ${PRIMARY_INPUT[s.toolName!]!.label}`,
+  label: (s: MessageActionsState) => `copy ${PRIMARY_INPUT[s.toolName!]!.label}`,
   types: ['grouped_tool_use', 'assistant'],
-  applies: s => s.toolName != null && s.toolName in PRIMARY_INPUT,
+  applies: (s: MessageActionsState) => s.toolName != null && s.toolName in PRIMARY_INPUT,
   run: (m: NavigableOf<"assistant" | "grouped_tool_use">, c: MessageActionCaps) => {
     const tc = toolCallOf(m);
     if (!tc) return;
@@ -232,7 +233,7 @@ export function useMessageActions(cursor: MessageActionsState | null, setCursor:
       'messageActions:nextUser': () => navRef.current?.navigateNextUser(),
       'messageActions:top': () => navRef.current?.navigateTop(),
       'messageActions:bottom': () => navRef.current?.navigateBottom(),
-      'messageActions:escape': () => setCursor(c => c?.expanded ? {
+      'messageActions:escape': () => setCursor((c: MessageActionsState | null) => c?.expanded ? {
         ...c,
         expanded: false
       } : null),
@@ -247,7 +248,7 @@ export function useMessageActions(cursor: MessageActionsState | null, setCursor:
         const a_0 = MESSAGE_ACTIONS.find(a => a.key === key && isApplicable(a, c_0));
         if (!a_0) return;
         if (a_0.stays) {
-          setCursor(c_1 => c_1 ? {
+          setCursor((c_1: MessageActionsState | null) => c_1 ? {
             ...c_1,
             expanded: !c_1.expanded
           } : null);
@@ -429,7 +430,7 @@ export function copyTextOf(msg: NavigableMessage): string {
     case 'grouped_tool_use':
       return msg.results.map(toolResultText).filter(Boolean).join('\n\n');
     case 'collapsed_read_search':
-      return msg.messages.flatMap(m => m.type === 'user' ? [toolResultText(m)] : m.type === 'grouped_tool_use' ? m.results.map(toolResultText) : []).filter(Boolean).join('\n\n');
+      return msg.messages.flatMap((m: CollapsibleMessage) => m.type === 'user' ? [toolResultText(m)] : m.type === 'grouped_tool_use' ? m.results.map(toolResultText) : []).filter(Boolean).join('\n\n');
     case 'system':
       if ('content' in msg) return msg.content;
       if ('error' in msg) return String(msg.error);

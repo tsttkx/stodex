@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * SelectHookMode shows all hooks configured for a given event+matcher pair.
  *
@@ -22,7 +23,14 @@ type Props = {
   onCancel: () => void;
 };
 export function SelectHookMode(t0: Props): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  6: ({ label: string; value: string; description: string; }[]);
+  9: ((value: string) => void);
+  13: (React.JSX.Element);
+  18: (React.JSX.Element);
+};
   const {
     selectedEvent,
     selectedMatcher,
@@ -34,7 +42,7 @@ export function SelectHookMode(t0: Props): React.ReactNode {
   const title = hookEventMetadata.matcherMetadata !== undefined ? `${selectedEvent} - Matcher: ${selectedMatcher || "(all)"}` : selectedEvent;
   if (hooksForSelectedMatcher.length === 0) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Claude.</Text></Box>;
       $[0] = t1;
     } else {
@@ -63,7 +71,7 @@ export function SelectHookMode(t0: Props): React.ReactNode {
   }
   let t3;
   if ($[7] !== hooksForSelectedMatcher || $[8] !== onSelect) {
-    t3 = value => {
+    t3 = (value: string) => {
       const index_0 = parseInt(value, 10);
       const hook_0 = hooksForSelectedMatcher[index_0];
       if (hook_0) {

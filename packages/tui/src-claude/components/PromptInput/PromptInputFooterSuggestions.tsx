@@ -100,7 +100,7 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0: {
       }
     }
     const availableWidth = columns - 2 - stringWidth(displayText) - separatorWidth - 4;
-    let lineContent;
+    let lineContent: string;
     if (item.description) {
       const maxDescLength = Math.max(0, availableWidth);
       let t2;

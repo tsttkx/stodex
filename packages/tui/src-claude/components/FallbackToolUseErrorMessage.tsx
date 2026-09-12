@@ -40,7 +40,7 @@ export function FallbackToolUseErrorMessage(t0: Props): React.ReactNode {
   let t2;
   let t3;
   if ($[0] !== result || $[1] !== verbose) {
-    let error;
+    let error: string;
     if (typeof result !== "string") {
       error = "Tool execution failed";
     } else {

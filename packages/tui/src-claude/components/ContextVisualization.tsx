@@ -38,7 +38,7 @@ function CollapseStatus(): React.ReactNode {
         const {
           health: h
         } = s;
-        const parts = [];
+        const parts: string[] = [];
         if (s.collapsedSpans > 0) {
           parts.push(`${s.collapsedSpans} ${plural(s.collapsedSpans, "span")} summarized (${s.collapsedMessages} msgs)`);
         }
@@ -46,7 +46,7 @@ function CollapseStatus(): React.ReactNode {
           parts.push(`${s.stagedSpans} staged`);
         }
         const summary = parts.length > 0 ? parts.join(", ") : h.totalSpawns > 0 ? `${h.totalSpawns} ${plural(h.totalSpawns, "spawn")}, nothing staged yet` : "waiting for first trigger";
-        let line2 = null;
+        let line2: React.ReactNode = null;
         if (h.totalErrors > 0) {
           line2 = <Text color="warning">Collapse errors: {h.totalErrors}/{h.totalSpawns} spawns failed{h.lastError ? ` (last: ${h.lastError.slice(0, 60)})` : ""}</Text>;
         } else {
@@ -401,7 +401,7 @@ function _temp25(t0: [string, NonNullable<ContextData["skills"]>["skillFrontmatt
   const [sourceDisplay_0, sourceSkills] = t0;
   return <Box key={sourceDisplay_0} flexDirection="column" marginTop={1}><Text dimColor={true}>{sourceDisplay_0}</Text>{sourceSkills.map(_temp24)}</Box>;
 }
-function _temp24(skill: SkillFrontmatter, i_8: number) {
+function _temp24(skill: NonNullable<ContextData["skills"]>["skillFrontmatter"][number], i_8: number) {
   return <Box key={i_8}><Text>└ {skill.name}: </Text><Text dimColor={true}>{formatTokens(skill.tokens)} tokens</Text></Box>;
 }
 function _temp23(file: ContextData["memoryFiles"][number], i_7: number) {
@@ -411,7 +411,7 @@ function _temp22(t0: [string, ContextData["agents"][number][]]) {
   const [sourceDisplay, sourceAgents] = t0;
   return <Box key={sourceDisplay} flexDirection="column" marginTop={1}><Text dimColor={true}>{sourceDisplay}</Text>{sourceAgents.map(_temp21)}</Box>;
 }
-function _temp21(agent: Agent, i_6: number) {
+function _temp21(agent: ContextData["agents"][number], i_6: number) {
   return <Box key={i_6}><Text>└ {agent.agentType}: </Text><Text dimColor={true}>{formatTokens(agent.tokens)} tokens</Text></Box>;
 }
 function _temp20(section: import("../utils/analyzeContext.js").SystemPromptSectionDetail, i_5: number) {
@@ -468,7 +468,7 @@ function _temp6(c_1: ContextData["categories"][number]) {
 function _temp5(row: ContextData["gridRows"][number][number][], rowIndex: number) {
   return <Box key={rowIndex} flexDirection="row" marginLeft={-1}>{row.map(_temp4)}</Box>;
 }
-function _temp4(square: GridSquare, colIndex: number) {
+function _temp4(square: ContextData["gridRows"][number][number], colIndex: number) {
   if (square.categoryName === "Free space") {
     return <Text key={colIndex} dimColor={true}>{"\u26F6 "}</Text>;
   }

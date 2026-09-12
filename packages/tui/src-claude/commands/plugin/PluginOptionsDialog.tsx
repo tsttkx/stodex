@@ -122,7 +122,7 @@ export function PluginOptionsDialog(t0: Props): React.ReactNode {
   if ($[10] !== currentField || $[11] !== currentFieldIndex || $[12] !== currentInput || $[13] !== fields || $[14] !== initialFor) {
     t6 = () => {
       if (currentFieldIndex < fields.length - 1 && currentField) {
-        setValues(prev => ({
+        setValues((prev: Record<string, string>) => ({
           ...prev,
           [currentField]: currentInput
         }));
@@ -204,7 +204,7 @@ export function PluginOptionsDialog(t0: Props): React.ReactNode {
         return;
       }
       if (char && !key_0.ctrl && !key_0.meta && !key_0.tab && !key_0.return) {
-        setCurrentInput(prev_3 => prev_3 + char);
+        setCurrentInput((prev_3: string) => prev_3 + char);
       }
     };
     $[30] = t10;

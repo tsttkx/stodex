@@ -237,7 +237,7 @@ export default function Text(t0: Props): React.ReactNode {
   } else {
     t14 = $[24];
   }
-  const textStyles = t14;
+  const textStyles: TextStyles = t14;
   const t15 = memoizedStylesForWrap[wrap];
   let t16;
   if ($[25] !== children || $[26] !== t15 || $[27] !== textStyles) {

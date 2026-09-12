@@ -83,7 +83,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   const modelOptions = t3;
   let t4;
   bb0: {
-    if (initial !== null && !modelOptions.some(opt => opt.value === initial)) {
+    if (initial !== null && !modelOptions.some((opt: ModelOption) => opt.value === initial)) {
       let t5;
       if ($[4] !== initial) {
         t5 = modelDisplayString(initial);
@@ -131,7 +131,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   const selectOptions = t5;
   let t6;
   if ($[14] !== initialValue || $[15] !== selectOptions) {
-    t6 = selectOptions.some(_ => _.value === initialValue) ? initialValue : selectOptions[0]?.value ?? undefined;
+    t6 = selectOptions.some((_: { value: string; label: string; description: string; descriptionForModel?: string; }) => _.value === initialValue) ? initialValue : selectOptions[0]?.value ?? undefined;
     $[14] = initialValue;
     $[15] = selectOptions;
     $[16] = t6;
@@ -143,7 +143,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   const hiddenCount = Math.max(0, selectOptions.length - visibleCount);
   let t7;
   if ($[17] !== focusedValue || $[18] !== selectOptions) {
-    t7 = selectOptions.find(opt_1 => opt_1.value === focusedValue)?.label;
+    t7 = selectOptions.find((opt_1: { value: string; label: string; description: string; descriptionForModel?: string; }) => opt_1.value === focusedValue)?.label;
     $[17] = focusedValue;
     $[18] = selectOptions;
     $[19] = t7;
@@ -177,7 +177,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   const displayEffort = effort === "max" && !focusedSupportsMax ? "high" : effort;
   let t10;
   if ($[25] !== effortValue || $[26] !== hasToggledEffort) {
-    t10 = value => {
+    t10 = (value: string) => {
       setFocusedValue(value);
       if (!hasToggledEffort && effortValue === undefined) {
         setEffort(getDefaultEffortLevelForOption(value));
@@ -196,7 +196,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
       if (!focusedSupportsEffort) {
         return;
       }
-      setEffort(prev => cycleEffortLevel(prev ?? focusedDefaultEffort, direction, focusedSupportsMax));
+      setEffort((prev: EffortLevel | undefined) => cycleEffortLevel(prev ?? focusedDefaultEffort, direction, focusedSupportsMax));
       setHasToggledEffort(true);
     };
     $[28] = focusedDefaultEffort;
@@ -242,7 +242,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
             effortLevel: persistable
           });
         }
-        setAppState(prev_0 => ({
+        setAppState((prev_0: AppState) => ({
           ...prev_0,
           effortValue: effortLevel
         }));

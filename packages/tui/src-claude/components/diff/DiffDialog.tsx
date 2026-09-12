@@ -28,7 +28,7 @@ type DiffSource = {
   turn: TurnDiff;
 };
 function turnDiffToDiffData(turn: TurnDiff): DiffData {
-  const files = Array.from(turn.files.values()).map(f => ({
+  const files = Array.from(turn.files.values()).map((f: TurnFileDiff) => ({
     path: f.filePath,
     linesAdded: f.linesAdded,
     linesRemoved: f.linesRemoved,
@@ -80,7 +80,7 @@ export function DiffDialog(t0: Props): React.ReactNode {
   } else {
     t2 = $[2];
   }
-  const sources = t2;
+  const sources: DiffSource[] = t2;
   const currentSource = sources[sourceIndex];
   const currentTurn = currentSource?.type === "turn" ? currentSource.turn : null;
   let t3;
@@ -156,7 +156,7 @@ export function DiffDialog(t0: Props): React.ReactNode {
     };
     t10 = () => {
       if (viewMode === "list" && sources.length > 1) {
-        setSourceIndex(prev_0 => Math.min(sources.length - 1, prev_0 + 1));
+        setSourceIndex((prev_0: number) => Math.min(sources.length - 1, prev_0 + 1));
       }
     };
     $[16] = sources.length;
@@ -208,7 +208,7 @@ export function DiffDialog(t0: Props): React.ReactNode {
   if ($[27] !== diffData.files.length || $[28] !== viewMode) {
     t14 = () => {
       if (viewMode === "list") {
-        setSelectedIndex(prev_2 => Math.min(diffData.files.length - 1, prev_2 + 1));
+        setSelectedIndex((prev_2: number) => Math.min(diffData.files.length - 1, prev_2 + 1));
       }
     };
     $[27] = diffData.files.length;

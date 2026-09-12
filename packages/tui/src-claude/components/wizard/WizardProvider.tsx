@@ -108,7 +108,7 @@ export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProv
   const goBack = t8;
   let t9;
   if ($[16] !== currentStepIndex || $[17] !== steps.length) {
-    t9 = index => {
+    t9 = (index: number) => {
       if (index >= 0 && index < steps.length) {
         setNavigationHistory(prev_3 => [...prev_3, currentStepIndex]);
         setCurrentStepIndex(index);

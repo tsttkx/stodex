@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode, useState } from 'react';
 import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
@@ -15,18 +16,26 @@ type Props = {
   existingAgents: AgentDefinition[];
 };
 export function TypeStep(_props: Props): ReactNode {
-  const $ = _c(15);
+  const $ = c(15) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: ((value: string) => void);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  11: ("" | React.JSX.Element | null);
+  14: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
     updateWizardData,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   const [agentType, setAgentType] = useState(wizardData.agentType || "");
   const [error, setError] = useState<string | null>(null);
   const [cursorOffset, setCursorOffset] = useState(agentType.length);
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       context: "Settings"
     };
@@ -37,7 +46,7 @@ export function TypeStep(_props: Props): ReactNode {
   useKeybinding("confirm:no", goBack, t0);
   let t1;
   if ($[1] !== goNext || $[2] !== updateWizardData) {
-    t1 = value => {
+    t1 = (value: string) => {
       const trimmedValue = value.trim();
       const validationError = validateAgentType(trimmedValue);
       if (validationError) {
@@ -58,14 +67,14 @@ export function TypeStep(_props: Props): ReactNode {
   }
   const handleSubmit = t1;
   let t2;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t2 = <Byline><KeyboardShortcutHint shortcut="Type" action="enter text" /><KeyboardShortcutHint shortcut="Enter" action="continue" /><ConfigurableShortcutHint action="confirm:no" context="Settings" fallback="Esc" description="go back" /></Byline>;
     $[4] = t2;
   } else {
     t2 = $[4];
   }
   let t3;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t3 = <Text>Enter a unique identifier for your agent:</Text>;
     $[5] = t3;
   } else {

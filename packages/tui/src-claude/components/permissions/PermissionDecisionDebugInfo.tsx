@@ -13,7 +13,7 @@ import type { PermissionDecision, PermissionDecisionReason } from '../../utils/p
 import { extractRules } from '../../utils/permissions/PermissionUpdate.js';
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js';
 import { permissionRuleValueToString } from '../../utils/permissions/permissionRuleParser.js';
-import { detectUnreachableRules } from '../../utils/permissions/shadowedRuleDetection.js';
+import { detectUnreachableRules, type UnreachableRule } from '../../utils/permissions/shadowedRuleDetection.js';
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js';
 import { getSettingSourceDisplayNameLowercase } from '../../utils/settings/constants.js';
 type PermissionDecisionInfoItemProps = {
@@ -195,7 +195,7 @@ type Props = {
 // Helper function to extract directories from permission updates
 function extractDirectories(updates: PermissionUpdate[] | undefined): string[] {
   if (!updates) return [];
-  return updates.flatMap(update => {
+  return updates.flatMap((update: PermissionUpdate) => {
     switch (update.type) {
       case 'addDirectories':
         return update.directories;
@@ -208,7 +208,7 @@ function extractDirectories(updates: PermissionUpdate[] | undefined): string[] {
 // Helper function to extract mode from permission updates
 function extractMode(updates: PermissionUpdate[] | undefined): PermissionMode | undefined {
   if (!updates) return undefined;
-  const update = updates.findLast(u => u.type === 'setMode');
+  const update = updates.findLast((u: PermissionUpdate) => u.type === 'setMode');
   return update?.type === 'setMode' ? update.mode : undefined;
 }
 function SuggestionDisplay(t0: {
@@ -364,13 +364,13 @@ export function PermissionDecisionDebugInfo(t0: Props): React.ReactNode {
       });
       const suggestedRules = extractRules(suggestions);
       if (suggestedRules.length > 0) {
-        t1 = all.filter(u => suggestedRules.some(suggested => suggested.toolName === u.rule.ruleValue.toolName && suggested.ruleContent === u.rule.ruleValue.ruleContent));
+        t1 = all.filter((u: UnreachableRule) => suggestedRules.some((suggested: PermissionRuleValue) => suggested.toolName === u.rule.ruleValue.toolName && suggested.ruleContent === u.rule.ruleValue.ruleContent));
         break bb0;
       }
       if (toolName) {
         let t2;
         if ($[4] !== toolName) {
-          t2 = u_0 => u_0.rule.ruleValue.toolName === toolName;
+          t2 = (u_0: UnreachableRule) => u_0.rule.ruleValue.toolName === toolName;
           $[4] = toolName;
           $[5] = t2;
         } else {

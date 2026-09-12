@@ -18,7 +18,7 @@ export function HighlightedInput(t0: Props): React.ReactNode {
     text,
     highlights
   } = t0;
-  let lines;
+  let lines: LinePart[][];
   if ($[0] !== highlights || $[1] !== text) {
     const segments = segmentTextByHighlights(text, highlights);
     lines = [[]];

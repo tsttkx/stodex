@@ -173,7 +173,7 @@ function MessageImpl(t0: Props): React.ReactNode {
           }
           return t3;
         }
-        let imageIndices;
+        let imageIndices: number[];
         if ($[44] !== message.imagePasteIds || $[45] !== message.message.content) {
           imageIndices = [];
           let imagePosition = 0;
@@ -602,7 +602,7 @@ export function hasThinkingContent(m: {
   };
 }): boolean {
   if (m.type !== 'assistant' || !m.message) return false;
-  return m.message.content.some(b => b.type === 'thinking' || b.type === 'redacted_thinking');
+  return m.message.content.some((b: { type: string; }) => b.type === 'thinking' || b.type === 'redacted_thinking');
 }
 
 /** Exported for testing */

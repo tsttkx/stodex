@@ -181,7 +181,7 @@ export function useUnseenDivider(messageCount: number): {
     }
   }, [messageCount, dividerIndex]);
   const shiftDivider = useCallback((indexDelta: number, heightDelta: number) => {
-    setDividerIndex(idx => idx === null ? null : idx + indexDelta);
+    setDividerIndex((idx: number | null) => idx === null ? null : idx + indexDelta);
     if (dividerYRef.current !== null) {
       dividerYRef.current += heightDelta;
     }

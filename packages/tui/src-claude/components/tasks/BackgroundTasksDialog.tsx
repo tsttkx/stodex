@@ -1,3 +1,4 @@
+import type { AppState } from '../../state/AppStateStore.js'
 import { c } from '../../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
@@ -124,16 +125,16 @@ const MonitorMcpDetailDialog = feature('MONITOR_TOOL') ? (require('./MonitorMcpD
 // Helper to get filtered background tasks (excludes foregrounded local_agent)
 function getSelectableBackgroundTasks(tasks: Record<string, TaskState> | undefined, foregroundedTaskId: string | undefined): TaskState[] {
   const backgroundTasks = Object.values(tasks ?? {}).filter(isBackgroundTask);
-  return backgroundTasks.filter(task => !(task.type === 'local_agent' && task.id === foregroundedTaskId));
+  return backgroundTasks.filter((task: BackgroundTaskState) => !(task.type === 'local_agent' && task.id === foregroundedTaskId));
 }
 export function BackgroundTasksDialog({
   onDone,
   toolUseContext,
   initialDetailTaskId
 }: Props): React.ReactNode {
-  const tasks = useAppState(s => s.tasks);
-  const foregroundedTaskId = useAppState(s_0 => s_0.foregroundedTaskId);
-  const showSpinnerTree = useAppState(s_1 => s_1.expandedView) === 'teammates';
+  const tasks = useAppState((s: AppState) => s.tasks);
+  const foregroundedTaskId = useAppState((s_0: AppState) => s_0.foregroundedTaskId);
+  const showSpinnerTree = useAppState((s_1: AppState) => s_1.expandedView) === 'teammates';
   const setAppState = useSetAppState();
   const killAgentsShortcut = useShortcutDisplay('chat:killAgents', 'Chat', 'ctrl+x ctrl+k');
   const typedTasks = tasks as Record<string, TaskState> | undefined;
@@ -192,13 +193,13 @@ export function BackgroundTasksDialog({
       const bTime = 'task' in b ? b.task.startTime : 0;
       return bTime - aTime;
     });
-    const bash = sorted.filter(item => item.type === 'local_bash');
-    const remote = sorted.filter(item_0 => item_0.type === 'remote_agent');
+    const bash = sorted.filter((item: ListItem) => item.type === 'local_bash');
+    const remote = sorted.filter((item_0: ListItem) => item_0.type === 'remote_agent');
     // Exclude foregrounded task - it's being viewed in the main UI, not a background task
-    const agent = sorted.filter(item_1 => item_1.type === 'local_agent' && item_1.id !== foregroundedTaskId);
-    const workflows = sorted.filter(item_2 => item_2.type === 'local_workflow');
-    const monitorMcp = sorted.filter(item_3 => item_3.type === 'monitor_mcp');
-    const dreamTasks = sorted.filter(item_4 => item_4.type === 'dream');
+    const agent = sorted.filter((item_1: ListItem) => item_1.type === 'local_agent' && item_1.id !== foregroundedTaskId);
+    const workflows = sorted.filter((item_2: ListItem) => item_2.type === 'local_workflow');
+    const monitorMcp = sorted.filter((item_3: ListItem) => item_3.type === 'monitor_mcp');
+    const dreamTasks = sorted.filter((item_4: ListItem) => item_4.type === 'dream');
     // In spinner-tree mode, exclude teammates from the dialog (they appear in the tree)
     const teammates = showSpinnerTree ? [] : sorted.filter(item_5 => item_5.type === 'in_process_teammate');
     // Add leader entry when there are teammates, so users can foreground back to leader
@@ -227,8 +228,8 @@ export function BackgroundTasksDialog({
   // Use configurable keybindings for standard navigation and confirm/cancel.
   // confirm:no is handled by Dialog's onCancel prop.
   useKeybindings({
-    'confirm:previous': () => setSelectedIndex(prev => Math.max(0, prev - 1)),
-    'confirm:next': () => setSelectedIndex(prev_0 => Math.min(allSelectableItems.length - 1, prev_0 + 1)),
+    'confirm:previous': () => setSelectedIndex((prev: number) => Math.max(0, prev - 1)),
+    'confirm:next': () => setSelectedIndex((prev_0: number) => Math.min(allSelectableItems.length - 1, prev_0 + 1)),
     'confirm:yes': () => {
       const current = allSelectableItems[selectedIndex];
       if (current) {
@@ -401,7 +402,7 @@ export function BackgroundTasksDialog({
     }
   }
   const runningBashCount = count(bashTasks, _ => _.status === 'running');
-  const runningAgentCount = count(remoteSessions, __0 => __0.status === 'running' || __0.status === 'pending') + count(agentTasks, __1 => __1.status === 'running');
+  const runningAgentCount = count(remoteSessions, (__0: { id: string; type: "remote_agent"; label: string; status: string; task: DeepImmutable<RemoteAgentTaskState>; }) => __0.status === 'running' || __0.status === 'pending') + count(agentTasks, __1 => __1.status === 'running');
   const runningTeammateCount = count(teammateTasks, __2 => __2.status === 'running');
   const subtitle = intersperse([...(runningTeammateCount > 0 ? [<Text key="teammates">
               {runningTeammateCount}{' '}
@@ -412,7 +413,7 @@ export function BackgroundTasksDialog({
             </Text>] : []), ...(runningAgentCount > 0 ? [<Text key="agents">
               {runningAgentCount}{' '}
               {runningAgentCount !== 1 ? 'active agents' : 'active agent'}
-            </Text>] : [])], index => <Text key={`separator-${index}`}> · </Text>);
+            </Text>] : [])], (index: number) => <Text key={`separator-${index}`}> · </Text>);
   const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
   const handleCancel = () => onDone('Background tasks dialog dismissed', {
     display: 'system'
@@ -429,7 +430,7 @@ export function BackgroundTasksDialog({
             {teammateTasks.length > 0 && <Box flexDirection="column">
                 {(bashTasks.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0) && <Text dimColor>
                     <Text bold>{'  '}Agents</Text> (
-                    {count(teammateTasks, i => i.type !== 'leader')})
+                    {count(teammateTasks, (i: ListItem) => i.type !== 'leader')})
                   </Text>}
                 <Box flexDirection="column">
                   <TeammateTaskGroups teammateTasks={teammateTasks} currentSelectionId={currentSelection?.id} />

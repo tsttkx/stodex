@@ -74,7 +74,7 @@ export function CreateAgentWizard(t0: Props): ReactNode {
   } else {
     t5 = $[12];
   }
-  const steps = t5;
+  const steps: WizardStepComponent<AgentWizardData>[] = t5;
   let t6;
   if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
     t6 = {};

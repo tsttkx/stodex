@@ -86,10 +86,10 @@ export function Tabs(t0: TabsProps): React.ReactNode {
     columns: terminalWidth
   } = useTerminalSize();
   const tabs = children.map(_temp);
-  const defaultTabIndex = defaultTab ? tabs.findIndex(tab => defaultTab === tab[0]) : 0;
+  const defaultTabIndex = defaultTab ? tabs.findIndex((tab: string[]) => defaultTab === tab[0]) : 0;
   const isControlled = controlledSelectedTab !== undefined;
   const [internalSelectedTab, setInternalSelectedTab] = useState(defaultTabIndex !== -1 ? defaultTabIndex : 0);
-  const controlledTabIndex = isControlled ? tabs.findIndex(tab_0 => tab_0[0] === controlledSelectedTab) : -1;
+  const controlledTabIndex = isControlled ? tabs.findIndex((tab_0: string[]) => tab_0[0] === controlledSelectedTab) : -1;
   const selectedTabIndex = isControlled ? controlledTabIndex !== -1 ? controlledTabIndex : 0 : internalSelectedTab;
   const modalScrollRef = useModalScrollRef();
   const [headerFocused, setHeaderFocused] = useState(initialHeaderFocused);
@@ -122,7 +122,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
   }
   const registerOptIn = t5;
   const optedIn = optInCount > 0;
-  const handleTabChange = offset => {
+  const handleTabChange = (offset: number) => {
     const newIndex = (selectedTabIndex + tabs.length + offset) % tabs.length;
     const newTabId = tabs[newIndex]?.[0];
     if (isControlled && onTabChange && newTabId) {

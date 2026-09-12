@@ -100,7 +100,7 @@ type ProcessedMessage = {
 function processProgressMessages(messages: ProgressMessage<Progress>[], tools: Tools, isAgentRunning: boolean): ProcessedMessage[] {
   // Only process for ants
   {
-    return messages.filter((m): m is ProgressMessage<AgentToolProgress> => hasProgressMessage(m.data) && m.data.message.type !== 'user').map(m => ({
+    return messages.filter((m: ProgressMessage<Progress>): m is ProgressMessage<AgentToolProgress> => hasProgressMessage(m.data) && m.data.message.type !== 'user').map((m: ProgressMessage<AgentToolProgress>) => ({
       type: 'original',
       message: m
     }));
@@ -303,7 +303,7 @@ function VerboseAgentTranscript(t0: VerboseAgentTranscriptProps): React.ReactNod
   }
   return t3;
 }
-function _temp4(pm_1) {
+function _temp4(pm_1: ProgressMessage<Progress>) {
   if (!hasProgressMessage(pm_1.data)) {
     return false;
   }
@@ -472,7 +472,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
   const toolToolRenderLinesEstimate = (inProgressToolCallCount ?? 1) * ESTIMATED_LINES_PER_TOOL + TERMINAL_BUFFER_LINES;
   const shouldUseCondensedMode = !isTranscriptMode && terminalSize && terminalSize.rows && terminalSize.rows < toolToolRenderLinesEstimate;
   const getProgressStats = () => {
-    const toolUseCount = count(progressMessages, msg => {
+    const toolUseCount = count(progressMessages, (msg: ProgressMessage<Progress>) => {
       if (!hasProgressMessage(msg.data)) {
         return false;
       }
@@ -517,7 +517,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
   // progress messages (tool_use + tool_result + text), so counting all
   // hidden messages inflates the number shown to the user.
   const hiddenMessages = isTranscriptMode ? [] : processedMessages.slice(0, Math.max(0, processedMessages.length - MAX_PROGRESS_MESSAGES_TO_SHOW));
-  const hiddenToolUseCount = count(hiddenMessages, m => {
+  const hiddenToolUseCount = count(hiddenMessages, (m: ProcessedMessage) => {
     if (m.type === 'summary') {
       return m.searchCount + m.readCount + m.replCount > 0;
     }
@@ -549,7 +549,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
           {isTranscriptMode && prompt && <Box marginBottom={1}>
               <AgentPromptDisplay prompt={prompt} />
             </Box>}
-          {displayedMessages.map(processed => {
+          {displayedMessages.map((processed: ProcessedMessage) => {
           if (processed.type === 'summary') {
             // Render summary for grouped search/read/REPL operations using shared formatting
             const summaryText = getSearchReadSummaryText(processed.searchCount, processed.readCount, processed.isActive, processed.replCount);
@@ -627,7 +627,7 @@ function calculateAgentStats(progressMessages: ProgressMessage<Progress>[]): {
   toolUseCount: number;
   tokens: number | null;
 } {
-  const toolUseCount = count(progressMessages, msg => {
+  const toolUseCount = count(progressMessages, (msg: ProgressMessage<Progress>) => {
     if (!hasProgressMessage(msg.data)) {
       return false;
     }
@@ -724,16 +724,16 @@ export function renderGroupedAgentToolUse(toolUses: Array<{
       name
     };
   });
-  const anyUnresolved = toolUses.some(t => !t.isResolved);
-  const anyError = toolUses.some(t => t.isError);
+  const anyUnresolved = toolUses.some((t: { param: ToolUseBlockParam; isResolved: boolean; isError: boolean; isInProgress: boolean; progressMessages: ProgressMessage<Progress>[]; result?: { param: ToolResultBlockParam; output: Output; }; }) => !t.isResolved);
+  const anyError = toolUses.some((t: { param: ToolUseBlockParam; isResolved: boolean; isError: boolean; isInProgress: boolean; progressMessages: ProgressMessage<Progress>[]; result?: { param: ToolResultBlockParam; output: Output; }; }) => t.isError);
   const allComplete = !anyUnresolved;
 
   // Check if all agents are the same type
-  const allSameType = agentStats.length > 0 && agentStats.every(stat => stat.agentType === agentStats[0]?.agentType);
+  const allSameType = agentStats.length > 0 && agentStats.every((stat: { id: string; agentType: string; description: string | undefined; toolUseCount: number; tokens: number | null; isResolved: boolean; isError: boolean; isAsync: boolean; color: keyof Theme | undefined; descriptionColor: keyof Theme | undefined; lastToolInfo: string | null; taskDescription: string | undefined; name: string | undefined; }) => stat.agentType === agentStats[0]?.agentType);
   const commonType = allSameType && agentStats[0]?.agentType !== 'Agent' ? agentStats[0]?.agentType : null;
 
   // Check if all resolved agents are async (background)
-  const allAsync = agentStats.every(stat => stat.isAsync);
+  const allAsync = agentStats.every((stat: { id: string; agentType: string; description: string | undefined; toolUseCount: number; tokens: number | null; isResolved: boolean; isError: boolean; isAsync: boolean; color: keyof Theme | undefined; descriptionColor: keyof Theme | undefined; lastToolInfo: string | null; taskDescription: string | undefined; name: string | undefined; }) => stat.isAsync);
   return <Box flexDirection="column" marginTop={1}>
       <Box flexDirection="row">
         <ToolUseLoader shouldAnimate={shouldAnimate && anyUnresolved} isUnresolved={anyUnresolved} isError={anyError} />
@@ -827,7 +827,7 @@ export function extractLastToolInfo(progressMessages: ProgressMessage<Progress>[
   }
 
   // Find the last tool_result message
-  const lastToolResult = progressMessages.findLast((msg): msg is ProgressMessage<AgentToolProgress> => {
+  const lastToolResult = progressMessages.findLast((msg: ProgressMessage<Progress>): msg is ProgressMessage<AgentToolProgress> => {
     if (!hasProgressMessage(msg.data)) {
       return false;
     }

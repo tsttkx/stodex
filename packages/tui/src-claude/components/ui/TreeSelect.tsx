@@ -141,7 +141,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const lastFocusedIdRef = React.useRef<string | number | null>(null);
   let t5;
   if ($[1] !== internalExpandedIds || $[2] !== isNodeExpanded) {
-    t5 = nodeId => {
+    t5 = (nodeId: string | number) => {
       if (isNodeExpanded) {
         return isNodeExpanded(nodeId);
       }
@@ -234,7 +234,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const nodeMap = map;
   let t8;
   if ($[15] !== flattenedNodes) {
-    t8 = nodeId_0 => flattenedNodes.find(fn_0 => fn_0.node.id === nodeId_0);
+    t8 = (nodeId_0: string | number) => flattenedNodes.find(fn_0 => fn_0.node.id === nodeId_0);
     $[15] = flattenedNodes;
     $[16] = t8;
   } else {
@@ -252,13 +252,13 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
         if (onExpand) {
           onExpand(nodeId_1);
         } else {
-          setInternalExpandedIds(prev => new Set(prev).add(nodeId_1));
+          setInternalExpandedIds((prev: Set<string | number>) => new Set(prev).add(nodeId_1));
         }
       } else {
         if (onCollapse) {
           onCollapse(nodeId_1);
         } else {
-          setInternalExpandedIds(prev_0 => {
+          setInternalExpandedIds((prev_0: Set<string | number>) => {
             const newSet = new Set(prev_0);
             newSet.delete(nodeId_1);
             return newSet;
@@ -337,7 +337,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const handleChange = t11;
   let t12;
   if ($[31] !== nodeMap || $[32] !== onFocus) {
-    t12 = nodeId_3 => {
+    t12 = (nodeId_3: string | number) => {
       if (isProgrammaticFocusRef.current) {
         isProgrammaticFocusRef.current = false;
         return;

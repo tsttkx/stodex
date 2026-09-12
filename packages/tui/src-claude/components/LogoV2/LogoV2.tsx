@@ -73,7 +73,7 @@ export function LogoV2(): React.ReactNode {
   const agent = useAppState(_temp);
   const effortValue = useAppState(_temp2);
   const config = getGlobalConfig();
-  let changelog;
+  let changelog: string[];
   try {
     changelog = getRecentReleaseNotesSync(3);
   } catch {

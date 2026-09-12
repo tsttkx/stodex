@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { basename, relative } from 'path';
 import React from 'react';
 import { Box, Text } from '../ink.js';
@@ -23,7 +24,20 @@ type Props<A> = {
   noInputMode: boolean;
 };
 export function ShowInIDEPrompt<A>(t0: Props<A>): React.ReactNode {
-  const $ = _c(36);
+  const $ = c(36) as unknown[] & {
+  1: (React.JSX.Element);
+  3: ("" | React.JSX.Element | null | undefined);
+  4: (false | React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (string);
+  8: (React.JSX.Element);
+  14: ((value: string) => void);
+  17: (() => void);
+  19: ((value_0: string) => void);
+  25: (React.JSX.Element);
+  28: (React.JSX.Element);
+  30: (React.JSX.Element);
+  35: (React.JSX.Element);
+};
   const {
     onChange,
     options,
@@ -56,7 +70,7 @@ export function ShowInIDEPrompt<A>(t0: Props<A>): React.ReactNode {
     t2 = $[3];
   }
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = isSupportedVSCodeTerminal() && <Text dimColor={true}>Save file to continue…</Text>;
     $[4] = t3;
   } else {
@@ -80,8 +94,8 @@ export function ShowInIDEPrompt<A>(t0: Props<A>): React.ReactNode {
   }
   let t6;
   if ($[9] !== acceptFeedback || $[10] !== input || $[11] !== onChange || $[12] !== options || $[13] !== rejectFeedback) {
-    t6 = value => {
-      const selected = options.find(opt => opt.value === value);
+    t6 = (value: string) => {
+      const selected = options.find((opt: PermissionOptionWithLabel) => opt.value === value);
       if (selected) {
         if (selected.option.type === "reject") {
           const trimmedFeedback = rejectFeedback.trim();
@@ -118,7 +132,7 @@ export function ShowInIDEPrompt<A>(t0: Props<A>): React.ReactNode {
   }
   let t8;
   if ($[18] !== setFocusedOption) {
-    t8 = value_0 => setFocusedOption(value_0);
+    t8 = (value_0: string) => setFocusedOption(value_0);
     $[18] = setFocusedOption;
     $[19] = t8;
   } else {

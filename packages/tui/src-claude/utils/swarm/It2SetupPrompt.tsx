@@ -27,7 +27,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
   let t2;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = () => {
-      detectPythonPackageManager().then(pm => {
+      detectPythonPackageManager().then((pm: PythonPackageManager | null) => {
         setPackageManager(pm);
       });
     };
@@ -168,7 +168,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
       }
     };
     function renderInitialPrompt(): React.ReactNode {
-      const options = [{
+      const options: OptionWithDescription<string>[] = [{
         label: "Install it2 now",
         value: "install",
         description: packageManager ? `Uses ${packageManager} to install the it2 CLI tool` : "Requires Python (uvx, pipx, or pip)"

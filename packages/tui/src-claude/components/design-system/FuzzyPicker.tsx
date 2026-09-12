@@ -105,7 +105,7 @@ export function FuzzyPicker<T>({
   // below that. Compact mode drops shift+tab and shortens labels.
   const compact = columns < 120;
   const step = (delta: 1 | -1) => {
-    setFocusedIndex(i => clamp(i + delta, 0, items.length - 1));
+    setFocusedIndex((i: number) => clamp(i + delta, 0, items.length - 1));
   };
 
   // onKeyDown fires after useSearchInput's useInput, so onExit must be a
@@ -161,7 +161,7 @@ export function FuzzyPicker<T>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
   useEffect(() => {
-    setFocusedIndex(i => clamp(i, 0, items.length - 1));
+    setFocusedIndex((i: number) => clamp(i, 0, items.length - 1));
   }, [items.length]);
   const focused = items[focusedIndex];
   useEffect(() => {

@@ -31,7 +31,7 @@ export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
   if ($[0] !== errorsToIgnore || $[1] !== onComplete) {
     t2 = async () => {
       const currentErrors = await getTeleportErrors();
-      const filteredErrors = new Set(Array.from(currentErrors).filter(error => !errorsToIgnore.has(error)));
+      const filteredErrors = new Set(Array.from(currentErrors).filter((error: TeleportLocalErrorType) => !errorsToIgnore.has(error)));
       if (filteredErrors.size === 0) {
         onComplete();
         return;
@@ -91,7 +91,7 @@ export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
   const handleLoginWithClaudeAI = t6;
   let t7;
   if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
-    t7 = value => {
+    t7 = (value: string) => {
       if (value === "login") {
         handleLoginWithClaudeAI();
       } else {

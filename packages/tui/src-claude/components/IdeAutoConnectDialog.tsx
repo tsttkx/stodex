@@ -16,9 +16,9 @@ export function IdeAutoConnectDialog(t0: IdeAutoConnectDialogProps): React.React
   } = t0;
   let t1;
   if ($[0] !== onComplete) {
-    t1 = async value => {
+    t1 = async (value: string) => {
       const autoConnect = value === "yes";
-      saveGlobalConfig(current => ({
+      saveGlobalConfig((current: GlobalConfig) => ({
         ...current,
         autoConnectIde: autoConnect,
         hasIdeAutoConnectDialogBeenShown: true

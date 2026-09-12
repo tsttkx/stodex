@@ -8,7 +8,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNotifications } from '../context/notifications.js'
-import type { InputEvent } from '../ink/events/input-event.js'
+import type { InputEvent } from '@anthropic/ink'
 // ChordInterceptor intentionally uses useInput to intercept all keystrokes before
 // other handlers process them - this is required for chord sequence support
 // eslint-disable-next-line custom-rules/prefer-use-keybindings

@@ -75,8 +75,8 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   } else {
     t4 = $[5];
   }
-  const baseOptions = t4;
-  let alwaysAllowOptions;
+  const baseOptions: PermissionPromptOption<SkillOptionValue>[] = t4;
+  let alwaysAllowOptions: PermissionPromptOption<SkillOptionValue>[];
   if ($[6] !== skill) {
     alwaysAllowOptions = [];
     if (showAlwaysAllowOptions) {
@@ -151,7 +151,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   } else {
     t5 = $[16];
   }
-  const noOption = t5;
+  const noOption: PermissionPromptOption<SkillOptionValue> = t5;
   let t6;
   if ($[17] !== alwaysAllowOptions) {
     t6 = [...baseOptions, ...alwaysAllowOptions, noOption];

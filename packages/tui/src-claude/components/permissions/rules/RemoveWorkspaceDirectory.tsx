@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useCallback } from 'react';
 import { Select } from '../../../components/CustomSelect/select.js';
@@ -14,7 +15,15 @@ type Props = {
   setPermissionContext: (context: ToolPermissionContext) => void;
 };
 export function RemoveWorkspaceDirectory(t0: Props): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  4: (() => void);
+  7: ((value: string) => void);
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  18: (React.JSX.Element);
+};
   const {
     directoryPath,
     onRemove,
@@ -44,7 +53,7 @@ export function RemoveWorkspaceDirectory(t0: Props): React.ReactNode {
   const handleRemove = t1;
   let t2;
   if ($[5] !== handleRemove || $[6] !== onCancel) {
-    t2 = value => {
+    t2 = (value: string) => {
       if (value === "yes") {
         handleRemove();
       } else {
@@ -67,14 +76,14 @@ export function RemoveWorkspaceDirectory(t0: Props): React.ReactNode {
     t3 = $[9];
   }
   let t4;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t4 = <Text>Claude Code will no longer have access to files in this directory.</Text>;
     $[10] = t4;
   } else {
     t4 = $[10];
   }
   let t5;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t5 = [{
       label: "Yes",
       value: "yes"

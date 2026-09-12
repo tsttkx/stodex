@@ -14,7 +14,7 @@ export function UserLocalCommandOutputMessage(t0: Props): React.ReactNode {
   const {
     content
   } = t0;
-  let lines;
+  let lines: React.ReactNode[];
   let t1;
   if ($[0] !== content) {
     t1 = Symbol.for("react.early_return_sentinel");

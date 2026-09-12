@@ -95,7 +95,7 @@ export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
   }
   let t10;
   if ($[10] !== handleSelection) {
-    t10 = <Select options={t9} onChange={value_0 => handleSelection(value_0 as 'yes' | 'no')} />;
+    t10 = <Select options={t9} onChange={(value_0: string) => handleSelection(value_0 as 'yes' | 'no')} />;
     $[10] = handleSelection;
     $[11] = t10;
   } else {

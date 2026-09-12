@@ -11,7 +11,7 @@ import { type TreeNode, treeify } from '../utils/treeify.js';
  */
 function buildNestedTree(errors: ValidationError[]): TreeNode {
   const tree: TreeNode = {};
-  errors.forEach(error => {
+  errors.forEach((error: ValidationError) => {
     if (!error.path) {
       // Root level error - use empty string as key
       tree[''] = error.message;
@@ -87,8 +87,8 @@ export function ValidationErrorsList(t0: {
       const fileErrors = errorsByFile[file_0] || [];
       fileErrors.sort(_temp2);
       const errorTree = buildNestedTree(fileErrors);
-      const suggestionPairs = new Map();
-      fileErrors.forEach(error_0 => {
+      const suggestionPairs = new Map<string, { suggestion?: string; docLink?: string }>();
+      fileErrors.forEach((error_0: ValidationError) => {
         if (error_0.suggestion || error_0.docLink) {
           const key = `${error_0.suggestion || ""}|${error_0.docLink || ""}`;
           if (!suggestionPairs.has(key)) {

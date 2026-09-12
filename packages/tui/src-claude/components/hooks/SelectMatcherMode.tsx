@@ -62,7 +62,7 @@ export function SelectMatcherMode(t0: Props): React.ReactNode {
   } else {
     t1 = $[3];
   }
-  const matchersWithSources = t1;
+  const matchersWithSources: MatcherWithSource[] = t1;
   if (matchersForSelectedEvent.length === 0) {
     const t2 = `${selectedEvent} - Matchers`;
     let t3;
@@ -95,7 +95,7 @@ export function SelectMatcherMode(t0: Props): React.ReactNode {
   }
   let t4;
   if ($[14] !== onSelect) {
-    t4 = value => {
+    t4 = (value: string) => {
       onSelect(value);
     };
     $[14] = onSelect;

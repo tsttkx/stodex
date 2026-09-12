@@ -89,7 +89,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   const handleSelect = t5;
   let t6;
   if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
-    t6 = value_0 => {
+    t6 = (value_0: string) => {
       setFocusedIdx(Number(value_0));
     };
     $[11] = t6;

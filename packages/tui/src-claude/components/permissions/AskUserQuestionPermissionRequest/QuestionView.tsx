@@ -82,7 +82,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   const editorName = t2;
   let t3;
   if ($[1] !== onTextInputFocus) {
-    t3 = value => {
+    t3 = (value: string) => {
       const isOther = value === "__other__";
       setIsOtherFocused(isOther);
       onTextInputFocus(isOther);
@@ -164,7 +164,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   let questionText;
   let t7;
   if ($[12] !== onUpdateQuestionState || $[13] !== question || $[14] !== questionStates) {
-    const textOptions = question.options.map(_temp2);
+    const textOptions: OptionWithDescription<string>[] = question.options.map(_temp2);
     questionText = question.question;
     const questionState = questionStates[questionText];
     let t8;
@@ -190,7 +190,7 @@ export function QuestionView(t0: Props): React.ReactNode {
     const t10 = questionState?.textInputValue ?? "";
     let t11;
     if ($[22] !== onUpdateQuestionState || $[23] !== question.multiSelect || $[24] !== questionText) {
-      t11 = value_0 => {
+      t11 = (value_0: string) => {
         onUpdateQuestionState(questionText, {
           textInputValue: value_0
         }, question.multiSelect ?? false);
@@ -219,7 +219,7 @@ export function QuestionView(t0: Props): React.ReactNode {
     } else {
       t12 = $[29];
     }
-    const otherOption = t12;
+    const otherOption: OptionWithDescription<string> = t12;
     t7 = [...textOptions, otherOption];
     $[12] = onUpdateQuestionState;
     $[13] = question;
@@ -304,7 +304,7 @@ export function QuestionView(t0: Props): React.ReactNode {
         const textInput = values.includes("__other__") ? questionStates[questionText]?.textInputValue : undefined;
         const finalValues = values.filter(_temp4).concat(textInput ? [textInput] : []);
         onAnswer(questionText, finalValues, undefined, false);
-      }} onFocus={handleFocus} onCancel={onCancel} submitButtonText={currentQuestionIndex === questions.length - 1 ? "Submit" : "Next"} onSubmit={onSubmit} onDownFromLastItem={handleDownFromLastItem} isDisabled={isFooterFocused} onOpenEditor={handleOpenEditor} onImagePaste={onImagePaste} pastedContents={pastedContents} onRemoveImage={onRemoveImage} /> : <Select key={question.question} options={options} defaultValue={questionStates[question.question]?.selectedValue as string | undefined} onChange={value_1 => {
+      }} onFocus={handleFocus} onCancel={onCancel} submitButtonText={currentQuestionIndex === questions.length - 1 ? "Submit" : "Next"} onSubmit={onSubmit} onDownFromLastItem={handleDownFromLastItem} isDisabled={isFooterFocused} onOpenEditor={handleOpenEditor} onImagePaste={onImagePaste} pastedContents={pastedContents} onRemoveImage={onRemoveImage} /> : <Select key={question.question} options={options} defaultValue={questionStates[question.question]?.selectedValue as string | undefined} onChange={(value_1: string) => {
         onUpdateQuestionState(questionText, {
           selectedValue: value_1
         }, false);

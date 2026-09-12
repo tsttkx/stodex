@@ -187,7 +187,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
       if (!option_0) {
         return;
       }
-      let feedback;
+      let feedback: string | undefined;
       if (option_0.feedbackConfig) {
         const rawFeedback = option_0.feedbackConfig.type === "accept" ? acceptFeedback : rejectFeedback;
         const trimmedFeedback = rawFeedback.trim();
@@ -224,7 +224,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
     t5 = $[26];
   }
   const handleSelect = t5;
-  let handlers;
+  let handlers: Record<string, () => void>;
   if ($[27] !== handleSelect || $[28] !== options) {
     handlers = {};
     for (const opt_3 of options) {

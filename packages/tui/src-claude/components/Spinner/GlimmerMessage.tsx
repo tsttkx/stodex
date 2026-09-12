@@ -40,7 +40,7 @@ export function GlimmerMessage(t0: Props): React.ReactNode {
     t2 = Symbol.for("react.early_return_sentinel");
     bb0: {
       const theme = getTheme(themeName);
-      let segs;
+      let segs: { segment: string; width: number }[];
       if ($[10] !== message) {
         segs = [];
         for (const {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode, useCallback, useState } from 'react';
 import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
@@ -11,18 +12,28 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import type { AgentWizardData } from '../types.js';
 export function DescriptionStep(): ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  2: (() => Promise<void>);
+  3: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  6: ((value: string) => void);
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  14: ("" | React.JSX.Element | null);
+  17: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
     updateWizardData,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   const [whenToUse, setWhenToUse] = useState(wizardData.whenToUse || "");
   const [cursorOffset, setCursorOffset] = useState(whenToUse.length);
   const [error, setError] = useState<string | null>(null);
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       context: "Settings"
     };
@@ -47,7 +58,7 @@ export function DescriptionStep(): ReactNode {
   }
   const handleExternalEditor = t1;
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Chat"
     };
@@ -58,7 +69,7 @@ export function DescriptionStep(): ReactNode {
   useKeybinding("chat:externalEditor", handleExternalEditor, t2);
   let t3;
   if ($[4] !== goNext || $[5] !== updateWizardData) {
-    t3 = value => {
+    t3 = (value: string) => {
       const trimmedValue = value.trim();
       if (!trimmedValue) {
         setError("Description is required");
@@ -78,14 +89,14 @@ export function DescriptionStep(): ReactNode {
   }
   const handleSubmit = t3;
   let t4;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t4 = <Byline><KeyboardShortcutHint shortcut="Type" action="enter text" /><KeyboardShortcutHint shortcut="Enter" action="continue" /><ConfigurableShortcutHint action="chat:externalEditor" context="Chat" fallback="ctrl+g" description="open in editor" /><ConfigurableShortcutHint action="confirm:no" context="Settings" fallback="Esc" description="go back" /></Byline>;
     $[7] = t4;
   } else {
     t4 = $[7];
   }
   let t5;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t5 = <Text>When should Claude use this agent?</Text>;
     $[8] = t5;
   } else {

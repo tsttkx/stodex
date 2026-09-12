@@ -40,7 +40,7 @@ function LimitBar(t0: LimitBarProps): React.ReactNode {
     return null;
   }
   const usedText = `${Math.floor(utilization)}% used`;
-  let subtext;
+  let subtext: string | undefined;
   if (resets_at) {
     let t2;
     if ($[0] !== resets_at || $[1] !== showTimeInReset) {

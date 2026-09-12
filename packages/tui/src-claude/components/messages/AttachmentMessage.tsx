@@ -1,4 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
+import type { AppState } from '../../state/AppStateStore.js'
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import React, { useMemo } from 'react';
 import { Ansi, Box, Text } from '../../ink.js';
@@ -48,7 +50,7 @@ export function AttachmentMessage({
   if (isAgentSwarmsEnabled() && attachment.type === 'teammate_mailbox') {
     // Filter out idle notifications BEFORE counting - they are hidden in the UI
     // so showing them in the count would be confusing ("2 messages in mailbox:" with nothing shown)
-    const visibleMessages = attachment.messages.filter(msg => {
+    const visibleMessages = attachment.messages.filter((msg: { from: string; text: string; timestamp: string; color?: string; summary?: string; }) => {
       if (isShutdownApproved(msg.text)) {
         return false;
       }
@@ -111,7 +113,7 @@ export function AttachmentMessage({
       // Ant users get shortIds inline so they can /skill-feedback while the
       // turn is still fresh. External users (when this un-gates) just see
       // names — shortId is undefined outside ant builds anyway.
-      const names = attachment.skills.map(s => s.shortId ? `${s.name} [${s.shortId}]` : s.name).join(', ');
+      const names = attachment.skills.map((s: { name: string; description: string; shortId?: string; }) => s.shortId ? `${s.name} [${s.shortId}]` : s.name).join(', ');
       const firstId = attachment.skills[0]?.shortId;
       const hint = ('');
       return <Line>
@@ -183,7 +185,7 @@ export function AttachmentMessage({
                 </>}
             </Text>
           </Box>
-          {(verbose || isTranscriptMode) && attachment.memories.map(m => <Box key={m.path} flexDirection="column">
+          {(verbose || isTranscriptMode) && attachment.memories.map((m: { path: string; content: string; mtimeMs: number; header?: string; limit?: number; }) => <Box key={m.path} flexDirection="column">
                 <MessageResponse>
                   <Text dimColor>
                     <FilePathLink filePath={m.path}>
@@ -238,7 +240,7 @@ export function AttachmentMessage({
             text,
             type: 'text'
           }} verbose={verbose} isTranscriptMode={isTranscriptMode} />
-          {hasImages && attachment.imagePasteIds?.map(id => <UserImageMessage key={id} imageId={id} />)}
+          {hasImages && attachment.imagePasteIds?.map((id: number) => <UserImageMessage key={id} imageId={id} />)}
         </Box>;
       }
     case 'plan_file_reference':
@@ -250,7 +252,7 @@ export function AttachmentMessage({
         if (attachment.skills.length === 0) {
           return null;
         }
-        const skillNames = attachment.skills.map(s_0 => s_0.name).join(', ');
+        const skillNames = attachment.skills.map((s_0: { name: string; path: string; content: string; }) => s_0.name).join(', ');
         return <Line>Skills restored ({skillNames})</Line>;
       }
     case 'diagnostics':
@@ -361,7 +363,10 @@ type TaskStatusAttachment = Extract<Attachment, {
 function TaskStatusMessage(t0: {
   attachment: TaskStatusAttachment
 }): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+};
   const {
     attachment
   } = t0;
@@ -390,14 +395,19 @@ function TaskStatusMessage(t0: {
 function GenericTaskStatus(t0: {
   attachment: TaskStatusAttachment
 }): React.ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+};
   const {
     attachment
   } = t0;
   const bg = useSelectedMessageBg();
   const statusText = attachment.status === "completed" ? "completed in background" : attachment.status === "killed" ? "stopped" : attachment.status === "running" ? "still running in background" : attachment.status;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Text dimColor={true}>{BLACK_CIRCLE} </Text>;
     $[0] = t1;
   } else {
@@ -434,14 +444,22 @@ function GenericTaskStatus(t0: {
 function TeammateTaskStatus(t0: {
   attachment: TaskStatusAttachment
 }): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+  1: ((s: AppState) => import("../../tasks/types.js").TaskState);
+  3: (React.JSX.Element);
+  5: (keyof import("../../../../ink/src/index.js").Theme | import("../../../../ink/src/index.js").Color | undefined);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+};
   const {
     attachment
   } = t0;
   const bg = useSelectedMessageBg();
   let t1;
   if ($[0] !== attachment.taskId) {
-    t1 = s => s.tasks[attachment.taskId];
+    t1 = (s: AppState) => s.tasks[attachment.taskId];
     $[0] = attachment.taskId;
     $[1] = t1;
   } else {
@@ -470,7 +488,7 @@ function TeammateTaskStatus(t0: {
   const agentColor = t2;
   const statusText = attachment.status === "completed" ? "shut down gracefully" : attachment.status;
   let t3;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t3 = <Text dimColor={true}>{BLACK_CIRCLE} </Text>;
     $[6] = t3;
   } else {
@@ -512,7 +530,10 @@ function Line(t0: {
   children: React.ReactNode
   color?: keyof Theme
 }): React.ReactNode {
-  const $ = _c(7);
+  const $ = c(7) as unknown[] & {
+  3: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     dimColor: t1,
     children,

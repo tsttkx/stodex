@@ -371,7 +371,7 @@ function TaskOutputResultDisplay(t0: {
   } else {
     t2 = $[1];
   }
-  const result = t2;
+  const result: TaskOutputToolOutput = t2;
   if (!result.task) {
     let t3;
     if ($[2] === Symbol.for("react.memo_cache_sentinel")) {

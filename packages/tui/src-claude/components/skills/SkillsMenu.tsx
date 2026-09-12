@@ -34,14 +34,14 @@ function getSourceSubtitle(source: SkillSource, skills: SkillCommand[]): string 
   // MCP skills show server names; file-based skills show filesystem paths.
   // Skill names are `<server>:<skill>`, not `mcp__<server>__…`.
   if (source === 'mcp') {
-    const servers = [...new Set(skills.map(s => {
+    const servers = [...new Set(skills.map((s: SkillCommand) => {
       const idx = s.name.indexOf(':');
       return idx > 0 ? s.name.slice(0, idx) : null;
     }).filter((n: string | null): n is string => n != null))];
     return servers.length > 0 ? servers.join(', ') : undefined;
   }
   const skillsPath = getDisplayPath(getSkillsPath(source, 'skills'));
-  const hasCommandsSkills = skills.some(s => s.loadedFrom === 'commands_DEPRECATED');
+  const hasCommandsSkills = skills.some((s: SkillCommand) => s.loadedFrom === 'commands_DEPRECATED');
   return hasCommandsSkills ? `${skillsPath}, ${getDisplayPath(getSkillsPath(source, 'commands'))}` : skillsPath;
 }
 export function SkillsMenu(t0: Props): React.ReactNode {
@@ -59,7 +59,7 @@ export function SkillsMenu(t0: Props): React.ReactNode {
     t1 = $[1];
   }
   const skills = t1;
-  let groups;
+  let groups: Record<SkillSource, SkillCommand[]>;
   if ($[2] !== skills) {
     groups = {
       policySettings: [],
@@ -133,7 +133,7 @@ export function SkillsMenu(t0: Props): React.ReactNode {
       }
       const title = getSourceTitle(source_0);
       const subtitle = getSourceSubtitle(source_0, groupSkills);
-      return <Box flexDirection="column" key={source_0}><Box><Text bold={true} dimColor={true}>{title}</Text>{subtitle && <Text dimColor={true}> ({subtitle})</Text>}</Box>{groupSkills.map(skill_1 => renderSkill(skill_1))}</Box>;
+      return <Box flexDirection="column" key={source_0}><Box><Text bold={true} dimColor={true}>{title}</Text>{subtitle && <Text dimColor={true}> ({subtitle})</Text>}</Box>{groupSkills.map((skill_1: SkillCommand) => renderSkill(skill_1))}</Box>;
     };
     $[10] = skillsBySource;
     $[11] = t3;

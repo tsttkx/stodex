@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { Box } from '../../../../ink.js';
 import { ConfigurableShortcutHint } from '../../../ConfigurableShortcutHint.js';
@@ -9,15 +10,21 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import type { AgentWizardData } from '../types.js';
 export function MethodStep(): ReactNode {
-  const $ = _c(11);
+  const $ = c(11) as unknown[] & {
+  0: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: ((value: string) => void);
+  7: (() => void);
+  10: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
     updateWizardData,
     goToStep
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = [{
       label: "Generate with Claude (recommended)",
       value: "generate"
@@ -31,7 +38,7 @@ export function MethodStep(): ReactNode {
   }
   const methodOptions = t0;
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" /></Byline>;
     $[1] = t1;
   } else {
@@ -39,7 +46,7 @@ export function MethodStep(): ReactNode {
   }
   let t2;
   if ($[2] !== goNext || $[3] !== goToStep || $[4] !== updateWizardData) {
-    t2 = value => {
+    t2 = (value: string) => {
       const method = value as 'generate' | 'manual';
       updateWizardData({
         method,

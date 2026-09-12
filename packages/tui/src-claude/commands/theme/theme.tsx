@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import type { CommandResultDisplay } from '../../types/command.js';
 import { Pane } from '../../components/design-system/Pane.js';
@@ -11,14 +11,18 @@ type Props = {
   }) => void;
 };
 function ThemePickerCommand(t0: Props): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  2: ((setting: "dark" | "light" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi" | "auto") => void);
+  4: (() => void);
+  7: (React.JSX.Element);
+};
   const {
     onDone
   } = t0;
   const [, setTheme] = useTheme();
   let t1;
   if ($[0] !== onDone || $[1] !== setTheme) {
-    t1 = setting => {
+    t1 = (setting: "dark" | "light" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi" | "auto") => {
       setTheme(setting);
       onDone(`Theme set to ${setting}`);
     };

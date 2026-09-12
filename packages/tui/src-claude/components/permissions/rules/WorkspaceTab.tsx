@@ -62,12 +62,12 @@ export function WorkspaceTab(t0: Props): React.ReactNode {
   const additionalDirectories = t3;
   let t4;
   if ($[6] !== additionalDirectories || $[7] !== onRequestAddDirectory || $[8] !== onRequestRemoveDirectory) {
-    t4 = selectedValue => {
+    t4 = (selectedValue: string) => {
       if (selectedValue === "add-directory") {
         onRequestAddDirectory();
         return;
       }
-      const directory = additionalDirectories.find(d => d.path === selectedValue);
+      const directory = additionalDirectories.find((d: DirectoryItem) => d.path === selectedValue);
       if (directory && directory.isDeletable) {
         onRequestRemoveDirectory(directory.path);
       }

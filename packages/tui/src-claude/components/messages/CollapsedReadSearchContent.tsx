@@ -1,3 +1,5 @@
+import type { AssistantMessage } from '../../types/message.js'
+import type { CommitKind } from '../../types/message.js'
 import type { StopHookInfo } from '../../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
@@ -163,7 +165,7 @@ export function CollapsedReadSearchContent({
   } = message;
   const [theme] = useTheme();
   const toolUseIds = getToolUseIdsFromCollapsedGroup(message);
-  const anyError = toolUseIds.some(id => lookups.erroredToolUseIDs.has(id));
+  const anyError = toolUseIds.some((id: string) => lookups.erroredToolUseIDs.has(id));
   const hasMemoryOps = memorySearchCount > 0 || memoryReadCount > 0 || memoryWriteCount > 0;
   const hasTeamMemoryOps = feature('TEAMMEM') ? teamMemCollapsed!.checkHasTeamMemOps(message) : false;
 
@@ -230,7 +232,7 @@ export function CollapsedReadSearchContent({
       }
     }
     return <Box flexDirection="column">
-        {toolUses.map(msg_0 => {
+        {toolUses.map((msg_0: AssistantMessage) => {
         const content = msg_0.message.content[0];
         if (content?.type !== 'tool_use') return null;
         return <VerboseToolUse key={content.id} content={content} tools={tools} lookups={lookups} inProgressToolUseIDs={inProgressToolUseIDs} shouldAnimate={shouldAnimate} theme={theme} />;
@@ -246,7 +248,7 @@ export function CollapsedReadSearchContent({
                 {info.command} ({formatSecondsShort(info.durationMs ?? 0)})
               </Text>)}
           </>}
-        {message.relevantMemories?.map(m => <Box key={m.path} flexDirection="column" marginTop={1}>
+        {message.relevantMemories?.map((m: { path: string; content: string; mtimeMs: number; }) => <Box key={m.path} flexDirection="column" marginTop={1}>
             <Text dimColor>
               {'  ⎿  '}Recalled {basename(m.path)}
             </Text>
@@ -321,14 +323,14 @@ export function CollapsedReadSearchContent({
       'cherry-picked': 'cherry-picked'
     };
     for (const kind of ['committed', 'amended', 'cherry-picked'] as const) {
-      const shas = message.commits.filter(c => c.kind === kind).map(c_0 => c_0.sha);
+      const shas = message.commits.filter((c: { sha: string; kind: CommitKind; }) => c.kind === kind).map((c_0: { sha: string; kind: CommitKind; }) => c_0.sha);
       if (shas.length) {
         pushPart(kind, byKind[kind], <Text bold>{shas.join(', ')}</Text>);
       }
     }
   }
   if (isFullscreenEnvEnabled() && message.pushes?.length) {
-    const branches = uniq(message.pushes.map(p => p.branch));
+    const branches = uniq(message.pushes.map((p: { branch: string; }) => p.branch));
     pushPart('push', 'pushed to', <Text bold>{branches.join(', ')}</Text>);
   }
   if (isFullscreenEnvEnabled() && message.branches?.length) {
@@ -397,7 +399,7 @@ export function CollapsedReadSearchContent({
       </Text>);
   }
   if (mcpCallCount > 0) {
-    const serverLabel = message.mcpServerNames?.map(n => n.replace(/^claude\.ai /, '')).join(', ') || 'MCP';
+    const serverLabel = message.mcpServerNames?.map((n: string) => n.replace(/^claude\.ai /, '')).join(', ') || 'MCP';
     const isFirst_3 = nonMemParts.length === 0;
     const verb_0 = isActiveGroup ? isFirst_3 ? 'Querying' : 'querying' : isFirst_3 ? 'Queried' : 'queried';
     if (!isFirst_3) {

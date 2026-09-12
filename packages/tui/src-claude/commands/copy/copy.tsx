@@ -160,7 +160,7 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
   } else {
     t3 = $[4];
   }
-  const options = t3;
+  const options: OptionWithDescription<PickerSelection>[] = t3;
   let t4;
   if ($[6] !== codeBlocks || $[7] !== fullText) {
     t4 = function getSelectionContent(selected: PickerSelection): {
@@ -265,7 +265,7 @@ function CopyPicker(t0: PickerProps): React.ReactNode {
   }
   let t8;
   if ($[20] === Symbol.for("react.memo_cache_sentinel")) {
-    t8 = value => {
+    t8 = (value: PickerSelection) => {
       focusedRef.current = value;
     };
     $[20] = t8;

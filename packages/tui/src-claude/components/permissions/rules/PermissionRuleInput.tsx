@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { useState } from 'react';
@@ -17,7 +18,19 @@ export type PermissionRuleInputProps = {
   ruleBehavior: PermissionBehavior;
 };
 export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNode {
-  const $ = _c(24);
+  const $ = c(24) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: ((value: string) => void);
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  17: (React.JSX.Element);
+  20: (React.JSX.Element);
+  23: (React.JSX.Element);
+};
   const {
     onCancel,
     onSubmit,
@@ -27,7 +40,7 @@ export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNo
   const [cursorOffset, setCursorOffset] = useState(0);
   const exitState = useExitOnCtrlCDWithKeybindings();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       context: "Settings"
     };
@@ -42,7 +55,7 @@ export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNo
   const textInputColumns = columns - 6;
   let t2;
   if ($[1] !== onSubmit || $[2] !== ruleBehavior) {
-    t2 = value => {
+    t2 = (value: string) => {
       const trimmedValue = value.trim();
       if (trimmedValue.length === 0) {
         return;
@@ -66,7 +79,7 @@ export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNo
     t3 = $[5];
   }
   let t4;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t4 = <Newline />;
     $[6] = t4;
   } else {
@@ -74,7 +87,7 @@ export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNo
   }
   let t5;
   let t6;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t5 = <Text bold={true}>{permissionRuleValueToString({
         toolName: WebFetchTool.name
       })}</Text>;
@@ -86,7 +99,7 @@ export function PermissionRuleInput(t0: PermissionRuleInputProps): React.ReactNo
     t6 = $[8];
   }
   let t7;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t7 = <Text>Permission rules are a tool name, optionally followed by a specifier in parentheses.{t4}e.g.,{" "}{t5}{t6}<Text bold={true}>{permissionRuleValueToString({
           toolName: BashTool.name,
           ruleContent: "ls:*"

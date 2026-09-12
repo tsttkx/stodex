@@ -1,3 +1,4 @@
+import type { AssistantMessage } from '../types/message.js'
 import type { ContentItem } from '../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
@@ -173,7 +174,7 @@ function MessageRowImpl(t0: Props): React.ReactNode {
       if ($[23] !== inProgressToolUseIDs || $[24] !== msg.messages) {
         let t6;
         if ($[26] !== inProgressToolUseIDs) {
-          t6 = m => {
+          t6 = (m: AssistantMessage) => {
             const content = m.message.content[0];
             return content?.type === "tool_use" && inProgressToolUseIDs.has(content.id);
           };
@@ -296,14 +297,14 @@ function _temp(c: ContentItem) {
 }
 export function isMessageStreaming(msg: RenderableMessage, streamingToolUseIDs: Set<string>): boolean {
   if (msg.type === 'grouped_tool_use') {
-    return msg.messages.some(m => {
+    return msg.messages.some((m: AssistantMessage) => {
       const content = m.message.content[0];
       return content?.type === 'tool_use' && streamingToolUseIDs.has(content.id);
     });
   }
   if (msg.type === 'collapsed_read_search') {
     const toolIds = getToolUseIdsFromCollapsedGroup(msg);
-    return toolIds.some(id => streamingToolUseIDs.has(id));
+    return toolIds.some((id: string) => streamingToolUseIDs.has(id));
   }
   const toolUseID = getToolUseID(msg);
   return !!toolUseID && streamingToolUseIDs.has(toolUseID);
@@ -315,14 +316,14 @@ export function isMessageStreaming(msg: RenderableMessage, streamingToolUseIDs: 
  */
 export function allToolsResolved(msg: RenderableMessage, resolvedToolUseIDs: Set<string>): boolean {
   if (msg.type === 'grouped_tool_use') {
-    return msg.messages.every(m => {
+    return msg.messages.every((m: AssistantMessage) => {
       const content = m.message.content[0];
       return content?.type === 'tool_use' && resolvedToolUseIDs.has(content.id);
     });
   }
   if (msg.type === 'collapsed_read_search') {
     const toolIds = getToolUseIdsFromCollapsedGroup(msg);
-    return toolIds.every(id => resolvedToolUseIDs.has(id));
+    return toolIds.every((id: string) => resolvedToolUseIDs.has(id));
   }
   if (msg.type === 'assistant') {
     const block = msg.message.content[0];

@@ -1,3 +1,4 @@
+import type { LoadedPlugin } from '../../types/plugin.js'
 import { c as _c } from "react/compiler-runtime";
 import { execa } from 'execa';
 import { readFile } from 'fs/promises';
@@ -46,7 +47,7 @@ async function getThinkbackSkillDir(): Promise<string | null> {
   const {
     enabled
   } = await loadAllPlugins();
-  const thinkbackPlugin = enabled.find(p => p.name === 'thinkback' || p.source && p.source.includes(getPluginId()));
+  const thinkbackPlugin = enabled.find((p: LoadedPlugin) => p.name === 'thinkback' || p.source && p.source.includes(getPluginId()));
   if (!thinkbackPlugin) {
     return null;
   }
@@ -209,7 +210,7 @@ function ThinkbackInstaller({
           logForDebugging(`Installing plugin ${pluginId}`);
           const result = await installSelectedPlugins([pluginId]);
           if (result.failed.length > 0) {
-            const errorMsg = result.failed.map(f => `${f.name}: ${f.error}`).join(', ');
+            const errorMsg = result.failed.map((f: { name: string; error: string; }) => `${f.name}: ${f.error}`).join(', ');
             throw new Error(`Failed to install plugin: ${errorMsg}`);
           }
           clearAllCaches();
@@ -219,7 +220,7 @@ function ThinkbackInstaller({
           const {
             disabled
           } = await loadAllPlugins();
-          const isDisabled = disabled.some(p => p.name === 'thinkback' || p.source?.includes(pluginId));
+          const isDisabled = disabled.some((p: LoadedPlugin) => p.name === 'thinkback' || p.source?.includes(pluginId));
           if (isDisabled) {
             // Enable the plugin
             setState({
@@ -418,7 +419,7 @@ function ThinkbackFlow(t0: {
   const handleReady = t1;
   let t2;
   if ($[1] !== onDone) {
-    t2 = message => {
+    t2 = (message: string) => {
       setInstallError(message);
       onDone(`Error with thinkback: ${message}. Try running /plugin to manually install the think-back plugin.`, {
         display: "system"
@@ -435,7 +436,7 @@ function ThinkbackFlow(t0: {
   if ($[3] !== handleError || $[4] !== installComplete || $[5] !== installError || $[6] !== skillDir) {
     t3 = () => {
       if (installComplete && !skillDir && !installError) {
-        getThinkbackSkillDir().then(dir => {
+        getThinkbackSkillDir().then((dir: string | null) => {
           if (dir) {
             logForDebugging(`Thinkback skill directory: ${dir}`);
             setSkillDir(dir);
@@ -465,7 +466,7 @@ function ThinkbackFlow(t0: {
         return;
       }
       const dataPath = join(skillDir, "year_in_review.js");
-      pathExists(dataPath).then(exists => {
+      pathExists(dataPath).then((exists: boolean) => {
         logForDebugging(`Checking for ${dataPath}: ${exists ? "found" : "not found"}`);
         setHasGenerated(exists);
       });

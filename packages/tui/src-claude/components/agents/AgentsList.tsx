@@ -143,7 +143,7 @@ export function AgentsList(t0: Props): React.ReactNode {
       }
       let currentPosition = 0;
       if (!isCreateNewSelected && selectedAgent) {
-        const agentIndex = selectableAgentsInOrder.findIndex(a_1 => a_1.agentType === selectedAgent.agentType && a_1.source === selectedAgent.source);
+        const agentIndex = selectableAgentsInOrder.findIndex((a_1: (BaseAgentDefinition & { getSystemPrompt: () => string; source: SettingSource; filename?: string; baseDir?: string; } & { overriddenBy?: AgentSource; }) | (BaseAgentDefinition & { getSystemPrompt: () => string; source: "plugin"; filename?: string; plugin: string; } & { overriddenBy?: AgentSource; })) => a_1.agentType === selectedAgent.agentType && a_1.source === selectedAgent.source);
         if (agentIndex >= 0) {
           currentPosition = hasCreateOption ? agentIndex + 1 : agentIndex;
         }

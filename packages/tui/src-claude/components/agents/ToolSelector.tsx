@@ -141,7 +141,7 @@ export function ToolSelector(t0: Props): React.ReactNode {
   if ($[7] !== selectedTools || $[8] !== toolNames) {
     let t5;
     if ($[10] !== toolNames) {
-      t5 = name => toolNames.has(name);
+      t5 = (name: string) => toolNames.has(name);
       $[10] = toolNames;
       $[11] = t5;
     } else {
@@ -171,7 +171,7 @@ export function ToolSelector(t0: Props): React.ReactNode {
       if (!toolName) {
         return;
       }
-      setSelectedTools(current => current.includes(toolName) ? current.filter(t_1 => t_1 !== toolName) : [...current, toolName]);
+      setSelectedTools((current: string[]) => current.includes(toolName) ? current.filter((t_1: string) => t_1 !== toolName) : [...current, toolName]);
     };
     $[14] = t6;
   } else {
@@ -181,12 +181,12 @@ export function ToolSelector(t0: Props): React.ReactNode {
   let t7;
   if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
     t7 = (toolNames_0: string[], select: boolean) => {
-      setSelectedTools(current_0 => {
+      setSelectedTools((current_0: string[]) => {
         if (select) {
-          const toolsToAdd = toolNames_0.filter(t_2 => !current_0.includes(t_2));
+          const toolsToAdd = toolNames_0.filter((t_2: string) => !current_0.includes(t_2));
           return [...current_0, ...toolsToAdd];
         } else {
-          return current_0.filter(t_3 => !toolNames_0.includes(t_3));
+          return current_0.filter((t_3: string) => !toolNames_0.includes(t_3));
         }
       });
     };
@@ -199,7 +199,7 @@ export function ToolSelector(t0: Props): React.ReactNode {
   if ($[16] !== customAgentTools || $[17] !== onComplete || $[18] !== validSelectedTools) {
     t8 = () => {
       const allToolNames = customAgentTools.map(_temp3);
-      const areAllToolsSelected = validSelectedTools.length === allToolNames.length && allToolNames.every(name_0 => validSelectedTools.includes(name_0));
+      const areAllToolsSelected = validSelectedTools.length === allToolNames.length && allToolNames.every((name_0: string) => validSelectedTools.includes(name_0));
       const finalTools = areAllToolsSelected ? undefined : validSelectedTools;
       onComplete(finalTools);
     };
@@ -264,7 +264,14 @@ export function ToolSelector(t0: Props): React.ReactNode {
     t9 = $[23];
   }
   const createBucketToggleAction = t9;
-  let navigableItems;
+  let navigableItems: Array<{
+    id: string
+    label: string
+    action: () => void
+    isContinue?: boolean
+    isToggle?: boolean
+    isHeader?: boolean
+  }>;
   if ($[24] !== createBucketToggleAction || $[25] !== customAgentTools || $[26] !== focusIndex || $[27] !== handleConfirm || $[28] !== isAllSelected || $[29] !== selectedSet || $[30] !== showIndividualTools || $[31] !== toolsByBucket.edit || $[32] !== toolsByBucket.execution || $[33] !== toolsByBucket.mcp || $[34] !== toolsByBucket.other || $[35] !== toolsByBucket.readOnly) {
     navigableItems = [];
     navigableItems.push({

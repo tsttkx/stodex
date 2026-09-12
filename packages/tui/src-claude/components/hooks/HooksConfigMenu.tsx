@@ -70,7 +70,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
   const [restrictedByPolicy, setRestrictedByPolicy] = useState(_temp2);
   let t2;
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
-    t2 = source => {
+    t2 = (source: "userSettings" | "projectSettings" | "localSettings" | "flagSettings" | "policySettings") => {
       if (source === "policySettings") {
         const settings_0 = getSettings_DEPRECATED();
         const hooksDisabled_0 = settings_0?.disableAllHooks === true;
@@ -260,7 +260,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
   const hooksDisabled_1 = settings_1?.disableAllHooks === true;
   let t20;
   if ($[33] !== hooksByEventAndMatcher) {
-    const byEvent = {};
+    const byEvent: Partial<Record<HookEvent, number>> = {};
     let total = 0;
     for (const [event_0, matchers] of Object.entries(hooksByEventAndMatcher)) {
       const eventCount = Object.values(matchers).reduce(_temp5, 0);
@@ -423,7 +423,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
         const t21 = hookEventMetadata[modeState.event];
         let t22;
         if ($[70] !== modeState.event) {
-          t22 = matcher => {
+          t22 = (matcher: string) => {
             setModeState({
               mode: "select-hook",
               event: modeState.event,

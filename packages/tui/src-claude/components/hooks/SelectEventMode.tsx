@@ -60,7 +60,7 @@ export function SelectEventMode(t0: Props): React.ReactNode {
   }
   let t4;
   if ($[5] !== onSelectEvent) {
-    t4 = value => {
+    t4 = (value: string) => {
       onSelectEvent(value as HookEvent);
     };
     $[5] = onSelectEvent;

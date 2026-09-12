@@ -85,7 +85,7 @@ export function AddPermissionRules(t0: Props): React.ReactNode {
             destination
           });
           setToolPermissionContext(updatedContext);
-          const rules = ruleValues.map(ruleValue => ({
+          const rules: PermissionRule[] = ruleValues.map((ruleValue: PermissionRuleValue) => ({
             ruleValue,
             ruleBehavior,
             source: destination
@@ -94,7 +94,7 @@ export function AddPermissionRules(t0: Props): React.ReactNode {
           const allUnreachable = detectUnreachableRules(updatedContext, {
             sandboxAutoAllowEnabled
           });
-          const newUnreachable = allUnreachable.filter(u => ruleValues.some(rv => rv.toolName === u.rule.ruleValue.toolName && rv.ruleContent === u.rule.ruleValue.ruleContent));
+          const newUnreachable = allUnreachable.filter((u: UnreachableRule) => ruleValues.some((rv: PermissionRuleValue) => rv.toolName === u.rule.ruleValue.toolName && rv.ruleContent === u.rule.ruleValue.ruleContent));
           onAddRules(rules, newUnreachable.length > 0 ? newUnreachable : undefined);
         }
       }

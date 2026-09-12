@@ -379,7 +379,7 @@ export function trySlackSendCompact(output: string | MCPToolResult, input: unkno
 } | null {
   let text: unknown = output;
   if (Array.isArray(output)) {
-    const block = output.find(b => b.type === 'text');
+    const block = output.find((b: ContentBlockParam) => b.type === 'text');
     text = block && 'text' in block ? block.text : undefined;
   }
   if (typeof text !== 'string' || !text.includes('"message_link"')) {

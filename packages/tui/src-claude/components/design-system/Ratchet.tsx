@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { useTerminalViewport } from '../../ink/hooks/use-terminal-viewport.js';
@@ -8,7 +8,12 @@ type Props = {
   lock?: 'always' | 'offscreen';
 };
 export function Ratchet(t0: Props): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  1: ((el: DOMElement | null) => void);
+  3: (() => void);
+  5: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     children,
     lock: t1
@@ -26,7 +31,7 @@ export function Ratchet(t0: Props): React.ReactNode {
   const [minHeight, setMinHeight] = useState(0);
   let t3;
   if ($[0] !== viewportRef) {
-    t3 = el => {
+    t3 = (el: DOMElement | null) => {
       viewportRef(el);
     };
     $[0] = viewportRef;

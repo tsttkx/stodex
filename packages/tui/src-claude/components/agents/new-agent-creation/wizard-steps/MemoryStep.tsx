@@ -23,7 +23,7 @@ export function MemoryStep(): ReactNode {
     goBack,
     updateWizardData,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   let t0;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t0 = {
@@ -67,7 +67,7 @@ export function MemoryStep(): ReactNode {
   } else {
     t1 = $[2];
   }
-  const memoryOptions = t1;
+  const memoryOptions: MemoryOption[] = t1;
   let t2;
   if ($[3] !== goNext || $[4] !== updateWizardData || $[5] !== wizardData.finalAgent || $[6] !== wizardData.systemPrompt) {
     t2 = value => {

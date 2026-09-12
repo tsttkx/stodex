@@ -167,7 +167,7 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
   } else {
     t7 = $[15];
   }
-  let result;
+  let result: PermissionPromptOption<FallbackOptionValue>[];
   if ($[16] !== userFacingName) {
     result = [t7];
     if (showAlwaysAllowOptions) {

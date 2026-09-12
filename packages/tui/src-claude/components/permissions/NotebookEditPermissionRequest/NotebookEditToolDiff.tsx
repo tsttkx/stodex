@@ -1,3 +1,4 @@
+import type { StructuredPatchHunk } from 'diff'
 import { c as _c } from "react/compiler-runtime";
 import { relative } from 'path';
 import * as React from 'react';
@@ -102,7 +103,7 @@ function NotebookEditToolDiffInner(t0: InnerProps): React.ReactNode {
       }
       let t3;
       if ($[5] !== cell_id) {
-        t3 = cell => cell.id === cell_id;
+        t3 = (cell: NotebookCell) => cell.id === cell_id;
         $[5] = cell_id;
         $[6] = t3;
       } else {
@@ -150,7 +151,7 @@ function NotebookEditToolDiffInner(t0: InnerProps): React.ReactNode {
     t3 = t4;
   }
   const hunks = t3;
-  let editTypeDescription;
+  let editTypeDescription: string;
   bb2: switch (edit_mode) {
     case "insert":
       {
@@ -206,7 +207,7 @@ function NotebookEditToolDiffInner(t0: InnerProps): React.ReactNode {
   }
   let t9;
   if ($[23] !== cell_type || $[24] !== edit_mode || $[25] !== hunks || $[26] !== new_source || $[27] !== notebook_path || $[28] !== oldSource || $[29] !== width) {
-    t9 = edit_mode === "delete" ? <Box flexDirection="column" paddingLeft={2}><HighlightedCode code={oldSource} filePath={notebook_path} /></Box> : edit_mode === "insert" ? <Box flexDirection="column" paddingLeft={2}><HighlightedCode code={new_source} filePath={cell_type === "markdown" ? "file.md" : notebook_path} /></Box> : hunks ? intersperse(hunks.map(_ => <StructuredDiff key={_.newStart} patch={_} dim={false} width={width} filePath={notebook_path} firstLine={new_source.split("\n")[0] ?? null} fileContent={oldSource} />), _temp3) : <HighlightedCode code={new_source} filePath={cell_type === "markdown" ? "file.md" : notebook_path} />;
+    t9 = edit_mode === "delete" ? <Box flexDirection="column" paddingLeft={2}><HighlightedCode code={oldSource} filePath={notebook_path} /></Box> : edit_mode === "insert" ? <Box flexDirection="column" paddingLeft={2}><HighlightedCode code={new_source} filePath={cell_type === "markdown" ? "file.md" : notebook_path} /></Box> : hunks ? intersperse(hunks.map((_: StructuredPatchHunk) => <StructuredDiff key={_.newStart} patch={_} dim={false} width={width} filePath={notebook_path} firstLine={new_source.split("\n")[0] ?? null} fileContent={oldSource} />), _temp3) : <HighlightedCode code={new_source} filePath={cell_type === "markdown" ? "file.md" : notebook_path} />;
     $[23] = cell_type;
     $[24] = edit_mode;
     $[25] = hunks;

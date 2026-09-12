@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import type { Tools } from '../../../../Tool.js';
 import { ConfigurableShortcutHint } from '../../../ConfigurableShortcutHint.js';
@@ -12,7 +13,11 @@ type Props = {
   tools: Tools;
 };
 export function ToolsStep(t0: Props): ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  2: ((selectedTools: string[] | undefined) => void);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+};
   const {
     tools
   } = t0;
@@ -21,10 +26,10 @@ export function ToolsStep(t0: Props): ReactNode {
     goBack,
     updateWizardData,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   let t1;
   if ($[0] !== goNext || $[1] !== updateWizardData) {
-    t1 = selectedTools => {
+    t1 = (selectedTools: string[] | undefined) => {
       updateWizardData({
         selectedTools
       });
@@ -39,7 +44,7 @@ export function ToolsStep(t0: Props): ReactNode {
   const handleComplete = t1;
   const initialTools = wizardData.selectedTools;
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = <Byline><KeyboardShortcutHint shortcut="Enter" action="toggle selection" /><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" /></Byline>;
     $[3] = t2;
   } else {

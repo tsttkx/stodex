@@ -162,7 +162,7 @@ export function AddWorkspaceDirectory(t0: Props): React.ReactNode {
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
   let t2;
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
-    t2 = async path => {
+    t2 = async (path: string) => {
       if (!path) {
         setSuggestions([]);
         setSelectedSuggestion(0);
@@ -196,7 +196,7 @@ export function AddWorkspaceDirectory(t0: Props): React.ReactNode {
   useEffect(t3, t4);
   let t5;
   if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
-    t5 = suggestion => {
+    t5 = (suggestion: SuggestionItem) => {
       const newPath = suggestion.id + "/";
       setDirectoryInput(newPath);
       setError(null);
@@ -208,7 +208,7 @@ export function AddWorkspaceDirectory(t0: Props): React.ReactNode {
   const applySuggestion = t5;
   let t6;
   if ($[7] !== onAddDirectory || $[8] !== permissionContext) {
-    t6 = async newPath_0 => {
+    t6 = async (newPath_0: string) => {
       const result = await validateDirectoryForWorkspace(newPath_0, permissionContext);
       if (result.resultType === "success") {
         onAddDirectory(result.absolutePath, false);
@@ -255,12 +255,12 @@ export function AddWorkspaceDirectory(t0: Props): React.ReactNode {
         }
         if (e.key === "up" || e.ctrl && e.key === "p") {
           e.preventDefault();
-          setSelectedSuggestion(prev => prev <= 0 ? suggestions.length - 1 : prev - 1);
+          setSelectedSuggestion((prev: number) => prev <= 0 ? suggestions.length - 1 : prev - 1);
           return;
         }
         if (e.key === "down" || e.ctrl && e.key === "n") {
           e.preventDefault();
-          setSelectedSuggestion(prev_0 => prev_0 >= suggestions.length - 1 ? 0 : prev_0 + 1);
+          setSelectedSuggestion((prev_0: number) => prev_0 >= suggestions.length - 1 ? 0 : prev_0 + 1);
           return;
         }
       }

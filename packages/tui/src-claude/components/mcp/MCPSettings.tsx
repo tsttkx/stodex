@@ -147,11 +147,11 @@ export function MCPSettings(t0: Props): React.ReactNode {
         let t10;
         let t9;
         if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
-          t9 = server => setViewState({
+          t9 = (server: ServerInfo) => setViewState({
             type: "server-menu",
             server
           });
-          t10 = agentServer => setViewState({
+          t10 = (agentServer: AgentMcpServerInfo) => setViewState({
             type: "agent-server-menu",
             agentServer
           });

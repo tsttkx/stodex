@@ -1,3 +1,4 @@
+import type { ExitState } from '../../hooks/useExitOnCtrlCD.js'
 import { c as _c } from "react/compiler-runtime";
 import figures from 'figures';
 import React, { useMemo, useState } from 'react';
@@ -92,7 +93,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
   const elapsedTime = useElapsedTime(session.startTime, running, 1000, 0, session.endTime);
   let spawns = 0;
   let calls = 0;
-  let lastBlock = null;
+  let lastBlock: { name: string; input: unknown } | null = null;
   for (const msg of session.log) {
     if (msg.type !== "assistant") {
       continue;
@@ -621,7 +622,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
   } else {
     t3 = $[14];
   }
-  const options = t3;
+  const options: { label: string; value: MenuAction }[] = t3;
   let t4;
   if ($[15] !== goBackOrClose || $[16] !== handleClose || $[17] !== onDone || $[18] !== sessionUrl) {
     t4 = action => {
@@ -796,7 +797,7 @@ export function RemoteSessionDetailDialog({
   // Ultraplan/review sessions never read this — skip the normalize work for them.
   const lastMessages = useMemo(() => {
     if (session.isUltraplan || session.isRemoteReview) return [];
-    return normalizeMessages(toInternalMessages(session.log as SDKMessage[])).filter(_ => _.type !== 'progress').slice(-3);
+    return normalizeMessages(toInternalMessages(session.log as SDKMessage[])).filter((_: Message) => _.type !== 'progress').slice(-3);
   }, [session]);
   if (session.isUltraplan) {
     return <UltraplanSessionDetail session={session} onDone={onDone} onBack={onBack} onKill={onKill} />;
@@ -850,7 +851,7 @@ export function RemoteSessionDetailDialog({
   // Map TaskStatus to display status (handle 'pending')
   const displayStatus = session.status === 'pending' ? 'starting' : session.status;
   return <Box flexDirection="column" tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
-      <Dialog title="Remote session details" onCancel={handleClose} color="background" inputGuide={exitState => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>
+      <Dialog title="Remote session details" onCancel={handleClose} color="background" inputGuide={(exitState: ExitState) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>
               {onBack && <KeyboardShortcutHint shortcut="←" action="go back" />}
               <KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />
               {!isTeleporting && <KeyboardShortcutHint shortcut="t" action="teleport" />}

@@ -1,3 +1,4 @@
+import type { ContentItem } from '../types/message.js'
 import type { FuseResult } from 'fuse.js'
 import { c as _c } from "react/compiler-runtime";
 import chalk from 'chalk';
@@ -183,7 +184,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const theme = t4;
   let t5;
   if ($[3] !== theme.warning) {
-    t5 = text => applyColor(text, theme.warning as Color);
+    t5 = (text: string) => applyColor(text, theme.warning as Color);
     $[3] = theme.warning;
     $[4] = t5;
   } else {
@@ -309,8 +310,8 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let t18;
   if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
     t17 = () => {
-      getBranch().then(branch => setCurrentBranch(branch));
-      getWorktreePaths(currentCwd).then(paths => {
+      getBranch().then((branch: string) => setCurrentBranch(branch));
+      getWorktreePaths(currentCwd).then((paths: string[]) => {
         setHasMultipleWorktrees(paths.length > 1);
       });
     };
@@ -366,7 +367,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     if ($[26] !== filtered || $[27] !== tagFilter) {
       let t23;
       if ($[29] !== tagFilter) {
-        t23 = log_2 => log_2.tag === tagFilter;
+        t23 = (log_2: LogOption) => log_2.tag === tagFilter;
         $[29] = tagFilter;
         $[30] = t23;
       } else {
@@ -386,7 +387,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     if ($[31] !== currentBranch || $[32] !== filtered) {
       let t23;
       if ($[34] !== currentBranch) {
-        t23 = log_3 => log_3.gitBranch === currentBranch;
+        t23 = (log_3: LogOption) => log_3.gitBranch === currentBranch;
         $[34] = currentBranch;
         $[35] = t23;
       } else {
@@ -406,7 +407,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     if ($[36] !== filtered) {
       let t23;
       if ($[38] === Symbol.for("react.memo_cache_sentinel")) {
-        t23 = log_4 => log_4.projectPath === currentCwd;
+        t23 = (log_4: LogOption) => log_4.projectPath === currentCwd;
         $[38] = t23;
       } else {
         t23 = $[38];
@@ -429,7 +430,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     let t23;
     if ($[39] !== baseFilteredLogs || $[40] !== searchQuery) {
       const query = searchQuery.toLowerCase();
-      t23 = baseFilteredLogs.filter(log_5 => {
+      t23 = baseFilteredLogs.filter((log_5: LogOption) => {
         const displayedTitle = getLogDisplayTitle(log_5).toLowerCase();
         const branch_0 = (log_5.gitBranch || "").toLowerCase();
         const tag = (log_5.tag || "").toLowerCase();
@@ -513,7 +514,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
       if ($[56] !== deepSearchResults.results || $[57] !== filtered_0 || $[58] !== titleMatchIds) {
         let t29;
         if ($[60] !== titleMatchIds) {
-          t29 = log_7 => !titleMatchIds.has(log_7.messages[0]?.uuid);
+          t29 = (log_7: LogOption) => !titleMatchIds.has(log_7.messages[0]?.uuid);
           $[60] = titleMatchIds;
           $[61] = t29;
         } else {
@@ -603,7 +604,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
           };
         }
         const forkCount = groupLogs.length - 1;
-        const children = groupLogs.slice(1).map((log_8, index) => {
+        const children: LogTreeNode[] = groupLogs.slice(1).map((log_8, index) => {
           const childIndexInFiltered = displayedLogs.indexOf(log_8);
           const childSnippet = snippets.get(log_8);
           const childSnippetStr = childSnippet ? formatSnippet(childSnippet, highlightColor) : null;
@@ -718,7 +719,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
       if (!sessionId_0) {
         return "";
       }
-      const sessionLogs = displayedLogs.filter(log_10 => getSessionIdFromLog(log_10) === sessionId_0);
+      const sessionLogs = displayedLogs.filter((log_10: LogOption) => getSessionIdFromLog(log_10) === sessionId_0);
       const hasMultipleLogs = sessionLogs.length > 1;
       if (!hasMultipleLogs) {
         return "";
@@ -954,7 +955,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const handleFlatOptionsSelectFocus = t42;
   let t43;
   if ($[118] !== displayedLogs) {
-    t43 = node => {
+    t43 = (node: LogTreeNode) => {
       setFocusedNode(node);
       const index_2 = displayedLogs.findIndex(log_12 => getSessionIdFromLog(log_12) === getSessionIdFromLog(node.value.log));
       if (index_2 >= 0) {
@@ -1083,7 +1084,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
           }
           if (hasTags && key.tab) {
             const offset = key.shift ? -1 : 1;
-            setSelectedTagIndex(prev => {
+            setSelectedTagIndex((prev: number) => {
               const current = prev < tagTabs.length ? prev : 0;
               const newIndex = (current + tagTabs.length + offset) % tagTabs.length;
               const newTab = tagTabs[newIndex];
@@ -1358,30 +1359,30 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   let t70;
   if ($[202] !== agenticSearchState.status || $[203] !== branchFilterEnabled || $[204] !== columns || $[205] !== displayedLogs || $[206] !== expandedGroupSessionIds || $[207] !== flatOptions || $[208] !== focusedLog || $[209] !== focusedNode?.id || $[210] !== handleFlatOptionsSelectFocus || $[211] !== handleRenameSubmit || $[212] !== handleTreeSelectFocus || $[213] !== isAgenticSearchOptionFocused || $[214] !== onCancel || $[215] !== onSelect || $[216] !== renameCursorOffset || $[217] !== renameValue || $[218] !== treeNodes || $[219] !== viewMode || $[220] !== visibleCount) {
-    t70 = agenticSearchState.status === "searching" ? null : viewMode === "rename" && focusedLog ? <Box paddingLeft={2} flexDirection="column"><Text bold={true}>Rename session:</Text><Box paddingTop={1}><TextInput value={renameValue} onChange={setRenameValue} onSubmit={handleRenameSubmit} placeholder={getLogDisplayTitle(focusedLog, "Enter new session name")} columns={columns} cursorOffset={renameCursorOffset} onChangeCursorOffset={setRenameCursorOffset} showCursor={true} /></Box></Box> : isResumeWithRenameEnabled ? <TreeSelect nodes={treeNodes} onSelect={node_0 => {
+    t70 = agenticSearchState.status === "searching" ? null : viewMode === "rename" && focusedLog ? <Box paddingLeft={2} flexDirection="column"><Text bold={true}>Rename session:</Text><Box paddingTop={1}><TextInput value={renameValue} onChange={setRenameValue} onSubmit={handleRenameSubmit} placeholder={getLogDisplayTitle(focusedLog, "Enter new session name")} columns={columns} cursorOffset={renameCursorOffset} onChangeCursorOffset={setRenameCursorOffset} showCursor={true} /></Box></Box> : isResumeWithRenameEnabled ? <TreeSelect nodes={treeNodes} onSelect={(node_0: TreeNode<{ log: LogOption; indexInFiltered: number; }>) => {
       onSelect(node_0.value.log);
-    }} onFocus={handleTreeSelectFocus} onCancel={onCancel} focusNodeId={focusedNode?.id} visibleOptionCount={visibleCount} layout="expanded" isDisabled={viewMode === "search" || isAgenticSearchOptionFocused} hideIndexes={false} isNodeExpanded={nodeId => {
+    }} onFocus={handleTreeSelectFocus} onCancel={onCancel} focusNodeId={focusedNode?.id} visibleOptionCount={visibleCount} layout="expanded" isDisabled={viewMode === "search" || isAgenticSearchOptionFocused} hideIndexes={false} isNodeExpanded={(nodeId: string | number) => {
       if (viewMode === "search" || branchFilterEnabled) {
         return true;
       }
       const sessionId_2 = typeof nodeId === "string" && nodeId.startsWith("group:") ? nodeId.substring(6) : null;
       return sessionId_2 ? expandedGroupSessionIds.has(sessionId_2) : false;
-    }} onExpand={nodeId_0 => {
+    }} onExpand={(nodeId_0: string | number) => {
       const sessionId_3 = typeof nodeId_0 === "string" && nodeId_0.startsWith("group:") ? nodeId_0.substring(6) : null;
       if (sessionId_3) {
-        setExpandedGroupSessionIds(prev_0 => new Set(prev_0).add(sessionId_3));
+        setExpandedGroupSessionIds((prev_0: Set<string>) => new Set(prev_0).add(sessionId_3));
         logEvent("tengu_session_group_expanded", {});
       }
-    }} onCollapse={nodeId_1 => {
+    }} onCollapse={(nodeId_1: string | number) => {
       const sessionId_4 = typeof nodeId_1 === "string" && nodeId_1.startsWith("group:") ? nodeId_1.substring(6) : null;
       if (sessionId_4) {
-        setExpandedGroupSessionIds(prev_1 => {
+        setExpandedGroupSessionIds((prev_1: Set<string>) => {
           const newSet = new Set(prev_1);
           newSet.delete(sessionId_4);
           return newSet;
         });
       }
-    }} onUpFromFirstItem={enterSearchMode} /> : <Select options={flatOptions} onChange={value_0 => {
+    }} onUpFromFirstItem={enterSearchMode} /> : <Select options={flatOptions} onChange={(value_0: string) => {
       const itemIndex = parseInt(value_0, 10);
       const log_13 = displayedLogs[itemIndex];
       if (log_13) {
@@ -1523,7 +1524,7 @@ function extractSearchableText(message: SerializedMessage): string {
 
   // Handle array of content blocks
   if (Array.isArray(content)) {
-    return content.map(block => {
+    return content.map((block: ContentItem) => {
       if (typeof block === 'string') return block;
       if ('text' in block && typeof block.text === 'string') return block.text;
       return '';

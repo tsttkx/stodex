@@ -188,7 +188,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
       };
       cacheImagePath(newContent);
       storeImage(newContent);
-      setPastedContentsByQuestion(prev => ({
+      setPastedContentsByQuestion((prev: Record<string, Record<number, PastedContent>>) => ({
         ...prev,
         [questionText]: {
           ...(prev[questionText] ?? {}),
@@ -204,7 +204,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   let t8;
   if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
     t8 = (questionText_0: string, id: number) => {
-      setPastedContentsByQuestion(prev_0 => {
+      setPastedContentsByQuestion((prev_0: Record<string, Record<number, PastedContent>>) => {
         const questionContents = {
           ...(prev_0[questionText_0] ?? {})
         };
@@ -256,7 +256,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   const isInSubmitView = currentQuestionIndex === (questions?.length || 0);
   let t11;
   if ($[22] !== answers || $[23] !== questions) {
-    t11 = questions?.every(q_0 => q_0?.question && !!answers[q_0.question]) ?? false;
+    t11 = questions?.every((q_0: { question: string; header: string; options: { label: string; description: string; preview?: string | undefined; }[]; multiSelect: boolean; }) => q_0?.question && !!answers[q_0.question]) ?? false;
     $[22] = answers;
     $[23] = questions;
     $[24] = t11;
@@ -381,11 +381,11 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
           interviewPhaseEnabled: isInPlanMode && isPlanModeInterviewPhaseEnabled()
         });
       }
-      const annotations = {};
+      const annotations: Record<string, { preview?: string; notes?: string }> = {};
       for (const q_3 of questions) {
         const answer_1 = answersToSubmit[q_3.question];
         const notes = questionStates[q_3.question]?.textInputValue;
-        const selectedOption = answer_1 ? q_3.options.find(opt_1 => opt_1.label === answer_1) : undefined;
+        const selectedOption = answer_1 ? q_3.options.find((opt_1: { label: string; description: string; preview?: string | undefined; }) => opt_1.label === answer_1) : undefined;
         const preview = selectedOption?.preview;
         if (preview || notes?.trim()) {
           annotations[q_3.question] = {
@@ -557,7 +557,7 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
     }
     let t25;
     if ($[83] !== currentQuestion.question) {
-      t25 = id_0 => onRemoveImage(currentQuestion.question, id_0);
+      t25 = (id_0: number) => onRemoveImage(currentQuestion.question, id_0);
       $[83] = currentQuestion.question;
       $[84] = t25;
     } else {
@@ -632,7 +632,7 @@ function _temp(opt: { label: string; description: string; preview?: string | und
 }
 async function convertImagesToBlocks(images: PastedContent[]): Promise<ImageBlockParam[] | undefined> {
   if (images.length === 0) return undefined;
-  return Promise.all(images.map(async img => {
+  return Promise.all(images.map(async (img: PastedContent) => {
     const block: ImageBlockParam = {
       type: 'image',
       source: {

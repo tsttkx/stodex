@@ -1,3 +1,4 @@
+import type { TaskState } from '../../tasks/types.js'
 import type { AppState } from '../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
@@ -51,9 +52,9 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   const existingMemoryFiles = use(getMemoryFiles());
   const userMemoryPath = join(getClaudeConfigHomeDir(), "CLAUDE.md");
   const projectMemoryPath = join(getOriginalCwd(), "CLAUDE.md");
-  const hasUserMemory = existingMemoryFiles.some(f => f.path === userMemoryPath);
-  const hasProjectMemory = existingMemoryFiles.some(f_0 => f_0.path === projectMemoryPath);
-  const allMemoryFiles = [...existingMemoryFiles.filter(_temp).map(_temp2), ...(hasUserMemory ? [] : [{
+  const hasUserMemory = existingMemoryFiles.some((f: MemoryFileInfo) => f.path === userMemoryPath);
+  const hasProjectMemory = existingMemoryFiles.some((f_0: MemoryFileInfo) => f_0.path === projectMemoryPath);
+  const allMemoryFiles: ExtendedMemoryFileInfo[] = [...existingMemoryFiles.filter(_temp).map(_temp2), ...(hasUserMemory ? [] : [{
     path: userMemoryPath,
     type: "User" as const,
     content: "",
@@ -64,14 +65,14 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
     content: "",
     exists: false
   }])];
-  const depths = new Map();
+  const depths = new Map<string, number>();
   const memoryOptions = allMemoryFiles.map(file => {
     const displayPath = getDisplayPath(file.path);
     const existsLabel = file.exists ? "" : " (new)";
     const depth = file.parent ? (depths.get(file.parent) ?? 0) + 1 : 0;
     depths.set(file.path, depth);
     const indent = depth > 0 ? "  ".repeat(depth - 1) : "";
-    let label;
+    let label: string;
     if (file.type === "User" && !file.isNested && file.path === userMemoryPath) {
       label = "User memory";
     } else {
@@ -85,7 +86,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
         }
       }
     }
-    let description;
+    let description: string;
     const isGit = projectIsInGitRepo(getOriginalCwd());
     if (file.type === "User" && !file.isNested) {
       description = "Saved in ~/.claude/CLAUDE.md";
@@ -110,7 +111,11 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
       description
     };
   });
-  const folderOptions = [];
+  const folderOptions: Array<{
+    label: string
+    value: string
+    description: string
+  }> = [];
   const agentDefinitions = useAppState(_temp3);
   if (isAutoMemoryEnabled()) {
     let t1;
@@ -281,7 +286,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   let t10;
   if ($[23] !== lastToggleIndex) {
     t10 = () => {
-      setFocusedToggle(prev => prev !== null && prev < lastToggleIndex ? prev + 1 : null);
+      setFocusedToggle((prev: number | null) => prev !== null && prev < lastToggleIndex ? prev + 1 : null);
     };
     $[23] = lastToggleIndex;
     $[24] = t10;
@@ -418,7 +423,7 @@ function _temp7(prev_0: number | null) {
 function _temp6(s_0: AppState) {
   return Object.values(s_0.tasks).some(_temp5);
 }
-function _temp5(t) {
+function _temp5(t: TaskState) {
   return t.type === "dream" && t.status === "running";
 }
 function _temp4(opt: { label: string; value: string; description: string; }) {
