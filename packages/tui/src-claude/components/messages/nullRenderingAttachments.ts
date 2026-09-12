@@ -1,4 +1,4 @@
-import type { Attachment } from 'src/utils/attachments.js'
+import type { Attachment } from '../../types/attachment.js'
 import type { Message, NormalizedMessage } from '../../types/message.js'
 
 /**
@@ -27,6 +27,7 @@ const NULL_RENDERING_TYPES = [
   'plan_mode_exit',
   'plan_mode_reentry',
   'structured_output',
+  'tool_discovery',
   'team_context',
   'todo_reminder',
   'context_efficiency',
@@ -46,11 +47,11 @@ const NULL_RENDERING_TYPES = [
   'current_session_memory',
   'compaction_reminder',
   'date_change',
-] as const satisfies readonly Attachment['type'][]
+] as const satisfies readonly (Attachment['type'] | 'pen_mode_enter' | 'pen_mode_exit')[]
 
 export type NullRenderingAttachmentType = (typeof NULL_RENDERING_TYPES)[number]
 
-const NULL_RENDERING_ATTACHMENT_TYPES: ReadonlySet<Attachment['type']> =
+const NULL_RENDERING_ATTACHMENT_TYPES: ReadonlySet<string> =
   new Set(NULL_RENDERING_TYPES)
 
 /**

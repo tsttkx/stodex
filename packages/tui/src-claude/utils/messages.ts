@@ -1192,8 +1192,8 @@ export function getSiblingToolUseIDs(
 export type MessageLookups = {
   siblingToolUseIDs: Map<string, Set<string>>
   progressMessagesByToolUseID: Map<string, ProgressMessage[]>
-  inProgressHookCounts: Map<string, Map<HookEvent, number>>
-  resolvedHookCounts: Map<string, Map<HookEvent, number>>
+  inProgressHookCounts: Map<string, Map<string, number>>
+  resolvedHookCounts: Map<string, Map<string, number>>
   /** Maps tool_use_id to the user message containing its tool_result */
   toolResultByToolUseID: Map<string, NormalizedMessage>
   /** Maps tool_use_id to the ToolUseBlockParam */
@@ -1254,11 +1254,11 @@ export function buildMessageLookups(
 
   // Single pass over normalizedMessages to build progress, hook, and tool result lookups
   const progressMessagesByToolUseID = new Map<string, ProgressMessage[]>()
-  const inProgressHookCounts = new Map<string, Map<HookEvent, number>>()
+  const inProgressHookCounts = new Map<string, Map<string, number>>()
   // Track unique hook names per (toolUseID, hookEvent) to match getResolvedHookCount behavior.
   // A single hook can produce multiple attachment messages (e.g., hook_success + hook_additional_context),
   // so we deduplicate by hookName.
-  const resolvedHookNames = new Map<string, Map<HookEvent, Set<string>>>()
+  const resolvedHookNames = new Map<string, Map<string, Set<string>>>()
   const toolResultByToolUseID = new Map<string, NormalizedMessage>()
   // Track resolved/errored tool use IDs (replaces separate useMemos in Messages.tsx)
   const resolvedToolUseIDs = new Set<string>()
@@ -1349,9 +1349,9 @@ export function buildMessageLookups(
   }
 
   // Convert resolved hook name sets to counts
-  const resolvedHookCounts = new Map<string, Map<HookEvent, number>>()
+  const resolvedHookCounts = new Map<string, Map<string, number>>()
   for (const [toolUseID, byHookEvent] of resolvedHookNames) {
-    const countMap = new Map<HookEvent, number>()
+    const countMap = new Map<string, number>()
     for (const [hookEvent, names] of byHookEvent) {
       countMap.set(hookEvent, names.size)
     }

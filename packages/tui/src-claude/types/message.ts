@@ -10,6 +10,7 @@ import type {
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { APIError } from '@anthropic-ai/sdk'
 import type { GoalCompletion } from '../../src-ink/goal-completion.js'
+import type { Attachment } from './attachment.js'
 
 export type MessageType =
   | 'user'
@@ -35,9 +36,6 @@ type MessageBase = {
   attachment?: {
     type: string
     toolUseID?: string
-    addedNames: string[]
-    addedLines: string[]
-    removedNames: string[]
     [key: string]: unknown
   }
   message?: {
@@ -62,7 +60,7 @@ export type AssistantMessage = MessageBase & {
   type: 'assistant'
   message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
 }
-export type AttachmentMessage<T = { type: string; [key: string]: unknown }> = MessageBase & {
+export type AttachmentMessage<T = Attachment> = MessageBase & {
   type: 'attachment'
   attachment: T
 }

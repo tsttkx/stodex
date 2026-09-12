@@ -105,9 +105,7 @@ export function adaptMessageBundles(
         hookEvent: activity.hookEvent,
         hookName: activity.hookName,
         toolUseID: activity.toolUseID,
-        addedNames: [],
-        addedLines: [],
-        removedNames: [],
+        content: '',
       },
     })
   }
@@ -226,11 +224,6 @@ function adaptMemoryAttachments(bundle: MessageBundle) {
       timestamp: new Date(bundle.info.time.created).toISOString(),
       attachment: {
         type: 'nested_memory',
-        // Stodex's shared attachment contract reserves these delta fields,
-        // including on non-delta attachments (as with hook_success above).
-        addedNames: [],
-        addedLines: [],
-        removedNames: [],
         path: nested.path,
         displayPath: nested.path,
         content: { path: nested.path, type: 'Project', content: part.text },
@@ -244,9 +237,6 @@ function adaptMemoryAttachments(bundle: MessageBundle) {
       timestamp: new Date(bundle.info.time.created).toISOString(),
       attachment: {
         type: 'relevant_memories',
-        addedNames: [],
-        addedLines: [],
-        removedNames: [],
         memories,
       },
     })

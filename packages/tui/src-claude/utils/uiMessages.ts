@@ -1,4 +1,5 @@
 import type { BetaContentBlock, BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import type { HookAttachment } from '../types/attachment.js'
 import { COMMAND_NAME_TAG, COMMAND_MESSAGE_TAG, COMMAND_ARGS_TAG } from '../constants/xml.js'
 import type {
   ContentBlockParam,
@@ -259,17 +260,9 @@ export function isToolUseResultMessage(
   )
 }
 
-type HookAttachment = {
-  type: string
-  toolUseID: string
-  hookEvent: string
-  hookName?: string
-  [key: string]: unknown
-}
-
 function isHookAttachmentMessage(
   message: Message,
-): message is AttachmentMessage<HookAttachment> {
+): message is AttachmentMessage<Exclude<HookAttachment, { type: 'hook_permission_decision' }>> {
   return (
     message.type === 'attachment' &&
     [

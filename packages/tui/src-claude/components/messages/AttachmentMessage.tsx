@@ -4,7 +4,7 @@ const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import React, { useMemo } from 'react';
 import { Ansi, Box, Text } from '../../ink.js';
-import type { Attachment } from 'src/utils/attachments.js';
+import type { Attachment } from '../../types/attachment.js';
 import type { NullRenderingAttachmentType } from './nullRenderingAttachments.js';
 import { useAppState } from '../../state/AppState.js';
 import { getDisplayPath } from 'src/utils/file.js';

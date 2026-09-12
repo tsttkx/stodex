@@ -44,10 +44,10 @@ export type Message = {
   attachment?: {
     type: string
     toolUseID?: string
+    addedNames?: string[]
+    addedLines?: string[]
+    removedNames?: string[]
     [key: string]: unknown
-    addedNames: string[]
-    addedLines: string[]
-    removedNames: string[]
   }
   message?: {
     role?: string
