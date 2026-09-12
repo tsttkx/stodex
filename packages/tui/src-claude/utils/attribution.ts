@@ -170,7 +170,7 @@ export function countUserPromptsInMessages(
  */
 function countUserPromptsFromEntries(entries: ReadonlyArray<Entry>): number {
   const nonSidechain = entries.filter(
-    entry =>
+    (entry): entry is Extract<Entry, { type: 'user' }> =>
       entry.type === 'user' && !('isSidechain' in entry && entry.isSidechain),
   )
   return countUserPromptsInMessages(nonSidechain)
