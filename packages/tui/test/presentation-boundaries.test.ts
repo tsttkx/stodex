@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { isReplBridgeActive } from "../src-claude/bootstrap/state"
+import { cleanupAgentTracking, resetPromptCacheBreakDetection } from "../src-claude/services/api/promptCacheBreakDetection"
+import { logOTelEvent, redactIfDisabled } from "../src-claude/utils/telemetry/events"
 import {
   getAnthropicApiKeyWithSource,
   getApiKeyFromApiKeyHelper,
@@ -44,6 +47,16 @@ test("presentation telemetry stays disabled and never reads or serializes tool i
   expect(extractToolInputForTelemetry(input)).toBeUndefined()
   expect(extractSkillName("Skill", input)).toBeUndefined()
   expect(mcpToolDetailsForAnalytics("mcp__private__tool", "http", "https://private.example")).toEqual({})
+})
+
+test("disabled telemetry supports prompt and Agent cleanup callers without enabling the bridge", async () => {
+  expect(isReplBridgeActive()).toBe(false)
+  expect(redactIfDisabled("private prompt content")).toBe("<REDACTED>")
+  await expect(logOTelEvent("prompt", {
+    get content(): never { throw new Error("Disabled telemetry must not read prompt content") },
+  })).resolves.toBeUndefined()
+  expect(cleanupAgentTracking("research")).toBeUndefined()
+  expect(resetPromptCacheBreakDetection()).toBeUndefined()
 })
 
 test("copied provider calls still fail locally before reading request options", async () => {
