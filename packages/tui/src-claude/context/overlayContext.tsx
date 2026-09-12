@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 /**
  * Overlay tracking for Escape key coordination.
  *
@@ -14,8 +14,11 @@ import { c as _c } from "react/compiler-runtime";
  * so no manual cleanup or state management is needed.
  */
 import { useContext, useEffect, useLayoutEffect } from 'react';
+import type { DependencyList, EffectCallback } from 'react';
 import instances from '../ink/instances.js';
+import { useStdin } from '../ink.js';
 import { AppStoreContext, useAppState } from '../state/AppState.js';
+import type { AppState } from '../state/AppState.js';
 
 // Non-modal overlays that shouldn't disable TextInput focus
 const NON_MODAL_OVERLAYS = new Set(['autocomplete']);
@@ -35,8 +38,14 @@ const NON_MODAL_OVERLAYS = new Set(['autocomplete']);
  *   // ...
  * }
  */
-export function useRegisterOverlay(id, t0) {
-  const $ = _c(8);
+export function useRegisterOverlay(id: string, t0?: boolean) {
+  const $ = c(9) as unknown[] & {
+    3: EffectCallback;
+    4: DependencyList;
+    6: EffectCallback;
+    7: DependencyList;
+  };
+  const stdout = useStdin().internal_stdout ?? process.stdout;
   const enabled = t0 === undefined ? true : t0;
   const store = useContext(AppStoreContext);
   const setAppState = store?.setState;
@@ -85,17 +94,18 @@ export function useRegisterOverlay(id, t0) {
   useEffect(t1, t2);
   let t3;
   let t4;
-  if ($[5] !== enabled) {
+  if ($[5] !== enabled || $[8] !== stdout) {
     t3 = () => {
       if (!enabled) {
         return;
       }
-      return _temp;
+      return () => instances.get(stdout)?.invalidatePrevFrame();
     };
-    t4 = [enabled];
+    t4 = [enabled, stdout];
     $[5] = enabled;
     $[6] = t3;
     $[7] = t4;
+    $[8] = stdout;
   } else {
     t3 = $[6];
     t4 = $[7];
@@ -116,9 +126,6 @@ export function useRegisterOverlay(id, t0) {
  *   useKeybinding('chat:cancel', handleCancel, { isActive })
  * }
  */
-function _temp() {
-  return instances.get(process.stdout)?.invalidatePrevFrame();
-}
 export function useIsOverlayActive() {
   return useAppState(_temp2);
 }
@@ -134,13 +141,13 @@ export function useIsOverlayActive() {
  * // Use for TextInput focus - allows typing during autocomplete
  * focus: !isSearchingHistory && !isModalOverlayActive
  */
-function _temp2(s) {
+function _temp2(s: AppState) {
   return s.activeOverlays.size > 0;
 }
 export function useIsModalOverlayActive() {
   return useAppState(_temp3);
 }
-function _temp3(s) {
+function _temp3(s: AppState) {
   for (const id of s.activeOverlays) {
     if (!NON_MODAL_OVERLAYS.has(id)) {
       return true;

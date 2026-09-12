@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import {
   useCallback,
   useDeferredValue,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -503,15 +504,15 @@ export function useVirtualScroll(
   const dEnd = useDeferredValue(end)
   let effStart = start < dStart ? dStart : start
   let effEnd = end > dEnd ? dEnd : end
-  // A large jump can make effStart > effEnd (start jumps forward while dEnd
-  // still holds the old range's end). Skip deferral to avoid an inverted
+  // A large jump can make effStart >= effEnd (start jumps forward while dEnd
+  // still holds the old range's end). Skip deferral to avoid an empty or inverted
   // range. Also skip when sticky — scrollToBottom needs the tail mounted
   // NOW so scrollTop=maxScroll lands on content, not bottomSpacer. The
   // deferred dEnd (still at old range) would render an incomplete tail,
   // maxScroll stays at the old content height, and "jump to bottom" stops
   // short. Sticky snap is a single frame, not continuous scroll — the
   // time-slicing benefit doesn't apply.
-  if (effStart > effEnd || isSticky) {
+  if (effStart >= effEnd || isSticky) {
     effStart = start
     effEnd = end
   }
@@ -549,7 +550,7 @@ export function useVirtualScroll(
       effStart = effEnd - MAX_MOUNTED_ITEMS
     }
   }
-  // Write render-time clamp bounds in a layout effect (not during render —
+  // Write render-time clamp bounds in an insertion effect (not during render —
   // mutating DOM during React render violates purity). render-node-to-output
   // clamps scrollTop to this span so burst scrollTo calls that race past
   // React's async re-render show the EDGE of mounted content (the last/first
@@ -586,7 +587,10 @@ export function useVirtualScroll(
     effEnd === n
       ? Infinity
       : Math.max(effTopSpacer, offsets[effEnd]! - viewportH) + listOrigin
-  useLayoutEffect(() => {
+  // Ink paints in resetAfterCommit, before layout effects. Update the existing
+  // viewport's bounds during mutation so it never paints the new children
+  // through the previous range's clamp.
+  useInsertionEffect(() => {
     if (isSticky) {
       scrollRef.current?.setClampBounds(undefined, undefined)
     } else {

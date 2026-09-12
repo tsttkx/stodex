@@ -366,7 +366,7 @@ function adaptAssistantBundle(
       if (part.metadata?.redacted === true) {
         content.push({ type: 'redacted_thinking', data: '' } as RedactedThinkingBlockParam)
       } else if (part.text) {
-        const durationMs = part.time.end !== undefined
+        const durationMs = part.time?.end !== undefined
           ? Math.max(0, part.time.end - part.time.start)
           : undefined
         content.push({
@@ -778,7 +778,7 @@ function normalizeWriteResult(
 function normalizeQuestionResult(part: PartTool, metadata: Record<string, unknown> | undefined) {
   if (metadata && Array.isArray(metadata.questions) && isRecord(metadata.answers)) return metadata
   const questions = Array.isArray(part.state.input.questions)
-    ? part.state.input.questions.flatMap(question => {
+    ? part.state.input.questions.flatMap<Record<string, unknown>>(question => {
         if (!isRecord(question)) return []
         return [{ ...question, multiSelect: question.multiSelect ?? question.multiple ?? false }]
       })

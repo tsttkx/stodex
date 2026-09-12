@@ -159,7 +159,7 @@ test("the slash picker exposes Claude canonical commands and Stodex-backed comma
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts")).catch((error) => {
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle")).catch((error) => {
       throw new Error(`${error}\noutput: ${text(harness.chunks).slice(-5000)}`)
     })
     harness.stdin.write("/")
@@ -235,7 +235,7 @@ test("the fullscreen model command uses Claude's single modal divider", async ()
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const harness = renderTestApp({ fetch: agentsFetch(), columns: 100, rows: 30 })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/model") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -388,7 +388,7 @@ test("the Claude config command renders upstream Settings and preserves save and
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/config") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -469,7 +469,7 @@ test("the Claude permissions command renders upstream rules from Stodex scopes",
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/permissions") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -520,7 +520,7 @@ test("the Claude hooks command renders upstream hooks from Stodex scopes", async
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/hooks") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -677,7 +677,7 @@ test("the Claude config command uses the upstream model picker with Stodex persi
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/config") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Searchsettings"))
@@ -742,7 +742,7 @@ test("the Claude config command uses the upstream output style picker with Stode
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/config") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Searchsettings"))
@@ -814,7 +814,7 @@ test("the Claude plan command enables plan mode, reports missing plans, displays
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     await waitFor(() => harness.appState()?.sessionID === current.id)
 
     for (const character of "/plan") harness.stdin.write(character)
@@ -1013,7 +1013,7 @@ test("the Claude HelpV2 UI renders general, default, and custom command tabs", a
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/help") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -2641,6 +2641,8 @@ test("session status events received during bootstrap survive the older status s
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") {
         await statusGate
@@ -2848,8 +2850,8 @@ test("Exit Plan uses the dedicated CCB approval instead of the question dialog",
     expect(sessionUpdates).toContainEqual(expect.objectContaining({
       metadata: { permissionMode: "auto" },
       permission: expect.arrayContaining([
-        { permission: "edit", pattern: "*", action: "allow" },
-        { permission: "bash", pattern: "*", action: "ask" },
+        { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
+        { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
       ]),
     }))
   } finally {
@@ -2983,7 +2985,7 @@ test("Claude custom status line renders after the existing footer and receives t
 
     const lines = frontScreen(harness).split("\n")
     const progress = lines.findIndex((line) => line.includes("▓▓▓░░░░░░░ 34%"))
-    const permission = lines.findIndex((line) => line.includes("? for shortcuts"))
+    const permission = lines.findIndex((line) => line.includes("shift+tab to cycle"))
     const custom = lines.findIndex((line) => line.includes("custom status"))
     expect(progress).toBeGreaterThanOrEqual(0)
     expect(permission).toBe(progress + 1)
@@ -3091,6 +3093,8 @@ test("the CCB context command renders locally without creating a session or call
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push({ pathname: url.pathname, method: value.method })
       if (url.pathname === "/skill" || url.pathname === "/experimental/tool") {
         return Promise.reject(new Error("context detail endpoint unavailable"))
@@ -3120,7 +3124,7 @@ test("the CCB context command renders locally without creating a session or call
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/context") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -3235,7 +3239,7 @@ test("the CCB files command lists real files from the current transcript locally
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/files") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -3592,7 +3596,7 @@ test("the Claude /doctor command renders real diagnostics and closes with Escape
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/doctor") {
       harness.stdin.write(character)
       await Bun.sleep(5)
@@ -3606,7 +3610,7 @@ test("the Claude /doctor command renders real diagnostics and closes with Escape
     expect(requested).toContain("/config/doctor")
 
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("?forshortcuts") && !frame.includes("Diagnostics"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle") && !frame.includes("Diagnostics"))
 
     for (const character of "/doctor") {
       harness.stdin.write(character)
@@ -3615,7 +3619,7 @@ test("the Claude /doctor command renders real diagnostics and closes with Escape
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Diagnostics") && frame.includes("PressEntertocontinue"))
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("?forshortcuts") && !frame.includes("Diagnostics"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle") && !frame.includes("Diagnostics"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -3723,7 +3727,7 @@ test("the Claude /heapdump command invokes the Stodex TUI and server snapshot bo
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/heapdump") {
       harness.stdin.write(character)
       await Bun.sleep(5)
@@ -3750,7 +3754,7 @@ test("the Claude /terminal-setup command uses the source native CSI-u result", a
   delete process.env.VSCODE_GIT_ASKPASS_MAIN
   const harness = renderTestApp()
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/terminal-setup") {
       harness.stdin.write(character)
       await Bun.sleep(5)
@@ -3907,7 +3911,7 @@ test("the effort slash command opens Claude's model effort control", async () =>
 test("the resume slash command finishes with Claude's empty result instead of leaving an empty panel", async () => {
   const harness = renderTestApp()
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/resume") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -3931,6 +3935,8 @@ test("the resume slash command uses the first user prompt instead of an opaque s
     args: { sessionID: current.id },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/agent") return Promise.resolve(Response.json([]))
       if (pathname === "/session") return Promise.resolve(Response.json([current, resumable]))
@@ -3951,7 +3957,7 @@ test("the resume slash command uses the first user prompt instead of an opaque s
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/resume") harness.stdin.write(character)
     harness.stdin.write("\r")
 
@@ -3977,6 +3983,8 @@ test("effort picker updates the footer and next prompt without resetting auto mo
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       const body = value.method === "GET" || value.method === "HEAD"
         ? undefined
         : await value.clone().json() as Record<string, unknown>
@@ -4073,6 +4081,8 @@ test("the selected effort survives repeated panel and session navigation", async
     trackState: true,
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") {
         return Promise.resolve(
@@ -4122,14 +4132,13 @@ test("the selected effort survives repeated panel and session navigation", async
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("DeepSeekV4Flash(New)"))
-    const selectedAt = harness.chunks.length
+    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.sessionID === current.id)
     for (const character of "/effort max") {
       harness.stdin.write(character)
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitFor(() => text(harness.chunks.slice(selectedAt)).includes("Seteffortleveltomax"))
+    await waitForFrame(harness, (frame) => frame.includes("Seteffortleveltomax"))
     await waitForFrame(harness, (frame) => frame.includes("DeepSeekV4Flash(New)·max"))
 
     for (const command of ["/workflow", "/agents"]) {
@@ -4138,9 +4147,10 @@ test("the selected effort survives repeated panel and session navigation", async
         await Bun.sleep(10)
       }
       harness.stdin.write("\r")
-      await Bun.sleep(100)
+      const marker = command === "/workflow" ? "hhistory" : "Createnewagent"
+      await waitForFrame(harness, (frame) => frame.includes(marker))
       harness.stdin.write("\u001b")
-      await Bun.sleep(100)
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes(marker))
     }
 
     for (const character of "/resume") {
@@ -4177,6 +4187,8 @@ test("switching models clears an effort variant the target model does not suppor
     trackState: true,
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") {
         return Promise.resolve(
           Response.json({
@@ -4261,11 +4273,14 @@ test("switching models clears an effort variant the target model does not suppor
 
 test("the memory panel responds to Escape and Enter on its CCB controls", async () => {
   const updates: unknown[] = []
+  const memorySettings = { autoMemoryEnabled: true, autoDreamEnabled: true }
   const harness = renderTestApp({
     keybindings: true,
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/agent") return Response.json([])
       if (pathname === "/session" || pathname === "/permission" || pathname === "/question") {
@@ -4286,17 +4301,19 @@ test("the memory panel responds to Escape and Enter on its CCB controls", async 
         return Response.json({ id: "project", worktree: "D:\\techCode", vcs: "git", time: { created: 1 } })
       }
       if (pathname === "/global/config" && value.method === "PATCH") {
-        updates.push(await value.clone().json())
-        return Response.json({})
+        const update = await value.clone().json()
+        updates.push(update)
+        Object.assign(memorySettings, update)
+        return Response.json(memorySettings)
       }
       if (pathname === "/global/config" || pathname === "/config") {
-        return Response.json({ autoMemoryEnabled: true, autoDreamEnabled: true })
+        return Response.json(memorySettings)
       }
       return Response.json([])
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/memory") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -4320,7 +4337,7 @@ test("the memory panel responds to Escape and Enter on its CCB controls", async 
     await waitFor(() => updates.length === 1)
 
     expect(updates).toEqual([{ autoMemoryEnabled: false }])
-    expect(await currentFrame(harness)).toContain("Auto-memory:off")
+    await waitForFrame(harness, (frame) => frame.includes("Auto-memory:off"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -4330,7 +4347,7 @@ test("the memory panel responds to Escape and Enter on its CCB controls", async 
 test("the agents command opens the CCB manager without legacy primary categories", async () => {
   const harness = renderTestApp({ fetch: agentsFetch() })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/agents") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -4379,7 +4396,7 @@ test("the agents command opens the CCB manager without legacy primary categories
     expect(await currentFrame(harness)).toContain("❯Createnewagent")
     const closeAt = harness.chunks.length
     harness.stdin.write("\u001b")
-    await waitFor(() => text(harness.chunks.slice(closeAt)).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks.slice(closeAt)).includes("shift+tabtocycle"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -4401,6 +4418,8 @@ test("background memory updates do not render a terminal notification", async ()
     trackState: true,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -4436,7 +4455,7 @@ test("an agent model override is persisted through the current-directory config"
   const updates: unknown[] = []
   const harness = renderTestApp({ fetch: agentsFetch(updates) })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/agents") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -4470,7 +4489,7 @@ test("create new agent writes a usable project subagent definition", async () =>
     }
   }
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     await type("/agents")
     harness.stdin.write("\r")
     await waitFor(() => text(harness.chunks).includes("Createnewagent"))
@@ -4506,6 +4525,7 @@ test("create new agent writes a usable project subagent definition", async () =>
 })
 
 test("the workflow slash command opens the unified panel and child transcript", async () => {
+  const current = session("workflow-host", "Workflow host")
   const chalkLevel = chalk.level
   chalk.level = 1
   const requested: string[] = []
@@ -4513,10 +4533,17 @@ test("the workflow slash command opens the unified panel and child transcript", 
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "0"
   const harness = renderTestApp({
+    args: { sessionID: current.id },
     rows: 18,
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
+      if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
+      if (url.pathname === "/session/usage")
+        return Promise.resolve(Response.json({ "agent-session": { tokenCount: 1200, toolCount: 2 } }))
       if (url.pathname === "/experimental/dynamic-workflow/state") {
         return Promise.resolve(
           Response.json({
@@ -4525,6 +4552,7 @@ test("the workflow slash command opens the unified panel and child transcript", 
               {
                 runId: "wfr_abcd",
                 workflowName: "review-code",
+                hostSessionID: current.id,
                 status: "running",
                 phases: [{ title: "Scan", status: "done" }],
                 declaredPhases: ["Scan"],
@@ -4614,13 +4642,13 @@ test("the workflow slash command opens the unified panel and child transcript", 
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitFor(() => text(harness.chunks).includes("1.2ktok")).catch((error) => {
+    await waitForFrame(harness, (frame) => frame.includes("review-code") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
+    const panel = await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("1.2ktok")).catch((error) => {
       throw new Error(`${error}\nrequests: ${requested.join(", ")}\noutput: ${text(harness.chunks).slice(-2000)}`)
     })
 
-    const panel = text(harness.chunks)
     expect(panel).toContain("1.2ktok")
-    expect(panel).toContain("DynamicWorkflow")
     expect(panel).toContain("Phases")
     expect(panel).toContain("scan:source")
     expect(requested).toContain("/experimental/dynamic-workflow/state")
@@ -4630,14 +4658,23 @@ test("the workflow slash command opens the unified panel and child transcript", 
     const agentOpenedAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => requested.includes("/session/agent-session/message"))
-    await waitFor(() => text(harness.chunks).includes("AGENT_DETAIL_TRANSCRIPT"))
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("↵collapse"))
+    harness.stdin.write("j")
+    await waitForFrame(harness, (frame) => frame.includes("AGENT_DETAIL_TRANSCRIPT"))
     expect(harness.chunks.slice(agentOpenedAt).join("")).not.toContain("\u001b[?1049l")
 
-    const backAt = harness.chunks.length
     harness.stdin.write("\u001B[D")
-    await waitFor(() => text(harness.chunks.slice(backAt)).includes("Phases"))
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+    harness.stdin.write("\u001B[D")
+    await waitForFrame(harness, (frame) => frame.includes("Phases"))
     harness.stdin.write("\u001b")
-    await waitFor(() => text(harness.chunks).includes("MessageStodex"))
+    await currentFrame(harness)
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("hhistory"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("hhistory"))
   } finally {
     chalk.level = chalkLevel
     harness.instance.unmount()
@@ -4664,6 +4701,8 @@ test("the Workflow detail lazily loads only the selected historical Agent transc
     rows: 30,
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({ [current.id]: { type: "idle" } }))
@@ -4711,11 +4750,13 @@ test("the Workflow detail lazily loads only the selected historical Agent transc
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/workflow") {
       harness.stdin.write(character)
       await Bun.sleep(10)
     }
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("40/40agents") && frame.includes("hhistory"))
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("40/40agents"))
     expect(requestedAgents).toEqual([])
@@ -4750,6 +4791,8 @@ test("switching an old host session never renders or restores the previous Workf
     fetch: (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([selected, previous]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -4804,7 +4847,7 @@ test("switching an old host session never renders or restores the previous Workf
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    const pending = await waitForFrame(harness, (frame) => frame.includes("Workflows0running"))
+    const pending = await waitForFrame(harness, (frame) => frame.includes("Noactiveworkflowsinthissession"))
     expect(pending).not.toContain("PreviousWorkflow")
 
     selectedCoordinator.resolve()
@@ -4821,6 +4864,7 @@ test("switching an old host session never renders or restores the previous Workf
 }, 20_000)
 
 test("the third-level Workflow Agent page renders the real child transcript", async () => {
+  const current = session("workflow-detail-host", "Workflow detail host")
   const now = Date.now()
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
@@ -4841,6 +4885,7 @@ test("the third-level Workflow Agent page renders the real child transcript", as
     80,
     20,
   )
+  result.info.time = { created: now + 20, completed: now + 21 }
   const programmatic = userMessage(
     "v3-agent",
     [
@@ -4908,10 +4953,15 @@ test("the third-level Workflow Agent page renders the real child transcript", as
     },
   ]
   const harness = renderTestApp({
+    args: { sessionID: current.id },
     columns: 180,
     rows: 60,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
+      if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/experimental/dynamic-workflow/state") {
         return Promise.resolve(
           Response.json({
@@ -4919,7 +4969,8 @@ test("the third-level Workflow Agent page renders the real child transcript", as
             runs: [
               {
                 runId: "wfr_v3_detail",
-                workflowName: "V3 detail",
+                workflowName: "workflow-detail",
+                hostSessionID: current.id,
                 status: "running",
                 phases: [{ title: "Phase 1", status: "done" }],
                 declaredPhases: ["Phase 1"],
@@ -4956,21 +5007,28 @@ test("the third-level Workflow Agent page renders the real child transcript", as
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    const panel = await waitForFrame(harness, (frame) => frame.includes("V3detail") && frame.includes("Phases"))
+    await waitForFrame(harness, (frame) => frame.includes("workflow-detail") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
+    const panel = await waitForFrame(harness, (frame) => frame.includes("workflow-detail") && frame.includes("Phases"))
     expect(panel).toContain("Buildandverify")
-    expect(panel).toContain("DynamicWorkflow")
 
     harness.stdin.write("\u001b[C")
     await currentFrame(harness)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
     harness.stdin.write("\r")
     const transcript = await waitForFrame(harness, (frame) => frame.includes("Inspected18files"))
     expect(transcript).toContain("Inspected18files")
     expect(transcript).toContain("INTERNAL_LONG_REPORT")
 
     harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+    harness.stdin.write("\u001b[D")
     await waitForFrame(harness, (frame) => frame.includes("Phases"))
-    harness.stdin.write("K")
-    await waitForFrame(harness, (frame) => frame.includes('Killworkflow"V3detail"'))
+    harness.stdin.write("\u001b[D")
+    await currentFrame(harness)
+    harness.stdin.write("x")
+    await waitForFrame(harness, (frame) => frame.includes('Killworkflow"workflow-detail"'))
     harness.stdin.write("n")
   } finally {
     harness.instance.unmount()
@@ -4980,7 +5038,7 @@ test("the third-level Workflow Agent page renders the real child transcript", as
   }
 })
 
-test("Workflow list and detail do not expose p pause or resume controls", async () => {
+test("Static Workflow list and detail share pause and resume controls", async () => {
   const current = session("pause-root", "Pause root")
   const controls: string[] = []
   let status = "active"
@@ -4989,6 +5047,8 @@ test("Workflow list and detail do not expose p pause or resume controls", async 
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "idle" } })
@@ -5030,16 +5090,17 @@ test("Workflow list and detail do not expose p pause or resume controls", async 
     expect(list).not.toContain("pause/resumestatic")
 
     harness.stdin.write("p")
-    await Bun.sleep(100)
-    expect(controls).toEqual([])
+    await waitFor(() => controls.length === 1)
+    expect(controls).toEqual(["pause"])
+    await waitForFrame(harness, (frame) => frame.includes("paused"))
 
     harness.stdin.write("\r")
     const detail = await waitForFrame(harness, (frame) => frame.includes("Phases"))
     expect(detail).not.toContain("pause/resumestatic")
 
     harness.stdin.write("p")
-    await Bun.sleep(100)
-    expect(controls).toEqual([])
+    await waitFor(() => controls.length === 2)
+    expect(controls).toEqual(["pause", "resume"])
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -5077,6 +5138,8 @@ test("Static Workflow detail keeps every retry Agent and its own terminal status
     rows: 30,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") {
@@ -5109,7 +5172,7 @@ test("Static Workflow detail keeps every retry Agent and its own terminal status
             tasks: [
               {
                 id: "t-001",
-                title: "Create the happy directory",
+                title: "Create Directory",
                 status: "completed",
                 stateKind: "completed",
                 retryCount: 2,
@@ -5141,10 +5204,11 @@ test("Static Workflow detail keeps every retry Agent and its own terminal status
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("3/3agents") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
     const first = await waitForFrame(harness, (frame) => frame.includes("3/3agents") && frame.includes("Phases"))
-    expect(first).toContain("✗t-001·worker#1")
-    expect(first).toContain("✗t-001·worker#2")
-    expect(first).toContain("✓t-001·worker#3")
+    expect(first.match(/○CreateDirectory/g)).toHaveLength(2)
+    expect(first.match(/✓CreateDirectory/g)).toHaveLength(1)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -5159,6 +5223,7 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
     args: { sessionID: current.id },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") {
@@ -5166,6 +5231,7 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
       }
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
+      if (pathname === `/session/${current.id}/goal`) return Promise.resolve(Response.json(null))
       if (pathname === "/experimental/coordinator/state") {
         return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
       }
@@ -5176,7 +5242,8 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
             runs: [
               {
                 runId: "wfr_main_view",
-                workflowName: "Main view guard",
+                workflowName: "main-view-guard",
+                hostSessionID: current.id,
                 status: "running",
                 phases: [],
                 declaredPhases: [],
@@ -5184,7 +5251,7 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
                 agents: [
                   {
                     id: 1,
-                    label: "Guard the host view",
+                    label: "guard:main-view",
                     status: "running",
                     agentType: "general",
                   },
@@ -5211,7 +5278,11 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Mainviewguard"))
+    await waitForFrame(harness, (frame) => frame.includes("main-view-guard") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("main-view-guard"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("main-view-guard") && frame.includes("hhistory"))
     harness.stdin.write("\u001b")
     const main = await waitForFrame(
       harness,
@@ -5236,6 +5307,8 @@ for (const busy of [false, true]) {
       rows: 30,
       fetch: async (request) => {
         const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
         if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
         if (pathname === "/session") return Response.json([current])
         if (pathname === "/session/status") return Response.json({ [current.id]: { type: busy ? "busy" : "idle" } })
@@ -5276,6 +5349,8 @@ test("ctrl+t without todos preserves the busy Main view and spinner elapsed time
     rows: 18,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") {
@@ -5332,6 +5407,8 @@ test("child permissions and questions preempt the workflow overlay and return to
     },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([root, controller, child]))
@@ -5440,6 +5517,8 @@ test("a permission arriving while typing cannot consume the current Enter key", 
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") {
         return Promise.resolve(
           Response.json({
@@ -5472,7 +5551,7 @@ test("a permission arriving while typing cannot consume the current Enter key", 
       if (pathname === `/session/${current.id}` && value.method === "PATCH") {
         return Promise.resolve(Response.json(current))
       }
-      if (pathname === `/session/${current.id}/message` && value.method === "POST") {
+      if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
         promptRequests.push(value.clone())
         return new Promise<Response>(() => {})
       }
@@ -5511,7 +5590,7 @@ test("a permission arriving while typing cannot consume the current Enter key", 
     await waitFor(() => promptRequests.length === 1)
     await waitForFrame(harness, (frame) => frame.includes("PowerShellcommand"))
     expect(permissionReplies).toHaveLength(0)
-    expect((await promptRequests[0]!.clone().json()).parts[0].text).toBe("DRAFT_MESSAGE")
+    expect((await promptRequests[0]!.clone().json()).prompt.text).toBe("DRAFT_MESSAGE")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -5533,6 +5612,8 @@ test("an unchanged prompt reveals the deferred permission after the CCB timeout"
     },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -5580,6 +5661,8 @@ test("switching permission requests resets the CCB selection to Allow once", asy
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({})
@@ -5638,6 +5721,8 @@ test("CCB permission feedback is sent through the existing message field", async
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({})
@@ -5701,6 +5786,8 @@ test("CCB permission pages render real file, WebFetch, and Skill boundaries", as
     },
     fetch: async (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({})
@@ -5823,6 +5910,8 @@ test("approval events arriving before hydration survive stale startup snapshots"
     },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return sessions.promise
@@ -5931,6 +6020,8 @@ test("terminal approval events arriving before hydration are not resurrected by 
     },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return sessions.promise
@@ -6008,6 +6099,8 @@ test("child permissions preempt the agents overlay and return to it", async () =
     },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([root, child]))
@@ -6022,7 +6115,7 @@ test("child permissions preempt the agents overlay and return to it", async () =
     },
   })
   try {
-    await waitFor(() => subscribed && requested.includes(`/session/${root.id}/message`))
+    await waitFor(() => subscribed && !harness.appState()?.loading && harness.appState()?.sessionID === root.id)
     for (const character of "/agents") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -6059,7 +6152,7 @@ test("child permissions preempt the agents overlay and return to it", async () =
   }
 })
 
-test("live Workflow child sessions stay off the main prompt and populate the three-level panel", async () => {
+test("live Workflow child sessions stay off the main prompt and populate inline Agent details", async () => {
   const now = Date.now()
   const requested: string[] = []
   const sessions = [
@@ -6083,6 +6176,8 @@ test("live Workflow child sessions stay off the main prompt and populate the thr
     args: { sessionID: "root" },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json(sessions))
@@ -6146,6 +6241,7 @@ test("live Workflow child sessions stay off the main prompt and populate the thr
               {
                 runId: "wfr_live",
                 workflowName: "review-project",
+                hostSessionID: "root",
                 status: "running",
                 phases: [],
                 declaredPhases: [],
@@ -6174,7 +6270,9 @@ test("live Workflow child sessions stay off the main prompt and populate the thr
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitFor(() => text(harness.chunks).includes("0/2agents")).catch((error) => {
+    await waitForFrame(harness, (frame) => frame.includes("0/2agents") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("0/2agents") && frame.includes("Phases")).catch((error) => {
       throw new Error(`${error}\nrequests: ${requested.join(", ")}\noutput: ${text(harness.chunks).slice(-2000)}`)
     })
     expect(requested).not.toContain("/session/live-one/message")
@@ -6186,21 +6284,20 @@ test("live Workflow child sessions stay off the main prompt and populate the thr
     await waitFor(() => requested.includes("/session/live-one/message"))
     expect(requested).not.toContain("/session/live-two/message")
 
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    harness.stdin.write("\u000f")
-    const transcript = await waitForFrame(
-      harness,
-      (frame) =>
-        frame.includes("FIRST_AGENT_TRANSCRIPT") &&
-        frame.includes("FULL_CHILD_TOOL_OUTPUT") &&
-        frame.includes("LAST_CHILD_TOOL_LINE"),
-    )
-    expect(transcript).not.toContain("review-project0/2agents")
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("FULL_CHILD_PROMPT") && frame.includes("↵collapse"))
+    harness.stdin.write("\u001b[6~")
+    const transcript = await waitForFrame(harness, (frame) => frame.includes("FULL_CHILD_TOOL_OUTPUT") && frame.includes("LAST_CHILD_TOOL_LINE"))
+    expect(transcript).toContain("Stillrunning")
+    expect(transcript).not.toContain("FIRST_AGENT_TRANSCRIPT")
 
-    for (let index = 0; index < 8; index++) harness.stdin.write("\u001b[<64;1;1M")
+    harness.stdin.write("\u001b[5~")
     const prompt = await waitForFrame(harness, (frame) => frame.includes("LAST_CHILD_PROMPT_SEGMENT"))
     expect(prompt).toContain("FULL_CHILD_PROMPT")
 
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("↵expand"))
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("review-project") && frame.includes("Phases"))
   } finally {
@@ -6209,7 +6306,7 @@ test("live Workflow child sessions stay off the main prompt and populate the thr
   }
 })
 
-test.each(["static", "dynamic"])("%s Workflow restores usage without child history and shares main activity folding", async (kind) => {
+test.each(["static", "dynamic"])("%s Workflow restores usage without child history and expands Activity inline", async (kind) => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const root = session(`usage-root-${kind}`, "Usage root")
@@ -6231,6 +6328,8 @@ test.each(["static", "dynamic"])("%s Workflow restores usage without child histo
     args: { sessionID: root.id }, columns: 100, rows: 40, trackState: true,
     fetch: async (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       requested.push(pathname)
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([root, child])
@@ -6245,7 +6344,7 @@ test.each(["static", "dynamic"])("%s Workflow restores usage without child histo
         tasks: [], jobs: [],
       } : { tasks: [], jobs: [] })
       if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: kind === "dynamic" ? [{
-        runId: "usage-run", workflowName: "Usage workflow", status: "running", phases: [], declaredPhases: [], currentPhase: null,
+        runId: "usage-run", workflowName: "usage-workflow", hostSessionID: root.id, status: "running", phases: [], declaredPhases: [], currentPhase: null,
         agents: [{ id: 0, label: "Inspect workflow", sessionId: child.id, status: "done", resultKind: "ok", tokenCount: 8000, toolCount: 4 }],
         agentCount: 1, startedAt: Date.now(), updatedAt: Date.now(),
       }] : [] })
@@ -6258,40 +6357,30 @@ test.each(["static", "dynamic"])("%s Workflow restores usage without child histo
     harness.stdin.write("/workflow")
     await Bun.sleep(100)
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => kind === "static" ? frame.includes("—tok") && frame.includes("—tool") : frame.includes("8.0ktok") && frame.includes("4tool"))
+    await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("1/1agents"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("0tok"))
     usageReady.resolve()
-    await waitForFrame(harness, (frame) => frame.includes("12.3ktok") && frame.includes("9tool"))
+    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("12.3ktok"))
     expect(requested).not.toContain(`/session/${child.id}/message`)
     expect(requested).not.toContain(`/api/session/${child.id}/message`)
     harness.stdin.write("\u001b[C")
     await Bun.sleep(100)
     harness.stdin.write("\r")
-    const collapsed = await waitForFrame(harness, (frame) => frame.includes("WORKFLOW_FINAL_ANSWER") && frame.includes("ran1shellcommand"))
+    const collapsed = await waitForFrame(harness, (frame) => frame.includes("WORKFLOW_FINAL_ANSWER") && frame.includes("↵expand"))
     expect(collapsed).not.toContain("CHILD_REASONING_01")
     expect(collapsed).not.toContain("HIDDEN_TOOL_01")
     expect(collapsed).not.toContain("HIDDEN_TOOL_02")
     expect(harness.appState()?.sessionID).toBe(root.id)
-    const lines = frontScreen(harness).split("\n")
-    const row = lines.findIndex((line) => line.includes("Thought for"))
-    expect(row).toBeGreaterThanOrEqual(0)
-    const column = lines[row]!.indexOf("Thought for") + 2
-    harness.stdin.write(`\u001b[<0;${column};${row + 1}M\u001b[<0;${column};${row + 1}m`)
-    await waitForFrame(harness, (frame) => frame.includes("CHILD_REASONING_01") && frame.includes("CHILD_REASONING_02"))
-    const expandedLines = frontScreen(harness).split("\n")
-    const expandedRow = expandedLines.findIndex((line) => line.includes("Bash(ls)"))
-    const expandedColumn = expandedLines[expandedRow]!.indexOf("Bash(ls)") + 2
-    // Two intentional clicks must be outside Ink's 500ms word-selection window.
-    await Bun.sleep(550)
-    harness.stdin.write(`\u001b[<0;${expandedColumn};${expandedRow + 1}M\u001b[<0;${expandedColumn};${expandedRow + 1}m`)
-    await waitForFrame(harness, (frame) => frame.includes("ran1shellcommand") && !frame.includes("CHILD_REASONING_01"))
-    harness.stdin.write("\u000f")
-    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Ocollapse"))
-    harness.stdin.write("\u0005")
-    await waitForFrame(harness, (frame) => frame.includes("HIDDEN_TOOL_01") && frame.includes("HIDDEN_TOOL_02"))
-    harness.stdin.write("\u000f")
-    await waitForFrame(harness, (frame) => frame.includes("ran1shellcommand") && !frame.includes("HIDDEN_TOOL_01"))
+    harness.stdin.write("\r")
+    const expanded = await waitForFrame(harness, (frame) => frame.includes("↵collapse") && frame.includes("HIDDEN_TOOL_01") && frame.includes("HIDDEN_TOOL_02"))
+    expect(expanded).toContain("WORKFLOW_PROMPT")
+    expect(expanded).toContain("WORKFLOW_FINAL_ANSWER")
+    expect(expanded).not.toContain("CHILD_REASONING_01")
     harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("12.3ktok") && frame.includes("9tool"))
+    await waitForFrame(harness, (frame) => frame.includes("↵expand") && !frame.includes("HIDDEN_TOOL_01"))
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("Phases"))
     expect(harness.appState()?.sessionID).toBe(root.id)
   } finally {
     usageReady.resolve()
@@ -6333,6 +6422,8 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
     args: { sessionID: "root" },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json(staticSessions))
@@ -6404,6 +6495,7 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
               {
                 runId: "wfr_dynamic",
                 workflowName: "deep-research",
+                hostSessionID: "root",
                 status: "running",
                 phases: [],
                 declaredPhases: [],
@@ -6424,6 +6516,7 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
               {
                 runId: "wfr_old_failure",
                 workflowName: "old-failure-must-stay-hidden",
+                hostSessionID: "root",
                 status: "failed",
                 phases: [],
                 declaredPhases: [],
@@ -6455,7 +6548,7 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
         frame.includes("release-check") &&
         frame.includes("deep-research") &&
         frame.includes("StaticWorkflow") &&
-        frame.includes("Phases"),
+        frame.includes("hhistory"),
     )
     expect(requested).not.toContain("/session/static-controller/message")
     expect(requested).not.toContain("/session/static-intake/message")
@@ -6464,7 +6557,13 @@ test("the workflow panel groups Static and Dynamic runs and left arrow returns f
     expect(panel).not.toContain("old-failure-must-stay-hidden")
     expect(panel).not.toContain("state-machinepolicy")
 
-    harness.stdin.write("\t")
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("release-check") && frame.includes("Phases"))
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("hhistory"))
+    harness.stdin.write("\u001b[B")
+    await currentFrame(harness)
+    harness.stdin.write("\r")
     const dynamicPanel = await waitForFrame(
       harness,
       (frame) => frame.includes("deep-research") && frame.includes("DynamicWorkflow") && frame.includes("Phases"),
@@ -6482,6 +6581,7 @@ test("new Static Workflow planning Agents display as running without resuming th
   const executionID = "exe_created_static"
   let subscribed = false
   let emit: (event: GlobalEvent) => void = () => {}
+  const statuses: Record<string, { type: "busy" }> = {}
   const coordinatorState = {
     execution: {
       id: executionID,
@@ -6518,10 +6618,12 @@ test("new Static Workflow planning Agents display as running without resuming th
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (url.pathname === "/agent") return Response.json([])
       if (url.pathname === "/session") return Response.json([root])
-      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === "/session/status") return Response.json(statuses)
       if (url.pathname === "/session/" + root.id + "/message" || url.pathname === "/session/" + root.id + "/todo") {
         return Response.json([])
       }
@@ -6548,6 +6650,7 @@ test("new Static Workflow planning Agents display as running without resuming th
       { staticWorkflow: { executionID, hostSessionID: root.id, role: "architect" } },
       "architect",
     )
+    statuses[architect.id] = { type: "busy" }
     for (const info of [controller, architect]) {
       emit({
         directory: "D:\\techCode",
@@ -6562,36 +6665,33 @@ test("new Static Workflow planning Agents display as running without resuming th
       },
     })
 
-    await waitForFrame(harness, (frame) => frame.includes("1backgroundworkflow"))
-    harness.stdin.write("\u001b[B")
-    await Bun.sleep(30)
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle") && frame.includes("0/2agentsdone"))
+    harness.stdin.write("/tasks")
+    await Bun.sleep(50)
     harness.stdin.write("\r")
     const backgroundTasks = await waitForFrame(
       harness,
       (frame) =>
-        frame.includes("Backgroundtasks") &&
+        frame.includes("Background") &&
         frame.includes("1activeworkflow") &&
         frame.includes("CSP-J入门级初赛模拟试卷(2agents)"),
     )
     expect(backgroundTasks).not.toContain("1pausedworkflow")
     expect(coordinatorState.execution.status).toBe("paused")
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("1backgroundworkflow"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
 
     for (const character of "/workflow") {
       harness.stdin.write(character)
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    const panel = await waitForFrame(harness, (frame) => {
-      const compact = frame.replace(/\s/g, "")
-      return (
-        compact.includes("CSP-J入门级初赛模拟试卷") && compact.includes("0/2agents") && compact.includes("running")
-      )
-    })
-    expect(panel.replace(/\s/g, "")).not.toContain("0/0agents")
-    expect(panel.replace(/\s/g, "")).toContain("CSP-Jworkflow")
-    expect(panel.replace(/\s/g, "")).toContain("Architectblueprin")
+    await waitForFrame(harness, (frame) => frame.includes("0/2agents") && frame.includes("hhistory"))
+    harness.stdin.write("\r")
+    const panel = await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("architect"))
+    expect(panel).not.toContain("0/0agents")
+    expect(panel).toContain("coordinator")
+    expect(coordinatorState.execution.status).toBe("paused")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -6641,6 +6741,8 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (url.pathname === "/session") return Response.json([root])
       if (url.pathname === "/session/status") return Response.json({})
@@ -6653,6 +6755,9 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
       }
       if (url.pathname === "/experimental/coordinator/control") {
         controls.push((await value.clone().json()) as Record<string, unknown>)
+        const execution = coordinatorState.executions.find((run) => run.execution.id === controls.at(-1)?.executionID)
+        if (execution) execution.execution.status = "cancelled"
+        if (coordinatorState.execution.id === execution?.execution.id) coordinatorState.execution.status = "cancelled"
         return Response.json({ ok: true, status: "cancelled" })
       }
       return Response.json([])
@@ -6671,21 +6776,14 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
     expect(list).toContain("CSP-S初赛提题")
     expect(list).toContain("CSP-S复赛")
 
-    harness.stdin.write("K")
+    harness.stdin.write("x")
     await waitForFrame(harness, (frame) => frame.includes('Killworkflow"CSP-S初赛提题"?'))
     harness.stdin.write("y")
     await waitFor(() => controls.length === 1)
     expect(controls[0]).toMatchObject({ action: "cancel_execution", executionID: "exe_preliminary" })
 
-    for (const character of "/workflow") {
-      harness.stdin.write(character)
-      await Bun.sleep(10)
-    }
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("CSP-S复赛") && frame.includes("CSP-S初赛提题"))
-    harness.stdin.write("\t")
-    await waitForFrame(harness, (frame) => frame.includes("CSP-S复赛"))
-    harness.stdin.write("K")
+    await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("CSP-S复赛") && !frame.includes("CSP-S初赛提题"))
+    harness.stdin.write("x")
     await waitForFrame(harness, (frame) => frame.includes('Killworkflow"CSP-S复赛"?'))
     harness.stdin.write("y")
     await waitFor(() => controls.length === 2)
@@ -6702,6 +6800,8 @@ test("workflow.start renders a CCB-style approval prompt instead of a hash resul
     args: { sessionID: current.id },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -6749,6 +6849,8 @@ test("a permission already resolved elsewhere closes without surfacing a stale-r
     args: { sessionID: current.id },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
@@ -6786,7 +6888,7 @@ test("a permission already resolved elsewhere closes without surfacing a stale-r
     const repliedAt = harness.chunks.length
     harness.stdin.write("\r")
     await waitFor(() => requested.includes("/permission/permission-stale/reply"))
-    await waitForFrame(harness, (frame) => frame.includes("?forshortcuts"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
     expect(text(harness.chunks.slice(repliedAt))).not.toContain("Permissionrequestnotfound")
   } finally {
     harness.instance.unmount()
@@ -6797,18 +6899,18 @@ test("a permission already resolved elsewhere closes without surfacing a stale-r
 test("ctrl+o uses the Claude Code detailed transcript screen and toggles back", async () => {
   const harness = renderTestApp()
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
     const openedAt = harness.chunks.length
     harness.stdin.write("\u000f")
-    const detail = await waitForFrame(harness, (frame) => frame.includes("Showingdetailedtranscript·Ctrl+Ototoggle"))
-    expect(detail).toContain("Showingdetailedtranscript·Ctrl+Ototoggle")
+    const detail = await waitForFrame(harness, (frame) => frame.includes("Showingdetailedtranscript·ctrl+ototoggle"))
+    expect(detail).toContain("Showingdetailedtranscript·ctrl+ototoggle")
     expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049l")
     expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049h")
 
     const closedAt = harness.chunks.length
     harness.stdin.write("\u000f")
-    await waitForFrame(harness, (frame) => frame.includes("?forshortcuts"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049l")
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049h")
   } finally {
@@ -6841,6 +6943,8 @@ test("PowerShell uses the Claude collapsed activity row and expands in Ctrl+O", 
     rows: 40,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -6890,6 +6994,8 @@ test("ctrl+o keeps a real transcript visible in the non-fullscreen terminal", as
     args: { sessionID: current.id },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -6903,13 +7009,13 @@ test("ctrl+o keeps a real transcript visible in the non-fullscreen terminal", as
   try {
     await waitForFrame(
       harness,
-      (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("?forshortcuts"),
+      (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("shift+tabtocycle"),
     )
     const openedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
       harness,
-      (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("Showingdetailedtranscript·Ctrl+Ototoggle"),
+      (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("Showingdetailedtranscript·ctrl+ototoggle"),
     )
     expect(detailed).toContain("NONFULL_USER")
     expect(harness.chunks.slice(openedAt).join("")).not.toContain("\u001b[?1049h")
@@ -6917,7 +7023,7 @@ test("ctrl+o keeps a real transcript visible in the non-fullscreen terminal", as
 
     const closedAt = harness.chunks.length
     harness.stdin.write("\u000f")
-    await waitForFrame(harness, (frame) => frame.includes("?forshortcuts") && frame.includes("NONFULL_ASSISTANT"))
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle") && frame.includes("NONFULL_ASSISTANT"))
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049h")
     expect(harness.chunks.slice(closedAt).join("")).not.toContain("\u001b[?1049l")
   } finally {
@@ -6946,6 +7052,8 @@ test("ctrl+o renders Claude tool hook summaries from the lifecycle state", async
     },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -7114,6 +7222,8 @@ test("permission rejection stays visible in the main and Ctrl+O transcripts", as
     args: { sessionID: current.id },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -7142,7 +7252,7 @@ test("permission rejection stays visible in the main and Ctrl+O transcripts", as
   }
 })
 
-test("ctrl+o renders the Claude Code detailed transcript and keeps tool rows clickable", async () => {
+test("ctrl+o renders the detailed transcript and keeps expanded output visible on clicks", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const current = session("collapsed-transcript", "Collapsed transcript")
@@ -7182,6 +7292,8 @@ test("ctrl+o renders the Claude Code detailed transcript and keeps tool rows cli
     rows: 50,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -7203,7 +7315,7 @@ test("ctrl+o renders the Claude Code detailed transcript and keeps tool rows cli
         frame.includes("USER_TAIL") &&
         frame.includes("ASSISTANT_TAIL") &&
         frame.includes("Wrote12linesto") &&
-        frame.includes("?forshortcuts"),
+        frame.includes("shift+tabtocycle"),
     )
     expect(main).not.toContain("WRITE_TAIL")
 
@@ -7226,7 +7338,7 @@ test("ctrl+o renders the Claude Code detailed transcript and keeps tool rows cli
     expect(detailed).toContain("PROGRAM_TAIL")
     expect(detailed).not.toContain("(ctrl+otoexpand)")
 
-    await clickFrameText(harness, "WRITE_HEAD")
+    await clickFrameText(harness, "WRITE_HEAD", false)
     await clickFrameText(harness, "TOOL_HEAD")
     await clickFrameText(harness, "SEARCH_ZHIHU")
     const afterClicks = await waitForFrame(harness, (frame) => frame.includes("PROGRAM_TAIL"))
@@ -7408,6 +7520,8 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
     rows: 24,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -7424,19 +7538,21 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
   try {
     await waitForFrame(
       harness,
-      (frame) => frame.includes("Ran7bashcommands") && frame.includes("?forshortcuts"),
+      (frame) => frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
     )
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
       harness,
-      (frame) => frame.includes("Showingdetailedtranscript") && frame.includes("BASH_TURN_ANCHOR"),
+      (frame) => frame.includes("Showingdetailedtranscript") && frame.includes("Bash(command-6)"),
     )
     expect(detailed).toContain("Bash(command-6)")
+    harness.stdin.write("\u001b[5~")
+    await waitForFrame(harness, (frame) => frame.includes("BASH_TURN_ANCHOR"))
 
     harness.stdin.write("\u000f")
     await waitForFrame(
       harness,
-      (frame) => frame.includes("Ran7bashcommands") && frame.includes("?forshortcuts"),
+      (frame) => frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
     )
   } finally {
     harness.instance.unmount()
@@ -7623,6 +7739,8 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
     },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") {
@@ -8167,6 +8285,8 @@ test("fullscreen shows the final reply after collapsed search and read activity 
     },
     fetch: async (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") {
@@ -8483,6 +8603,8 @@ test("the fullscreen collapsed activity row stays collapsed on the main transcri
     rows: 50,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -8564,6 +8686,8 @@ test("ctrl+o virtualizes long transcripts and only expands the latest thinking b
     trackState: true,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -8618,10 +8742,13 @@ test("ctrl+o does not restore earlier thinking when the current turn has none", 
     userMessage(current.id, "CURRENT_PROMPT", "current"),
     assistantMessage(current.id, "CURRENT_ANSWER", 100, 20, 0, undefined, "current"),
   ]
+  messages.forEach((message, index) => { message.info.time.created = index + 1 })
   const harness = renderTestApp({
     args: { sessionID: current.id },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -8637,7 +8764,7 @@ test("ctrl+o does not restore earlier thinking when the current turn has none", 
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitForFrame(harness, (frame) => frame.includes("CURRENT_ANSWER") && frame.includes("shift+tabtocycle"))
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
       harness,
@@ -8658,6 +8785,7 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
     userMessage(current.id, "SECOND_PROMPT", "second"),
     assistantMessage(current.id, "SECOND_ANSWER", 100, 20, 0, undefined, "second-answer"),
   ]
+  history.forEach((message, index) => { message.info.time.created = index + 1 })
   const requests: Request[] = []
   const harness = renderTestApp({
     args: { sessionID: current.id },
@@ -8665,13 +8793,15 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       requests.push(value.clone())
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/message`) return Response.json(history)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
-      if (pathname === `/session/${current.id}/abort`) return Response.json(true)
+      if (pathname === `/api/session/${current.id}/interrupt`) return Response.json({})
       if (pathname === `/session/${current.id}/revert`) return Response.json(current)
       if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
       if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
@@ -8701,7 +8831,7 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
       harness,
       (frame) => frame.includes("Confirmyouwanttorestore") && frame.includes("SECOND_PROMPT") && frame.includes("Restoreconversation"),
     )
-    expect(requests.some((request) => new URL(request.url).pathname === `/session/${current.id}/abort`)).toBe(true)
+    expect(requests.some((request) => new URL(request.url).pathname === `/api/session/${current.id}/interrupt`)).toBe(true)
     harness.stdin.write("\r")
     await waitFor(() => requests.some((request) => new URL(request.url).pathname === `/session/${current.id}/revert`))
     const revert = requests.find((request) => new URL(request.url).pathname === `/session/${current.id}/revert`)
@@ -8727,6 +8857,8 @@ test("context progress survives overlays and zero-token assistant placeholders",
     columns: 24,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") {
         return Promise.resolve(
           Response.json({
@@ -8816,6 +8948,8 @@ test("Enter immediately clears and renders a prompt while its request is still p
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       requested.push(`${value.method} ${pathname}`)
       if (pathname === "/config/providers") {
         return Promise.resolve(
@@ -8852,7 +8986,7 @@ test("Enter immediately clears and renders a prompt while its request is still p
       if (pathname === `/session/${current.id}/message` && value.method === "GET") {
         return Promise.resolve(Response.json(history))
       }
-      if (pathname === `/session/${current.id}/message` && value.method === "POST") {
+      if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
         promptRequest = value.clone()
         return new Promise<Response>(() => {})
       }
@@ -8880,13 +9014,8 @@ test("Enter immediately clears and renders a prompt while its request is still p
     })
     const frame = await waitForFrame(harness, (current) => current.includes("IMMEDIATE_MESSAGE"), 2000)
     expect(frame.match(/IMMEDIATE_MESSAGE/g)?.length).toBe(1)
-    const body = (await promptRequest?.json()) as {
-      messageID?: string
-      parts?: Array<{ id?: string; text?: string }>
-    }
-    expect(body.messageID?.startsWith("msg_")).toBe(true)
-    expect(body.parts?.[0]?.id?.startsWith("prt_")).toBe(true)
-    expect(body.parts?.[0]?.text).toBe("IMMEDIATE_MESSAGE")
+    const body = (await promptRequest?.json()) as { prompt?: { text?: string } }
+    expect(body.prompt?.text).toBe("IMMEDIATE_MESSAGE")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -8926,12 +9055,14 @@ test("a prompt submitted during startup is retained until bootstrap finishes", a
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return providers
       if (pathname === "/agent") return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` && value.method === "GET") return Promise.resolve(Response.json([]))
-      if (pathname === `/session/${current.id}/message` && value.method === "POST") {
+      if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
         promptRequest = value.clone()
         return Promise.resolve(Response.json({}))
       }
@@ -8952,8 +9083,8 @@ test("a prompt submitted during startup is retained until bootstrap finishes", a
     expect(promptRequest).toBeUndefined()
     releaseProviders()
     await waitFor(() => Boolean(promptRequest), 2_000)
-    const body = (await promptRequest?.json()) as { parts?: Array<{ text?: string }> }
-    expect(body.parts?.[0]?.text).toBe("STARTUP_MESSAGE")
+    const body = (await promptRequest?.json()) as { prompt?: { text?: string } }
+    expect(body.prompt?.text).toBe("STARTUP_MESSAGE")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -9338,6 +9469,8 @@ test.each([[60, false], [100, false], [60, true], [100, true]] as const)("questi
     rows: 24,
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -9406,6 +9539,8 @@ test("multiple CCB questions can be revisited and edited before one final submis
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -9496,6 +9631,8 @@ test("CCB custom answer persists and remains editable after returning from revie
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -9575,6 +9712,8 @@ test("CCB multi-select answer remains editable after returning from review", asy
     fetch: (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -9667,6 +9806,8 @@ test("the real prompt only renders current-directory files and folders after at-
   const harness = renderTestApp({
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(`${url.pathname}?${url.searchParams.toString()}`)
       if (url.pathname === "/find/file") return Promise.resolve(Response.json(["review/docs/"]))
       if (url.pathname === "/agent") {
@@ -9680,7 +9821,7 @@ test("the real prompt only renders current-directory files and folders after at-
     },
   })
   try {
-    await waitFor(() => text(harness.chunks).includes("?forshortcuts"))
+    await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "@review") {
       harness.stdin.write(character)
       await Bun.sleep(10)
@@ -9755,6 +9896,8 @@ test("the CCB task footer opens and steers a background agent without switching 
       const value = request instanceof Request ? request : new Request(request, init)
       requested.push(value.clone())
       const url = new URL(value.url)
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") {
         return Response.json({
           providers: [
@@ -9816,6 +9959,7 @@ test("the CCB task footer opens and steers a background agent without switching 
             {
               runId: "run-task-panel",
               workflowName: "deep-research",
+              hostSessionID: root.id,
               status: "running",
               phases: [],
               declaredPhases: [],
@@ -9834,9 +9978,9 @@ test("the CCB task footer opens and steers a background agent without switching 
   try {
     const runningAgentFrame = await waitForFrame(
       harness,
-      (frame) => frame.includes("2backgroundtasks") && frame.includes("explore:Inspecttaskpanelbehavior"),
+      (frame) => frame.includes("←2agents") && frame.includes("exploreInspecttaskpanelbehavior"),
     )
-    expect(runningAgentFrame.replace(/\s/g, "")).toContain("Idle·teammatesrunning")
+    expect(runningAgentFrame.replace(/\s/g, "")).toContain("Waitingfor")
     for (const character of "/model LOCAL_MAIN_COMMAND_OUTPUT") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("LOCAL_MAIN_COMMAND_OUTPUT"))
@@ -9848,7 +9992,7 @@ test("the CCB task footer opens and steers a background agent without switching 
     await waitForFrame(
       harness,
       (frame) =>
-        frame.includes("Backgroundtasks") &&
+        frame.includes("Background") &&
         frame.includes("Localagents") &&
         frame.includes("Workflows") &&
         frame.includes("deep-research"),
@@ -9859,25 +10003,23 @@ test("the CCB task footer opens and steers a background agent without switching 
     harness.stdin.write("\r")
     const workflowTask = await waitForFrame(
       harness,
-      (frame) => frame.includes("Workflowdetail") && frame.includes("deep-research"),
+      (frame) => frame.includes("Phases") && frame.includes("deep-research"),
     )
     expect(workflowTask).toContain("0/1agents")
     expect(workflowTask).not.toContain("Use/workflowtoviewphaseandagentprogress")
     harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Workflowdetail") && frame.includes("Phases"))
-    harness.stdin.write("\u001b")
     await waitForFrame(
       harness,
       (frame) => frame.includes("Dynamic·model-generatedworkflow") && frame.includes("deep-research"),
     )
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("2backgroundtasks") && frame.includes("●main"))
+    await waitForFrame(harness, (frame) => frame.includes("←2agents") && frame.includes("●main"))
 
     const agentPanel = await waitForFrame(
       harness,
       (frame) =>
         frame.includes("●main") &&
-        frame.includes("explore:Inspecttaskpanelbehavior") &&
+        frame.includes("exploreInspecttaskpanelbehavior") &&
         !frame.includes("team-lead"),
     )
     expect(agentPanel).not.toContain("hide")
@@ -9892,11 +10034,11 @@ test("the CCB task footer opens and steers a background agent without switching 
     })
     await waitForFrame(
       harness,
-      (frame) => frame.includes("explore:Inspecttaskpanelbehavior") && frame.includes("1.3ktokens"),
+      (frame) => frame.includes("exploreInspecttaskpanelbehavior") && frame.includes("1.3ktokens"),
     )
 
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await clickFrameText(harness, "explore: Inspect task panel behavior")
+    await clickFrameText(harness, "explore  Inspect task panel behavior")
     await waitFor(() =>
       requested.some(
         (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "GET",
@@ -9906,11 +10048,11 @@ test("the CCB task footer opens and steers a background agent without switching 
       harness,
       (frame) => frame.includes("CHILD_AGENT_TRANSCRIPT") && frame.includes("@explore"),
     )
-    expect(agentView).toContain("Message@explore…")
+    expect(agentView).toContain("Message@explore")
     expect(agentView.match(/FULL_AGENT_PROMPT_ONLY_ONCE/g)).toHaveLength(1)
     expect(agentView.replace(/\s/g, "")).not.toContain("Startbackgroundwork")
     expect(agentView).not.toContain("LOCAL_MAIN_COMMAND_OUTPUT")
-    const agentSeconds = Number(agentView.match(/▶(\d+)s/)?.[1])
+    const agentSeconds = Number(agentView.match(/Inspecttaskpanelbehavior(\d+)s/)?.[1])
     expect(agentSeconds).toBeGreaterThanOrEqual(4)
     expect(harness.appState()?.sessionID).toBe(root.id)
 
@@ -9922,7 +10064,7 @@ test("the CCB task footer opens and steers a background agent without switching 
       },
     })
     await waitFor(() => harness.appState()?.status[child.id]?.type === "idle")
-    const idleAgentView = await waitForFrame(harness, (frame) => frame.includes("Message@explore…"))
+    const idleAgentView = await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
     expect(idleAgentView).not.toContain("MessageStodex")
     expect(idleAgentView).not.toContain("Steertherunningsession")
 
@@ -9934,7 +10076,7 @@ test("the CCB task footer opens and steers a background agent without switching 
       },
     })
     await waitFor(() => harness.appState()?.status[child.id]?.type === "busy")
-    const busyAgentView = await waitForFrame(harness, (frame) => frame.includes("Message@explore…"))
+    const busyAgentView = await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
     expect(busyAgentView).not.toContain("MessageStodex")
     expect(busyAgentView).not.toContain("Steertherunningsession")
 
@@ -9942,12 +10084,12 @@ test("the CCB task footer opens and steers a background agent without switching 
     await clickFrameText(harness, ["◯ main", "○ main"])
     const mainView = await waitForFrame(
       harness,
-      (frame) => frame.includes("●main") && frame.includes("explore:Inspecttaskpanelbehavior"),
+      (frame) => frame.includes("●main") && frame.includes("exploreInspecttaskpanelbehavior"),
     )
     expect(mainView).not.toContain("CHILD_AGENT_TRANSCRIPT")
     expect(mainView).toContain("LOCAL_MAIN_COMMAND_OUTPUT")
     childHistoryVersion = 2
-    await clickFrameText(harness, "explore: Inspect task panel behavior")
+    await clickFrameText(harness, "explore  Inspect task panel behavior")
     await waitFor(() => childMessageLoads > firstChildMessageLoads)
     await waitForFrame(
       harness,
@@ -9955,11 +10097,11 @@ test("the CCB task footer opens and steers a background agent without switching 
     )
 
     const aborts = requested.filter(
-      (request) => new URL(request.url).pathname === `/session/${child.id}/abort`,
+      (request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`,
     ).length
     harness.stdin.write("\u001b")
     await waitFor(() => requested.filter(
-      (request) => new URL(request.url).pathname === `/session/${child.id}/abort`,
+      (request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`,
     ).length === aborts + 1).catch((error) => {
       throw new Error(`${error}\nrequests: ${requested.map((request) => `${request.method} ${new URL(request.url).pathname}`).join(", ")}\nframe: ${frontScreen(harness)}`)
     })
@@ -9972,7 +10114,7 @@ test("the CCB task footer opens and steers a background agent without switching 
     harness.stdin.write("\r")
     await waitFor(() =>
       requested.some(
-        (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",
+        (request) => new URL(request.url).pathname === `/api/session/${child.id}/prompt` && request.method === "POST",
       ),
     ).catch((error) => {
       throw new Error(
@@ -9981,7 +10123,7 @@ test("the CCB task footer opens and steers a background agent without switching 
     })
     expect(
       requested.some(
-        (request) => new URL(request.url).pathname === `/session/${root.id}/message` && request.method === "POST",
+        (request) => new URL(request.url).pathname === `/api/session/${root.id}/prompt` && request.method === "POST",
       ),
     ).toBe(false)
   } finally {
@@ -10065,6 +10207,8 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/session") return Response.json([root, child])
       if (pathname === "/session/status") return Response.json(statusSnapshot)
       if (pathname === `/session/${root.id}/message`) {
@@ -10094,9 +10238,9 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
     }))
     const running = await waitForFrame(
       harness,
-      (frame) => frame.includes("explore:Inspectcontinuity") && frame.includes("1.3ktokens"),
+      (frame) => frame.includes("exploreInspectcontinuity") && frame.includes("1.3ktokens"),
     )
-    const runningSeconds = Number(running.match(/Inspectcontinuity▶(\d+)s/)?.[1])
+    const runningSeconds = Number(running.match(/Inspectcontinuity(\d+)s/)?.[1])
     expect(runningSeconds).toBeGreaterThanOrEqual(4)
 
     const loadsBeforeIdle = childMessageLoads
@@ -10123,9 +10267,9 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
     await waitFor(() => childMessageLoads > loadsBeforeIdle)
     for (let sample = 0; sample < 12; sample++) {
       const frame = frontScreen(harness).replace(/\s/g, "")
-      expect(frame).toContain("explore:Inspectcontinuity")
+      expect(frame).toContain("exploreInspectcontinuity")
       expect(frame).toContain("1.3ktokens")
-      expect(Number(frame.match(/Inspectcontinuity▶(\d+)s/)?.[1])).toBeGreaterThanOrEqual(runningSeconds)
+      expect(Number(frame.match(/Inspectcontinuity(\d+)s/)?.[1])).toBeGreaterThanOrEqual(runningSeconds)
       await Bun.sleep(25)
     }
 
@@ -10168,11 +10312,11 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       harness,
       (frame) =>
         frame.includes("AGENT_CONTINUITY_COMPLETE") &&
-        frame.includes("explore:Inspectcontinuity") &&
+        frame.includes("exploreInspectcontinuity") &&
         frame.includes("1.3ktokens") &&
-        frame.includes("⏸"),
+        frame.includes("●exploreInspectcontinuity"),
     )
-    const completedSeconds = Number(completed.match(/Inspectcontinuity⏸(\d+)s/)?.[1])
+    const completedSeconds = Number(completed.match(/Inspectcontinuity(\d+)s/)?.[1])
     expect(completedSeconds).toBeGreaterThanOrEqual(runningSeconds)
   } finally {
     harness.instance.unmount()
@@ -10195,6 +10339,8 @@ test("the Claude /btw command opens an isolated side-question overlay and sends 
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === `/session/${current.id}/btw`) {
         requested.push(value.clone())
         return side.promise
@@ -10242,6 +10388,8 @@ test("a child agent shows the CCB return hint and left arrow opens its parent", 
     args: { sessionID: "child" },
     fetch: (request) => {
       const url = new URL(request instanceof Request ? request.url : request.toString())
+      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json(sessions))
@@ -10278,19 +10426,22 @@ test("Claude fullscreen main transcript keeps mouse scrolling across a centered 
       10,
       0,
       undefined,
-      `scroll-${index}`,
+      `scroll-${String(index).padStart(3, "0")}`,
     ),
   )
+  messages.forEach((message, index) => { message.info.time.created = index + 1 })
   const harness = renderTestApp({
     args: { sessionID: current.id },
     rows: 24,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
+      if (pathname === `/session/${current.id}/goal`) return Promise.resolve(Response.json(null))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
       if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
@@ -10564,6 +10715,8 @@ test("Claude fullscreen 600-message transcript stays nonblank during a real whee
     rows: 24,
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -10578,12 +10731,12 @@ test("Claude fullscreen 600-message transcript stays nonblank during a real whee
     await waitForFrame(harness, (frame) => frame.includes("FULLSCREEN_BURST_MARKER_599"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     harness.stdin.write("\u001b[<64;1;1M")
-    await waitForFrame(harness, (frame) => frame.includes("FULLSCREEN_BURST_MARKER_"))
+    await waitForFrame(harness, (frame) => /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame))
     for (let index = 0; index < 400; index++) harness.stdin.write("\u001b[<64;1;1M")
     let earliestVisible = 599
     for (let waited = 0; waited < 4_000; waited += 20) {
       const frame = frontScreen(harness)
-      expect(frame).toContain("FULLSCREEN_BURST_MARKER_")
+      expect(frame).toMatch(/FULLSCREEN_BURST_MARKER_|Tips for getting started/)
       earliestVisible = Math.min(
         earliestVisible,
         ...Array.from(frame.matchAll(/FULLSCREEN_BURST_MARKER_(\d{3})/g), (match) => Number(match[1])),
@@ -10595,13 +10748,13 @@ test("Claude fullscreen 600-message transcript stays nonblank during a real whee
     harness.stdin.write("\u001b[O")
     harness.stdout.rows = 22
     expect(harness.stdout.emit("resize")).toBe(true)
-    const blurredAndResized = await waitForFrame(harness, (frame) => frame.includes("FULLSCREEN_BURST_MARKER_"))
+    const blurredAndResized = await waitForFrame(harness, (frame) => /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame))
     expect(blurredAndResized.trim()).not.toBe("")
 
     harness.stdin.write("\u001b[I")
     harness.stdout.rows = 24
     expect(harness.stdout.emit("resize")).toBe(true)
-    const focusedAndResized = await waitForFrame(harness, (frame) => frame.includes("FULLSCREEN_BURST_MARKER_"))
+    const focusedAndResized = await waitForFrame(harness, (frame) => /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame))
     expect(focusedAndResized.trim()).not.toBe("")
   } finally {
     harness.instance.unmount()
@@ -10675,6 +10828,8 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([root, child]))
       if (pathname === "/session/status") {
@@ -10694,7 +10849,7 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     await waitFor(() => subscribed)
     const running = await waitForFrame(
       harness,
-      (frame) => frame.includes("AGENT_COMPLETION_SCROLL_059") && frame.includes("teammatesrunning"),
+      (frame) => frame.includes("AGENT_COMPLETION_SCROLL_059") && frame.includes("Waitingfor1backgroundagenttofinish"),
     )
     expect(running).not.toContain("AGENT_COMPLETION_SCROLL_000")
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
@@ -10823,6 +10978,8 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
     },
     fetch: (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -10903,6 +11060,8 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
     columns,
     fetch: async (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([root])
       if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
@@ -10911,7 +11070,8 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
         named: [],
         runs: [{
           runId: "selection-run",
-          workflowName: "Selection workflow",
+          workflowName: "selection-workflow",
+          hostSessionID: root.id,
           status: "running",
           phases: [],
           declaredPhases: [],
@@ -10929,14 +11089,14 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
     frontFrame: Frame
     stylePool: StylePool
   }
-  const backgrounds = () => {
+  const selections = () => {
     const lines = frontScreen(harness).split("\n")
     return labels.map((label) => {
       const row = lines.findIndex((line) => line.includes(label))
       if (row < 0) throw new Error(`Missing ${label}\n${lines.join("\n")}`)
       return Array.from({ length: label.length }, (_, offset) => {
         const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(label) + offset, row)!
-        return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("48;"))
+        return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249"))
       })
     })
   }
@@ -10946,9 +11106,9 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Backgroundtasks") && frame.includes("Selectionworkflow"))
+    await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("selection-workflow"))
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Workflowdetail") && frame.includes("Thirdagent"))
+    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Thirdagent"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     harness.stdin.write("\u001b[C")
     await Bun.sleep(100)
@@ -10960,7 +11120,7 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
         await Bun.sleep(100)
       }
       for (let frame = 0; frame < 3; frame++) {
-        expect(backgrounds()).toEqual(labels.map((label, index) => Array(label.length).fill(index === selected)))
+        expect(selections()).toEqual(labels.map((label, index) => Array(label.length).fill(index === selected)))
         await Bun.sleep(80)
       }
     }
@@ -10968,13 +11128,15 @@ test.each([60, 100])("Workflow detail keeps column focus and clears old selectio
     await Bun.sleep(100)
     expect(frontScreen(harness)).toContain("Phases")
     expect(frontScreen(harness)).not.toContain("Background tasks")
-    expect(backgrounds()).toEqual(labels.map((label) => Array(label.length).fill(false)))
+    expect(selections()).toEqual(labels.map((label) => Array(label.length).fill(false)))
     harness.stdin.write("\u001b[C")
     await Bun.sleep(100)
-    expect(backgrounds()[1]!.every(Boolean)).toBe(true)
+    expect(selections()[1]!.every(Boolean)).toBe(true)
     expect(harness.chunks.slice(navigationStart).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("Backgroundtasks"))
+    harness.stdin.write("\u001b[D")
+    await Bun.sleep(100)
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, (frame) => frame.includes("Background"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -10991,9 +11153,9 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
   const agents = Array.from({ length: 40 }, (_, index) => ({
     id: index + 1,
     label: `Agent-${String(index + 1).padStart(2, "0")}`,
-    phase: `Phase-${String(index + 1).padStart(2, "0")}`,
+    phase: "Research",
     sessionId: `workflow-child-${index + 1}`,
-    status: index % 2 ? "running" : "done",
+    status: index === 39 || index % 2 === 0 ? "done" : "running",
     resultKind: "ok",
     model: "gpt-5.6-luna",
     tokenCount: 11000,
@@ -11003,13 +11165,15 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     args: { sessionID: root.id }, columns: 90, rows: 22, trackState: true,
     fetch: async (request) => {
       const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([root])
       if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
       if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
       if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [{
-        runId: "long-run", workflowName: "Long workflow", status: "running", agents, agentCount: agents.length,
-        phases: [], declaredPhases: agents.map((agent) => agent.phase), currentPhase: null,
+        runId: "long-run", workflowName: "long-workflow", hostSessionID: root.id, status: "running", agents, agentCount: agents.length,
+        phases: [], declaredPhases: ["Research", ...agents.map((agent) => `Phase-${String(agent.id).padStart(2, "0")}`)], currentPhase: null,
         startedAt: Date.now() - 2000, updatedAt: Date.now(),
       }] })
       if (pathname === "/session/workflow-child-40/message") return Response.json([
@@ -11026,7 +11190,7 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     const lines = frontScreen(harness).split("\n")
     return lines.flatMap((line, row) => [...line.matchAll(/(?:Agent|Phase)-\d{2}/g)].flatMap((match) => {
       const cell = cellAt(ink.frontFrame.screen, match.index, row)!
-      return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("48;")) ? [match[0]] : []
+      return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249")) ? [match[0]] : []
     }))
   }
   try {
@@ -11036,7 +11200,11 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     }
     harness.stdin.write("\r")
     if (command === "/tasks") {
-      await waitForFrame(harness, (frame) => frame.includes("Backgroundtasks") && frame.includes("Longworkflow"))
+      await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("long-workflow"))
+      harness.stdin.write("\r")
+    }
+    if (command === "/workflow") {
+      await waitForFrame(harness, frame => frame.includes("hhistory") && frame.includes("long-workflow"))
       harness.stdin.write("\r")
     }
     await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-01"))
@@ -11049,7 +11217,7 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
       await Bun.sleep(60)
       expect(frontScreen(harness)).toContain(agent.label)
       expect(selectedLabel()).toEqual([agent.label])
-      expect(frontScreen(harness)).toContain("q quit")
+      expect(frontScreen(harness)).toContain("esc back")
     }
     expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
     harness.stdout.rows = 18
@@ -11057,9 +11225,15 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     harness.stdout.emit("resize")
     await Bun.sleep(150)
     expect(selectedLabel()).toEqual(["Agent-40"])
-    expect(frontScreen(harness)).toContain("q quit")
+    expect(frontScreen(harness)).toContain("esc back")
     harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("↵expand"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("↵collapse"))
+    harness.stdin.write("j")
     await waitForFrame(harness, (frame) => frame.includes("Childresult40"))
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, frame => frame.includes("↵expand"))
     expect(harness.appState()?.sessionID).toBe(root.id)
     harness.stdin.write("\u001b[D")
     await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-40"))
@@ -11076,9 +11250,12 @@ test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without
     for (const agent of agents) {
       harness.stdin.write("\u001b[B")
       await Bun.sleep(60)
-      expect(selectedLabel()).toEqual([agent.phase])
-      expect(frontScreen(harness)).toContain(agent.label)
-      expect(frontScreen(harness)).toContain("q quit")
+      expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
+      expect(frontScreen(harness)).toContain("No agents yet.")
+      harness.stdin.write("\u001b[C")
+      await Bun.sleep(30)
+      expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
+      expect(frontScreen(harness)).toContain("esc back")
     }
   } finally {
     harness.instance.unmount()
@@ -11450,20 +11627,7 @@ function text(chunks: string[]) {
   return stripAnsi(chunks.join("")).replace(/\s/g, "")
 }
 
-function workflowLeftColumn(screen: string, height: number) {
-  const lines = screen.split("\n")
-  const start = lines.findIndex((line) => line.replace(/\s/g, "").includes("Agents/Phases"))
-  if (start < 0) throw new Error(`Workflow left column not found in frame:\n${screen}`)
-  return lines
-    .slice(start, start + height)
-    .map((line) => {
-      const divider = line.indexOf("│", 1)
-      return (divider < 0 ? line : line.slice(0, divider + 1)).replace(/\s/g, "")
-    })
-    .join("\n")
-}
-
-async function clickFrameText(harness: ReturnType<typeof renderTestApp>, marker: string | readonly string[]) {
+async function clickFrameText(harness: ReturnType<typeof renderTestApp>, marker: string | readonly string[], handled = true) {
   const instance = instances.get(harness.stdout as unknown as NodeJS.WriteStream)
   const markers = typeof marker === "string" ? [marker] : marker
   let lines: string[] = []
@@ -11472,7 +11636,7 @@ async function clickFrameText(harness: ReturnType<typeof renderTestApp>, marker:
     const row = lines.findIndex((line) => markers.some((value) => line.includes(value)))
     if (row >= 0) {
       const visible = markers.find((value) => lines[row]!.includes(value))!
-      expect(instance?.dispatchClick(lines[row]!.indexOf(visible), row)).toBe(true)
+      expect(instance?.dispatchClick(lines[row]!.indexOf(visible), row)).toBe(handled)
       return
     }
     await Bun.sleep(20)
@@ -11481,6 +11645,9 @@ async function clickFrameText(harness: ReturnType<typeof renderTestApp>, marker:
 }
 
 function frontScreen(harness: ReturnType<typeof renderTestApp>) {
+  if (!instances.has(harness.stdout as unknown as NodeJS.WriteStream)) {
+    throw new Error(`Renderer exited before the expected frame:\n${stripAnsi(harness.chunks.join(""))}`)
+  }
   const screen = (
     instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
       frontFrame: Frame
@@ -11489,35 +11656,6 @@ function frontScreen(harness: ReturnType<typeof renderTestApp>) {
   return Array.from({ length: screen.height }, (_, row) =>
     Array.from({ length: screen.width }, (_, column) => cellAt(screen, column, row)?.char ?? " ").join(""),
   ).join("\n")
-}
-
-function expectSingleWorkflowSelection(harness: ReturnType<typeof renderTestApp>, labels: string[], selected: number) {
-  const screen = (
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-      frontFrame: Frame
-    }
-  ).frontFrame.screen
-  const lines = Array.from({ length: screen.height }, (_, row) =>
-    Array.from({ length: screen.width }, (_, column) => cellAt(screen, column, row)?.char ?? " ").join(""),
-  )
-  const backgroundCells = labels.map((label) => {
-    const row = lines.findIndex((line) => {
-      const leftBorder = line.indexOf("│")
-      const divider = line.indexOf("│", leftBorder + 1)
-      return divider > leftBorder && line.slice(leftBorder + 1, divider).includes(label)
-    })
-    if (row < 0) throw new Error(`Workflow Agent row not found: ${label}\n${lines.join("\n")}`)
-    const leftBorder = lines[row]!.indexOf("│")
-    const divider = lines[row]!.indexOf("│", leftBorder + 1)
-    return Array.from({ length: divider - leftBorder - 2 }, (_, index) =>
-      cellAt(screen, leftBorder + index + 1, row),
-    ).filter((cell) => cell?.char === " " && (cell.styleId & 1) === 1).length
-  })
-  expect(backgroundCells[selected]).toBeGreaterThan(0)
-  expect(
-    backgroundCells.filter((count) => count > 0),
-    JSON.stringify({ selected, backgroundCells }),
-  ).toHaveLength(1)
 }
 
 function spinnerSeconds(frame: string) {
@@ -11532,12 +11670,9 @@ async function currentFrame(harness: ReturnType<typeof renderTestApp>) {
 
 async function currentScreen(harness: ReturnType<typeof renderTestApp>) {
   await Bun.sleep(10)
-  const startedAt = harness.chunks.length
-  instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.forceRedraw()
-  await waitFor(() => harness.chunks.length > startedAt).catch((error) => {
-    throw new Error(`${error}\nOutput:\n${stripAnsi(harness.chunks.join(""))}`)
-  })
-  return stripAnsi(harness.chunks.slice(startedAt).join("")).replace(/\r/g, "")
+  // Read the rendered cells: unchanged frames need not emit bytes, and terminal
+  // patches are not complete frames that can be compared after stripping ANSI.
+  return frontScreen(harness)
 }
 
 async function waitForFrame(
@@ -11748,6 +11883,7 @@ function agentsFetch(updates: unknown[] = []) {
       return Response.json({ autoMemoryEnabled: true, autoDreamEnabled: true })
     }
     if (url.pathname === "/session/status") return Response.json({})
+    if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Response.json({ data: [] })
     if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Response.json(null)
     return Response.json([])
   }
@@ -12082,6 +12218,7 @@ for (const fullscreen of ["0", "1"]) test(`loop submits the native recurring pro
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const url = new URL(value.url)
+    if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (url.pathname === "/session") return Response.json([current])
     if (url.pathname === `/session/${current.id}/goal`) return Response.json(null)
     if (url.pathname.endsWith("/prompt")) { prompts.push(await value.json()); return Response.json({ id: "loop-input" }) }
@@ -12117,6 +12254,7 @@ for (const fullscreen of ["0", "1"]) for (const columns of [80, 120]) test(`hist
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, columns, rows: 24, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (pathname === "/session") return Response.json([current])
     if (pathname === `/session/${current.id}/goal`) return Response.json(null)
     if (pathname === `/session/${current.id}/message`) return Response.json(messages)
@@ -12161,6 +12299,7 @@ for (const fullscreen of ["0", "1"]) test(`goal replacement uses native confirma
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (pathname === "/session") return Response.json([current])
     if (pathname === `/session/${current.id}/goal`) {
       if (value.method === "GET") return Response.json(goal)
@@ -12207,6 +12346,7 @@ for (const fullscreen of ["0", "1"]) test(`goal indicator and completion card ma
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, columns: 120, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (pathname === "/session") return Response.json([current])
     if (pathname === `/session/${current.id}/goal`) {
       if (value.method === "POST") { goal.status = "complete"; return Response.json({ goal, message: "Goal complete.", shouldQuery: false, needsConfirmation: false }) }
@@ -12247,6 +12387,7 @@ for (const enabled of [true, false]) test(`turn recap is generated after complet
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, events: { subscribe: async handler => { emit = handler; return () => {} } }, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (pathname === "/session") return Response.json([current])
     if (pathname === "/global/config") return Response.json({ showRecaps: enabled, showTurnDuration: true })
     if (pathname === `/session/${current.id}/goal`) return Response.json(null)
@@ -12299,6 +12440,7 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
   const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, events: { subscribe: async handler => { emit = handler; return () => {} } }, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
     if (pathname === "/session") return Response.json([current])
     if (pathname === "/global/config") return Response.json({ showRecaps: true })
     if (pathname === `/session/${current.id}/goal`) return Response.json(null)

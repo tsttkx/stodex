@@ -2424,6 +2424,11 @@ function StatusLineInner({
     />
   ) : null
   const parts = [
+    ...(!sessionID && session?.parentID && !suppressHint ? [
+      <Text dimColor key="parent-session">
+        @{session.agent ?? session.title.match(/@([\w-]+)/)?.[1] ?? "agent"} · <KeyboardShortcutHint shortcut="←" action="return" />
+      </Text>,
+    ] : []),
     ...(busy && !suppressHint ? [
       <Text dimColor key="esc"><KeyboardShortcutHint shortcut="esc" action="interrupt" /></Text>,
     ] : []),

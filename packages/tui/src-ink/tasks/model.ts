@@ -442,7 +442,12 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
     )
     const completed =
       run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
-      sessions.filter((session) => !isSessionRunning(state.status[session.id])).length
+      sessions.filter((session) => {
+        if (isSessionRunning(state.status[session.id])) return false
+        const metadata = session.metadata?.staticWorkflow
+        if (!isRecord(metadata) || typeof metadata.status !== "string") return true
+        return ["completed", "done"].includes(metadata.status)
+      }).length
     const agentCount = run.jobs.length + sessions.length
     return [
       {

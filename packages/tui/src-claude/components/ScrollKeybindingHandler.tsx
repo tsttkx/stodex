@@ -826,6 +826,9 @@ function scrollDown(s: ScrollBoxHandle, amount: number): boolean {
   // re-enables sticky scroll.
   const effectiveTop = s.getScrollTop() + s.getPendingDelta()
   if (effectiveTop + amount >= max) {
+    // Publish the bottom position before clearing pendingDelta: another wheel
+    // event in this input batch must not use the old position and unpin it.
+    s.scrollTo(max)
     s.scrollToBottom()
     return true
   }
