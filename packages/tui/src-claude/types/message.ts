@@ -61,6 +61,8 @@ export type Message =
 export type AssistantMessage = MessageBase & {
   type: 'assistant'
   advisorModel?: string
+  requestId?: string
+  isApiErrorMessage?: boolean
   message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
 }
 export type AttachmentMessage<T = Attachment> = MessageBase & {
@@ -99,6 +101,11 @@ export type SystemMessage =
 export type UserMessage = MessageBase & {
   type: 'user'
   planContent?: string
+  sourceToolAssistantUUID?: UUID
+  mcpMeta?: {
+    _meta?: Record<string, unknown>
+    structuredContent?: Record<string, unknown>
+  }
   message: NonNullable<MessageBase['message']> & { content: string | TypedMessageContent }
   imagePasteIds?: number[]
 }
