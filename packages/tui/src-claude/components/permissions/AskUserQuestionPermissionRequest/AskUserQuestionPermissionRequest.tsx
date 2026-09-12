@@ -1,5 +1,5 @@
 import type { AppState } from '../../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import type { Base64ImageSource, ImageBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs';
 import React, { Suspense, use, useCallback, useMemo, useRef, useState } from 'react';
 import { useSettings } from '../../../hooks/useSettings.js';
@@ -24,12 +24,16 @@ import type { PermissionRequestProps } from '../types.js';
 import { QuestionView } from './QuestionView.js';
 import { SubmitQuestionsView } from './SubmitQuestionsView.js';
 import { useMultipleChoiceState } from './use-multiple-choice-state.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 const MIN_CONTENT_HEIGHT = 12;
 const MIN_CONTENT_WIDTH = 40;
 // Lines used by chrome around the content area (nav bar, title, footer, help text, etc.)
 const CONTENT_CHROME_OVERHEAD = 15;
 export function AskUserQuestionPermissionRequest(props: PermissionRequestProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+    1: React.JSX.Element;
+    3: React.JSX.Element;
+  };
   const settings = useSettings();
   if (settings.syntaxHighlightingDisabled) {
     let t0;
@@ -53,9 +57,12 @@ export function AskUserQuestionPermissionRequest(props: PermissionRequestProps):
   return t0;
 }
 function AskUserQuestionWithHighlight(props: PermissionRequestProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+    0: Promise<CliHighlight | null> | typeof MEMO_CACHE_SENTINEL;
+    3: React.JSX.Element;
+  };
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = getCliHighlightPromise();
     $[0] = t0;
   } else {
@@ -76,7 +83,34 @@ function AskUserQuestionWithHighlight(props: PermissionRequestProps): React.Reac
 function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   highlight: CliHighlight | null
 }): React.ReactNode {
-  const $ = _c(115);
+  const $ = c(115) as unknown[] & {
+    1: ReturnType<typeof AskUserQuestionTool.inputSchema.safeParse>;
+    4: Question[];
+    8: number;
+    11: number;
+    14: { globalContentHeight: number; globalContentWidth: number };
+    15: {} | typeof MEMO_CACHE_SENTINEL;
+    16: ((questionText: string, base64Image: string, mediaType?: string, filename?: string, dimensions?: ImageDimensions, _sourcePath?: string) => void) | typeof MEMO_CACHE_SENTINEL;
+    17: ((questionText: string, id: number) => void) | typeof MEMO_CACHE_SENTINEL;
+    19: PastedContent[];
+    21: string | undefined;
+    24: boolean;
+    31: () => void;
+    39: () => Promise<void>;
+    47: () => Promise<void>;
+    55: (answersToSubmit: Record<string, string>) => Promise<void>;
+    61: (questionText: string, label: string | string[], textInput?: string, shouldAdvance?: boolean) => void;
+    65: (value: "submit" | "cancel") => void;
+    68: () => void;
+    72: () => void;
+    75: { "tabs:previous": () => void; "tabs:next": () => void };
+    77: { context: string; isActive: boolean };
+    79: (base64: string, mediaType: string | undefined, filename: string | undefined, dims: ImageDimensions | undefined, path: string | undefined) => void;
+    82: Record<number, PastedContent>;
+    84: (id: number) => void;
+    106: React.JSX.Element;
+    114: React.JSX.Element;
+  };
   const {
     toolUseConfirm,
     onDone,
@@ -109,7 +143,8 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   let maxHeight = 0;
   let maxWidth = 0;
   const maxAllowedHeight = Math.max(MIN_CONTENT_HEIGHT, terminalRows - CONTENT_CHROME_OVERHEAD);
-  if ($[5] !== highlight || $[6] !== maxAllowedHeight || $[7] !== maxHeight || $[8] !== maxWidth || $[9] !== questions || $[10] !== theme) {
+  // Measured dimensions are cached outputs, not inputs to the layout calculation.
+  if ($[5] !== highlight || $[6] !== maxAllowedHeight || $[9] !== questions || $[10] !== theme) {
     for (const q of questions) {
       const hasPreview = q.options.some(_temp);
       if (hasPreview) {
@@ -144,6 +179,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
     $[11] = maxHeight;
   } else {
     maxHeight = $[11];
+    maxWidth = $[8];
   }
   const t3 = Math.min(Math.max(maxHeight, MIN_CONTENT_HEIGHT), maxAllowedHeight);
   const t4 = Math.max(maxWidth, MIN_CONTENT_WIDTH);
@@ -165,7 +201,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   } = t5;
   const metadataSource = result.success ? result.data.metadata?.source : undefined;
   let t6;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t6 = {};
     $[15] = t6;
   } else {
@@ -174,11 +210,11 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   const [pastedContentsByQuestion, setPastedContentsByQuestion] = useState<Record<string, Record<number, PastedContent>>>(t6);
   const nextPasteIdRef = useRef(0);
   let t7;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
-    t7 = function onImagePaste(questionText: string, base64Image: string, mediaType: string, filename: string, dimensions: ImageDimensions, _sourcePath: string) {
+  if ($[16] === MEMO_CACHE_SENTINEL) {
+    t7 = function onImagePaste(questionText: string, base64Image: string, mediaType?: string, filename?: string, dimensions?: ImageDimensions, _sourcePath?: string) {
       nextPasteIdRef.current = nextPasteIdRef.current + 1;
       const pasteId = nextPasteIdRef.current;
-      const newContent = {
+      const newContent: PastedContent = {
         id: pasteId,
         type: "image",
         content: base64Image,
@@ -202,7 +238,7 @@ function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
   }
   const onImagePaste = t7;
   let t8;
-  if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[17] === MEMO_CACHE_SENTINEL) {
     t8 = (questionText_0: string, id: number) => {
       setPastedContentsByQuestion((prev_0: Record<string, Record<number, PastedContent>>) => {
         const questionContents = {
@@ -371,7 +407,7 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
   const handleFinishPlanInterview = t14;
   let t15;
   if ($[48] !== allImageAttachments || $[49] !== isInPlanMode || $[50] !== metadataSource || $[51] !== onDone || $[52] !== questionStates || $[53] !== questions || $[54] !== toolUseConfirm) {
-    t15 = async answersToSubmit => {
+    t15 = async (answersToSubmit: Record<string, string>) => {
       if (metadataSource) {
         logEvent("tengu_ask_user_question_accepted", {
           source: metadataSource as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -423,7 +459,7 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
   const submitAnswers = t15;
   let t16;
   if ($[56] !== answers || $[57] !== pastedContentsByQuestion || $[58] !== questions.length || $[59] !== setAnswer || $[60] !== submitAnswers) {
-    t16 = (questionText_1, label, textInput, t17) => {
+    t16 = (questionText_1: string, label: string | string[], textInput?: string, t17?: boolean) => {
       const shouldAdvance = t17 === undefined ? true : t17;
       let answer_2;
       const isMultiSelect = Array.isArray(label);
