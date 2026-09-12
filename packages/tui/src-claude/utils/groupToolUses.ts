@@ -37,7 +37,7 @@ function getToolUseInfo(
   if (msg.type === 'assistant' && msg.message.content[0]?.type === 'tool_use') {
     const content = msg.message.content[0]
     return {
-      messageId: msg.message.id,
+      messageId: msg.message.id || msg.uuid,
       toolUseId: content.id,
       toolName: content.name,
     }

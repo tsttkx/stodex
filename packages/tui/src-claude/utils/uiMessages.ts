@@ -16,6 +16,7 @@ import type {
   NormalizedMessage,
   NormalizedUserMessage,
   ProgressMessage,
+  RenderableMessage,
   SystemCompactBoundaryMessage,
   SystemLocalCommandMessage,
   SystemMessage,
@@ -200,6 +201,8 @@ export function deriveUUID(parentUUID: UUID, index: number): UUID {
   return `${parentUUID.slice(0, 24)}${index.toString(16).padStart(12, '0')}` as UUID
 }
 
+export function normalizeMessages(messages: AssistantMessage[]): NormalizedAssistantMessage[]
+export function normalizeMessages(messages: Message[]): NormalizedMessage[]
 export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
   let isNewChain = false
   return messages.flatMap<NormalizedMessage>(message => {
@@ -211,7 +214,7 @@ export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
       return content.map((block, index) => ({
         ...message,
         uuid: isNewChain ? deriveUUID(message.uuid, index) : message.uuid,
-        message: { ...message.message, content: [block] },
+        message: { ...message.message, id: message.message.id || message.uuid, content: [block] },
       })) as NormalizedAssistantMessage[]
     }
     if (message.type !== 'user') return [message]
@@ -279,12 +282,7 @@ function isHookAttachmentMessage(
 }
 
 export function reorderMessagesInUI(
-  messages: Array<
-    | NormalizedUserMessage
-    | NormalizedAssistantMessage
-    | AttachmentMessage
-    | SystemMessage
-  >,
+  messages: RenderableMessage[],
   syntheticStreamingToolUseMessages: NormalizedAssistantMessage[],
 ) {
   const groups = new Map<
