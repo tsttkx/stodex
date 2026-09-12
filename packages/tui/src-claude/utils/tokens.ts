@@ -6,9 +6,10 @@ import { jsonStringify } from './slowOperations.js'
 export function getTokenUsage(message: Message) {
   if (
     message?.type === 'assistant' &&
+    message.message && typeof message.message === 'object' &&
     'usage' in message.message &&
     !(
-      message.message.content[0]?.type === 'text' &&
+      message.message.content?.[0]?.type === 'text' &&
       SYNTHETIC_MESSAGES.has(message.message.content[0].text)
     ) &&
     message.message.model !== SYNTHETIC_MODEL

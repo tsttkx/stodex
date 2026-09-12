@@ -7,7 +7,7 @@ import { logForDebugging } from './debug.js'
 import { errorMessage, isENOENT } from './errors.js'
 import { getFsImplementation } from './fsOperations.js'
 import { readJSONLFile } from './json.js'
-import { SYNTHETIC_MODEL } from './messages.js'
+import { getTokenUsage } from '../../src-claude/utils/tokens.js'
 import { getProjectsDir, isTranscriptMessage } from './sessionStorage.js'
 import { SHELL_TOOL_NAMES } from './shell/shellToolUtils.js'
 import { jsonParse } from './slowOperations.js'
@@ -305,15 +305,12 @@ async function processSessionFiles(
             }
           }
 
-          // Track model usage if available (skip synthetic messages)
-          if (message.message?.usage) {
-            const usage = message.message.usage as Record<string, number>
-            const model = (message.message.model as string) || 'unknown'
-
-            // Skip synthetic messages - they are internal and shouldn't appear in stats
-            if (model === SYNTHETIC_MODEL) {
-              continue
-            }
+          // Use the same validated provider counters as the token display.
+          const usage = getTokenUsage(message)
+          if (usage) {
+            const model = typeof message.message.model === 'string' && message.message.model
+              ? message.message.model
+              : 'unknown'
 
             if (!modelUsageAgg[model]) {
               modelUsageAgg[model] = {

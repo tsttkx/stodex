@@ -66,3 +66,14 @@ test('zero usage remains a valid response and optional cache counters default to
   expect(tokenCountFromLastAPIResponse([message({ input_tokens: 100, output_tokens: 20 }), message({ input_tokens: 0, output_tokens: 0 })])).toBe(0)
   expect(getTokenUsage(message({ input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: null, cache_read_input_tokens: null }))).toMatchObject({ input_tokens: 100, output_tokens: 20 })
 })
+
+test('usage parsing tolerates incomplete transcript envelopes', () => {
+  for (const payload of [undefined, null, 'unfinished']) {
+    expect(getTokenUsage({ ...message(), message: payload } as unknown as AssistantMessage)).toBeUndefined()
+  }
+  const response = message({ input_tokens: 10, output_tokens: 2 })
+  for (const content of [undefined, null]) {
+    expect(getTokenUsage({ ...response, message: { ...response.message, content } } as unknown as AssistantMessage))
+      .toMatchObject({ input_tokens: 10, output_tokens: 2 })
+  }
+})
