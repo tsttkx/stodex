@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { Box } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
@@ -11,7 +12,12 @@ import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import { ColorPicker } from '../../ColorPicker.js';
 import type { AgentWizardData } from '../types.js';
 export function ColorStep(): ReactNode {
-  const $ = _c(14);
+  const $ = c(14) as unknown[] & {
+  9: (color: AgentColorName | undefined) => void;
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
@@ -19,7 +25,7 @@ export function ColorStep(): ReactNode {
     wizardData
   } = useWizard<AgentWizardData>();
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       context: "Confirmation"
     };
@@ -30,7 +36,7 @@ export function ColorStep(): ReactNode {
   useKeybinding("confirm:no", goBack, t0);
   let t1;
   if ($[1] !== goNext || $[2] !== updateWizardData || $[3] !== wizardData.agentType || $[4] !== wizardData.location || $[5] !== wizardData.selectedModel || $[6] !== wizardData.selectedTools || $[7] !== wizardData.systemPrompt || $[8] !== wizardData.whenToUse) {
-    t1 = color => {
+    t1 = (color: AgentColorName | undefined) => {
       updateWizardData({
         selectedColor: color,
         finalAgent: {
@@ -63,7 +69,7 @@ export function ColorStep(): ReactNode {
   }
   const handleConfirm = t1;
   let t2;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t2 = <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" /></Byline>;
     $[10] = t2;
   } else {

@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { useState } from 'react';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../ink.js';
 import { AGENT_COLOR_TO_THEME_COLOR, AGENT_COLORS, type AgentColorName } from '../../tools/AgentTool/agentColorManager.js';
 import { capitalize } from '../../utils/stringUtils.js';
@@ -13,7 +14,15 @@ type Props = {
   onConfirm: (color: AgentColorName | undefined) => void;
 };
 export function ColorPicker(t0: Props): React.ReactNode {
-  const $ = _c(17);
+  const $ = c(17) as unknown[] & {
+  4: (event: KeyboardEvent) => void;
+  1: (number);
+  6: (React.JSX.Element[]);
+  8: (React.JSX.Element);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  16: (React.JSX.Element);
+};
   const {
     agentName,
     currentColor: t1,
@@ -31,7 +40,7 @@ export function ColorPicker(t0: Props): React.ReactNode {
   const [selectedIndex, setSelectedIndex] = useState(Math.max(0, t2));
   let t3;
   if ($[2] !== onConfirm || $[3] !== selectedIndex) {
-    t3 = e => {
+    t3 = (e: KeyboardEvent) => {
       if (e.key === "up") {
         e.preventDefault();
         setSelectedIndex(_temp);
@@ -76,7 +85,7 @@ export function ColorPicker(t0: Props): React.ReactNode {
     t5 = $[8];
   }
   let t6;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t6 = <Text>Preview: </Text>;
     $[9] = t6;
   } else {

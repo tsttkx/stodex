@@ -1,5 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { Box, Text } from '../../ink.js';
 import type { Theme } from '../../utils/theme.js';
 import type { WorkerBadgeProps } from './WorkerBadge.js';
@@ -10,7 +10,13 @@ type Props = {
   workerBadge?: WorkerBadgeProps;
 };
 export function PermissionRequestTitle(t0: Props): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  9: React.ReactNode;
+  2: (React.JSX.Element);
+  4: (React.JSX.Element | undefined);
+  7: (React.JSX.Element);
+  12: (React.JSX.Element);
+};
   const {
     title,
     subtitle,

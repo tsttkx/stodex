@@ -1,9 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { useEffect, useState } from 'react';
 import { useSearchInput } from '../../hooks/useSearchInput.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { clamp } from '../../ink/layout/geometry.js';
 import { Box, Text, useTerminalFocus } from '../../ink.js';
 import { SearchBox } from '../SearchBox.js';
@@ -217,7 +217,8 @@ export function FuzzyPicker<T>({
       </Box>
     </Pane>;
 }
-type ListProps<T> = Pick<Props<T>, 'visibleCount' | 'direction' | 'getKey' | 'renderItem'> & {
+type ListProps<T> = Pick<Props<T>, 'direction' | 'getKey' | 'renderItem'> & {
+  visibleCount: number;
   visible: readonly T[];
   windowStart: number;
   total: number;
@@ -225,7 +226,13 @@ type ListProps<T> = Pick<Props<T>, 'visibleCount' | 'direction' | 'getKey' | 're
   emptyText: string;
 };
 function List<T>(t0: ListProps<T>): React.ReactNode {
-  const $ = _c(27);
+  const $ = c(27) as unknown[] & {
+  13: React.JSX.Element[];
+  22: (item: T, index: number) => React.JSX.Element;
+  1: (React.JSX.Element);
+  4: (React.JSX.Element);
+  26: (React.JSX.Element);
+};
   const {
     visible,
     windowStart,
@@ -261,7 +268,7 @@ function List<T>(t0: ListProps<T>): React.ReactNode {
   if ($[5] !== direction || $[6] !== focusedIndex || $[7] !== getKey || $[8] !== renderItem || $[9] !== total || $[10] !== visible || $[11] !== visibleCount || $[12] !== windowStart) {
     let t2;
     if ($[14] !== direction || $[15] !== focusedIndex || $[16] !== getKey || $[17] !== renderItem || $[18] !== total || $[19] !== visible.length || $[20] !== visibleCount || $[21] !== windowStart) {
-      t2 = (item, i) => {
+      t2 = (item: T, i: number) => {
         const actualIndex = windowStart + i;
         const isFocused = actualIndex === focusedIndex;
         const atLowEdge = i === 0 && windowStart > 0;

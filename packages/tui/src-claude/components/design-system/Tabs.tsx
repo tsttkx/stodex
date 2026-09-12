@@ -1,9 +1,10 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useIsInsideModal, useModalScrollRef } from '../../context/modalContext.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { ScrollBox } from '@anthropic/ink';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
@@ -64,7 +65,16 @@ const TabsContext = createContext<TabsContextValue>({
   registerOptIn: () => () => {}
 });
 export function Tabs(t0: TabsProps): React.ReactNode {
-  const $ = _c(25);
+  const $ = c(25) as unknown[] & {
+  8: (event: KeyboardEvent) => void;
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  1: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  2: (() => () => void) | typeof MEMO_CACHE_SENTINEL;
+  4: ({ context: string; isActive: boolean; });
+  10: ({ context: string; isActive: boolean; });
+  17: (React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     title,
     color,
@@ -94,7 +104,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
   const modalScrollRef = useModalScrollRef();
   const [headerFocused, setHeaderFocused] = useState(initialHeaderFocused);
   let t3;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t3 = () => setHeaderFocused(true);
     $[0] = t3;
   } else {
@@ -102,7 +112,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
   }
   const focusHeader = t3;
   let t4;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t4 = () => setHeaderFocused(false);
     $[1] = t4;
   } else {
@@ -111,7 +121,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
   const blurHeader = t4;
   const [optInCount, setOptInCount] = useState(0);
   let t5;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t5 = () => {
       setOptInCount(_temp2);
       return () => setOptInCount(_temp3);
@@ -150,7 +160,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
   }, t7);
   let t8;
   if ($[5] !== headerFocused || $[6] !== hidden || $[7] !== optedIn) {
-    t8 = e => {
+    t8 = (e: KeyboardEvent) => {
       if (!headerFocused || !optedIn || hidden) {
         return;
       }
@@ -240,7 +250,7 @@ export function Tabs(t0: TabsProps): React.ReactNode {
     registerOptIn
   }}>{t18}</TabsContext.Provider>;
 }
-function _temp4(sum, t0) {
+function _temp4(sum: number, t0: string[]) {
   const [, tabTitle] = t0;
   return sum + (tabTitle ? stringWidth(tabTitle) : 0) + 2 + 1;
 }
@@ -250,7 +260,7 @@ function _temp3(n_0: number) {
 function _temp2(n: number) {
   return n + 1;
 }
-function _temp(child) {
+function _temp(child: React.ReactElement<TabProps>) {
   return [child.props.id ?? child.props.title, child.props.title];
 }
 type TabProps = {
@@ -259,7 +269,9 @@ type TabProps = {
   children: React.ReactNode;
 };
 export function Tab(t0: TabProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  3: (React.JSX.Element);
+};
   const {
     title,
     id,
@@ -309,7 +321,10 @@ export function useTabHeaderFocus(): {
   focusHeader: () => void
   blurHeader: () => void
 } {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  1: ((() => () => void)[]);
+  5: ({ headerFocused: boolean; focusHeader: () => void; blurHeader: () => void; });
+};
   const {
     headerFocused,
     focusHeader,

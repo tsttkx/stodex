@@ -1,5 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+import React from 'react';
 import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
 import { useTheme } from '../../../ink.js';
 import { filterToolProgressMessages, type Tool, type Tools } from '../../../Tool.js';
@@ -19,7 +21,12 @@ type Props = {
   isTranscriptMode?: boolean;
 };
 export function UserToolRejectMessage(t0: Props): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  10: React.ReactNode;
+  11: React.JSX.Element | typeof EARLY_RETURN_SENTINEL;
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     input,
     progressMessagesForMessage,
@@ -35,7 +42,7 @@ export function UserToolRejectMessage(t0: Props): React.ReactNode {
   const [theme] = useTheme();
   if (!tool || !tool.renderToolUseRejectedMessage) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <FallbackToolUseRejectedMessage />;
       $[0] = t1;
     } else {
@@ -45,14 +52,14 @@ export function UserToolRejectMessage(t0: Props): React.ReactNode {
   }
   const t1 = tool.inputSchema;
   let t2;
-  let t3;
+  let t3: React.JSX.Element | typeof EARLY_RETURN_SENTINEL;
   if ($[1] !== columns || $[2] !== input || $[3] !== isTranscriptMode || $[4] !== progressMessagesForMessage || $[5] !== style || $[6] !== theme || $[7] !== tool || $[8] !== tools || $[9] !== verbose) {
-    t3 = Symbol.for("react.early_return_sentinel");
+    t3 = EARLY_RETURN_SENTINEL;
     bb0: {
       const parsedInput = t1.safeParse(input);
       if (!parsedInput.success) {
         let t4;
-        if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[12] === MEMO_CACHE_SENTINEL) {
           t4 = <FallbackToolUseRejectedMessage />;
           $[12] = t4;
         } else {
@@ -87,7 +94,7 @@ export function UserToolRejectMessage(t0: Props): React.ReactNode {
     t2 = $[10];
     t3 = $[11];
   }
-  if (t3 !== Symbol.for("react.early_return_sentinel")) {
+  if (t3 !== EARLY_RETURN_SENTINEL) {
     return t3;
   }
   return t2;

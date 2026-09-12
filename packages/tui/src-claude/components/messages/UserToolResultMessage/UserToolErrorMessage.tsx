@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import * as React from 'react';
+import React from 'react';
 import { BULLET_OPERATOR } from '../../../constants/figures.js';
 import { Text } from '../../../ink.js';
 import { filterToolProgressMessages, type Tool, type Tools } from '../../../Tool.js';
@@ -20,7 +21,14 @@ type Props = {
   isTranscriptMode?: boolean;
 };
 export function UserToolErrorMessage(t0: Props): React.ReactNode {
-  const $ = _c(14);
+  const $ = c(14) as unknown[] & {
+  13: React.ReactNode;
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (string);
+  4: (React.JSX.Element);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     progressMessagesForMessage,
     tool,
@@ -31,7 +39,7 @@ export function UserToolErrorMessage(t0: Props): React.ReactNode {
   } = t0;
   if (typeof param.content === "string" && param.content.includes(INTERRUPT_MESSAGE_FOR_TOOL_USE)) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <MessageResponse height={1}><InterruptedByUser /></MessageResponse>;
       $[0] = t1;
     } else {
@@ -61,7 +69,7 @@ export function UserToolErrorMessage(t0: Props): React.ReactNode {
   }
   if (typeof param.content === "string" && param.content.startsWith(REJECT_MESSAGE_WITH_REASON_PREFIX)) {
     let t1;
-    if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[5] === MEMO_CACHE_SENTINEL) {
       t1 = <RejectedToolUseMessage />;
       $[5] = t1;
     } else {
@@ -71,7 +79,7 @@ export function UserToolErrorMessage(t0: Props): React.ReactNode {
   }
   if (typeof param.content === "string" && isClassifierDenial(param.content)) {
     let t1;
-    if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[6] === MEMO_CACHE_SENTINEL) {
       t1 = <MessageResponse height={1}><Text dimColor={true}>Denied by auto mode classifier {BULLET_OPERATOR} /feedback if incorrect</Text></MessageResponse>;
       $[6] = t1;
     } else {

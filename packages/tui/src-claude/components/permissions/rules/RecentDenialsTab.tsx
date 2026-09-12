@@ -1,5 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+import React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- 'r' is a view-specific key, not a global keybinding
 import { Box, Text, useInput } from '../../../ink.js';
@@ -17,7 +18,21 @@ type Props = {
   }) => void;
 };
 export function RecentDenialsTab(t0: Props): React.ReactNode {
-  const $ = _c(30);
+  const $ = c(30) as unknown[] & {
+  10: ((value: string) => void) | typeof MEMO_CACHE_SENTINEL;
+  13: (input: string, key: Parameters<Parameters<typeof useInput>[0]>[1]) => void;
+  20: { label: React.JSX.Element; value: string }[];
+  23: (denial: AutoModeDenial, index: number) => { label: React.JSX.Element; value: string };
+  2: (() => void);
+  3: ((boolean | ((focused: boolean) => void) | undefined)[]);
+  8: (() => void);
+  9: ((Set<number> | readonly AutoModeDenial[] | ((state: { approved: Set<number>; retry: Set<number>; denials: readonly AutoModeDenial[]; }) => void))[]);
+  11: ((value_0: string) => void) | typeof MEMO_CACHE_SENTINEL;
+  15: ({ isActive: boolean; });
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  24: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  29: (React.JSX.Element);
+};
   const {
     onHeaderFocusChange,
     onStateChange
@@ -69,8 +84,8 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   }
   useEffect(t3, t4);
   let t5;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
-    t5 = value => {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
+    t5 = (value: string) => {
       const idx = Number(value);
       setApproved(prev => {
         const next = new Set(prev);
@@ -88,7 +103,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   }
   const handleSelect = t5;
   let t6;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t6 = (value_0: string) => {
       setFocusedIdx(Number(value_0));
     };
@@ -99,7 +114,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   const handleFocus = t6;
   let t7;
   if ($[12] !== focusedIdx) {
-    t7 = (input, _key) => {
+    t7 = (input: string, _key: Parameters<Parameters<typeof useInput>[0]>[1]) => {
       if (input === "r") {
         setRetry(prev_0 => {
           const next_0 = new Set(prev_0);
@@ -139,7 +154,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   useInput(t7, t9);
   if (denials.length === 0) {
     let t10;
-    if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[16] === MEMO_CACHE_SENTINEL) {
       t10 = <Text dimColor={true}>No recent denials. Commands denied by the auto mode classifier will appear here.</Text>;
       $[16] = t10;
     } else {
@@ -151,7 +166,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   if ($[17] !== approved || $[18] !== denials || $[19] !== retry) {
     let t11;
     if ($[21] !== approved || $[22] !== retry) {
-      t11 = (d, idx_0) => {
+      t11 = (d: AutoModeDenial, idx_0: number) => {
         const isApproved = approved.has(idx_0);
         const suffix = retry.has(idx_0) ? " (retry)" : "";
         return {
@@ -175,7 +190,7 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   }
   const options = t10;
   let t11;
-  if ($[24] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[24] === MEMO_CACHE_SENTINEL) {
     t11 = <Text>Commands recently denied by the auto mode classifier.</Text>;
     $[24] = t11;
   } else {
@@ -196,10 +211,10 @@ export function RecentDenialsTab(t0: Props): React.ReactNode {
   return t13;
 }
 function _temp3() {
-  return new Set();
+  return new Set<number>();
 }
 function _temp2() {
-  return new Set();
+  return new Set<number>();
 }
 function _temp() {
   return getAutoModeDenials();

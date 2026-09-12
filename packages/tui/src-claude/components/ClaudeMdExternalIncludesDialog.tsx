@@ -1,5 +1,6 @@
 import type { ProjectConfig } from '../utils/config.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback } from 'react';
 import { logEvent } from 'src/services/analytics/index.js';
 import { Box, Link, Text } from '../ink.js';
@@ -13,14 +14,24 @@ type Props = {
   externalIncludes?: ExternalClaudeMdInclude[];
 };
 export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  2: (value: string) => void;
+  0: ([]) | typeof MEMO_CACHE_SENTINEL;
+  4: (() => void);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (false | React.JSX.Element | undefined);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     onDone,
     isStandaloneDialog,
     externalIncludes
   } = t0;
   let t1: [];
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = [];
     $[0] = t1;
   } else {
@@ -29,7 +40,7 @@ export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
   React.useEffect(_temp, t1);
   let t2;
   if ($[1] !== onDone) {
-    t2 = value => {
+    t2 = (value: string) => {
       if (value === "no") {
         logEvent("tengu_claude_md_external_includes_dialog_declined", {});
         saveCurrentProjectConfig(_temp2);
@@ -59,7 +70,7 @@ export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
   const t4 = !isStandaloneDialog;
   const t5 = !isStandaloneDialog;
   let t6;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t6 = <Text>This project's CLAUDE.md imports files outside the current working directory. Never allow this for third-party repositories.</Text>;
     $[5] = t6;
   } else {
@@ -74,14 +85,14 @@ export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
     t7 = $[7];
   }
   let t8;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t8 = <Text dimColor={true}>Important: Only use Claude Code with files you trust. Accessing untrusted files may pose security risks{" "}<Link url="https://code.claude.com/docs/en/security" />{" "}</Text>;
     $[8] = t8;
   } else {
     t8 = $[8];
   }
   let t9;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t9 = [{
       label: "Yes, allow external imports",
       value: "yes"

@@ -1,5 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { memo, type ReactNode } from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { stringWidth } from '../../ink/stringWidth.js';
@@ -39,7 +39,20 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0: {
   maxColumnWidth?: number
   isSelected: boolean
 }): ReactNode {
-  const $ = _c(36);
+  const $ = c(36) as unknown[] & {
+  1: (string);
+  3: (number);
+  6: (string);
+  8: (string);
+  11: (string);
+  15: (React.JSX.Element);
+  18: (string);
+  21: (string);
+  25: (React.JSX.Element);
+  27: (React.JSX.Element | null);
+  31: (React.JSX.Element);
+  35: (React.JSX.Element);
+};
   const {
     item,
     maxColumnWidth,
@@ -215,7 +228,15 @@ type Props = {
   overlay?: boolean;
 };
 export function PromptInputFooterSuggestions(t0: Props): ReactNode {
-  const $ = _c(22);
+  const $ = c(22) as unknown[] & {
+  12: React.JSX.Element[];
+  16: (item: SuggestionItem) => React.JSX.Element;
+  2: (number);
+  9: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  10: React.ComponentProps<typeof Box>['flexDirection'];
+  11: React.ComponentProps<typeof Box>['justifyContent'];
+  21: (React.JSX.Element);
+};
   const {
     suggestions,
     selectedSuggestion,
@@ -242,8 +263,8 @@ export function PromptInputFooterSuggestions(t0: Props): ReactNode {
   const startIndex = Math.max(0, Math.min(selectedSuggestion - Math.floor(maxVisibleItems / 2), suggestions.length - maxVisibleItems));
   const endIndex = Math.min(startIndex + maxVisibleItems, suggestions.length);
   let T0;
-  let t2;
-  let t3;
+  let t2: React.ComponentProps<typeof Box>['flexDirection'];
+  let t3: React.ComponentProps<typeof Box>['justifyContent'];
   let t4;
   if ($[3] !== endIndex || $[4] !== maxColumnWidth || $[5] !== overlay || $[6] !== selectedSuggestion || $[7] !== startIndex || $[8] !== suggestions) {
     const visibleItems = suggestions.slice(startIndex, endIndex);
@@ -252,7 +273,7 @@ export function PromptInputFooterSuggestions(t0: Props): ReactNode {
     t3 = overlay ? undefined : "flex-end";
     let t5;
     if ($[13] !== maxColumnWidth || $[14] !== selectedSuggestion || $[15] !== suggestions) {
-      t5 = item_0 => <SuggestionItemRow key={item_0.id} item={item_0} maxColumnWidth={maxColumnWidth} isSelected={item_0.id === suggestions[selectedSuggestion]?.id} />;
+      t5 = (item_0: SuggestionItem) => <SuggestionItemRow key={item_0.id} item={item_0} maxColumnWidth={maxColumnWidth} isSelected={item_0.id === suggestions[selectedSuggestion]?.id} />;
       $[13] = maxColumnWidth;
       $[14] = selectedSuggestion;
       $[15] = suggestions;

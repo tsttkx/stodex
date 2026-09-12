@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import type { ReactNode } from 'react';
 import React from 'react';
@@ -102,7 +102,17 @@ type ListItemProps = {
  * </ListItem>
  */
 export function ListItem(t0: ListItemProps): React.ReactNode {
-  const $ = _c(32);
+  const $ = c(32) as unknown[] & {
+  18: React.ReactNode;
+  4: (() => ReactNode);
+  9: ("suggestion" | "inactive" | "success" | undefined);
+  11: ({ line: number; column: number; active: boolean; });
+  13: (ReactNode);
+  21: (false | React.JSX.Element);
+  25: (React.JSX.Element);
+  27: ("" | React.JSX.Element | undefined);
+  31: (React.JSX.Element);
+};
   const {
     isFocused,
     isSelected: t1,

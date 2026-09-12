@@ -1,8 +1,9 @@
 import type { ModelOption } from '../utils/model/modelOptions.js'
 import type { AppState } from '../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import capitalize from 'lodash-es/capitalize.js';
-import * as React from 'react';
+import React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import { useExitOnCtrlCDWithKeybindings } from 'src/hooks/useExitOnCtrlCDWithKeybindings.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
@@ -39,7 +40,37 @@ export type Props = {
 };
 const NO_PREFERENCE = '__NO_PREFERENCE__';
 export function ModelPicker(t0: Props): React.ReactNode {
-  const $ = _c(82);
+  const $ = c(82) as unknown[] & {
+  16: string | undefined;
+  19: string | undefined;
+  31: (direction: "left" | "right") => void;
+  33: { "modelPicker:decreaseEffort": () => void; "modelPicker:increaseEffort": () => void };
+  1: (EffortLevel | undefined);
+  3: (readonly ModelOption[]);
+  5: (string);
+  8: ({ value: string; label: string; description: string; });
+  11: (ModelOption[]);
+  13: ({ value: string; label: string; description: string; descriptionForModel?: string; }[]);
+  21: (boolean);
+  22: (boolean);
+  24: (EffortLevel);
+  27: ((value: string) => void);
+  34: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  40: ((value_0: string) => void);
+  41: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  43: (React.JSX.Element);
+  45: ("" | React.JSX.Element | null | undefined);
+  48: (React.JSX.Element);
+  56: (React.JSX.Element);
+  58: (false | React.JSX.Element);
+  61: (React.JSX.Element);
+  66: (React.JSX.Element);
+  68: (React.JSX.Element | null);
+  73: (React.JSX.Element);
+  76: (false | React.JSX.Element | undefined);
+  79: (React.JSX.Element);
+  81: (React.JSX.Element);
+};
   const {
     initial,
     sessionModel,
@@ -192,7 +223,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   const handleFocus = t10;
   let t11;
   if ($[28] !== focusedDefaultEffort || $[29] !== focusedSupportsEffort || $[30] !== focusedSupportsMax) {
-    t11 = direction => {
+    t11 = (direction: "left" | "right") => {
       if (!focusedSupportsEffort) {
         return;
       }
@@ -219,7 +250,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
     t12 = $[33];
   }
   let t13;
-  if ($[34] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[34] === MEMO_CACHE_SENTINEL) {
     t13 = {
       context: "ModelPicker"
     };
@@ -266,7 +297,7 @@ export function ModelPicker(t0: Props): React.ReactNode {
   }
   const handleSelect = t14;
   let t15;
-  if ($[41] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[41] === MEMO_CACHE_SENTINEL) {
     t15 = <Text color="remember" bold={true}>Select model</Text>;
     $[41] = t15;
   } else {
@@ -412,7 +443,10 @@ function resolveOptionModel(value?: string): string | undefined {
 function EffortLevelIndicator(t0: {
   effort?: EffortLevel
 }): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  1: (string);
+  4: (React.JSX.Element);
+};
   const {
     effort
   } = t0;

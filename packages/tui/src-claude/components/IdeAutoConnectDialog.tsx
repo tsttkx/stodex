@@ -1,5 +1,6 @@
 import type { GlobalConfig } from '../utils/config.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback } from 'react';
 import { Text } from '../ink.js';
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js';
@@ -10,7 +11,13 @@ type IdeAutoConnectDialogProps = {
   onComplete: () => void;
 };
 export function IdeAutoConnectDialog(t0: IdeAutoConnectDialogProps): React.ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  1: ((value: string) => Promise<void>);
+  2: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+};
   const {
     onComplete
   } = t0;
@@ -32,7 +39,7 @@ export function IdeAutoConnectDialog(t0: IdeAutoConnectDialogProps): React.React
   }
   const handleSelect = t1;
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = [{
       label: "Yes",
       value: "yes"
@@ -54,7 +61,7 @@ export function IdeAutoConnectDialog(t0: IdeAutoConnectDialogProps): React.React
     t3 = $[4];
   }
   let t4;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = <Text dimColor={true}>You can also configure this in /config or with the --ide flag</Text>;
     $[5] = t4;
   } else {
@@ -79,13 +86,19 @@ type IdeDisableAutoConnectDialogProps = {
   onComplete: (disableAutoConnect: boolean) => void;
 };
 export function IdeDisableAutoConnectDialog(t0: IdeDisableAutoConnectDialogProps): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  1: (value: string) => void;
+  3: (() => void);
+  4: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     onComplete
   } = t0;
   let t1;
   if ($[0] !== onComplete) {
-    t1 = value => {
+    t1 = (value: string) => {
       const disableAutoConnect = value === "yes";
       if (disableAutoConnect) {
         saveGlobalConfig(_temp);
@@ -110,7 +123,7 @@ export function IdeDisableAutoConnectDialog(t0: IdeDisableAutoConnectDialogProps
   }
   const handleCancel = t2;
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = [{
       label: "No",
       value: "no"

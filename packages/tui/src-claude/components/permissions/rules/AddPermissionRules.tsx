@@ -1,5 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+import React from 'react';
 import { useCallback } from 'react';
 import { Select } from '../../../components/CustomSelect/select.js';
 import { Box, Text } from '../../../ink.js';
@@ -46,7 +47,17 @@ type Props = {
   setToolPermissionContext: (newContext: ToolPermissionContext) => void;
 };
 export function AddPermissionRules(t0: Props): React.ReactNode {
-  const $ = _c(26);
+  const $ = c(26) as unknown[] & {
+  7: (selectedValue: string) => void;
+  0: (OptionWithDescription[]) | typeof MEMO_CACHE_SENTINEL;
+  9: (string);
+  11: (React.JSX.Element[]);
+  13: (React.JSX.Element);
+  15: (React.JSX.Element);
+  17: (React.JSX.Element);
+  20: (React.JSX.Element);
+  25: (React.JSX.Element);
+};
   const {
     onAddRules,
     onCancel,
@@ -56,7 +67,7 @@ export function AddPermissionRules(t0: Props): React.ReactNode {
     setToolPermissionContext
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = SOURCES.map(optionForPermissionSaveDestination);
     $[0] = t1;
   } else {
@@ -65,7 +76,7 @@ export function AddPermissionRules(t0: Props): React.ReactNode {
   const allOptions = t1;
   let t2;
   if ($[1] !== initialContext || $[2] !== onAddRules || $[3] !== onCancel || $[4] !== ruleBehavior || $[5] !== ruleValues || $[6] !== setToolPermissionContext) {
-    t2 = selectedValue => {
+    t2 = (selectedValue: string) => {
       if (selectedValue === "cancel") {
         onCancel();
         return;

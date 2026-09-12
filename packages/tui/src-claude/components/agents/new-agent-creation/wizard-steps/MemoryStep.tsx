@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { Box } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
@@ -17,7 +18,13 @@ type MemoryOption = {
   value: AgentMemoryScope | 'none';
 };
 export function MemoryStep(): ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  7: (value: MemoryOption["value"]) => void;
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  2: MemoryOption[];
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
@@ -25,7 +32,7 @@ export function MemoryStep(): ReactNode {
     wizardData
   } = useWizard<AgentWizardData>();
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       context: "Confirmation"
     };
@@ -35,7 +42,7 @@ export function MemoryStep(): ReactNode {
   }
   useKeybinding("confirm:no", goBack, t0);
   const isUserScope = wizardData.location === "userSettings";
-  let t1;
+  let t1: MemoryOption[];
   if ($[1] !== isUserScope) {
     t1 = isUserScope ? [{
       label: "User scope (~/.claude/agent-memory/) (Recommended)",
@@ -70,7 +77,7 @@ export function MemoryStep(): ReactNode {
   const memoryOptions: MemoryOption[] = t1;
   let t2;
   if ($[3] !== goNext || $[4] !== updateWizardData || $[5] !== wizardData.finalAgent || $[6] !== wizardData.systemPrompt) {
-    t2 = value => {
+    t2 = (value: MemoryOption["value"]) => {
       const memory = value === "none" ? undefined : value as AgentMemoryScope;
       const agentType = wizardData.finalAgent?.agentType;
       updateWizardData({
@@ -93,7 +100,7 @@ export function MemoryStep(): ReactNode {
   }
   const handleSelect = t2;
   let t3;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t3 = <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" /></Byline>;
     $[8] = t3;
   } else {

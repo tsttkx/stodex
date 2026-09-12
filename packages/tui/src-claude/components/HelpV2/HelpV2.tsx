@@ -1,5 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+import React from 'react';
 import { useExitOnCtrlCDWithKeybindings } from 'src/hooks/useExitOnCtrlCDWithKeybindings.js';
 import { useShortcutDisplay } from 'src/keybindings/useShortcutDisplay.js';
 import { builtInCommandNames, type Command, type CommandResultDisplay, INTERNAL_ONLY_COMMANDS } from '../../commands.js';
@@ -18,7 +19,24 @@ type Props = {
   commands: Command[];
 };
 export function HelpV2(t0: Props): React.ReactNode {
-  const $ = _c(44);
+  const $ = c(44) as unknown[] & {
+  30: React.JSX.Element;
+  1: (() => void);
+  2: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  4: (Command[]);
+  5: (Command[]);
+  6: (Command[]);
+  7: ([]) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element[]);
+  20: (React.JSX.Element);
+  25: (React.JSX.Element);
+  32: (React.JSX.Element);
+  33: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  37: (React.JSX.Element);
+  40: (React.JSX.Element);
+  43: (React.JSX.Element);
+};
   const {
     onClose,
     commands
@@ -41,7 +59,7 @@ export function HelpV2(t0: Props): React.ReactNode {
   }
   const close = t1;
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Help"
     };
@@ -59,7 +77,7 @@ export function HelpV2(t0: Props): React.ReactNode {
     const builtinNames = builtInCommandNames();
     builtinCommands = commands.filter(cmd => builtinNames.has(cmd.name) && !cmd.isHidden);
     let t4: [];
-    if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[7] === MEMO_CACHE_SENTINEL) {
       t4 = [];
       $[7] = t4;
     } else {
@@ -78,7 +96,7 @@ export function HelpV2(t0: Props): React.ReactNode {
   }
   const customCommands = t3;
   let t4;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t4 = <Tab key="general" title="general"><General /></Tab>;
     $[8] = t4;
   } else {
@@ -145,7 +163,7 @@ export function HelpV2(t0: Props): React.ReactNode {
     t6 = $[32];
   }
   let t7;
-  if ($[33] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[33] === MEMO_CACHE_SENTINEL) {
     t7 = <Box marginTop={1}><Text>For more help:{" "}<Link url="https://code.claude.com/docs/en/overview" /></Text></Box>;
     $[33] = t7;
   } else {
