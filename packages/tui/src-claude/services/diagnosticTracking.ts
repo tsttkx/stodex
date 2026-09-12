@@ -1,3 +1,5 @@
+import figures from 'figures'
+
 export interface Diagnostic {
   message: string
   severity: 'Error' | 'Warning' | 'Info' | 'Hint'
@@ -19,6 +21,15 @@ export class DiagnosticTrackingService {
 
   static getInstance(): DiagnosticTrackingService {
     return DiagnosticTrackingService.instance
+  }
+
+  static getSeveritySymbol(severity: Diagnostic['severity']): string {
+    return {
+      Error: figures.cross,
+      Warning: figures.warning,
+      Info: figures.info,
+      Hint: figures.star,
+    }[severity] || figures.bullet
   }
 
   initialize(): void {}

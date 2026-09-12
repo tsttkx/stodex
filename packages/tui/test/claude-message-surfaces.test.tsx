@@ -4,6 +4,7 @@ import { AlternateScreen, Box, instances, RawAnsi, renderSync, ScrollBox, Text, 
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import type { SessionMessage } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
+import figures from "figures"
 import { Buffer } from "node:buffer"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -31,6 +32,39 @@ import { buildMessageLookups } from "../src-claude/utils/uiMessages"
 import type { CollapsedReadSearchGroup, ProgressMessage } from "../src-claude/types/message"
 import { renderGroupedAgentToolUse, renderToolUseProgressMessage } from "../src-claude/tools/AgentTool/UI"
 import type { Progress } from "../src-claude/tools/AgentTool/AgentTool"
+import { DiagnosticsDisplay } from "../src-claude/components/DiagnosticsDisplay"
+import { CompactSummary } from "../src-claude/components/CompactSummary"
+import type { Diagnostic } from "../src-claude/services/diagnosticTracking"
+
+test("diagnostic details retain severity icons, source and one-based locations", async () => {
+  const severities: Diagnostic["severity"][] = ["Error", "Warning", "Info", "Hint"]
+  const attachment = { type: "diagnostics" as const, files: [{
+    uri: "file://D:/techCode/src/review.ts",
+    diagnostics: severities.map((severity, index) => ({
+      severity, message: `${severity}_DETAIL`, source: "typescript", code: `TS${index}`,
+      range: { start: { line: index, character: 2 }, end: { line: index, character: 5 } },
+    })),
+  }] }
+  const summary = await renderText(<DiagnosticsDisplay attachment={attachment} verbose={false} />)
+  expect(summary).toContain("4newdiagnosticissuesin1file")
+  expect(summary).not.toContain("Error_DETAIL")
+  const detail = await renderText(<DiagnosticsDisplay attachment={attachment} verbose />)
+  for (const [index, icon] of [figures.cross, figures.warning, figures.info, figures.star].entries()) {
+    expect(detail).toContain(`${icon}[Line${index + 1}:3]${severities[index]}_DETAIL[TS${index}](typescript)`)
+  }
+})
+
+test("compact summaries keep counts and user context separate from expanded history", async () => {
+  const message = createUserMessage({ content: "FULL_COMPACTION_CONTENT", summarizeMetadata: {
+    messagesSummarized: 12, direction: "up_to", userContext: "Keep workflow decisions",
+  } })
+  const summary = await renderText(<CompactSummary message={{ ...message, message: { content: [{ type: "text", text: "FULL_COMPACTION_CONTENT" }] } }} screen="prompt" />)
+  expect(summary).toContain("Summarized12messagesuptothispoint")
+  expect(summary).toContain("Keepworkflowdecisions")
+  expect(summary).not.toContain("FULL_COMPACTION_CONTENT")
+  const expanded = await renderText(<CompactSummary message={{ ...message, message: { content: [{ type: "text", text: "FULL_COMPACTION_CONTENT" }] } }} screen="transcript" />)
+  expect(expanded).toContain("FULL_COMPACTION_CONTENT")
+})
 
 test.each([
   { usage: undefined, tokens: null },

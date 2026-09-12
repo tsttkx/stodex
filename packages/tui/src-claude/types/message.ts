@@ -101,6 +101,11 @@ export type SystemMessage =
 export type UserMessage = MessageBase & {
   type: 'user'
   planContent?: string
+  summarizeMetadata?: {
+    messagesSummarized: number
+    userContext?: string
+    direction?: PartialCompactDirection
+  }
   sourceToolAssistantUUID?: UUID
   mcpMeta?: {
     _meta?: Record<string, unknown>
