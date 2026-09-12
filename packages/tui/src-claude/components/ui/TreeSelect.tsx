@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box } from '../../ink.js';
 import { type OptionWithDescription, Select } from '../CustomSelect/select.js';
 export type TreeNode<T> = {
@@ -108,7 +109,21 @@ export type TreeSelectProps<T> = {
  * using the Select component.
  */
 export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
-  const $ = _c(48);
+  const $ = c(48) as unknown[] & {
+    0: Set<string | number> | typeof MEMO_CACHE_SENTINEL;
+    3: (nodeId: string | number) => boolean;
+    6: FlattenedNode<T>[];
+    9: (flatNode: FlattenedNode<T>) => string;
+    12: OptionWithDescription<string | number>[];
+    14: Map<string | number, TreeNode<T>>;
+    16: (nodeId: string | number) => FlattenedNode<T> | undefined;
+    20: (nodeId: string | number, shouldExpand: boolean) => void;
+    27: (event: KeyboardEvent) => void;
+    30: (nodeId: string | number) => void;
+    33: (nodeId: string | number) => void;
+    44: React.JSX.Element;
+    47: React.JSX.Element;
+  };
   const {
     nodes,
     onSelect,
@@ -130,8 +145,8 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const isDisabled = t2 === undefined ? false : t2;
   const hideIndexes = t3 === undefined ? false : t3;
   let t4;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
-    t4 = new Set();
+  if ($[0] === MEMO_CACHE_SENTINEL) {
+    t4 = new Set<string | number>();
     $[0] = t4;
   } else {
     t4 = $[0];
@@ -154,10 +169,10 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
     t5 = $[3];
   }
   const isExpanded = t5;
-  let result;
+  let result: FlattenedNode<T>[];
   if ($[4] !== isExpanded || $[5] !== nodes) {
     result = [];
-    function traverse(node: TreeNode<T>, depth: number, parentId: string | number): void {
+    function traverse(node: TreeNode<T>, depth: number, parentId?: string | number): void {
       const hasChildren = !!node.children && node.children.length > 0;
       const nodeIsExpanded = isExpanded(node.id);
       result.push({
@@ -189,7 +204,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const childPrefixFn = getChildPrefix ?? defaultGetChildPrefix;
   let t6;
   if ($[7] !== childPrefixFn || $[8] !== parentPrefixFn) {
-    t6 = flatNode => {
+    t6 = (flatNode: FlattenedNode<T>) => {
       let prefix = "";
       if (flatNode.hasChildren) {
         prefix = parentPrefixFn(flatNode.isExpanded);
@@ -222,7 +237,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
     t7 = $[12];
   }
   const options = t7;
-  let map;
+  let map: Map<string | number, TreeNode<T>>;
   if ($[13] !== flattenedNodes) {
     map = new Map();
     flattenedNodes.forEach(fn => map.set(fn.node.id, fn.node));
@@ -243,7 +258,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const findFlattenedNode = t8;
   let t9;
   if ($[17] !== findFlattenedNode || $[18] !== onCollapse || $[19] !== onExpand) {
-    t9 = (nodeId_1, shouldExpand) => {
+    t9 = (nodeId_1: string | number, shouldExpand: boolean) => {
       const flatNode_1 = findFlattenedNode(nodeId_1);
       if (!flatNode_1 || !flatNode_1.hasChildren) {
         return;
@@ -276,8 +291,8 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const toggleExpand = t9;
   let t10;
   if ($[21] !== findFlattenedNode || $[22] !== focusNodeId || $[23] !== isDisabled || $[24] !== nodeMap || $[25] !== onFocus || $[26] !== toggleExpand) {
-    t10 = e => {
-      if (!focusNodeId || isDisabled) {
+    t10 = (e: KeyboardEvent) => {
+      if (focusNodeId === undefined || isDisabled) {
         return;
       }
       const flatNode_2 = findFlattenedNode(focusNodeId);
@@ -321,7 +336,7 @@ export function TreeSelect<T>(t0: TreeSelectProps<T>): React.ReactNode {
   const handleKeyDown = t10;
   let t11;
   if ($[28] !== nodeMap || $[29] !== onSelect) {
-    t11 = nodeId_2 => {
+    t11 = (nodeId_2: string | number) => {
       const node_1 = nodeMap.get(nodeId_2);
       if (!node_1) {
         return;
