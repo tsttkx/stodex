@@ -12,7 +12,7 @@ import {
   yieldToEventLoop,
 } from '../native-ts/file-index/index.js'
 import { logEvent } from '../services/analytics/index.js'
-import type { FileSuggestionCommandInput } from '../types/fileSuggestion.js'
+import type { FileSuggestionCommandInput } from '../../src-ccb/types/fileSuggestion.js'
 import { getGlobalConfig } from '../utils/config.js'
 import { getCwd } from '../utils/cwd.js'
 import { logForDebugging } from '../utils/debug.js'
