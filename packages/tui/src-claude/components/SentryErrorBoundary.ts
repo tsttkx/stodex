@@ -1,4 +1,4 @@
-import * as React from 'react'
+import React from 'react'
 
 interface Props {
   children: React.ReactNode
@@ -18,7 +18,7 @@ export class SentryErrorBoundary extends React.Component<Props, State> {
     return { hasError: true }
   }
 
-  render(): React.ReactNode {
+  override render(): React.ReactNode {
     if (this.state.hasError) {
       return null
     }

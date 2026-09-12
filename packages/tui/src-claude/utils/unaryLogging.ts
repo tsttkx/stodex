@@ -14,7 +14,7 @@ type LogEvent = {
   event: 'accept' | 'reject' | 'response'
   metadata: {
     language_name: string | Promise<string>
-    message_id: string
+    message_id?: string
     platform: string
     hasFeedback?: boolean
   }

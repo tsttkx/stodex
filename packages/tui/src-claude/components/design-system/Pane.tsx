@@ -2,14 +2,13 @@ import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { useIsInsideModal } from '../../context/modalContext.js';
 import { Box } from '../../ink.js';
-import type { Theme } from '../../utils/theme.js';
 import { Divider } from './Divider.js';
 type PaneProps = {
   children: React.ReactNode;
   /**
    * Theme color for the top border line.
    */
-  color?: keyof Theme;
+  color?: React.ComponentProps<typeof Divider>['color'];
 };
 
 /**
