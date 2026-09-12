@@ -43,7 +43,6 @@ import type {
   AttachmentMessage,
   Message,
   MessageOrigin,
-  MessageType,
   NormalizedAssistantMessage,
   NormalizedMessage,
   NormalizedUserMessage,
@@ -310,9 +309,7 @@ export const SYNTHETIC_MESSAGES = new Set([
 
 export function isSyntheticMessage(message: Message): boolean {
   return (
-    message.type !== 'progress' &&
-    message.type !== 'attachment' &&
-    message.type !== 'system' &&
+    (message.type === 'user' || message.type === 'assistant') &&
     Array.isArray(message.message?.content) &&
     message.message?.content[0]?.type === 'text' &&
     SYNTHETIC_MESSAGES.has(
@@ -691,9 +688,7 @@ export function extractTag(html: string, tagName: string): string | null {
 
 export function isNotEmptyMessage(message: Message): boolean {
   if (
-    message.type === 'progress' ||
-    message.type === 'attachment' ||
-    message.type === 'system'
+    message.type !== 'user' && message.type !== 'assistant'
   ) {
     return true
   }
@@ -3308,7 +3303,7 @@ export function handleMessageFromStream(
   ) {
     // Handle tombstone messages - remove the targeted message instead of adding
     if (message.type === 'tombstone') {
-      onTombstone?.(message.message as unknown as Message)
+      onTombstone?.(message.message)
       return
     }
     // Tool use summary messages are SDK-only, ignore them in stream handling
@@ -3317,9 +3312,8 @@ export function handleMessageFromStream(
     }
     // Capture complete thinking blocks for real-time display in transcript mode
     if (message.type === 'assistant') {
-      const assistMsg = message as Message
-      const contentArr = Array.isArray(assistMsg.message?.content)
-        ? assistMsg.message.content
+      const contentArr = Array.isArray(message.message?.content)
+        ? message.message.content
         : []
       const thinkingBlock = contentArr.find(
         block => typeof block !== 'string' && block.type === 'thinking',
@@ -3341,7 +3335,7 @@ export function handleMessageFromStream(
     // from deferredMessages to messages in the same batch, making the
     // transition from streaming text → final message atomic (no gap, no duplication).
     onStreamingText?.(() => null)
-    onMessage(message as Message)
+    onMessage(message)
     return
   }
 
@@ -3351,28 +3345,7 @@ export function handleMessageFromStream(
   }
 
   // At this point, message is a stream event with an `event` property
-  const streamMsg = message as {
-    type: string
-    event: {
-      type: string
-      content_block: {
-        type: string
-        id?: string
-        name?: string
-        input?: Record<string, unknown>
-      }
-      index: number
-      delta: {
-        type: string
-        text: string
-        partial_json: string
-        thinking: string
-      }
-      [key: string]: unknown
-    }
-    ttftMs?: number
-    [key: string]: unknown
-  }
+  const streamMsg = message
 
   if (streamMsg.event.type === 'message_start') {
     if (streamMsg.ttftMs != null) {
@@ -5565,7 +5538,7 @@ export function createToolUseSummaryMessage(
   precedingToolUseIds: string[],
 ): ToolUseSummaryMessage {
   return {
-    type: 'tool_use_summary' as MessageType,
+    type: 'tool_use_summary',
     summary,
     precedingToolUseIds,
     uuid: randomUUID(),

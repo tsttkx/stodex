@@ -33,11 +33,7 @@ import type {
   AssistantMessage,
   Message,
   ProgressMessage,
-  RequestStartEvent,
-  StreamEvent,
   SystemCompactBoundaryMessage,
-  TombstoneMessage,
-  ToolUseSummaryMessage,
   UserMessage,
 } from 'src/types/message.js'
 import { createAttachmentMessage } from 'src/utils/attachments.js'
@@ -226,12 +222,7 @@ async function initializeAgentMcpServers(
   }
 }
 
-type QueryMessage =
-  | StreamEvent
-  | RequestStartEvent
-  | Message
-  | ToolUseSummaryMessage
-  | TombstoneMessage
+type QueryMessage = ReturnType<typeof query> extends AsyncGenerator<infer T> ? T : never
 
 /**
  * Type guard to check if a message from query() is a recordable Message type.

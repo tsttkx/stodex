@@ -7,7 +7,7 @@ import type {
   ContentBlockParam,
   ToolUseBlockParam,
 } from '@anthropic-ai/sdk/resources/index.mjs'
-import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import type { BetaRawMessageStreamEvent, BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { APIError } from '@anthropic-ai/sdk'
 import type { GoalCompletion } from '../../src-ink/goal-completion.js'
 import type { Attachment } from './attachment.js'
@@ -101,8 +101,8 @@ export type UserMessage = MessageBase & {
   imagePasteIds?: number[]
 }
 export type NormalizedUserMessage = UserMessage & { message: { content: TypedMessageContent } }
-export type RequestStartEvent = { type: string; [key: string]: unknown }
-export type StreamEvent = { type: string; [key: string]: unknown }
+export type RequestStartEvent = { type: 'stream_request_start' }
+export type StreamEvent = { type: 'stream_event'; event: BetaRawMessageStreamEvent; ttftMs?: number }
 // Stodex's display-only compaction marker does not carry the provider's replay metadata.
 type SystemCompactMarkerMessage = SystemMessageBase & {
   subtype: 'compact_boundary'
@@ -110,8 +110,14 @@ type SystemCompactMarkerMessage = SystemMessageBase & {
   compactMetadata?: CompactMetadata
 }
 export type SystemCompactBoundaryMessage = SystemCompactMarkerMessage & { compactMetadata: CompactMetadata }
-export type TombstoneMessage = Message
-export type ToolUseSummaryMessage = Message
+export type TombstoneMessage = { type: 'tombstone'; message: Message }
+export type ToolUseSummaryMessage = {
+  type: 'tool_use_summary'
+  summary: string
+  precedingToolUseIds: string[]
+  uuid: UUID
+  timestamp: string
+}
 // Queued messages use structured provenance; older continuation events use string tags.
 export type MessageOrigin = string | { kind: string; server?: string }
 export type CompactMetadata = Record<string, unknown> & {
