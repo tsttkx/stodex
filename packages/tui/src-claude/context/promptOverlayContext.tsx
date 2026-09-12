@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 /**
  * Portal for content that floats above the prompt so it escapes
  * FullscreenLayout's bottom-slot `overflowY:hidden` clip.
@@ -34,7 +34,10 @@ const SetDialogContext = createContext<Setter<ReactNode> | null>(null);
 export function PromptOverlayProvider(t0: {
   children: ReactNode
 }): ReactNode {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+};
   const {
     children
   } = t0;
@@ -72,7 +75,11 @@ export function usePromptOverlayDialog(): ReactNode {
  * No-op outside the provider (non-fullscreen renders inline instead).
  */
 export function useSetPromptOverlay(data: PromptOverlayData | null): void {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  2: (() => (() => void) | undefined);
+
+  3: React.DependencyList;
+};
   const set = useContext(SetContext);
   let t0;
   let t1;
@@ -101,7 +108,11 @@ export function useSetPromptOverlay(data: PromptOverlayData | null): void {
  * No-op outside the provider (non-fullscreen renders inline instead).
  */
 export function useSetPromptOverlayDialog(node: ReactNode): void {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  2: (() => (() => void) | undefined);
+
+  3: React.DependencyList;
+};
   const set = useContext(SetDialogContext);
   let t0;
   let t1;

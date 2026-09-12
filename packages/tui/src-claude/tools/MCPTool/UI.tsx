@@ -1,8 +1,9 @@
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 import { feature } from 'bun:bundle';
 import figures from 'figures';
-import * as React from 'react';
+import React from 'react';
 import type { z } from 'zod/v4';
 import { ProgressBar } from '../../components/design-system/ProgressBar.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
@@ -161,14 +162,23 @@ function MCPTextOutput(t0: {
   content: string
   verbose: boolean
 }): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+  14: (React.JSX.Element);
+  17: (React.JSX.Element);
+
+  2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
+  10: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
+  12: (entry: [string, string], index: number) => React.JSX.Element;
+};
   const {
     content,
     verbose
   } = t0;
-  let t1;
+  let t1: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[0] !== content || $[1] !== verbose) {
-    t1 = Symbol.for("react.early_return_sentinel");
+    t1 = EARLY_RETURN_SENTINEL;
     bb0: {
       const unwrapped = tryUnwrapTextPayload(content);
       if (unwrapped !== null) {
@@ -201,19 +211,19 @@ function MCPTextOutput(t0: {
   } else {
     t1 = $[2];
   }
-  if (t1 !== Symbol.for("react.early_return_sentinel")) {
+  if (t1 !== EARLY_RETURN_SENTINEL) {
     return t1;
   }
-  let t2;
+  let t2: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[9] !== content) {
-    t2 = Symbol.for("react.early_return_sentinel");
+    t2 = EARLY_RETURN_SENTINEL;
     bb1: {
       const flat = tryFlattenJson(content);
       if (flat !== null) {
         const maxKeyWidth = Math.max(...flat.map(_temp2));
         let t3;
         if ($[11] !== maxKeyWidth) {
-          t3 = (t4, i) => {
+          t3 = (t4: [string, string], i: number) => {
             const [key, value] = t4;
             return <Text key={i}><Text dimColor={true}>{key.padEnd(maxKeyWidth)}: </Text><Ansi>{linkifyUrlsInText(value)}</Ansi></Text>;
           };
@@ -240,7 +250,7 @@ function MCPTextOutput(t0: {
   } else {
     t2 = $[10];
   }
-  if (t2 !== Symbol.for("react.early_return_sentinel")) {
+  if (t2 !== EARLY_RETURN_SENTINEL) {
     return t2;
   }
   let t3;

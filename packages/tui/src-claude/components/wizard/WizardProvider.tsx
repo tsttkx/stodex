@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { createContext, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import type { WizardContextValue, WizardProviderProps } from './types.js';
@@ -6,8 +7,22 @@ import type { WizardContextValue, WizardProviderProps } from './types.js';
 // Use any here for the context since it will be cast properly when used
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const WizardContext = createContext<WizardContextValue<any> | null>(null);
-export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProviderProps<T>): ReactNode {
-  const $ = _c(38);
+export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProviderProps & { initialData?: T; onComplete: (data: T) => void; onCancel: () => void }): ReactNode {
+  const $ = c(38) as unknown[] & {
+  2: ([]) | typeof MEMO_CACHE_SENTINEL;
+  6: (() => void);
+  11: (() => void);
+  15: (() => void);
+  18: ((index: number) => void);
+  20: (() => void);
+  37: (React.JSX.Element);
+
+  1: T;
+  7: React.DependencyList;
+  21: ((updates: Partial<T>) => void) | typeof MEMO_CACHE_SENTINEL;
+  31: WizardContextValue<T>;
+  34: ReactNode;
+};
   const {
     steps,
     initialData: t1,
@@ -31,7 +46,7 @@ export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProv
   const [wizardData, setWizardData] = useState<T>(initialData);
   const [isCompleted, setIsCompleted] = useState(false);
   let t4: [];
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t4 = [];
     $[2] = t4;
   } else {
@@ -136,8 +151,8 @@ export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProv
   }
   const cancel = t10;
   let t11;
-  if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
-    t11 = updates => {
+  if ($[21] === MEMO_CACHE_SENTINEL) {
+    t11 = (updates: Partial<T>) => {
       setWizardData(prev_4 => ({
         ...prev_4,
         ...updates

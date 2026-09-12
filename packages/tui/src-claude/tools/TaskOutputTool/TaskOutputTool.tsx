@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { z } from 'zod/v4';
 import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErrorMessage.js';
@@ -355,7 +356,28 @@ function TaskOutputResultDisplay(t0: {
   verbose?: boolean
   theme: ThemeName
 }): React.ReactNode {
-  const $ = _c(54);
+  const $ = c(54) as unknown[] & {
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: ({ stdout: string; stderr: string; isImage: boolean; dangerouslyDisableSandbox: boolean; returnCodeInterpretation: string | undefined; });
+  8: (React.JSX.Element);
+  11: (React.JSX.Element);
+  14: ("" | React.JSX.Element | undefined);
+  17: ("" | React.JSX.Element | undefined);
+  19: ("" | React.JSX.Element | undefined);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+  28: (React.JSX.Element);
+  29: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  30: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  31: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  34: (React.JSX.Element);
+  37: (false | "" | React.JSX.Element);
+  41: (false | "" | React.JSX.Element);
+  45: (React.JSX.Element);
+  48: (React.JSX.Element);
+  50: ("" | React.JSX.Element);
+  53: (React.JSX.Element);
+};
   const {
     content,
     verbose: t1,
@@ -374,7 +396,7 @@ function TaskOutputResultDisplay(t0: {
   const result: TaskOutputToolOutput = t2;
   if (!result.task) {
     let t3;
-    if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[2] === MEMO_CACHE_SENTINEL) {
       t3 = <MessageResponse><Text dimColor={true}>No task output available</Text></MessageResponse>;
       $[2] = t3;
     } else {
@@ -488,7 +510,7 @@ function TaskOutputResultDisplay(t0: {
     }
     if (result.retrieval_status === "timeout" || task.status === "running") {
       let t3;
-      if ($[29] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[29] === MEMO_CACHE_SENTINEL) {
         t3 = <MessageResponse><Text dimColor={true}>Task is still running…</Text></MessageResponse>;
         $[29] = t3;
       } else {
@@ -498,7 +520,7 @@ function TaskOutputResultDisplay(t0: {
     }
     if (result.retrieval_status === "not_ready") {
       let t3;
-      if ($[30] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[30] === MEMO_CACHE_SENTINEL) {
         t3 = <MessageResponse><Text dimColor={true}>Task is still running…</Text></MessageResponse>;
         $[30] = t3;
       } else {
@@ -507,7 +529,7 @@ function TaskOutputResultDisplay(t0: {
       return t3;
     }
     let t3;
-    if ($[31] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[31] === MEMO_CACHE_SENTINEL) {
       t3 = <MessageResponse><Text dimColor={true}>Task not ready</Text></MessageResponse>;
       $[31] = t3;
     } else {

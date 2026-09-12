@@ -6,6 +6,7 @@ import type { CountTokensCommandInput } from '@aws-sdk/client-bedrock-runtime'
 import { getAPIProvider } from 'src/utils/model/providers.js'
 import { VERTEX_COUNT_TOKENS_ALLOWED_BETAS } from '../constants/betas.js'
 import type { Attachment } from '../types/attachment.js'
+import type { Message } from '../types/message.js'
 import { getModelBetas } from '../utils/betas.js'
 import { getVertexRegionForModel, isEnvTruthy } from '../utils/envUtils.js'
 import { logError } from '../utils/log.js'
@@ -324,12 +325,14 @@ export async function countTokensViaHaikuFallback(
   return inputTokens + cacheCreationTokens + cacheReadTokens
 }
 
+type TokenEstimationMessage = Message | {
+  type: string
+  message?: { content?: unknown }
+  attachment?: Attachment
+}
+
 export function roughTokenCountEstimationForMessages(
-  messages: readonly {
-    type: string
-    message?: { content?: unknown }
-    attachment?: Attachment
-  }[],
+  messages: readonly TokenEstimationMessage[],
 ): number {
   let totalTokens = 0
   for (const message of messages) {
@@ -338,11 +341,7 @@ export function roughTokenCountEstimationForMessages(
   return totalTokens
 }
 
-export function roughTokenCountEstimationForMessage(message: {
-  type: string
-  message?: { content?: unknown }
-  attachment?: Attachment
-}): number {
+export function roughTokenCountEstimationForMessage(message: TokenEstimationMessage): number {
   if (
     (message.type === 'assistant' || message.type === 'user') &&
     message.message?.content
@@ -368,11 +367,13 @@ export function roughTokenCountEstimationForMessage(message: {
   return 0
 }
 
+type TokenEstimationBlock = Anthropic.ContentBlock | Anthropic.ContentBlockParam
+  | Exclude<Anthropic.ToolResultBlockParam['content'], string | undefined>[number]
+
 function roughTokenCountEstimationForContent(
   content:
     | string
-    | Array<Anthropic.ContentBlock>
-    | Array<Anthropic.ContentBlockParam>
+    | TokenEstimationBlock[]
     | undefined,
 ): number {
   if (!content) {
@@ -389,7 +390,7 @@ function roughTokenCountEstimationForContent(
 }
 
 function roughTokenCountEstimationForBlock(
-  block: string | Anthropic.ContentBlock | Anthropic.ContentBlockParam,
+  block: string | TokenEstimationBlock,
 ): number {
   if (typeof block === 'string') {
     return roughTokenCountEstimation(block)

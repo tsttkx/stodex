@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { basename, relative } from 'path';
 import React, { Suspense, use, useMemo } from 'react';
 import { FileEditToolDiff } from 'src/components/FileEditToolDiff.js';
@@ -19,7 +20,13 @@ type FileReadResult = {
   fileExists: boolean;
 };
 export function SedEditPermissionRequest(t0: SedEditPermissionRequestProps): React.ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  2: (SedEditInfo);
+  8: (React.JSX.Element);
+
+  1: PermissionRequestProps;
+  4: Promise<FileReadResult>;
+};
   let props;
   let sedInfo;
   if ($[0] !== t0) {
@@ -67,7 +74,7 @@ export function SedEditPermissionRequest(t0: SedEditPermissionRequestProps): Rea
   }
   return t2;
 }
-function _temp(e) {
+function _temp(e: unknown) {
   if (!isENOENT(e)) {
     throw e;
   }
@@ -79,7 +86,21 @@ function _temp(e) {
 function SedEditPermissionRequestInner(t0: SedEditPermissionRequestProps & {
   contentPromise: Promise<FileReadResult>
 }): React.ReactNode {
-  const $ = _c(35);
+  const $ = c(35) as unknown[] & {
+  1: (Promise<FileReadResult>);
+  3: (SedEditInfo);
+  6: (string);
+  7: ([]) | typeof MEMO_CACHE_SENTINEL;
+  10: ({ old_string: string; new_string: string; replace_all: boolean; }[]);
+  15: (string);
+  17: (string);
+  19: (React.JSX.Element);
+  23: (React.JSX.Element);
+  34: (React.JSX.Element);
+
+  2: PermissionRequestProps;
+  13: (input: unknown) => ReturnType<typeof BashTool.inputSchema.parse> & { _simulatedSedEdit: { filePath: string; newContent: string } };
+};
   let contentPromise;
   let props;
   let sedInfo;
@@ -119,7 +140,7 @@ function SedEditPermissionRequestInner(t0: SedEditPermissionRequestProps & {
   bb0: {
     if (oldContent === newContent) {
       let t3: [];
-      if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[7] === MEMO_CACHE_SENTINEL) {
         t3 = [];
         $[7] = t3;
       } else {
@@ -155,7 +176,7 @@ function SedEditPermissionRequestInner(t0: SedEditPermissionRequestProps & {
   const noChangesMessage = t3;
   let t4;
   if ($[11] !== filePath || $[12] !== newContent) {
-    t4 = input => {
+    t4 = (input: unknown) => {
       const parsed = BashTool.inputSchema.parse(input);
       return {
         ...parsed,

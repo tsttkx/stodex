@@ -1,5 +1,5 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import React, { useMemo } from 'react';
 import { useTerminalSize } from 'src/hooks/useTerminalSize.js';
@@ -34,7 +34,24 @@ type Props = {
   isTranscriptMode?: boolean;
 };
 export function AssistantToolUseMessage(t0: Props): React.ReactNode {
-  const $ = _c(81);
+  const $ = c(81) as unknown[] & {
+  6: (boolean);
+  10: (boolean);
+  20: (React.ReactNode);
+  23: (React.JSX.Element);
+  30: (React.ReactNode);
+  37: (false | React.JSX.Element);
+  41: (React.JSX.Element);
+  43: (false | React.JSX.Element);
+  53: (React.JSX.Element);
+  72: (React.ReactNode);
+  76: (React.JSX.Element);
+  80: (React.JSX.Element);
+
+  3: { tool: Tool; input: ReturnType<Tool['inputSchema']['safeParse']>; userFacingToolName: string; userFacingToolNameBackgroundColor: ReturnType<NonNullable<Tool['userFacingNameBackgroundColor']>>; isTransparentWrapper: boolean } | null;
+  47: React.ReactNode;
+  68: React.ReactNode;
+};
   const {
     param,
     addMargin,

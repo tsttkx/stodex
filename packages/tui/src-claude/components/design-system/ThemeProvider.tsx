@@ -119,15 +119,15 @@ export function ThemeProvider({
  * Returns the resolved theme for rendering (never 'auto') and a setter that
  * accepts any ThemeSetting (including 'auto').
  */
-export function useTheme() {
+export function useTheme(): [ThemeName, (setting: ThemeSetting) => void] {
   const $ = c(3) as unknown[] & {
-  2: (("dark" | "light" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi" | ((setting: ThemeSetting) => void))[]);
+  2: [ThemeName, (setting: ThemeSetting) => void];
 };
   const {
     currentTheme,
     setThemeSetting
   } = useContext(ThemeContext);
-  let t0;
+  let t0: [ThemeName, (setting: ThemeSetting) => void];
   if ($[0] !== currentTheme || $[1] !== setThemeSetting) {
     t0 = [currentTheme, setThemeSetting];
     $[0] = currentTheme;

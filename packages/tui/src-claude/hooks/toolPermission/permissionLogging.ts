@@ -21,7 +21,7 @@ type PermissionLogContext = {
   tool: ToolType
   input: unknown
   toolUseContext: ToolUseContext
-  messageId: string
+  messageId: string | undefined
   toolUseID: string
 }
 
@@ -89,7 +89,7 @@ function sourceToString(
 }
 
 function baseMetadata(
-  messageId: string,
+  messageId: string | undefined,
   toolName: string,
   waitMs: number | undefined,
 ): { [key: string]: boolean | number | undefined } {
@@ -106,7 +106,7 @@ function baseMetadata(
 // Emits a distinct analytics event name per approval source for funnel analysis
 function logApprovalEvent(
   tool: ToolType,
-  messageId: string,
+  messageId: string | undefined,
   source: PermissionApprovalSource | 'config',
   waitMs: number | undefined,
 ): void {
@@ -151,7 +151,7 @@ function logApprovalEvent(
 // Rejections share a single event name, differentiated by metadata fields
 function logRejectionEvent(
   tool: ToolType,
-  messageId: string,
+  messageId: string | undefined,
   source: PermissionRejectionSource | 'config',
   waitMs: number | undefined,
 ): void {
