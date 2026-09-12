@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useEffect, useState } from 'react';
 import { extraUsage as extraUsageCommand } from 'src/commands/extra-usage/index.js';
@@ -23,7 +24,21 @@ type LimitBarProps = {
   extraSubtext?: string;
 };
 function LimitBar(t0: LimitBarProps): React.ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+  2: (string);
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+  8: (React.JSX.Element);
+  11: (React.JSX.Element);
+  13: ("" | React.JSX.Element | undefined);
+  17: (React.JSX.Element);
+  19: (React.JSX.Element);
+  21: ("" | React.JSX.Element | undefined);
+  24: (React.JSX.Element);
+  27: (React.JSX.Element);
+  29: (React.JSX.Element);
+  33: (React.JSX.Element);
+};
   const {
     title,
     limit,
@@ -269,7 +284,18 @@ type ExtraUsageSectionProps = {
 };
 const EXTRA_USAGE_SECTION_TITLE = 'Extra usage';
 function ExtraUsageSection(t0: ExtraUsageSectionProps): React.ReactNode {
-  const $ = _c(20);
+  const $ = c(20) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (string);
+  5: (string);
+  7: ((t0: LimitBarProps) => React.ReactNode);
+  8: (number);
+  9: (string);
+  10: (string);
+  13: ({ utilization: number; resets_at: string; });
+  19: (React.JSX.Element);
+};
   const {
     extraUsage,
     maxWidth
@@ -282,7 +308,7 @@ function ExtraUsageSection(t0: ExtraUsageSectionProps): React.ReactNode {
   if (!extraUsage.is_enabled) {
     if (extraUsageCommand.isEnabled()) {
       let t1;
-      if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[0] === MEMO_CACHE_SENTINEL) {
         t1 = <Box flexDirection="column"><Text bold={true}>{EXTRA_USAGE_SECTION_TITLE}</Text><Text dimColor={true}>Extra usage not enabled · /extra-usage to enable</Text></Box>;
         $[0] = t1;
       } else {
@@ -294,7 +320,7 @@ function ExtraUsageSection(t0: ExtraUsageSectionProps): React.ReactNode {
   }
   if (extraUsage.monthly_limit === null) {
     let t1;
-    if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[1] === MEMO_CACHE_SENTINEL) {
       t1 = <Box flexDirection="column"><Text bold={true}>{EXTRA_USAGE_SECTION_TITLE}</Text><Text dimColor={true}>Unlimited</Text></Box>;
       $[1] = t1;
     } else {

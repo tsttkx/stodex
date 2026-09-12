@@ -29,7 +29,7 @@ export function MCPToolListView(t0: Props): React.ReactNode {
   let t1;
   bb0: {
     if (server.client.type !== "connected") {
-      let t2;
+      let t2: [];
       if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
         t2 = [];
         $[0] = t2;

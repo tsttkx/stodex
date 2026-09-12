@@ -1,5 +1,6 @@
 import type { AppState } from '../../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { handlePlanModeTransition } from '../../../bootstrap/state.js';
 import { Box, Text } from '../../../ink.js';
@@ -8,9 +9,19 @@ import { useAppState } from '../../../state/AppState.js';
 import { isPlanModeInterviewPhaseEnabled } from '../../../utils/planModeV2.js';
 import { Select } from '../../CustomSelect/index.js';
 import { PermissionDialog } from '../PermissionDialog.js';
-import type { PermissionRequestProps } from '../PermissionRequest.js';
+import type { PermissionRequestProps } from '../types.js';
 export function EnterPlanModePermissionRequest(t0: PermissionRequestProps): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  4: ((value: "yes" | "no") => void);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: ({ label: string; value: "yes"; }) | typeof MEMO_CACHE_SENTINEL;
+  9: (({ label: string; value: "yes"; } | { label: string; value: "no"; })[]) | typeof MEMO_CACHE_SENTINEL;
+  11: (() => void);
+  14: (React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     onDone,
@@ -49,28 +60,28 @@ export function EnterPlanModePermissionRequest(t0: PermissionRequestProps): Reac
   }
   const handleResponse = t1;
   let t2;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t2 = <Text>Claude wants to enter plan mode to explore and design an implementation approach.</Text>;
     $[5] = t2;
   } else {
     t2 = $[5];
   }
   let t3;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t3 = <Box marginTop={1} flexDirection="column"><Text dimColor={true}>In plan mode, Claude will:</Text><Text dimColor={true}> · Explore the codebase thoroughly</Text><Text dimColor={true}> · Identify existing patterns</Text><Text dimColor={true}> · Design an implementation strategy</Text><Text dimColor={true}> · Present a plan for your approval</Text></Box>;
     $[6] = t3;
   } else {
     t3 = $[6];
   }
   let t4;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t4 = <Box marginTop={1}><Text dimColor={true}>No code changes will be made until you approve the plan.</Text></Box>;
     $[7] = t4;
   } else {
     t4 = $[7];
   }
   let t5;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t5 = {
       label: "Yes, enter plan mode",
       value: "yes" as const
@@ -80,7 +91,7 @@ export function EnterPlanModePermissionRequest(t0: PermissionRequestProps): Reac
     t5 = $[8];
   }
   let t6;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t6 = [t5, {
       label: "No, start implementing now",
       value: "no" as const

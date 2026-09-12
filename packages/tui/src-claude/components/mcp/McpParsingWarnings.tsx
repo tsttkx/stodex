@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useMemo } from 'react';
 import { getMcpConfigsByScope } from 'src/services/mcp/config.js';
 import type { ConfigScope } from 'src/services/mcp/types.js';
@@ -10,7 +11,19 @@ function McpConfigErrorSection(t0: {
   parsingErrors: ValidationError[]
   warnings: ValidationError[]
 }): React.ReactNode {
-  const $ = _c(26);
+  const $ = c(26) as unknown[] & {
+  2: (false | React.JSX.Element);
+  4: (string);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (string);
+  14: (React.JSX.Element);
+  16: (React.JSX.Element[]);
+  18: (React.JSX.Element[]);
+  21: (React.JSX.Element);
+  25: (React.JSX.Element);
+};
   const {
     scope,
     parsingErrors,
@@ -56,7 +69,7 @@ function McpConfigErrorSection(t0: {
     t4 = $[9];
   }
   let t5;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t5 = <Text dimColor={true}>Location: </Text>;
     $[10] = t5;
   } else {
@@ -124,11 +137,18 @@ function _temp(error: ValidationError, i: number) {
   return <Box key={`error-${i}`}><Text><Text dimColor={true}>└ </Text><Text color="error">[Error]</Text><Text dimColor={true}>{" "}{serverName && `[${serverName}] `}{error.path && error.path !== "" ? `${error.path}: ` : ""}{error.message}</Text></Text></Box>;
 }
 export function McpParsingWarnings(): React.ReactNode {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  0: ({ scope: "user"; config: { servers: Record<string, import("../../services/mcp/types.js").ScopedMcpServerConfig>; errors: ValidationError[]; }; }) | typeof MEMO_CACHE_SENTINEL;
+  1: ({ scope: "project"; config: { servers: Record<string, import("../../services/mcp/types.js").ScopedMcpServerConfig>; errors: ValidationError[]; }; }) | typeof MEMO_CACHE_SENTINEL;
+  2: ({ scope: "local"; config: { servers: Record<string, import("../../services/mcp/types.js").ScopedMcpServerConfig>; errors: ValidationError[]; }; }) | typeof MEMO_CACHE_SENTINEL;
+  3: ({ scope: ConfigScope; config: { servers: Record<string, import("../../services/mcp/types.js").ScopedMcpServerConfig>; errors: ValidationError[]; }; }[]) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
-      scope: "user",
+      scope: "user" as const,
       config: getMcpConfigsByScope("user")
     };
     $[0] = t0;
@@ -136,9 +156,9 @@ export function McpParsingWarnings(): React.ReactNode {
     t0 = $[0];
   }
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = {
-      scope: "project",
+      scope: "project" as const,
       config: getMcpConfigsByScope("project")
     };
     $[1] = t1;
@@ -146,9 +166,9 @@ export function McpParsingWarnings(): React.ReactNode {
     t1 = $[1];
   }
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = {
-      scope: "local",
+      scope: "local" as const,
       config: getMcpConfigsByScope("local")
     };
     $[2] = t2;
@@ -156,9 +176,9 @@ export function McpParsingWarnings(): React.ReactNode {
     t2 = $[2];
   }
   let t3;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t3 = [t0, t1, t2, {
-      scope: "enterprise",
+      scope: "enterprise" as const,
       config: getMcpConfigsByScope("enterprise")
     }];
     $[3] = t3;
@@ -177,14 +197,14 @@ export function McpParsingWarnings(): React.ReactNode {
     return null;
   }
   let t4;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t4 = <Text bold={true}>MCP Config Diagnostics</Text>;
     $[4] = t4;
   } else {
     t4 = $[4];
   }
   let t5;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t5 = <Box flexDirection="column" marginTop={1} marginBottom={1}>{t4}<Box marginTop={1}><Text dimColor={true}>For help configuring MCP servers, see:{" "}<Link url="https://code.claude.com/docs/en/mcp">https://code.claude.com/docs/en/mcp</Link></Text></Box>{scopes.map(_temp5)}</Box>;
     $[5] = t5;
   } else {

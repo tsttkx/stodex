@@ -151,7 +151,7 @@ export function AddWorkspaceDirectory(t0: Props): React.ReactNode {
   } = t0;
   const [directoryInput, setDirectoryInput] = useState("");
   const [error, setError] = useState<string | null>(null);
-  let t1;
+  let t1: [];
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = [];
     $[0] = t1;

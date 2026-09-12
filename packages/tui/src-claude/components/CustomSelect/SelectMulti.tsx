@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import React from 'react';
 import { Box, Text } from '../../ink.js';
@@ -56,7 +56,18 @@ export type SelectMultiProps<T> = {
   readonly onRemoveImage?: (id: number) => void;
 };
 export function SelectMulti<T>(t0: SelectMultiProps<T>): React.ReactNode {
-  const $ = _c(44);
+  const $ = c(44) as unknown[] & {
+  1: (T[]);
+  16: ({ isDisabled: boolean; visibleOptionCount: number; options: OptionWithDescription<T>[]; defaultValue: T[]; onChange: ((values: T[]) => void) | undefined; onCancel: () => void; onFocus: ((value: T) => void) | undefined; focusValue: T | undefined; submitButtonText: string | undefined; onSubmit: ((values: T[]) => void) | undefined; onDownFromLastItem: (() => void) | undefined; onUpFromFirstItem: (() => void) | undefined; initialFocusLast: boolean | undefined; hideIndexes: boolean; });
+  26: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  27: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  28: ("column");
+  29: (React.JSX.Element[]);
+  30: ("column");
+  34: (React.JSX.Element);
+  38: ("" | React.JSX.Element | undefined);
+  43: (React.JSX.Element);
+};
   const {
     isDisabled: t1,
     visibleOptionCount: t2,
@@ -128,9 +139,9 @@ export function SelectMulti<T>(t0: SelectMultiProps<T>): React.ReactNode {
   const state = useMultiSelectState(t6);
   let T0;
   let T1;
-  let t7;
+  let t7: 'column';
   let t8;
-  let t9;
+  let t9: 'column';
   if ($[17] !== hideIndexes || $[18] !== isDisabled || $[19] !== onCancel || $[20] !== onImagePaste || $[21] !== onOpenEditor || $[22] !== onRemoveImage || $[23] !== options.length || $[24] !== pastedContents || $[25] !== state) {
     const maxIndexWidth = options.length.toString().length;
     T1 = Box;

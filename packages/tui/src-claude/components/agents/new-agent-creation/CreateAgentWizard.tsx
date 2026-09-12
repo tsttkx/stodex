@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { isAutoMemoryEnabled } from '../../../memdir/paths.js';
 import type { Tools } from '../../../Tool.js';
@@ -24,7 +25,15 @@ type Props = {
   onCancel: () => void;
 };
 export function CreateAgentWizard(t0: Props): ReactNode {
-  const $ = _c(17);
+  const $ = c(17) as unknown[] & {
+  1: (() => React.JSX.Element);
+  3: (() => React.JSX.Element);
+  4: ((() => ReactNode)[]) | typeof MEMO_CACHE_SENTINEL;
+  8: (() => React.JSX.Element);
+  12: (((() => React.JSX.Element) | (() => ReactNode))[]);
+  13: ({}) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+};
   const {
     tools,
     existingAgents,
@@ -48,7 +57,7 @@ export function CreateAgentWizard(t0: Props): ReactNode {
     t2 = $[3];
   }
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = isAutoMemoryEnabled() ? [MemoryStep] : [];
     $[4] = t3;
   } else {
@@ -74,9 +83,9 @@ export function CreateAgentWizard(t0: Props): ReactNode {
   } else {
     t5 = $[12];
   }
-  const steps: WizardStepComponent<AgentWizardData>[] = t5;
+  const steps: WizardStepComponent[] = t5;
   let t6;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t6 = {};
     $[13] = t6;
   } else {

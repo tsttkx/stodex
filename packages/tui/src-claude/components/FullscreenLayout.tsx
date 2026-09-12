@@ -335,7 +335,7 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
     t6 = $[5];
   }
   const pillVisible = useSyncExternalStore(subscribe, t6);
-  let t7;
+  let t7: [];
   if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
     t7 = [];
     $[6] = t7;

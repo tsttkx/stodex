@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import figures from 'figures';
 import * as React from 'react';
@@ -10,7 +11,17 @@ type Props = {
   param: TextBlockParam;
 };
 export function UserCommandMessage(t0: Props): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  1: (string | null);
+  3: (string | null);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+  12: ((string | null)[]);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element);
+  18: (React.JSX.Element);
+};
   const {
     addMargin,
     param: t1
@@ -43,7 +54,7 @@ export function UserCommandMessage(t0: Props): React.ReactNode {
   if (isSkillFormat) {
     const t4 = addMargin ? 1 : 0;
     let t5;
-    if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[4] === MEMO_CACHE_SENTINEL) {
       t5 = <Text color="subtle">{figures.pointer} </Text>;
       $[4] = t5;
     } else {
@@ -80,7 +91,7 @@ export function UserCommandMessage(t0: Props): React.ReactNode {
   const content = `/${t4.join(" ")}`;
   const t5 = addMargin ? 1 : 0;
   let t6;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t6 = <Text color="subtle">{figures.pointer} </Text>;
     $[13] = t6;
   } else {

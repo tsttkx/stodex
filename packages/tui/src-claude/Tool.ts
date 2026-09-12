@@ -70,9 +70,9 @@ export type {
   WebSearchProgress,
 }
 
-import type { SpinnerMode } from './components/Spinner.js'
+import type { SpinnerMode } from './components/Spinner/types.js'
 import type { QuerySource } from './constants/querySource.js'
-import type { AppState } from './state/AppState.js'
+import type { AppState } from './state/AppStateStore.js'
 import type {
   HookProgress,
   PromptRequest,

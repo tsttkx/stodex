@@ -1,5 +1,5 @@
 import type { Key } from '@anthropic/ink'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React, { type ReactNode, useEffect, useRef, useState } from 'react';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- UP arrow exit not in Attachments bindings
 import { Box, Text, useInput } from '../../ink.js';
@@ -77,7 +77,36 @@ type Props<T> = {
   onSelectedImageIndexChange?: (index: number) => void;
 };
 export function SelectInputOption<T>(t0: Props<T>): React.ReactNode {
-  const $ = _c(100);
+  const $ = c(100) as unknown[] & {
+  1: (PastedContent[]);
+  5: (() => void);
+  9: ((string | boolean)[]);
+  13: (() => void);
+  15: ({ context: string; isActive: boolean; });
+  17: (() => void);
+  19: ({ context: string; isActive: boolean; });
+  22: (() => void);
+  24: ({ context: string; isActive: boolean; });
+  28: (() => void);
+  29: (() => void);
+  35: (() => void);
+  37: (() => void);
+  42: ({ "attachments:next": () => void; "attachments:previous": () => void; "attachments:remove": () => void; "attachments:exit": () => void; });
+  44: ({ context: string; isActive: boolean; });
+  46: ((_input: string, key: Key) => void);
+  48: ({ isActive: boolean; });
+  52: (() => void);
+  53: ((boolean | ((selected: boolean) => void) | undefined)[]);
+  56: (string);
+  58: (React.JSX.Element);
+  69: (React.JSX.Element);
+  74: (React.JSX.Element);
+  80: (React.JSX.Element);
+  86: ("" | React.JSX.Element | undefined);
+  92: (false | React.JSX.Element);
+  94: (false | React.JSX.Element);
+  99: (React.JSX.Element);
+};
   const {
     option,
     isFocused,
@@ -206,7 +235,7 @@ export function SelectInputOption<T>(t0: Props<T>): React.ReactNode {
   if ($[20] !== imageAttachments || $[21] !== onRemoveImage) {
     t13 = () => {
       if (imageAttachments.length > 0 && onRemoveImage) {
-        onRemoveImage(imageAttachments.at(-1).id);
+        onRemoveImage(imageAttachments.at(-1)!.id);
       }
     };
     $[20] = imageAttachments;

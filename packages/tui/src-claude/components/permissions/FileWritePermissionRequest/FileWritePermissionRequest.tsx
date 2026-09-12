@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { basename, relative } from 'path';
 import React, { useMemo } from 'react';
 import type { z } from 'zod/v4';
@@ -9,7 +10,7 @@ import { isENOENT } from '../../../utils/errors.js';
 import { readFileSync } from '../../../utils/fileRead.js';
 import { FilePermissionDialog } from '../FilePermissionDialog/FilePermissionDialog.js';
 import { createSingleEditDiffConfig, type FileEdit, type IDEDiffSupport } from '../FilePermissionDialog/ideDiffConfig.js';
-import type { PermissionRequestProps } from '../PermissionRequest.js';
+import type { PermissionRequestProps } from '../types.js';
 import { FileWriteToolDiff } from './FileWriteToolDiff.js';
 type FileWriteToolInput = z.infer<typeof FileWriteTool.inputSchema>;
 const ideDiffSupport: IDEDiffSupport<FileWriteToolInput> = {
@@ -36,7 +37,17 @@ const ideDiffSupport: IDEDiffSupport<FileWriteToolInput> = {
   }
 };
 export function FileWritePermissionRequest(props: PermissionRequestProps): React.ReactNode {
-  const $ = _c(30);
+  const $ = c(30) as unknown[] & {
+  1: ({ file_path: string; content: string; });
+  3: ({ fileExists: boolean; oldContent: string; });
+  4: ({ fileExists: boolean; oldContent: string; }) | typeof MEMO_CACHE_SENTINEL;
+  6: (string);
+  8: (string);
+  10: (React.JSX.Element);
+  13: (React.JSX.Element);
+  18: (React.JSX.Element);
+  29: (React.JSX.Element);
+};
   const parseInput = _temp;
   let t0;
   if ($[0] !== props.toolUseConfirm.input) {
@@ -65,7 +76,7 @@ export function FileWritePermissionRequest(props: PermissionRequestProps): React
         throw e;
       }
       let t3;
-      if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[4] === MEMO_CACHE_SENTINEL) {
         t3 = {
           fileExists: false,
           oldContent: ""

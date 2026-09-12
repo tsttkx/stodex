@@ -30,7 +30,7 @@ export function HighlightedInput(t0: Props): React.ReactNode {
           lines.push([]);
           pos = pos + 1;
         }
-        const part = parts[i];
+        const part = parts[i]!;
         if (part.length > 0) {
           lines[lines.length - 1].push({
             text: part,

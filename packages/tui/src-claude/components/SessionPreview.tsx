@@ -112,7 +112,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     }
     return t9;
   }
-  let t8;
+  let t8: [];
   if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
     t8 = [];
     $[14] = t8;
@@ -120,7 +120,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     t8 = $[14];
   }
   let t10;
-  let t9;
+  let t9: [];
   if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
     t9 = [];
     t10 = new Set();
@@ -130,7 +130,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     t10 = $[15];
     t9 = $[16];
   }
-  let t11;
+  let t11: [];
   if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
     t11 = [];
     $[17] = t11;

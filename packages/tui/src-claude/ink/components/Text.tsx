@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { ReactNode } from 'react';
 import React from 'react';
 import type { Color, Styles, TextStyles } from '../styles.js';
@@ -112,7 +112,18 @@ const memoizedStylesForWrap: Record<NonNullable<Styles['textWrap']>, Styles> = {
  * This component can display text, and change its style to make it colorful, bold, underline, italic or strikethrough.
  */
 export default function Text(t0: Props): React.ReactNode {
-  const $ = _c(29);
+  const $ = c(29) as unknown[] & {
+  1: ({ color: Color; } | undefined);
+  3: ({ backgroundColor: Color; } | undefined);
+  5: (false | { dim: true; } | undefined);
+  7: (false | { bold: true; } | undefined);
+  9: (false | { italic: true; });
+  11: (false | { underline: true; });
+  13: (false | { strikethrough: true; });
+  15: (false | { inverse: true; });
+  24: ({ inverse?: true | undefined; strikethrough?: true | undefined; underline?: true | undefined; italic?: true | undefined; bold?: true | undefined; dim?: true | undefined; backgroundColor?: Color | undefined; color?: Color | undefined; });
+  28: (React.JSX.Element);
+};
   const {
     color,
     backgroundColor,

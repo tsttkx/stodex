@@ -1,5 +1,6 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { toString as qrToString } from 'qrcode';
 import * as React from 'react';
 import { useEffect, useState } from 'react';
@@ -13,7 +14,20 @@ type Props = {
   onDone: () => void;
 };
 function SessionInfo(t0: Props): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  1: (() => void);
+  2: ((string | undefined)[]);
+  3: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: ((t0: { children: React.ReactNode; color?: keyof import("../../utils/theme.js").Theme; }) => React.ReactNode);
+  7: (React.JSX.Element);
+  8: (React.JSX.Element | React.JSX.Element[]);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+};
   const {
     onDone
   } = t0;
@@ -46,7 +60,7 @@ function SessionInfo(t0: Props): React.ReactNode {
   }
   useEffect(t1, t2);
   let t3;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t3 = {
       context: "Confirmation"
     };
@@ -57,7 +71,7 @@ function SessionInfo(t0: Props): React.ReactNode {
   useKeybinding("confirm:no", onDone, t3);
   if (!remoteSessionUrl) {
     let t4;
-    if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[4] === MEMO_CACHE_SENTINEL) {
       t4 = <Pane><Text color="warning">Not in remote mode. Start with `claude --remote` to use this command.</Text><Text dimColor={true}>(press esc to close)</Text></Pane>;
       $[4] = t4;
     } else {
@@ -72,7 +86,7 @@ function SessionInfo(t0: Props): React.ReactNode {
     const lines = qrCode.split("\n").filter(_temp3);
     const isLoading = lines.length === 0;
     T0 = Pane;
-    if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[9] === MEMO_CACHE_SENTINEL) {
       t4 = <Box marginBottom={1}><Text bold={true}>Remote session</Text></Box>;
       $[9] = t4;
     } else {
@@ -89,7 +103,7 @@ function SessionInfo(t0: Props): React.ReactNode {
     t5 = $[8];
   }
   let t6;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t6 = <Text dimColor={true}>Open in browser: </Text>;
     $[10] = t6;
   } else {
@@ -104,7 +118,7 @@ function SessionInfo(t0: Props): React.ReactNode {
     t7 = $[12];
   }
   let t8;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t8 = <Box marginTop={1}><Text dimColor={true}>(press esc to close)</Text></Box>;
     $[13] = t8;
   } else {

@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import * as React from 'react';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import type { Tools } from '../../Tool.js';
@@ -20,7 +21,27 @@ type Props = {
   onBack: () => void;
 };
 export function AgentDetail(t0: Props): React.ReactNode {
-  const $ = _c(48);
+  const $ = c(48) as unknown[] & {
+  1: (string);
+  3: (keyof import("../../utils/theme.js").Theme | undefined);
+  4: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  6: ((e: KeyboardEvent) => void);
+  8: (React.JSX.Element);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+  17: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  19: (string);
+  21: (React.JSX.Element);
+  23: (React.JSX.Element | undefined);
+  25: (React.JSX.Element | undefined);
+  27: (false | React.JSX.Element | undefined);
+  29: (false | React.JSX.Element | undefined);
+  32: (React.JSX.Element | undefined);
+  34: (false | React.JSX.Element);
+  47: (React.JSX.Element);
+};
   const {
     agent,
     tools,
@@ -46,7 +67,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
   }
   const backgroundColor = t2;
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = {
       context: "Confirmation"
     };
@@ -92,7 +113,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
     t9 = $[8];
   }
   let t10;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t10 = <Text><Text bold={true}>Description</Text> (tells Claude when to use this agent):</Text>;
     $[9] = t10;
   } else {
@@ -108,7 +129,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
   }
   const T1 = Box;
   let t12;
-  if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[12] === MEMO_CACHE_SENTINEL) {
     t12 = <Text><Text bold={true}>Tools</Text>:{" "}</Text>;
     $[12] = t12;
   } else {
@@ -126,7 +147,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
     t14 = $[16];
   }
   let t15;
-  if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[17] === MEMO_CACHE_SENTINEL) {
     t15 = <Text bold={true}>Model</Text>;
     $[17] = t15;
   } else {

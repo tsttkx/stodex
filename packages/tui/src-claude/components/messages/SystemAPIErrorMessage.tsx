@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useState } from 'react';
 import { Box, Text } from 'src/ink.js';
@@ -13,7 +14,22 @@ type Props = {
   verbose: boolean;
 };
 export function SystemAPIErrorMessage(t0: Props): React.ReactNode {
-  const $ = _c(33);
+  const $ = c(33) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  3: (number);
+  6: (({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode);
+  7: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  8: ((t0: { children: React.ReactNode; height?: number; }) => React.ReactNode);
+  9: ("error");
+  10: (string);
+  11: ("column");
+  12: (boolean);
+  16: (React.JSX.Element);
+  18: (false | React.JSX.Element);
+  23: (React.JSX.Element);
+  29: (React.JSX.Element);
+  32: (React.JSX.Element);
+};
   const {
     message: t1,
     verbose
@@ -28,7 +44,7 @@ export function SystemAPIErrorMessage(t0: Props): React.ReactNode {
   const [countdownMs, setCountdownMs] = useState(0);
   const done = countdownMs >= retryInMs;
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = () => setCountdownMs(_temp);
     $[0] = t2;
   } else {
@@ -51,9 +67,9 @@ export function SystemAPIErrorMessage(t0: Props): React.ReactNode {
   let T0;
   let T1;
   let T2;
-  let t4;
+  let t4: 'error';
   let t5;
-  let t6;
+  let t6: 'column';
   let truncated;
   if ($[4] !== error || $[5] !== verbose) {
     const formatted = formatAPIError(error);

@@ -10,7 +10,7 @@ import { Text } from '../../../ink.js';
 import { BashTool } from '../../../tools/BashTool/BashTool.js';
 import { applySedSubstitution, type SedEditInfo } from '../../../tools/BashTool/sedEditParser.js';
 import { FilePermissionDialog } from '../FilePermissionDialog/FilePermissionDialog.js';
-import type { PermissionRequestProps } from '../PermissionRequest.js';
+import type { PermissionRequestProps } from '../types.js';
 type SedEditPermissionRequestProps = PermissionRequestProps & {
   sedInfo: SedEditInfo;
 };
@@ -118,7 +118,7 @@ function SedEditPermissionRequestInner(t0: SedEditPermissionRequestProps & {
   let t2;
   bb0: {
     if (oldContent === newContent) {
-      let t3;
+      let t3: [];
       if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
         t3 = [];
         $[7] = t3;

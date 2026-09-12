@@ -1,5 +1,6 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
@@ -54,7 +55,18 @@ type Props = {
   isNarrow?: boolean;
 };
 export function Notifications(t0: Props): ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+  1: (number);
+  4: ({ percentLeft: number; isAboveWarningThreshold: boolean; isAboveErrorThreshold: boolean; isAboveAutoCompactThreshold: boolean; isAtBlockingLimit: boolean; });
+  6: (() => () => void);
+  7: (((content: Notification) => void)[]);
+  8: (null) | typeof MEMO_CACHE_SENTINEL;
+  9: (string | undefined) | typeof MEMO_CACHE_SENTINEL;
+  13: ((string | boolean | ((content: Notification) => void) | ((key: string) => void) | undefined)[]);
+  14: (() => void);
+  30: (React.JSX.Element);
+  33: (React.JSX.Element);
+};
   const {
     apiKeyStatus,
     autoUpdaterResult,
@@ -129,7 +141,7 @@ export function Notifications(t0: Props): ReactNode {
   const shouldShowAutoUpdater = !shouldShowIdeSelection || isAutoUpdating || autoUpdaterResult?.status !== "success";
   const isInOverageMode = claudeAiLimits.isUsingOverage;
   let t7;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t7 = getSubscriptionType();
     $[8] = t7;
   } else {
@@ -138,7 +150,7 @@ export function Notifications(t0: Props): ReactNode {
   const subscriptionType = t7;
   const isTeamOrEnterprise = subscriptionType === "team" || subscriptionType === "enterprise";
   let t8;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t8 = getExternalEditor();
     $[9] = t8;
   } else {

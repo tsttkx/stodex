@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * SelectEventMode is the entrypoint of the Hooks config menu, where the user
  * sees the list of available hook events.
@@ -25,7 +26,17 @@ type Props = {
   onCancel: () => void;
 };
 export function SelectEventMode(t0: Props): React.ReactNode {
-  const $ = _c(23);
+  const $ = c(23) as unknown[] & {
+  1: (string);
+  3: (false | React.JSX.Element);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: ((value: string) => void);
+  8: ([string, HookEventMetadata][]);
+  11: ({ label: string | React.JSX.Element; value: string; description: string; }[]);
+  15: (React.JSX.Element);
+  18: (React.JSX.Element);
+  22: (React.JSX.Element);
+};
   const {
     hookEventMetadata,
     hooksByEvent,
@@ -52,7 +63,7 @@ export function SelectEventMode(t0: Props): React.ReactNode {
     t2 = $[3];
   }
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = <Box flexDirection="column"><Text dimColor={true}>{figures.info} This menu is read-only. To add or modify hooks, edit settings.json directly or ask Claude.{" "}<Link url="https://code.claude.com/docs/en/hooks">Learn more</Link></Text></Box>;
     $[4] = t3;
   } else {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useMemo } from 'react';
 import { Box, Text, useTheme } from '../../../ink.js';
 import { WebFetchTool } from '../../../tools/WebFetchTool/WebFetchTool.js';
@@ -6,7 +7,7 @@ import { shouldShowAlwaysAllowOptions } from '../../../utils/permissions/permiss
 import { type OptionWithDescription, Select } from '../../CustomSelect/select.js';
 import { type UnaryEvent, usePermissionRequestLogging } from '../hooks.js';
 import { PermissionDialog } from '../PermissionDialog.js';
-import type { PermissionRequestProps } from '../PermissionRequest.js';
+import type { PermissionRequestProps } from '../types.js';
 import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js';
 import { logUnaryPermissionEvent } from '../utils.js';
 function inputToPermissionRuleContent(input: {
@@ -27,7 +28,26 @@ function inputToPermissionRuleContent(input: {
   }
 }
 export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.ReactNode {
-  const $ = _c(41);
+  const $ = c(41) as unknown[] & {
+  1: (URL);
+  2: ({ completion_type: "tool_use_single"; language_name: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  4: ({ label: string; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  6: (OptionWithDescription<string>[]);
+  8: ({ label: React.JSX.Element; value: string; });
+  9: ({ label: React.JSX.Element; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  13: ((newValue: string) => void);
+  17: (React.ReactNode);
+  19: (React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (React.JSX.Element);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  29: (() => void);
+  33: (React.JSX.Element);
+  36: (React.JSX.Element);
+  40: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     onDone,
@@ -51,9 +71,9 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
   }
   const hostname = t1.hostname;
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = {
-      completion_type: "tool_use_single",
+      completion_type: "tool_use_single" as const,
       language_name: "none"
     };
     $[2] = t2;
@@ -63,7 +83,7 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
   const unaryEvent = t2;
   usePermissionRequestLogging(toolUseConfirm, unaryEvent);
   let t3;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t3 = shouldShowAlwaysAllowOptions();
     $[3] = t3;
   } else {
@@ -71,7 +91,7 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
   }
   const showAlwaysAllowOptions = t3;
   let t4;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t4 = {
       label: "Yes",
       value: "yes"
@@ -99,7 +119,7 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
       result.push(t6);
     }
     let t5;
-    if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[9] === MEMO_CACHE_SENTINEL) {
       t5 = {
         label: <Text>No, and tell Claude what to do differently <Text bold={true}>(esc)</Text></Text>,
         value: "no"
@@ -210,7 +230,7 @@ export function WebFetchPermissionRequest(t0: PermissionRequestProps): React.Rea
     t10 = $[26];
   }
   let t11;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t11 = <Text>Do you want to allow Claude to fetch this content?</Text>;
     $[27] = t11;
   } else {

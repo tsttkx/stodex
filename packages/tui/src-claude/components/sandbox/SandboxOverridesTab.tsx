@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, color, Link, Text, useTheme } from '../../ink.js';
 import type { CommandResultDisplay } from '../../types/command.js';
@@ -12,7 +13,12 @@ type Props = {
 };
 type OverrideMode = 'open' | 'closed';
 export function SandboxOverridesTab(t0: Props): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+};
   const {
     onComplete
   } = t0;
@@ -21,7 +27,7 @@ export function SandboxOverridesTab(t0: Props): React.ReactNode {
   const currentAllowUnsandboxed = SandboxManager.areUnsandboxedCommandsAllowed();
   if (!isEnabled) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <Box flexDirection="column" paddingY={1}><Text color="subtle">Sandbox is not enabled. Enable sandbox to configure override settings.</Text></Box>;
       $[0] = t1;
     } else {
@@ -31,14 +37,14 @@ export function SandboxOverridesTab(t0: Props): React.ReactNode {
   }
   if (isLocked) {
     let t1;
-    if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[1] === MEMO_CACHE_SENTINEL) {
       t1 = <Text color="subtle">Override settings are managed by a higher-priority configuration and cannot be changed locally.</Text>;
       $[1] = t1;
     } else {
       t1 = $[1];
     }
     let t2;
-    if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[2] === MEMO_CACHE_SENTINEL) {
       t2 = <Box flexDirection="column" paddingY={1}>{t1}<Box marginTop={1}><Text dimColor={true}>Current setting:{" "}{currentAllowUnsandboxed ? "Allow unsandboxed fallback" : "Strict sandbox mode"}</Text></Box></Box>;
       $[2] = t2;
     } else {
@@ -61,7 +67,20 @@ export function SandboxOverridesTab(t0: Props): React.ReactNode {
 // above the early returns registers a down-arrow opt-in even when we return
 // static text — pressing ↓ then blurs the header with no way back.
 function OverridesSelect(t0: Props & { currentMode: OverrideMode }): React.ReactNode {
-  const $ = _c(25);
+  const $ = c(25) as unknown[] & {
+  1: (string);
+  3: ({ label: string; value: string; });
+  5: ({ label: string; value: string; });
+  8: ({ label: string; value: string; }[]);
+  10: ((value: string) => Promise<void>);
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (() => void);
+  19: (React.JSX.Element);
+  20: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  21: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  22: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  24: (React.JSX.Element);
+};
   const {
     onComplete,
     currentMode
@@ -131,7 +150,7 @@ function OverridesSelect(t0: Props & { currentMode: OverrideMode }): React.React
   }
   const handleSelect = t7;
   let t8;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t8 = <Box marginBottom={1}><Text bold={true}>Configure Overrides:</Text></Box>;
     $[11] = t8;
   } else {
@@ -160,21 +179,21 @@ function OverridesSelect(t0: Props & { currentMode: OverrideMode }): React.React
     t10 = $[19];
   }
   let t11;
-  if ($[20] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[20] === MEMO_CACHE_SENTINEL) {
     t11 = <Text dimColor={true}><Text bold={true} dimColor={true}>Allow unsandboxed fallback:</Text>{" "}When a command fails due to sandbox restrictions, Claude can retry with dangerouslyDisableSandbox to run outside the sandbox (falling back to default permissions).</Text>;
     $[20] = t11;
   } else {
     t11 = $[20];
   }
   let t12;
-  if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[21] === MEMO_CACHE_SENTINEL) {
     t12 = <Text dimColor={true}><Text bold={true} dimColor={true}>Strict sandbox mode:</Text>{" "}All bash commands invoked by the model must run in the sandbox unless they are explicitly listed in excludedCommands.</Text>;
     $[21] = t12;
   } else {
     t12 = $[21];
   }
   let t13;
-  if ($[22] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[22] === MEMO_CACHE_SENTINEL) {
     t13 = <Box flexDirection="column" marginTop={1} gap={1}>{t11}{t12}<Text dimColor={true}>Learn more:{" "}<Link url="https://code.claude.com/docs/en/sandboxing#configure-sandboxing">code.claude.com/docs/en/sandboxing#configure-sandboxing</Link></Text></Box>;
     $[22] = t13;
   } else {

@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import * as React from 'react';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
@@ -238,7 +238,19 @@ function getTaskIcon(status: Task['status']): {
   }
 }
 function TaskItem(t0: TaskItemProps): React.ReactNode {
-  const $ = _c(37);
+  const $ = c(37) as unknown[] & {
+  1: ({ icon: string; color: keyof Theme | undefined; });
+  4: (number);
+  7: (string);
+  10: (string | undefined);
+  13: (React.JSX.Element);
+  18: (React.JSX.Element);
+  22: (false | "" | React.JSX.Element | undefined);
+  25: (false | React.JSX.Element);
+  30: (React.JSX.Element);
+  33: (false | "" | React.JSX.Element | undefined);
+  36: (React.JSX.Element);
+};
   const {
     task,
     ownerColor,

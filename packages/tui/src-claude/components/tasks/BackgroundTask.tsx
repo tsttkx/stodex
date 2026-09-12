@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Text } from 'src/ink.js';
 import type { BackgroundTaskState } from 'src/tasks/types.js';
@@ -15,7 +16,41 @@ type Props = {
   maxActivityWidth?: number;
 };
 export function BackgroundTask(t0: Props): React.ReactNode {
-  const $ = _c(92);
+  const $ = c(92) as unknown[] & {
+  2: (string);
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+  11: (React.JSX.Element);
+  14: (string);
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  17: (React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (string);
+  28: (React.JSX.Element);
+  31: (React.JSX.Element);
+  34: (({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode);
+  35: (({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../../ink/src/index.js").TextProps) => React.ReactNode);
+  36: (boolean);
+  37: (string);
+  38: (string);
+  39: (React.JSX.Element);
+  41: (keyof import("../../../../ink/src/index.js").Theme | import("../../../../ink/src/index.js").Color | undefined);
+  44: (React.JSX.Element);
+  49: (React.JSX.Element);
+  53: (React.JSX.Element);
+  56: (string);
+  59: (string | undefined);
+  63: (React.JSX.Element);
+  66: (React.JSX.Element);
+  69: (string);
+  73: (React.JSX.Element);
+  76: (React.JSX.Element);
+  80: (string);
+  83: (React.JSX.Element);
+  87: (React.JSX.Element);
+  91: (React.JSX.Element);
+};
   const {
     task,
     maxActivityWidth
@@ -86,7 +121,7 @@ export function BackgroundTask(t0: Props): React.ReactNode {
           t3 = $[14];
         }
         let t4;
-        if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[15] === MEMO_CACHE_SENTINEL) {
           t4 = <Text dimColor={true}> · </Text>;
           $[15] = t4;
         } else {

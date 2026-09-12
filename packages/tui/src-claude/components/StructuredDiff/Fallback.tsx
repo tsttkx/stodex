@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import { diffWordsWithSpace, type StructuredPatchHunk } from 'diff';
 import * as React from 'react';
 import { useMemo } from 'react';
@@ -79,7 +79,11 @@ type Props = {
 // Threshold for when we show a full-line diff instead of word-level diffing
 const CHANGE_THRESHOLD = 0.4;
 export function StructuredDiffFallback(t0: Props): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  5: (React.ReactNode[]);
+  7: (React.JSX.Element[]);
+  9: (React.JSX.Element);
+};
   const {
     patch,
     dim,

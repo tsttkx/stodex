@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import stripAnsi from 'strip-ansi';
 import { Box, Text } from '../../ink.js';
@@ -17,7 +18,20 @@ type Props = {
   verbose: boolean;
 };
 export function ShellProgressMessage(t0: Props): React.ReactNode {
-  const $ = _c(30);
+  const $ = c(30) as unknown[] & {
+  1: (string);
+  5: (string[]);
+  6: (string);
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+  17: (React.JSX.Element | null);
+  20: (React.JSX.Element);
+  22: (React.JSX.Element | null);
+  26: (React.JSX.Element);
+  29: (React.JSX.Element);
+};
   const {
     output,
     fullOutput,
@@ -54,7 +68,7 @@ export function ShellProgressMessage(t0: Props): React.ReactNode {
   const displayLines = t2;
   if (!lines.length) {
     let t3;
-    if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[7] === MEMO_CACHE_SENTINEL) {
       t3 = <Text dimColor={true}>Running… </Text>;
       $[7] = t3;
     } else {

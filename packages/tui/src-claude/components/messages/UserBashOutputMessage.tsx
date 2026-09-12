@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import BashToolResultMessage from '../../tools/BashTool/BashToolResultMessage.js';
 import { extractTag } from '../../utils/uiMessages.js';
@@ -6,7 +6,12 @@ export function UserBashOutputMessage(t0: {
   content: string
   verbose?: boolean
 }): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  1: (string);
+  3: (string);
+  6: ({ stdout: string; stderr: string; });
+  9: (React.JSX.Element);
+};
   const {
     content,
     verbose

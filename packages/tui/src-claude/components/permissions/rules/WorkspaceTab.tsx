@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { useCallback, useEffect } from 'react';
@@ -23,7 +24,17 @@ type DirectoryItem = {
   isDeletable: boolean;
 };
 export function WorkspaceTab(t0: Props): React.ReactNode {
-  const $ = _c(23);
+  const $ = c(23) as unknown[] & {
+  2: (() => void);
+  3: ((boolean | ((focused: boolean) => void) | undefined)[]);
+  5: ({ path: string; isCurrent: boolean; isDeletable: boolean; }[]);
+  9: ((selectedValue: string) => void);
+  11: (() => void);
+  13: ({ label: string; value: string; }[]);
+  14: ({ label: string; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  22: (React.JSX.Element);
+};
   const {
     onExit,
     toolPermissionContext,
@@ -95,7 +106,7 @@ export function WorkspaceTab(t0: Props): React.ReactNode {
   if ($[12] !== additionalDirectories) {
     opts = additionalDirectories.map(_temp2);
     let t6;
-    if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[14] === MEMO_CACHE_SENTINEL) {
       t6 = {
         label: `Add directory${figures.ellipsis}`,
         value: "add-directory"
@@ -112,7 +123,7 @@ export function WorkspaceTab(t0: Props): React.ReactNode {
   }
   const options = opts;
   let t6;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t6 = <Box flexDirection="row" marginTop={1} marginLeft={2} gap={1}><Text>{`-  ${getOriginalCwd()}`}</Text><Text dimColor={true}>(Original working directory)</Text></Box>;
     $[15] = t6;
   } else {

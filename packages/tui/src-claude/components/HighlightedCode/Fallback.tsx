@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { extname } from 'path';
 import React, { Suspense, use, useMemo } from 'react';
 import { Ansi, Text } from '../../ink.js';
@@ -37,7 +38,16 @@ function cachedHighlight(hl: NonNullable<Awaited<ReturnType<typeof getCliHighlig
   return out;
 }
 export function HighlightedCodeFallback(t0: Props): React.ReactElement {
-  const $ = _c(20);
+  const $ = c(20) as unknown[] & {
+  1: (string);
+  3: (React.JSX.Element);
+  6: (React.JSX.Element);
+  8: (string);
+  10: (React.JSX.Element);
+  13: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: (React.JSX.Element);
+};
   const {
     code,
     filePath,
@@ -125,13 +135,18 @@ function Highlighted(t0: {
   codeWithSpaces: string
   language: string
 }): React.ReactElement {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  0: (Promise<import("../../utils/cliHighlight.js").CliHighlight | null>) | typeof MEMO_CACHE_SENTINEL;
+  4: (string);
+  7: (string);
+  9: (React.JSX.Element);
+};
   const {
     codeWithSpaces,
     language
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getCliHighlightPromise();
     $[0] = t1;
   } else {

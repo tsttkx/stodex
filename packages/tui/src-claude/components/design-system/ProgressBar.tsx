@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Text } from '../../ink.js';
 import type { Theme } from '../../utils/theme.js';
@@ -25,7 +25,12 @@ type Props = {
 };
 const BLOCKS = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
 export function ProgressBar(t0: Props): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  1: (string);
+  6: (string[]);
+  8: (string);
+  12: (React.JSX.Element);
+};
   const {
     ratio: inputRatio,
     width,

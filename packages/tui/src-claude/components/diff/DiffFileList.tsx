@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { useMemo } from 'react';
 import type { DiffFile } from '../../hooks/useDiffData.js';
@@ -12,7 +13,21 @@ type Props = {
   selectedIndex: number;
 };
 export function DiffFileList(t0: Props): React.ReactNode {
-  const $ = _c(36);
+  const $ = c(36) as unknown[] & {
+  1: ({ startIndex: number; endIndex: number; });
+  4: ({ startIndex: number; endIndex: number; });
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  12: (boolean);
+  13: (boolean);
+  14: ("column");
+  15: (false | React.JSX.Element);
+  16: (React.JSX.Element[]);
+  20: (false | React.JSX.Element);
+  24: ((file: DiffFile, index: number) => React.JSX.Element);
+  29: (false | React.JSX.Element);
+  35: (React.JSX.Element);
+};
   const {
     files,
     selectedIndex
@@ -63,7 +78,7 @@ export function DiffFileList(t0: Props): React.ReactNode {
   } = t1;
   if (files.length === 0) {
     let t2;
-    if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[5] === MEMO_CACHE_SENTINEL) {
       t2 = <Text dimColor={true}>No changed files</Text>;
       $[5] = t2;
     } else {
@@ -74,7 +89,7 @@ export function DiffFileList(t0: Props): React.ReactNode {
   let T0;
   let hasMoreBelow;
   let needsPagination;
-  let t2;
+  let t2: 'column';
   let t3;
   let t4;
   if ($[6] !== columns || $[7] !== endIndex || $[8] !== files || $[9] !== selectedIndex || $[10] !== startIndex) {
@@ -154,7 +169,13 @@ function FileItem(t0: {
   isSelected: boolean
   maxPathWidth: number
 }): React.ReactNode {
-  const $ = _c(14);
+  const $ = c(14) as unknown[] & {
+  2: (string);
+  6: (React.JSX.Element);
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element);
+  13: (React.JSX.Element);
+};
   const {
     file,
     isSelected,
@@ -184,7 +205,7 @@ function FileItem(t0: {
     t3 = $[6];
   }
   let t4;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t4 = <Box flexGrow={1} />;
     $[7] = t4;
   } else {
@@ -214,7 +235,15 @@ function FileStats(t0: {
   file: DiffFile
   isSelected: boolean
 }): React.ReactNode {
-  const $ = _c(20);
+  const $ = c(20) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+  5: (React.JSX.Element);
+  8: (false | React.JSX.Element);
+  11: (false | React.JSX.Element);
+  14: (false | React.JSX.Element);
+  19: (React.JSX.Element);
+};
   const {
     file,
     isSelected

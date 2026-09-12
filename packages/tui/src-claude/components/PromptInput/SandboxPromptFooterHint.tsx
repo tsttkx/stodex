@@ -1,17 +1,22 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Box, Text } from '../../ink.js';
 import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js';
 export function SandboxPromptFooterHint() {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  0: (() => (() => void) | undefined) | typeof MEMO_CACHE_SENTINEL;
+  1: ([]);
+  5: (React.JSX.Element);
+};
   const [recentViolationCount, setRecentViolationCount] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const detailsShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");
   let t0;
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: [];
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = () => {
       if (!SandboxManager.isSandboxingEnabled()) {
         return;

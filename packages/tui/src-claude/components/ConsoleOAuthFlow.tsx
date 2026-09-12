@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
 import { installOAuthTokens } from '../stodex/oauth.js';
@@ -345,7 +346,34 @@ type OAuthStatusMessageProps = {
   setLoginWithClaudeAi: (value: boolean) => void;
 };
 function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
-  const $ = _c(51);
+  const $ = c(51) as unknown[] & {
+  1: (React.JSX.Element);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: ({ label: React.JSX.Element; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  4: ({ label: React.JSX.Element; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  5: ({ label: React.JSX.Element; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  11: (React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  17: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  19: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  21: ("" | React.JSX.Element | null);
+  23: (false | React.JSX.Element);
+  32: (false | React.JSX.Element);
+  36: (React.JSX.Element);
+  37: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  38: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  41: (React.JSX.Element | null);
+  43: (React.JSX.Element);
+  45: (React.JSX.Element);
+  47: (React.JSX.Element | undefined);
+  50: (React.JSX.Element);
+};
   const {
     oauthStatus,
     mode,
@@ -374,14 +402,14 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
           t2 = $[1];
         }
         let t3;
-        if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[2] === MEMO_CACHE_SENTINEL) {
           t3 = <Text>Select login method:</Text>;
           $[2] = t3;
         } else {
           t3 = $[2];
         }
         let t4;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t4 = {
             label: <Text>Claude account with subscription ·{" "}<Text dimColor={true}>Pro, Max, Team, or Enterprise</Text>{false && <Text>{"\n"}<Text color="warning">[ANT-ONLY]</Text>{" "}<Text dimColor={true}>Please use this option unless you need to login to a special org for accessing sensitive data (e.g. customer data, HIPI data) with the Console option</Text></Text>}{"\n"}</Text>,
             value: "claudeai"
@@ -391,7 +419,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
           t4 = $[3];
         }
         let t5;
-        if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[4] === MEMO_CACHE_SENTINEL) {
           t5 = {
             label: <Text>Anthropic Console account ·{" "}<Text dimColor={true}>API usage billing</Text>{"\n"}</Text>,
             value: "console"
@@ -401,7 +429,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
           t5 = $[4];
         }
         let t6;
-        if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[5] === MEMO_CACHE_SENTINEL) {
           t6 = [t4, t5, {
             label: <Text>3rd-party platform ·{" "}<Text dimColor={true}>Amazon Bedrock, Microsoft Foundry, or Vertex AI</Text>{"\n"}</Text>,
             value: "platform"
@@ -451,7 +479,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
     case "platform_setup":
       {
         let t1;
-        if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[12] === MEMO_CACHE_SENTINEL) {
           t1 = <Text bold={true}>Using 3rd-party platforms</Text>;
           $[12] = t1;
         } else {
@@ -459,7 +487,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
         }
         let t2;
         let t3;
-        if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[13] === MEMO_CACHE_SENTINEL) {
           t2 = <Text>Claude Code supports Amazon Bedrock, Microsoft Foundry, and Vertex AI. Set the required environment variables, then restart Claude Code.</Text>;
           t3 = <Text>If you are part of an enterprise organization, contact your administrator for setup instructions.</Text>;
           $[13] = t2;
@@ -469,35 +497,35 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
           t3 = $[14];
         }
         let t4;
-        if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[15] === MEMO_CACHE_SENTINEL) {
           t4 = <Text bold={true}>Documentation:</Text>;
           $[15] = t4;
         } else {
           t4 = $[15];
         }
         let t5;
-        if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[16] === MEMO_CACHE_SENTINEL) {
           t5 = <Text>· Amazon Bedrock:{" "}<Link url="https://code.claude.com/docs/en/amazon-bedrock">https://code.claude.com/docs/en/amazon-bedrock</Link></Text>;
           $[16] = t5;
         } else {
           t5 = $[16];
         }
         let t6;
-        if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[17] === MEMO_CACHE_SENTINEL) {
           t6 = <Text>· Microsoft Foundry:{" "}<Link url="https://code.claude.com/docs/en/microsoft-foundry">https://code.claude.com/docs/en/microsoft-foundry</Link></Text>;
           $[17] = t6;
         } else {
           t6 = $[17];
         }
         let t7;
-        if ($[18] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[18] === MEMO_CACHE_SENTINEL) {
           t7 = <Box flexDirection="column" marginTop={1}>{t4}{t5}{t6}<Text>· Vertex AI:{" "}<Link url="https://code.claude.com/docs/en/google-vertex-ai">https://code.claude.com/docs/en/google-vertex-ai</Link></Text></Box>;
           $[18] = t7;
         } else {
           t7 = $[18];
         }
         let t8;
-        if ($[19] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[19] === MEMO_CACHE_SENTINEL) {
           t8 = <Box flexDirection="column" gap={1} marginTop={1}>{t1}<Box flexDirection="column" gap={1}>{t2}{t3}{t7}<Box marginTop={1}><Text dimColor={true}>Press <Text bold={true}>Enter</Text> to go back to login options.</Text></Box></Box></Box>;
           $[19] = t8;
         } else {
@@ -553,7 +581,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
     case "creating_api_key":
       {
         let t1;
-        if ($[37] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[37] === MEMO_CACHE_SENTINEL) {
           t1 = <Box flexDirection="column" gap={1}><Box><Spinner /><Text>Creating API key for Claude Code…</Text></Box></Box>;
           $[37] = t1;
         } else {
@@ -564,7 +592,7 @@ function OAuthStatusMessage(t0: OAuthStatusMessageProps): React.ReactNode {
     case "about_to_retry":
       {
         let t1;
-        if ($[38] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[38] === MEMO_CACHE_SENTINEL) {
           t1 = <Box flexDirection="column" gap={1}><Text color="permission">Retrying…</Text></Box>;
           $[38] = t1;
         } else {

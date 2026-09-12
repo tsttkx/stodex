@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useState } from 'react';
 import { useInterval } from 'usehooks-ts';
@@ -18,14 +19,21 @@ type Props = {
   verbose: boolean;
 };
 export function PackageManagerAutoUpdater(t0: Props): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  0: (() => Promise<void>) | typeof MEMO_CACHE_SENTINEL;
+  1: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  2: ((() => Promise<void>)[]);
+  4: (false | React.JSX.Element);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     verbose
   } = t0;
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [packageManager, setPackageManager] = useState<PackageManager>("unknown");
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = async () => {
       false || false;
       if (isAutoUpdaterDisabled()) {
@@ -57,7 +65,7 @@ export function PackageManagerAutoUpdater(t0: Props): React.ReactNode {
   const checkForUpdates = t1;
   let t2;
   let t3;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = () => {
       checkForUpdates();
     };

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import type { AutoUpdaterResult } from '../utils/autoUpdater.js';
@@ -17,7 +18,12 @@ type Props = {
   verbose: boolean;
 };
 export function AutoUpdaterWrapper(t0: Props): React.ReactNode {
-  const $ = _c(17);
+  const $ = c(17) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  1: ([]);
+  8: (React.JSX.Element);
+  16: (React.JSX.Element);
+};
   const {
     isUpdating,
     onChangeIsUpdating,
@@ -29,8 +35,8 @@ export function AutoUpdaterWrapper(t0: Props): React.ReactNode {
   const [useNativeInstaller, setUseNativeInstaller] = React.useState<boolean | null>(null);
   const [isPackageManager, setIsPackageManager] = React.useState<boolean | null>(null);
   let t1;
-  let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t2: [];
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = () => {
       const checkInstallation = async function checkInstallation() {
         if (feature("SKIP_DETECTION_WHEN_AUTOUPDATES_DISABLED") && isAutoUpdaterDisabled()) {

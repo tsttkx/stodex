@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback, useEffect, useState } from 'react';
 import { checkIsGitClean, checkNeedsClaudeAiLogin } from 'src/utils/background/remote/preconditions.js';
 import { gracefulShutdownSync } from 'src/utils/gracefulShutdown.js';
@@ -19,7 +20,19 @@ type TeleportErrorProps = {
 // re-fire on every render.
 const EMPTY_ERRORS_TO_IGNORE: ReadonlySet<TeleportLocalErrorType> = new Set();
 export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
-  const $ = _c(18);
+  const $ = c(18) as unknown[] & {
+  2: (() => Promise<void>);
+  4: (() => void);
+  5: ((() => Promise<void>)[]);
+  7: (() => void);
+  8: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  9: ((value: string) => void) | typeof MEMO_CACHE_SENTINEL;
+  11: (() => void);
+  13: (React.JSX.Element);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  17: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     onComplete,
     errorsToIgnore: t1
@@ -80,7 +93,7 @@ export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
   }
   const handleLoginComplete = t5;
   let t6;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t6 = () => {
       setIsLoggingIn(true);
     };
@@ -90,7 +103,7 @@ export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
   }
   const handleLoginWithClaudeAI = t6;
   let t7;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t7 = (value: string) => {
       if (value === "login") {
         handleLoginWithClaudeAI();
@@ -144,14 +157,14 @@ export function TeleportError(t0: TeleportErrorProps): React.ReactNode {
           return t9;
         }
         let t9;
-        if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[16] === MEMO_CACHE_SENTINEL) {
           t9 = <Box flexDirection="column"><Text dimColor={true}>Teleport requires a Claude.ai account.</Text><Text dimColor={true}>Your Claude Pro/Max subscription will be used by Claude Code.</Text></Box>;
           $[16] = t9;
         } else {
           t9 = $[16];
         }
         let t10;
-        if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[17] === MEMO_CACHE_SENTINEL) {
           t10 = <Dialog title="Log in to Claude" onCancel={onCancel}>{t9}<Select options={[{
               label: "Login with Claude account",
               value: "login"

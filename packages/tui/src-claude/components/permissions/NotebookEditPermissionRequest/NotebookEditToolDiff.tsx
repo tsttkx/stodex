@@ -1,5 +1,5 @@
 import type { StructuredPatchHunk } from 'diff'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import { relative } from 'path';
 import * as React from 'react';
 import { Suspense, use, useMemo } from 'react';
@@ -33,7 +33,10 @@ type InnerProps = {
   promise: Promise<NotebookContent | null>;
 };
 export function NotebookEditToolDiff(props: Props): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  1: (Promise<NotebookContent | null>);
+  4: (React.JSX.Element);
+};
   let t0;
   if ($[0] !== props.notebook_path) {
     t0 = getFsImplementation().readFile(props.notebook_path, {
@@ -63,7 +66,18 @@ function _temp(content: string) {
   return safeParseJSON(content) as NotebookContent | null;
 }
 function NotebookEditToolDiffInner(t0: InnerProps): React.ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+  2: (string);
+  4: (string);
+  6: ((cell: NotebookCell) => boolean);
+  10: (StructuredPatchHunk[]);
+  13: (string);
+  15: (React.JSX.Element);
+  19: (React.JSX.Element);
+  22: (React.JSX.Element);
+  30: (React.JSX.Element | React.JSX.Element[]);
+  33: (React.JSX.Element);
+};
   const {
     notebook_path,
     cell_id,

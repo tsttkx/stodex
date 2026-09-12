@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
-import type { KeyboardEvent } from '../../../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
 import { isAutoMemoryEnabled } from '../../../../memdir/paths.js';
@@ -25,7 +26,54 @@ type Props = {
   error?: string | null;
 };
 export function ConfirmStep(t0: Props): ReactNode {
-  const $ = _c(88);
+  const $ = c(88) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: ((e: KeyboardEvent) => void);
+  9: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  10: ((t0: { title?: string; color?: keyof import("../../../../utils/theme.js").Theme; children: ReactNode; subtitle?: string; footerText?: ReactNode; }) => ReactNode);
+  11: (React.JSX.Element);
+  12: (React.JSX.Element | null);
+  13: (React.JSX.Element);
+  14: (React.JSX.Element);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element);
+  17: (false | React.JSX.Element);
+  18: (false | React.JSX.Element);
+  19: (string);
+  20: (React.JSX.Element);
+  21: ("column");
+  22: (number);
+  23: (boolean);
+  24: ((e: KeyboardEvent) => void);
+  25: (React.JSX.Element);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element);
+  29: (string);
+  31: (string);
+  33: (React.JSX.Element | null);
+  34: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  35: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  37: (React.JSX.Element);
+  38: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  41: (string);
+  43: (React.JSX.Element);
+  44: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  46: (string);
+  48: (React.JSX.Element);
+  49: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  51: (string);
+  53: (React.JSX.Element);
+  54: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  56: (React.JSX.Element);
+  57: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  59: (React.JSX.Element);
+  61: ("" | React.JSX.Element | null | undefined);
+  62: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  63: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  64: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  82: (React.JSX.Element);
+  87: (React.JSX.Element);
+};
   const {
     tools,
     existingAgents,
@@ -38,7 +86,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     wizardData
   } = useWizard<AgentWizardData>();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       context: "Confirmation"
     };
@@ -49,7 +97,7 @@ export function ConfirmStep(t0: Props): ReactNode {
   useKeybinding("confirm:no", goBack, t1);
   let t2;
   if ($[1] !== onSave || $[2] !== onSaveAndEdit) {
-    t2 = e => {
+    t2 = (e: KeyboardEvent) => {
       if (e.key === "s" || e.key === "return") {
         e.preventDefault();
         onSave();
@@ -67,7 +115,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     t2 = $[3];
   }
   const handleKeyDown = t2;
-  const agent = wizardData.finalAgent;
+  const agent = wizardData.finalAgent!;
   let T0;
   let T1;
   let t10;
@@ -80,7 +128,7 @@ export function ConfirmStep(t0: Props): ReactNode {
   let t17;
   let t18;
   let t19;
-  let t3;
+  let t3: 'column';
   let t4;
   let t5;
   let t6;
@@ -119,7 +167,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     const memoryDisplayElement = t22;
     T1 = WizardDialogLayout;
     t18 = "Confirm and save";
-    if ($[34] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[34] === MEMO_CACHE_SENTINEL) {
       t19 = <Byline><KeyboardShortcutHint shortcut="s/Enter" action="save" /><KeyboardShortcutHint shortcut="e" action="edit in your editor" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="cancel" /></Byline>;
       $[34] = t19;
     } else {
@@ -131,7 +179,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     t5 = true;
     t6 = handleKeyDown;
     let t23;
-    if ($[35] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[35] === MEMO_CACHE_SENTINEL) {
       t23 = <Text bold={true}>Name</Text>;
       $[35] = t23;
     } else {
@@ -145,7 +193,7 @@ export function ConfirmStep(t0: Props): ReactNode {
       t7 = $[37];
     }
     let t24;
-    if ($[38] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[38] === MEMO_CACHE_SENTINEL) {
       t24 = <Text bold={true}>Location</Text>;
       $[38] = t24;
     } else {
@@ -154,7 +202,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     let t25;
     if ($[39] !== agent.agentType || $[40] !== wizardData.location) {
       t25 = getNewRelativeAgentFilePath({
-        source: wizardData.location,
+        source: wizardData.location!,
         agentType: agent.agentType
       });
       $[39] = agent.agentType;
@@ -171,7 +219,7 @@ export function ConfirmStep(t0: Props): ReactNode {
       t8 = $[43];
     }
     let t26;
-    if ($[44] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[44] === MEMO_CACHE_SENTINEL) {
       t26 = <Text bold={true}>Tools</Text>;
       $[44] = t26;
     } else {
@@ -193,7 +241,7 @@ export function ConfirmStep(t0: Props): ReactNode {
       t9 = $[48];
     }
     let t28;
-    if ($[49] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[49] === MEMO_CACHE_SENTINEL) {
       t28 = <Text bold={true}>Model</Text>;
       $[49] = t28;
     } else {
@@ -215,7 +263,7 @@ export function ConfirmStep(t0: Props): ReactNode {
       t10 = $[53];
     }
     t11 = memoryDisplayElement;
-    if ($[54] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[54] === MEMO_CACHE_SENTINEL) {
       t12 = <Box marginTop={1}><Text><Text bold={true}>Description</Text> (tells Claude when to use this agent):</Text></Box>;
       $[54] = t12;
     } else {
@@ -228,7 +276,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     } else {
       t13 = $[56];
     }
-    if ($[57] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[57] === MEMO_CACHE_SENTINEL) {
       t14 = <Box marginTop={1}><Text><Text bold={true}>System prompt</Text>:</Text></Box>;
       $[57] = t14;
     } else {
@@ -297,21 +345,21 @@ export function ConfirmStep(t0: Props): ReactNode {
     t20 = $[61];
   }
   let t21;
-  if ($[62] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[62] === MEMO_CACHE_SENTINEL) {
     t21 = <Text bold={true}>s</Text>;
     $[62] = t21;
   } else {
     t21 = $[62];
   }
   let t22;
-  if ($[63] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[63] === MEMO_CACHE_SENTINEL) {
     t22 = <Text bold={true}>Enter</Text>;
     $[63] = t22;
   } else {
     t22 = $[63];
   }
   let t23;
-  if ($[64] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[64] === MEMO_CACHE_SENTINEL) {
     t23 = <Box marginTop={2}><Text color="success">Press {t21} or {t22} to save,{" "}<Text bold={true}>e</Text> to save and edit</Text></Box>;
     $[64] = t23;
   } else {
@@ -360,7 +408,7 @@ function _temp3(err: string, i_0: number) {
 function _temp2(warning: string, i: number) {
   return <Text key={i} dimColor={true}>{" "}• {warning}</Text>;
 }
-function _temp(toolNames) {
+function _temp(toolNames: AgentDefinition['tools']) {
   if (toolNames === undefined) {
     return "All tools";
   }

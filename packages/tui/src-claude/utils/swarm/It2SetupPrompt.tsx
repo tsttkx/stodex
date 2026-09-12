@@ -24,7 +24,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
   const [error, setError] = useState<string | null>(null);
   const exitState = useExitOnCtrlCDWithKeybindings();
   let t1;
-  let t2;
+  let t2: [];
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = () => {
       detectPythonPackageManager().then((pm: PythonPackageManager | null) => {

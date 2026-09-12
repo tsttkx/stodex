@@ -92,7 +92,7 @@ function CloudLaunchContent(t0: {
   const {
     children
   } = t0;
-  const diamond = children[0];
+  const diamond = children[0]!;
   let label;
   let rest;
   let t1;

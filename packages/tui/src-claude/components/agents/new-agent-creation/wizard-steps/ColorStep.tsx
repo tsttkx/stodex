@@ -34,8 +34,8 @@ export function ColorStep(): ReactNode {
       updateWizardData({
         selectedColor: color,
         finalAgent: {
-          agentType: wizardData.agentType,
-          whenToUse: wizardData.whenToUse,
+          agentType: wizardData.agentType!,
+          whenToUse: wizardData.whenToUse!,
           getSystemPrompt: () => wizardData.systemPrompt,
           tools: wizardData.selectedTools,
           ...(wizardData.selectedModel ? {
@@ -44,7 +44,7 @@ export function ColorStep(): ReactNode {
           ...(color ? {
             color: color as AgentColorName
           } : {}),
-          source: wizardData.location
+          source: wizardData.location!
         }
       });
       goNext();

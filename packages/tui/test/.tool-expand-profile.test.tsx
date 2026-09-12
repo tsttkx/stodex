@@ -19,7 +19,7 @@ import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
 import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
 
-test.each(["Bash", "Grep", "Glob", "PowerShell"])("Claude %s stays collapsed on click in the prompt timeline", async (name) => {
+test.each(["Bash", "Grep", "Glob", "PowerShell"])("Claude %s groups expand and collapse on click in the prompt timeline", async (name) => {
   const frameEvents: FrameEvent[] = []
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
@@ -85,9 +85,12 @@ test.each(["Bash", "Grep", "Glob", "PowerShell"])("Claude %s stays collapsed on 
     const collapsed = await waitForScreen(stdout, screen => screen.includes(collapsedLabel))
     expect(collapsed).not.toContain("RESULT_0")
     const row = collapsed.split("\n").findIndex(line => line.includes(collapsedLabel))
-    expect(ink?.dispatchClick(collapsed.split("\n")[row]!.indexOf(collapsedLabel), row)).toBe(false)
-    const afterClick = await waitForScreen(stdout, screen => screen.includes(collapsedLabel))
-    expect(afterClick).not.toContain("RESULT_")
+    expect(ink?.dispatchClick(collapsed.split("\n")[row]!.indexOf(collapsedLabel), row)).toBe(true)
+    const expanded = await waitForScreen(stdout, screen => /RESULT_\d+/.test(screen))
+    const resultRow = expanded.split("\n").findIndex(line => /RESULT_\d+/.test(line))
+    expect(ink?.dispatchClick(expanded.split("\n")[resultRow]!.indexOf("RESULT_"), resultRow)).toBe(true)
+    const afterCollapse = await waitForScreen(stdout, screen => screen.includes(collapsedLabel))
+    expect(afterCollapse).not.toContain("RESULT_")
   } finally {
     instance.unmount()
     instance.cleanup()

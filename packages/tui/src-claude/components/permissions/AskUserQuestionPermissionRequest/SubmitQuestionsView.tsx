@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React from 'react';
 import { Box, Text } from '../../../ink.js';
@@ -19,7 +20,20 @@ type Props = {
   onFinalResponse: (value: 'submit' | 'cancel') => void;
 };
 export function SubmitQuestionsView(t0: Props): React.ReactNode {
-  const $ = _c(27);
+  const $ = c(27) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (false | React.JSX.Element);
+  10: (false | React.JSX.Element);
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: ({ type: "text"; label: string; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  15: ({ type: "text"; label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  17: (React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+};
   const {
     questions,
     currentQuestionIndex,
@@ -30,7 +44,7 @@ export function SubmitQuestionsView(t0: Props): React.ReactNode {
     onFinalResponse
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Divider color="inactive" />;
     $[0] = t1;
   } else {
@@ -47,7 +61,7 @@ export function SubmitQuestionsView(t0: Props): React.ReactNode {
     t2 = $[4];
   }
   let t3;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t3 = <PermissionRequestTitle title="Review your answers" color="text" />;
     $[5] = t3;
   } else {
@@ -82,14 +96,14 @@ export function SubmitQuestionsView(t0: Props): React.ReactNode {
     t6 = $[12];
   }
   let t7;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t7 = <Text color="inactive">Ready to submit your answers?</Text>;
     $[13] = t7;
   } else {
     t7 = $[13];
   }
   let t8;
-  if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[14] === MEMO_CACHE_SENTINEL) {
     t8 = {
       type: "text" as const,
       label: "Submit answers",
@@ -100,7 +114,7 @@ export function SubmitQuestionsView(t0: Props): React.ReactNode {
     t8 = $[14];
   }
   let t9;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t9 = [t8, {
       type: "text" as const,
       label: "Cancel",

@@ -1,10 +1,11 @@
 import type { Tool } from '../../Tool.js'
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useEffect, useMemo } from 'react';
 import type { CommandResultDisplay } from '../../types/command.js';
 import { ClaudeAuthProvider } from '../../services/mcp/auth.js';
-import type { McpClaudeAIProxyServerConfig, McpHTTPServerConfig, McpSSEServerConfig, McpStdioServerConfig } from '../../services/mcp/types.js';
+import type { MCPServerConnection, McpClaudeAIProxyServerConfig, McpHTTPServerConfig, McpSSEServerConfig, McpStdioServerConfig } from '../../services/mcp/types.js';
 import { extractAgentMcpServers, filterToolsByServer } from '../../services/mcp/utils.js';
 import { useAppState } from '../../state/AppState.js';
 import { getSessionIngressAuthToken } from '../../utils/sessionIngressAuth.js';
@@ -21,7 +22,32 @@ type Props = {
   }) => void;
 };
 export function MCPSettings(t0: Props): React.ReactNode {
-  const $ = _c(66);
+  const $ = c(66) as unknown[] & {
+  0: ({ type: "list"; }) | typeof MEMO_CACHE_SENTINEL;
+  1: ([]) | typeof MEMO_CACHE_SENTINEL;
+  3: (AgentMcpServerInfo[]);
+  5: (import("../../services/mcp/types.js").MCPServerConnection[]);
+  8: (() => () => void);
+  9: ((import("../../services/mcp/types.js").MCPServerConnection[] | Tool[])[]);
+  16: ((agentServer: AgentMcpServerInfo) => void) | typeof MEMO_CACHE_SENTINEL;
+  17: ((server: ServerInfo) => void);
+  22: (React.JSX.Element);
+  25: (Tool[]);
+  27: (() => void);
+  29: (() => void);
+  35: (React.JSX.Element);
+  37: (() => void);
+  39: (() => void);
+  45: (React.JSX.Element);
+  47: (() => void);
+  48: ((_: Tool, index: number) => void);
+  52: (React.JSX.Element);
+  55: (Tool[]);
+  57: (() => void);
+  61: (React.JSX.Element);
+  62: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  65: (React.JSX.Element);
+};
   const {
     onComplete
   } = t0;
@@ -29,17 +55,17 @@ export function MCPSettings(t0: Props): React.ReactNode {
   const agentDefinitions = useAppState(_temp2);
   const mcpClients = mcp.clients;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
-      type: "list"
+      type: "list" as const
     };
     $[0] = t1;
   } else {
     t1 = $[0];
   }
   const [viewState, setViewState] = React.useState<MCPViewState>(t1);
-  let t2;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  let t2: [];
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = [];
     $[1] = t2;
   } else {
@@ -146,7 +172,7 @@ export function MCPSettings(t0: Props): React.ReactNode {
       {
         let t10;
         let t9;
-        if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[16] === MEMO_CACHE_SENTINEL) {
           t9 = (server: ServerInfo) => setViewState({
             type: "server-menu",
             server
@@ -340,7 +366,7 @@ export function MCPSettings(t0: Props): React.ReactNode {
     case "agent-server-menu":
       {
         let t9;
-        if ($[62] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[62] === MEMO_CACHE_SENTINEL) {
           t9 = () => setViewState({
             type: "list",
             defaultTab: "Agents"

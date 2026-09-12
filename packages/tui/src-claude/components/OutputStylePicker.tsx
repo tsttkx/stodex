@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { getAllOutputStyles, OUTPUT_STYLE_CONFIG, type OutputStyleConfig } from '../constants/outputStyles.js';
@@ -27,7 +28,15 @@ export type OutputStylePickerProps = {
   isStandaloneCommand?: boolean;
 };
 export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+  0: ([]) | typeof MEMO_CACHE_SENTINEL;
+  1: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  2: ((Record<string, OutputStyleConfig | null> | undefined)[]);
+  4: ((style: string) => void);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element);
+  15: (React.JSX.Element);
+};
   const {
     initialStyle,
     onComplete,
@@ -37,8 +46,8 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   const {
     outputStyles
   } = useSettingsBoundary();
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: [];
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = [];
     $[0] = t1;
   } else {
@@ -48,7 +57,7 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   const [isLoading, setIsLoading] = useState(true);
   let t2;
   let t3;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = () => {
       (outputStyles ? Promise.resolve(outputStyles) : getAllOutputStyles(getCwd())).then((allStyles: { [styleName: string]: OutputStyleConfig | null; }) => {
         const options = mapConfigsToOptions(allStyles);
@@ -83,7 +92,7 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   const t5 = !isStandaloneCommand;
   const t6 = !isStandaloneCommand;
   let t7;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t7 = <Box marginTop={1}><Text dimColor={true}>This changes how Claude Code communicates with you</Text></Box>;
     $[5] = t7;
   } else {

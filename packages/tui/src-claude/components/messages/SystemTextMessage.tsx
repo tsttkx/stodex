@@ -557,8 +557,8 @@ function TurnDurationMessage(t0: {
       t4 = "";
       break bb0;
     }
-    const tokens = message.budgetTokens;
-    const limit = message.budgetLimit;
+    const tokens = message.budgetTokens!;
+    const limit = message.budgetLimit!;
     let t5;
     if ($[5] !== limit || $[6] !== tokens) {
       t5 = tokens >= limit ? `${formatNumber(tokens)} used (${formatNumber(limit)} min ${figures.tick})` : `${formatNumber(tokens)} / ${formatNumber(limit)} (${Math.round(tokens / limit * 100)}%)`;

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { StructuredPatchHunk } from 'diff';
 import { resolve } from 'path';
 import React, { useMemo } from 'react';
@@ -23,7 +24,35 @@ type Props = {
  * No scrolling - renders all lines (max 400 due to parsing limits).
  */
 export function DiffDetailView(t0: Props): React.ReactNode {
-  const $ = _c(53);
+  const $ = c(53) as unknown[] & {
+  0: ({ firstLine: null; fileContent: undefined; }) | typeof MEMO_CACHE_SENTINEL;
+  2: (string | null);
+  3: (string | null);
+  6: ({ firstLine: string | null; fileContent: string | undefined; });
+  8: (React.JSX.Element);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element);
+  18: (React.JSX.Element);
+  20: (React.JSX.Element);
+  21: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  22: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  24: (React.JSX.Element);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  28: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  30: (React.JSX.Element);
+  32: (React.JSX.Element);
+  34: (false | React.JSX.Element | undefined);
+  37: (React.JSX.Element);
+  38: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  44: (React.JSX.Element | React.JSX.Element[]);
+  46: (React.JSX.Element);
+  48: (false | React.JSX.Element | undefined);
+  52: (React.JSX.Element);
+};
   const {
     filePath,
     hunks,
@@ -39,7 +68,7 @@ export function DiffDetailView(t0: Props): React.ReactNode {
   bb0: {
     if (!filePath) {
       let t2;
-      if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[0] === MEMO_CACHE_SENTINEL) {
         t2 = {
           firstLine: null,
           fileContent: undefined
@@ -93,7 +122,7 @@ export function DiffDetailView(t0: Props): React.ReactNode {
       t2 = $[8];
     }
     let t3;
-    if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[9] === MEMO_CACHE_SENTINEL) {
       t3 = <Text dimColor={true}> (untracked)</Text>;
       $[9] = t3;
     } else {
@@ -108,14 +137,14 @@ export function DiffDetailView(t0: Props): React.ReactNode {
       t4 = $[11];
     }
     let t5;
-    if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[12] === MEMO_CACHE_SENTINEL) {
       t5 = <Divider padding={4} />;
       $[12] = t5;
     } else {
       t5 = $[12];
     }
     let t6;
-    if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[13] === MEMO_CACHE_SENTINEL) {
       t6 = <Text dimColor={true} italic={true}>New file not yet staged.</Text>;
       $[13] = t6;
     } else {
@@ -150,14 +179,14 @@ export function DiffDetailView(t0: Props): React.ReactNode {
       t2 = $[20];
     }
     let t3;
-    if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[21] === MEMO_CACHE_SENTINEL) {
       t3 = <Divider padding={4} />;
       $[21] = t3;
     } else {
       t3 = $[21];
     }
     let t4;
-    if ($[22] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[22] === MEMO_CACHE_SENTINEL) {
       t4 = <Box flexDirection="column"><Text dimColor={true} italic={true}>Binary file - cannot display diff</Text></Box>;
       $[22] = t4;
     } else {
@@ -183,14 +212,14 @@ export function DiffDetailView(t0: Props): React.ReactNode {
       t2 = $[26];
     }
     let t3;
-    if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[27] === MEMO_CACHE_SENTINEL) {
       t3 = <Divider padding={4} />;
       $[27] = t3;
     } else {
       t3 = $[27];
     }
     let t4;
-    if ($[28] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[28] === MEMO_CACHE_SENTINEL) {
       t4 = <Box flexDirection="column"><Text dimColor={true} italic={true}>Large file - diff exceeds 1 MB limit</Text></Box>;
       $[28] = t4;
     } else {
@@ -232,7 +261,7 @@ export function DiffDetailView(t0: Props): React.ReactNode {
     t4 = $[37];
   }
   let t5;
-  if ($[38] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[38] === MEMO_CACHE_SENTINEL) {
     t5 = <Divider padding={4} />;
     $[38] = t5;
   } else {

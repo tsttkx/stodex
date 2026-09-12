@@ -9,7 +9,7 @@ import {
   logEvent,
 } from 'src/services/analytics/index.js'
 import { sanitizeToolNameForAnalytics } from 'src/services/analytics/metadata.js'
-import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
+import type { ToolUseConfirm } from '../components/permissions/types.js'
 import { Text } from '../ink.js'
 import type {
   ToolPermissionContext,

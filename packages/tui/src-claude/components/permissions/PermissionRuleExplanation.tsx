@@ -1,5 +1,5 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
 import React from 'react';
@@ -67,7 +67,12 @@ function stringsForDecisionReason(reason: PermissionDecisionReason | undefined, 
   }
 }
 export function PermissionRuleExplanation(t0: PermissionRuleExplanationProps): React.ReactNode {
-  const $ = _c(11);
+  const $ = c(11) as unknown[] & {
+  2: (DecisionReasonStrings | null);
+  5: (React.JSX.Element);
+  7: ("" | React.JSX.Element | undefined);
+  10: (React.JSX.Element);
+};
   const {
     permissionResult,
     toolType

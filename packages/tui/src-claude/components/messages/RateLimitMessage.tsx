@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useEffect, useMemo, useState } from 'react';
 import { extraUsage } from 'src/commands/extra-usage/index.js';
 import { Box, Text } from 'src/ink.js';
@@ -50,13 +51,23 @@ type RateLimitMessageProps = {
   onOpenRateLimitOptions?: () => void;
 };
 export function RateLimitMessage(t0: RateLimitMessageProps): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+  0: (null) | typeof MEMO_CACHE_SENTINEL;
+  1: (null) | typeof MEMO_CACHE_SENTINEL;
+  2: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  5: (() => void);
+  6: ((false | (() => void) | undefined)[]);
+  8: (string | null);
+  10: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+};
   const {
     text,
     onOpenRateLimitOptions
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getSubscriptionType();
     $[0] = t1;
   } else {
@@ -64,7 +75,7 @@ export function RateLimitMessage(t0: RateLimitMessageProps): React.ReactNode {
   }
   const subscriptionType = t1;
   let t2;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = getRateLimitTier();
     $[1] = t2;
   } else {
@@ -74,7 +85,7 @@ export function RateLimitMessage(t0: RateLimitMessageProps): React.ReactNode {
   const isTeamOrEnterprise = subscriptionType === "team" || subscriptionType === "enterprise";
   const isMax20x = rateLimitTier === "default_claude_max_20x";
   let t3;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t3 = shouldProcessMockLimits() || isClaudeAISubscriber();
     $[2] = t3;
   } else {

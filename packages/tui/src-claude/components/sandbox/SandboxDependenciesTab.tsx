@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, Text } from '../../ink.js';
 import { getPlatform } from '../../utils/platform.js';
@@ -7,12 +8,23 @@ type Props = {
   depCheck: SandboxDependencyCheck;
 };
 export function SandboxDependenciesTab(t0: Props): React.ReactNode {
-  const $ = _c(24);
+  const $ = c(24) as unknown[] & {
+  0: (import("../../utils/platform.js").Platform) | typeof MEMO_CACHE_SENTINEL;
+  2: (boolean);
+  4: (boolean);
+  6: (boolean);
+  12: (React.JSX.Element);
+  13: (false | React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element);
+  16: (false | React.JSX.Element);
+  19: (React.JSX.Element);
+  23: (false | React.JSX.Element);
+};
   const {
     depCheck
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getPlatform();
     $[0] = t1;
   } else {
@@ -53,7 +65,7 @@ export function SandboxDependenciesTab(t0: Props): React.ReactNode {
     const otherErrors = depCheck.errors.filter(_temp4);
     const rgInstallHint = isMac ? "brew install ripgrep" : "apt install ripgrep";
     let t6;
-    if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[13] === MEMO_CACHE_SENTINEL) {
       t6 = isMac && <Box flexDirection="column"><Text>seatbelt: <Text color="success">built-in (macOS)</Text></Text></Box>;
       $[13] = t6;
     } else {

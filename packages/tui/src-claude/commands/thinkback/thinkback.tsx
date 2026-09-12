@@ -1,5 +1,6 @@
 import type { LoadedPlugin } from '../../types/plugin.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { execa } from 'execa';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
@@ -278,7 +279,15 @@ function ThinkbackMenu(t0: {
   skillDir: string
   hasGenerated: boolean
 }): React.ReactNode {
-  const $ = _c(19);
+  const $ = c(19) as unknown[] & {
+  1: (({ label: string; value: "play"; description: string; } | { label: string; value: "edit"; description: string; } | { label: string; value: "fix"; description: string; } | { label: string; value: "regenerate"; description: string; })[]);
+  5: ((value: MenuAction) => void);
+  7: (() => void);
+  9: (false | React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+  18: (React.JSX.Element);
+};
   const {
     onDone,
     onAction,
@@ -399,7 +408,21 @@ function ThinkbackFlow(t0: {
     options?: { display?: CommandResultDisplay; shouldQuery?: boolean },
   ) => void
 }): React.ReactNode {
-  const $ = _c(27);
+  const $ = c(27) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  2: ((message: string) => void);
+  7: (() => void);
+  8: ((string | boolean | ((message: string) => void) | null)[]);
+  10: (() => void);
+  11: ((string | null)[]);
+  13: ((action: GenerativeAction) => void);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  20: (React.JSX.Element);
+  21: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  26: (React.JSX.Element);
+};
   const {
     onDone
   } = t0;
@@ -408,7 +431,7 @@ function ThinkbackFlow(t0: {
   const [skillDir, setSkillDir] = useState<string | null>(null);
   const [hasGenerated, setHasGenerated] = useState<boolean | null>(null);
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = function handleReady(): void {
       setInstallComplete(true);
     };
@@ -509,7 +532,7 @@ function ThinkbackFlow(t0: {
       t8 = $[15];
     }
     let t9;
-    if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[16] === MEMO_CACHE_SENTINEL) {
       t9 = <Text dimColor={true}>Try running /plugin to manually install the think-back plugin.</Text>;
       $[16] = t9;
     } else {
@@ -538,7 +561,7 @@ function ThinkbackFlow(t0: {
   }
   if (!skillDir || hasGenerated === null) {
     let t8;
-    if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[21] === MEMO_CACHE_SENTINEL) {
       t8 = <Box><Spinner /><Text>Loading thinkback skill…</Text></Box>;
       $[21] = t8;
     } else {

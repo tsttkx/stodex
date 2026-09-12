@@ -1,6 +1,6 @@
 import { getHostPlatformForAnalytics } from '../../utils/env.js'
 import { type CompletionType, logUnaryEvent } from '../../utils/unaryLogging.js'
-import type { ToolUseConfirm } from './PermissionRequest.js'
+import type { ToolUseConfirm } from './types.js'
 
 export function logUnaryPermissionEvent(
   completion_type: CompletionType,

@@ -1,6 +1,7 @@
 import type { CollapsibleMessage } from '../types/message.js'
 import type { UserMessage } from '../types/message.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import type { RefObject } from 'react';
 import React, { useCallback, useMemo, useRef } from 'react';
@@ -277,7 +278,9 @@ export function MessageActionsKeybindings(t0: {
   handlers: Record<string, () => void>
   isActive: boolean
 }): null {
-  const $ = _c(2);
+  const $ = c(2) as unknown[] & {
+  1: ({ context: string; isActive: boolean; });
+};
   const {
     handlers,
     isActive
@@ -301,7 +304,25 @@ export function MessageActionsKeybindings(t0: {
 export function MessageActionsBar(t0: {
   cursor: MessageActionsState
 }): React.ReactNode {
-  const $ = _c(28);
+  const $ = c(28) as unknown[] & {
+  1: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  2: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  3: (number);
+  4: (number);
+  5: (React.JSX.Element[]);
+  6: ("column");
+  7: (number);
+  8: (number);
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  13: (React.JSX.Element);
+  14: (React.JSX.Element);
+  15: (React.JSX.Element);
+  20: (React.JSX.Element);
+  27: (React.JSX.Element);
+};
   const {
     cursor
   } = t0;
@@ -310,7 +331,7 @@ export function MessageActionsBar(t0: {
   let t1;
   let t2;
   let t3;
-  let t4;
+  let t4: 'column';
   let t5;
   let t6;
   let t7;
@@ -320,7 +341,7 @@ export function MessageActionsBar(t0: {
     t4 = "column";
     t5 = 0;
     t6 = 1;
-    if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[10] === MEMO_CACHE_SENTINEL) {
       t7 = <Box borderStyle="single" borderTop={true} borderBottom={false} borderLeft={false} borderRight={false} borderDimColor={true} />;
       $[10] = t7;
     } else {
@@ -359,7 +380,7 @@ export function MessageActionsBar(t0: {
   let t12;
   let t8;
   let t9;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t8 = <Text dimColor={true}> · </Text>;
     t9 = <Text bold={true} dimColor={false}>{figures.arrowUp}{figures.arrowDown}</Text>;
     t10 = <Text dimColor={true}> navigate · </Text>;

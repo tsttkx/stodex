@@ -25,7 +25,7 @@ function harness(input = skills, options: {
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
   stdout.resume()
   const saves: Array<{ name: string; mode: NonNullable<SkillInfo["mode"]> }> = []
-  const result = { closed: false }
+  const result = { closed: false, frames: 0 }
   function Panel() {
     const [items, setItems] = useState(input)
     return <SkillsPanel skills={items} configDirectory="C:\\config" directory="D:\\project" onDone={() => { result.closed = true }} onModeChange={async (name, mode) => {
@@ -40,6 +40,7 @@ function harness(input = skills, options: {
     stdout: stdout as unknown as NodeJS.WriteStream,
     stdin: stdin as unknown as NodeJS.ReadStream,
     patchConsole: false,
+    onFrame: () => { result.frames++ },
   })
   const ink = instances.get(stdout as unknown as NodeJS.WriteStream)!
   ink.setAltScreenActive(true)
@@ -51,9 +52,9 @@ function harness(input = skills, options: {
     rows, saves, result, stdout, stdin,
     text: () => rows().join("\n"),
     async key(value: string, check?: () => boolean) {
-      const previous = (ink as unknown as { frontFrame: Frame }).frontFrame
+      const previous = result.frames
       stdin.write(value)
-      await waitFor(check ?? (() => (ink as unknown as { frontFrame: Frame }).frontFrame !== previous || result.closed), () => rows().join("\n"))
+      await waitFor(check ?? (() => result.frames !== previous || result.closed), () => rows().join("\n"))
     },
     cleanup() { instance.unmount(); instance.cleanup() },
   }

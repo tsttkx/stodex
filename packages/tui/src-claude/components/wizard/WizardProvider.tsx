@@ -30,7 +30,7 @@ export function WizardProvider<T extends Record<string, unknown>>(t0: WizardProv
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [wizardData, setWizardData] = useState<T>(initialData);
   const [isCompleted, setIsCompleted] = useState(false);
-  let t4;
+  let t4: [];
   if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
     t4 = [];
     $[2] = t4;

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode } from 'react';
 import { Box } from '../../../../ink.js';
 import type { SettingSource } from '../../../../utils/settings/constants.js';
@@ -10,14 +11,21 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import type { AgentWizardData } from '../types.js';
 export function LocationStep(): ReactNode {
-  const $ = _c(11);
+  const $ = c(11) as unknown[] & {
+  0: ({ label: string; value: SettingSource; }) | typeof MEMO_CACHE_SENTINEL;
+  1: ({ label: string; value: SettingSource; }[]) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: ((value: string) => void);
+  7: (() => void);
+  10: (React.JSX.Element);
+};
   const {
     goNext,
     updateWizardData,
     cancel
   } = useWizard<AgentWizardData>();
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       label: "Project (.claude/agents/)",
       value: "projectSettings" as SettingSource
@@ -27,7 +35,7 @@ export function LocationStep(): ReactNode {
     t0 = $[0];
   }
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = [t0, {
       label: "Personal (~/.claude/agents/)",
       value: "userSettings" as SettingSource
@@ -38,7 +46,7 @@ export function LocationStep(): ReactNode {
   }
   const locationOptions = t1;
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="cancel" /></Byline>;
     $[2] = t2;
   } else {

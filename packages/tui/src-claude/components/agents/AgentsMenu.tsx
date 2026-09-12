@@ -55,7 +55,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
     allAgents,
     activeAgents: agents
   } = agentDefinitions;
-  let t2;
+  let t2: [];
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = [];
     $[1] = t2;

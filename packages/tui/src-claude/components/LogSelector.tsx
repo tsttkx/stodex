@@ -569,7 +569,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let t29;
   bb2: {
     if (!isResumeWithRenameEnabled) {
-      let t30;
+      let t30: [];
       if ($[65] === Symbol.for("react.memo_cache_sentinel")) {
         t30 = [];
         $[65] = t30;
@@ -584,7 +584,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
       const sessionGroups = groupLogsBySessionId(displayedLogs);
       t30 = Array.from(sessionGroups.entries()).map(t31 => {
         const [sessionId, groupLogs] = t31;
-        const latestLog = groupLogs[0];
+        const latestLog = groupLogs[0]!;
         const indexInFiltered = displayedLogs.indexOf(latestLog);
         const snippet_0 = snippets.get(latestLog);
         const snippetStr = snippet_0 ? formatSnippet(snippet_0, highlightColor) : null;
@@ -658,7 +658,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let t30;
   bb3: {
     if (isResumeWithRenameEnabled) {
-      let t31;
+      let t31: [];
       if ($[72] === Symbol.for("react.memo_cache_sentinel")) {
         t31 = [];
         $[72] = t31;
@@ -872,7 +872,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   React.useEffect(t36, t37);
   let t38;
-  let t39;
+  let t39: [];
   if ($[105] === Symbol.for("react.memo_cache_sentinel")) {
     t38 = () => () => {
       agenticSearchAbortRef.current?.abort();
@@ -896,7 +896,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
           setFocusedNode(treeNodes[0]);
         } else {
           if (!isResumeWithRenameEnabled && displayedLogs.length > 0) {
-            const firstLog = displayedLogs[0];
+            const firstLog = displayedLogs[0]!;
             setFocusedNode({
               id: "0",
               value: {

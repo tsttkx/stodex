@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream"
 import { renderSync, ThemeProvider } from "@anthropic/ink"
 import type { SessionMessage, ToolPart } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
+import figures from "figures"
 import React from "react"
 import stripAnsi from "strip-ansi"
 import { ContextProgress } from "../src-ink/context-progress"
@@ -620,7 +621,7 @@ test("CCB question choices align wrapped labels and descriptions", () => {
   )
   const lines = out.split(/\r?\n/)
 
-  expect(lines.some((line) => line.startsWith("  [ ] 只写任务说明书"))).toBe(true)
+  expect(lines.some((line) => line.startsWith(`${figures.pointer} [ ] 只写任务说明书`))).toBe(true)
   expect(lines.some((line) => line.startsWith("      minm 文件夹里写一份"))).toBe(true)
   expect(lines.some((line) => line.startsWith("  [ ] 直接实现应用代码"))).toBe(true)
   expect(lines.some((line) => line.startsWith("      minm 文件夹里直接实现"))).toBe(true)

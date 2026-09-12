@@ -1,5 +1,6 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import * as React from 'react';
 import { Box, Text, color } from '../../ink.js';
@@ -46,14 +47,72 @@ import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
 import { renderModelSetting } from '../../utils/model/model.js';
 const LEFT_PANEL_MAX_WIDTH = 50;
 export function LogoV2(): React.ReactNode {
-  const $ = _c(94);
+  const $ = c(94) as unknown[] & {
+  0: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  1: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  2: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  4: ((boolean | import("../../utils/config.js").GlobalConfig)[]);
+  5: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  7: (() => void);
+  8: (boolean[]);
+  11: (() => void);
+  12: (boolean[]);
+  14: (string);
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+  17: (React.JSX.Element);
+  18: (React.JSX.Element | null);
+  19: (false | React.JSX.Element);
+  20: (React.JSX.Element);
+  21: ("" | React.JSX.Element | undefined);
+  24: ("" | React.JSX.Element | undefined);
+  25: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  26: (boolean);
+  27: (boolean);
+  28: (boolean);
+  30: (React.JSX.Element);
+  31: (string) | typeof MEMO_CACHE_SENTINEL;
+  33: ({ content: string; position: "top"; align: "start"; offset: number; });
+  34: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  36: (React.JSX.Element);
+  37: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  38: (React.JSX.Element);
+  39: (React.JSX.Element | null);
+  41: (false | React.JSX.Element);
+  42: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  43: (boolean);
+  45: ({ content: string; position: "top"; align: "start"; offset: number; });
+  47: (React.JSX.Element);
+  48: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  50: (React.JSX.Element);
+  52: (React.JSX.Element);
+  55: (React.JSX.Element);
+  59: (React.JSX.Element);
+  61: (false | React.JSX.Element);
+  67: (React.JSX.Element);
+  71: (React.JSX.Element);
+  74: (React.JSX.Element);
+  75: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  76: (React.JSX.Element);
+  77: (React.JSX.Element | null);
+  78: (false | React.JSX.Element);
+  79: (React.JSX.Element);
+  80: ("" | React.JSX.Element | undefined);
+  83: ("" | React.JSX.Element | undefined);
+  85: (false | React.JSX.Element);
+  86: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  87: (boolean);
+  88: (boolean);
+  89: (boolean);
+  93: (React.JSX.Element);
+};
   const activities = getRecentActivitySync();
   const username = getGlobalConfig().oauthAccount?.displayName ?? "";
   const {
     columns
   } = useTerminalSize();
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = shouldShowProjectOnboarding();
     $[0] = t0;
   } else {
@@ -61,7 +120,7 @@ export function LogoV2(): React.ReactNode {
   }
   const showOnboarding = t0;
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = SandboxManager.isSandboxingEnabled();
     $[1] = t1;
   } else {
@@ -90,7 +149,7 @@ export function LogoV2(): React.ReactNode {
     hasReleaseNotes
   } = checkForReleaseNotesSync(config.lastReleaseNotesSeen);
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = () => {
       const currentConfig = getGlobalConfig();
       if (currentConfig.lastReleaseNotesSeen === MACRO.VERSION) {
@@ -115,7 +174,7 @@ export function LogoV2(): React.ReactNode {
   }
   useEffect(t2, t3);
   let t4;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = !hasReleaseNotes && !showOnboarding && !isEnvTruthy(process.env.CLAUDE_CODE_FORCE_FULL_LOGO);
     $[5] = t4;
   } else {
@@ -185,7 +244,7 @@ export function LogoV2(): React.ReactNode {
     let t15;
     let t16;
     let t17;
-    if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[15] === MEMO_CACHE_SENTINEL) {
       t11 = <CondensedLogo />;
       t12 = <VoiceModeNotice />;
       t13 = <Opus1mMergeNotice />;
@@ -222,7 +281,7 @@ export function LogoV2(): React.ReactNode {
     let t20;
     let t21;
     let t22;
-    if ($[25] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[25] === MEMO_CACHE_SENTINEL) {
       t19 = false;
       t20 = false;
       t21 = false;
@@ -255,7 +314,7 @@ export function LogoV2(): React.ReactNode {
     let welcomeMessage = formatWelcomeMessage(username);
     if (stringWidth(welcomeMessage) > columns - 4) {
       let t11;
-      if ($[31] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[31] === MEMO_CACHE_SENTINEL) {
         t11 = formatWelcomeMessage(null);
         $[31] = t11;
       } else {
@@ -269,8 +328,8 @@ export function LogoV2(): React.ReactNode {
     if ($[32] !== compactBorderTitle) {
       t11 = {
         content: compactBorderTitle,
-        position: "top",
-        align: "start",
+        position: "top" as const,
+        align: "start" as const,
         offset: 1
       };
       $[32] = compactBorderTitle;
@@ -279,7 +338,7 @@ export function LogoV2(): React.ReactNode {
       t11 = $[33];
     }
     let t12;
-    if ($[34] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[34] === MEMO_CACHE_SENTINEL) {
       t12 = <Box marginY={1}><Clawd /></Box>;
       $[34] = t12;
     } else {
@@ -296,7 +355,7 @@ export function LogoV2(): React.ReactNode {
     let t14;
     let t15;
     let t16;
-    if ($[37] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[37] === MEMO_CACHE_SENTINEL) {
       t14 = <VoiceModeNotice />;
       t15 = <Opus1mMergeNotice />;
       t16 = ChannelsNoticeModule && <ChannelsNoticeModule.ChannelsNotice />;
@@ -318,7 +377,7 @@ export function LogoV2(): React.ReactNode {
     }
     let t18;
     let t19;
-    if ($[42] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[42] === MEMO_CACHE_SENTINEL) {
       t18 = false;
       t19 = false;
       $[42] = t18;
@@ -348,8 +407,8 @@ export function LogoV2(): React.ReactNode {
   if ($[44] !== borderTitle) {
     t14 = {
       content: borderTitle,
-      position: "top",
-      align: "start",
+      position: "top" as const,
+      align: "start" as const,
       offset: 3
     };
     $[44] = borderTitle;
@@ -370,7 +429,7 @@ export function LogoV2(): React.ReactNode {
     t18 = $[47];
   }
   let t19;
-  if ($[48] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[48] === MEMO_CACHE_SENTINEL) {
     t19 = <Clawd />;
     $[48] = t19;
   } else {
@@ -457,7 +516,7 @@ export function LogoV2(): React.ReactNode {
   let t32;
   let t33;
   let t34;
-  if ($[75] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[75] === MEMO_CACHE_SENTINEL) {
     t29 = <VoiceModeNotice />;
     t30 = <Opus1mMergeNotice />;
     t31 = ChannelsNoticeModule && <ChannelsNoticeModule.ChannelsNotice />;
@@ -499,7 +558,7 @@ export function LogoV2(): React.ReactNode {
   let t38;
   let t39;
   let t40;
-  if ($[86] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[86] === MEMO_CACHE_SENTINEL) {
     t37 = false;
     t38 = false;
     t39 = false;

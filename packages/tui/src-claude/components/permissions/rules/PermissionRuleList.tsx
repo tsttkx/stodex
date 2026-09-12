@@ -495,7 +495,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   const hasDenials = t1.length > 0;
   const defaultTab: TabType = initialTab ?? (hasDenials ? "recent" : "allow");
-  let t2;
+  let t2: [];
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = [];
     $[1] = t2;

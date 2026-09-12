@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Text } from '../ink.js';
 import { Select } from './CustomSelect/index.js';
@@ -14,7 +15,16 @@ type Props = {
  * Allows user to choose whether to downgrade or stay on current version.
  */
 export function ChannelDowngradeDialog(t0: Props): React.ReactNode {
-  const $ = _c(17);
+  const $ = c(17) as unknown[] & {
+  1: ((value: ChannelDowngradeChoice) => void);
+  3: (() => void);
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: ({ label: string; value: ChannelDowngradeChoice; }) | typeof MEMO_CACHE_SENTINEL;
+  9: ({ label: string; value: ChannelDowngradeChoice; }[]);
+  12: (React.JSX.Element);
+  16: (React.JSX.Element);
+};
   const {
     currentVersion,
     onChoice
@@ -50,14 +60,14 @@ export function ChannelDowngradeDialog(t0: Props): React.ReactNode {
     t3 = $[5];
   }
   let t4;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t4 = <Text dimColor={true}>How would you like to handle this?</Text>;
     $[6] = t4;
   } else {
     t4 = $[6];
   }
   let t5;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t5 = {
       label: "Allow possible downgrade to stable version",
       value: "downgrade" as ChannelDowngradeChoice

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { Box, Text } from '../ink.js';
 import * as React from 'react';
@@ -312,7 +313,17 @@ type BriefSpinnerProps = {
   overrideMessage?: string | null;
 };
 function BriefSpinner(t0: BriefSpinnerProps): React.ReactNode {
-  const $ = _c(31);
+  const $ = c(31) as unknown[] & {
+  1: (() => () => void);
+  2: (SpinnerMode[]);
+  5: (string);
+  7: (number);
+  13: ({ before: string; shimmer: string; after: string; });
+  17: (number);
+  24: (React.JSX.Element);
+  27: (React.JSX.Element | null);
+  30: (React.JSX.Element);
+};
   const {
     mode,
     overrideMessage
@@ -447,7 +458,12 @@ function _temp4() {
   return sample(getSpinnerVerbs()) ?? "Working";
 }
 export function BriefIdleStatus(): React.ReactNode {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element | null);
+  5: (React.JSX.Element | null);
+  8: (React.JSX.Element);
+};
   const connStatus = useAppState(_temp7);
   const runningCount = useAppState(_temp8);
   const {
@@ -459,7 +475,7 @@ export function BriefIdleStatus(): React.ReactNode {
   const rightText = runningCount > 0 ? `${runningCount} in background` : "";
   if (!leftText && !rightText) {
     let t0;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t0 = <Box height={2} />;
       $[0] = t0;
     } else {
@@ -503,13 +519,18 @@ function _temp7(s: import("../state/AppStateStore.js").AppState) {
   return s.remoteConnectionStatus;
 }
 export function Spinner(): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const settings = useSettings();
   const reducedMotion = settings.prefersReducedMotion ?? false;
   const [ref, time] = useAnimationFrame(reducedMotion ? null : 120);
   if (reducedMotion) {
     let t0;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t0 = <Text color="text">●</Text>;
       $[0] = t0;
     } else {

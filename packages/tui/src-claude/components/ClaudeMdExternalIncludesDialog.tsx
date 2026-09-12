@@ -19,7 +19,7 @@ export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
     isStandaloneDialog,
     externalIncludes
   } = t0;
-  let t1;
+  let t1: [];
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = [];
     $[0] = t1;

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { Suspense, use, useState } from 'react';
 import { Box, Text } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
@@ -9,7 +10,11 @@ import { ShimmerChar } from '../Spinner/ShimmerChar.js';
 import { useShimmerAnimation } from '../Spinner/useShimmerAnimation.js';
 const LOADING_MESSAGE = 'Loading explanation…';
 function ShimmerLoadingText(): React.ReactNode {
-  const $ = _c(7);
+  const $ = c(7) as unknown[] & {
+  1: (React.JSX.Element[]);
+  3: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const [ref, glimmerIndex] = useShimmerAnimation("responding", LOADING_MESSAGE, false);
   let t0;
   if ($[0] !== glimmerIndex) {
@@ -90,9 +95,14 @@ function createExplanationPromise(props: PermissionExplanationProps): Promise<Pe
  * to avoid consuming tokens for explanations users never view.
  */
 export function usePermissionExplainerUI(props: PermissionExplanationProps): ExplainerState {
-  const $ = _c(9);
+  const $ = c(9) as unknown[] & {
+  0: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  4: (() => void);
+  5: ({ context: string; isActive: boolean; }) | typeof MEMO_CACHE_SENTINEL;
+  8: ({ visible: boolean; enabled: boolean; promise: Promise<PermissionExplanationType | null> | null; });
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = isPermissionExplainerEnabled();
     $[0] = t0;
   } else {
@@ -120,7 +130,7 @@ export function usePermissionExplainerUI(props: PermissionExplanationProps): Exp
     t1 = $[4];
   }
   let t2;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Confirmation",
       isActive: enabled
@@ -156,14 +166,24 @@ function _temp(v: boolean) {
 function ExplanationResult(t0: {
   promise: Promise<PermissionExplanationType | null>
 }): React.ReactNode {
-  const $ = _c(21);
+  const $ = c(21) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+  6: ("success" | "error" | "warning");
+  8: (string);
+  11: (React.JSX.Element);
+  13: (React.JSX.Element);
+  16: (React.JSX.Element);
+  20: (React.JSX.Element);
+};
   const {
     promise
   } = t0;
   const explanation = use(promise);
   if (!explanation) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <Box marginTop={1}><Text dimColor={true}>Explanation unavailable</Text></Box>;
       $[0] = t1;
     } else {
@@ -249,7 +269,10 @@ export function PermissionExplainerContent(t0: {
   visible: boolean
   promise: Promise<PermissionExplanationType | null> | null
 }): React.ReactNode {
-  const $ = _c(3);
+  const $ = c(3) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+};
   const {
     visible,
     promise
@@ -258,7 +281,7 @@ export function PermissionExplainerContent(t0: {
     return null;
   }
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Box marginTop={1}><ShimmerLoadingText /></Box>;
     $[0] = t1;
   } else {

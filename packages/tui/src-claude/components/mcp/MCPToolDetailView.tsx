@@ -1,5 +1,6 @@
 import type { ExitState } from '../../hooks/useExitOnCtrlCD.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { ScrollBox, useInput, useTerminalSize, type ScrollBoxHandle } from '@anthropic/ink';
 import { useModalOrTerminalSize } from '../../context/modalContext.js';
@@ -16,7 +17,27 @@ type Props = {
   onBack: () => void;
 };
 export function MCPToolDetailView(t0: Props): React.ReactNode {
-  const $ = _c(44);
+  const $ = c(44) as unknown[] & {
+  2: (string);
+  3: (string);
+  5: (boolean);
+  7: (boolean);
+  9: (boolean);
+  11: (() => void);
+  12: (Tool[]);
+  14: (false | React.JSX.Element);
+  16: (false | React.JSX.Element);
+  18: (false | React.JSX.Element);
+  23: (React.JSX.Element);
+  24: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  29: (React.JSX.Element);
+  31: ("" | React.JSX.Element);
+  33: (false | React.JSX.Element | undefined);
+  38: (React.JSX.Element);
+  43: (React.JSX.Element);
+};
   const {
     tool,
     server,
@@ -136,7 +157,7 @@ export function MCPToolDetailView(t0: Props): React.ReactNode {
   }
   const titleContent = t10;
   let t11;
-  if ($[24] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[24] === MEMO_CACHE_SENTINEL) {
     t11 = <Text bold={true}>Tool name: </Text>;
     $[24] = t11;
   } else {
@@ -151,7 +172,7 @@ export function MCPToolDetailView(t0: Props): React.ReactNode {
     t12 = $[26];
   }
   let t13;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t13 = <Text bold={true}>Full name: </Text>;
     $[27] = t13;
   } else {
