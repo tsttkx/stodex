@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import React, { useMemo } from 'react';
 import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
@@ -13,7 +13,18 @@ type Props = {
   hideSubmitTab?: boolean;
 };
 export function QuestionNavigationBar(t0: Props): React.ReactNode {
-  const $ = _c(39);
+  const $ = c(39) as unknown[] & {
+  4: string[];
+  13: (header: string, index: number) => string;
+  21: React.JSX.Element[];
+  25: (question: Question, index: number) => React.JSX.Element;
+  7: (string[]);
+  9: ((q: { question: string; header: string; options: { label: string; description: string; preview?: string | undefined; }[]; multiSelect: boolean; }, index: number) => string);
+  16: (false | React.JSX.Element);
+  29: (false | React.JSX.Element);
+  33: (false | React.JSX.Element);
+  38: (React.JSX.Element);
+};
   const {
     questions,
     currentQuestionIndex,
@@ -69,7 +80,7 @@ export function QuestionNavigationBar(t0: Props): React.ReactNode {
       const widthPerOtherTab = Math.max(6, Math.floor(remainingWidth / Math.max(otherTabCount, 1)));
       let t3;
       if ($[10] !== currentQuestionIndex || $[11] !== currentTabWidth || $[12] !== widthPerOtherTab) {
-        t3 = (header_1, index_1) => {
+        t3 = (header_1: string, index_1: number) => {
           if (index_1 === currentQuestionIndex) {
             const maxTextWidth = currentTabWidth - 2 - 2;
             return truncateToWidth(header_1, maxTextWidth);
@@ -110,7 +121,7 @@ export function QuestionNavigationBar(t0: Props): React.ReactNode {
   if ($[17] !== answers || $[18] !== currentQuestionIndex || $[19] !== questions || $[20] !== tabDisplayTexts) {
     let t5;
     if ($[22] !== answers || $[23] !== currentQuestionIndex || $[24] !== tabDisplayTexts) {
-      t5 = (q_1, index_2) => {
+      t5 = (q_1: Question, index_2: number) => {
         const isSelected = index_2 === currentQuestionIndex;
         const isAnswered = q_1?.question && !!answers[q_1.question];
         const checkbox = isAnswered ? figures.checkboxOn : figures.checkboxOff;

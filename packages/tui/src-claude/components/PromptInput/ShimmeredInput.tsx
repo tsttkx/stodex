@@ -1,5 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { Ansi, Box, Text, useAnimationFrame } from '../../ink.js';
 import { segmentTextByHighlights, type TextHighlight } from '../../utils/textHighlighting.js';
 import { ShimmerChar } from '../Spinner/ShimmerChar.js';
@@ -13,7 +13,16 @@ type LinePart = {
   start: number;
 };
 export function HighlightedInput(t0: Props): React.ReactNode {
-  const $ = _c(23);
+  const $ = c(23) as unknown[] & {
+  17: React.JSX.Element[];
+  19: (lineParts: LinePart[], lineIndex: number) => React.JSX.Element;
+  2: (LinePart[][]);
+  4: (boolean);
+  8: (number);
+  9: (number);
+  14: ({ lines: LinePart[][]; hasShimmer: boolean; sweepStart: number; cycleLength: number; });
+  22: (React.JSX.Element);
+};
   const {
     text,
     highlights
@@ -108,9 +117,11 @@ export function HighlightedInput(t0: Props): React.ReactNode {
   if ($[15] !== glimmerIndex || $[16] !== lines_0) {
     let t4;
     if ($[18] !== glimmerIndex) {
-      t4 = (lineParts, lineIndex) => <Box key={lineIndex}>{lineParts.length === 0 ? <Text> </Text> : lineParts.map((part_0, partIndex) => {
-          if (part_0.highlight?.shimmerColor && part_0.highlight.color) {
-            return <Text key={partIndex}>{part_0.text.split("").map((char, charIndex) => <ShimmerChar key={charIndex} char={char} index={part_0.start + charIndex} glimmerIndex={glimmerIndex} messageColor={part_0.highlight.color} shimmerColor={part_0.highlight.shimmerColor} />)}</Text>;
+      t4 = (lineParts: LinePart[], lineIndex: number) => <Box key={lineIndex}>{lineParts.length === 0 ? <Text> </Text> : lineParts.map((part_0, partIndex) => {
+          const shimmerColor = part_0.highlight?.shimmerColor;
+          const messageColor = part_0.highlight?.color;
+          if (shimmerColor && messageColor) {
+            return <Text key={partIndex}>{part_0.text.split("").map((char, charIndex) => <ShimmerChar key={charIndex} char={char} index={part_0.start + charIndex} glimmerIndex={glimmerIndex} messageColor={messageColor} shimmerColor={shimmerColor} />)}</Text>;
           }
           return <Text key={partIndex} color={part_0.highlight?.color} dimColor={part_0.highlight?.dimColor} inverse={part_0.highlight?.inverse}><Ansi>{part_0.text}</Ansi></Text>;
         })}</Box>;

@@ -1,8 +1,9 @@
 import type { AppState } from '../../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { useCallback, useState } from 'react';
-import type { KeyboardEvent } from '../../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../../ink.js';
 import { useAppState } from '../../../state/AppState.js';
 import type { Question, QuestionOption } from '../../../tools/AskUserQuestionTool/AskUserQuestionTool.js';
@@ -42,7 +43,37 @@ type Props = {
   onRemoveImage?: (id: number) => void;
 };
 export function QuestionView(t0: Props): React.ReactNode {
-  const $ = _c(114);
+  const $ = c(114) as unknown[] & {
+  11: (event: KeyboardEvent) => void;
+  0: (string | null) | typeof MEMO_CACHE_SENTINEL;
+  2: ((value: string) => void);
+  3: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  4: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  15: ((currentValue: string, setValue: (value: string) => void) => Promise<void>);
+  16: (string);
+  17: (OptionWithDescription<string>[]);
+  21: ((currentValue: string, setValue: (value: string) => void) => Promise<void>);
+  25: ((value_0: string) => void);
+  29: ({ type: "input"; value: string; label: string; placeholder: string; initialValue: string; onChange: (value_0: string) => void; });
+  46: (React.JSX.Element);
+  49: (false | "" | React.JSX.Element | undefined);
+  50: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  55: (React.JSX.Element);
+  57: (React.JSX.Element);
+  75: (React.JSX.Element);
+  76: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  79: (React.JSX.Element);
+  82: (React.JSX.Element);
+  85: (React.JSX.Element);
+  90: (false | React.JSX.Element);
+  93: (React.JSX.Element);
+  95: (string | React.JSX.Element);
+  97: (false | "" | React.JSX.Element | null);
+  100: (React.JSX.Element);
+  105: (React.JSX.Element);
+  109: (React.JSX.Element);
+  113: (React.JSX.Element);
+};
   const {
     question,
     questions,
@@ -72,7 +103,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   const [footerIndex, setFooterIndex] = useState(0);
   const [isOtherFocused, setIsOtherFocused] = useState(false);
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     const editor = getExternalEditor();
     t2 = editor ? toIDEDisplayName(editor) : null;
     $[0] = t2;
@@ -94,7 +125,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   }
   const handleFocus = t3;
   let t4;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t4 = () => {
       setIsFooterFocused(true);
     };
@@ -104,7 +135,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   }
   const handleDownFromLastItem = t4;
   let t5;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t5 = () => {
       setIsFooterFocused(false);
     };
@@ -115,7 +146,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   const handleUpFromFooter = t5;
   let t6;
   if ($[5] !== footerIndex || $[6] !== isFooterFocused || $[7] !== isInPlanMode || $[8] !== onCancel || $[9] !== onFinishPlanInterview || $[10] !== onRespondToClaude) {
-    t6 = e => {
+    t6 = (e: KeyboardEvent) => {
       if (!isFooterFocused) {
         return;
       }
@@ -161,7 +192,7 @@ export function QuestionView(t0: Props): React.ReactNode {
   }
   const handleKeyDown = t6;
   let handleOpenEditor;
-  let questionText;
+  let questionText: string;
   let t7;
   if ($[12] !== onUpdateQuestionState || $[13] !== question || $[14] !== questionStates) {
     const textOptions: OptionWithDescription<string>[] = question.options.map(_temp2);
@@ -270,7 +301,7 @@ export function QuestionView(t0: Props): React.ReactNode {
     t8 = $[49];
   }
   let t9;
-  if ($[50] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[50] === MEMO_CACHE_SENTINEL) {
     t9 = <Box marginTop={-1}><Divider color="inactive" /></Box>;
     $[50] = t9;
   } else {
@@ -333,7 +364,7 @@ export function QuestionView(t0: Props): React.ReactNode {
     t12 = $[75];
   }
   let t13;
-  if ($[76] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[76] === MEMO_CACHE_SENTINEL) {
     t13 = <Divider color="inactive" />;
     $[76] = t13;
   } else {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { UUID } from 'crypto';
 import React, { useCallback } from 'react';
 import { Box, Text } from '../ink.js';
@@ -18,7 +19,27 @@ type Props = {
   onSelect: (log: LogOption) => void;
 };
 export function SessionPreview(t0: Props): React.ReactNode {
-  const $ = _c(33);
+  const $ = c(33) as unknown[] & {
+  1: (() => void);
+  2: (LogOption[]);
+  4: (`${string}-${string}-${string}-${string}-${string}`);
+  5: (import("../Tool.js").Tools) | typeof MEMO_CACHE_SENTINEL;
+  6: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  10: (() => void);
+  11: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: ([]) | typeof MEMO_CACHE_SENTINEL;
+  15: Set<string> | typeof MEMO_CACHE_SENTINEL;
+  16: ([]);
+  17: ([]) | typeof MEMO_CACHE_SENTINEL;
+  20: (React.JSX.Element);
+  22: (string);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  29: (React.JSX.Element);
+  32: (React.JSX.Element);
+};
   const {
     log,
     onExit,
@@ -55,7 +76,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
   }
   const conversationId = t3;
   let t4;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = getAllBaseTools();
     $[5] = t4;
   } else {
@@ -63,7 +84,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
   }
   const tools = t4;
   let t5;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t5 = {
       context: "Confirmation"
     };
@@ -86,7 +107,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
   }
   const handleSelect = t6;
   let t7;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t7 = {
       context: "Confirmation"
     };
@@ -97,14 +118,14 @@ export function SessionPreview(t0: Props): React.ReactNode {
   useKeybinding("confirm:yes", handleSelect, t7);
   if (isLoading) {
     let t8;
-    if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[12] === MEMO_CACHE_SENTINEL) {
       t8 = <LoadingState message={"Loading session\u2026"} />;
       $[12] = t8;
     } else {
       t8 = $[12];
     }
     let t9;
-    if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[13] === MEMO_CACHE_SENTINEL) {
       t9 = <Box flexDirection="column" padding={1}>{t8}<Text dimColor={true}><Byline><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="cancel" /></Byline></Text></Box>;
       $[13] = t9;
     } else {
@@ -113,7 +134,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     return t9;
   }
   let t8: [];
-  if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[14] === MEMO_CACHE_SENTINEL) {
     t8 = [];
     $[14] = t8;
   } else {
@@ -121,9 +142,9 @@ export function SessionPreview(t0: Props): React.ReactNode {
   }
   let t10;
   let t9: [];
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t9 = [];
-    t10 = new Set();
+    t10 = new Set<string>();
     $[15] = t10;
     $[16] = t9;
   } else {
@@ -131,7 +152,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     t9 = $[16];
   }
   let t11: [];
-  if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[17] === MEMO_CACHE_SENTINEL) {
     t11 = [];
     $[17] = t11;
   } else {
@@ -166,7 +187,7 @@ export function SessionPreview(t0: Props): React.ReactNode {
     t15 = $[26];
   }
   let t16;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t16 = <Text dimColor={true}><Byline><KeyboardShortcutHint shortcut="Enter" action="resume" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="cancel" /></Byline></Text>;
     $[27] = t16;
   } else {

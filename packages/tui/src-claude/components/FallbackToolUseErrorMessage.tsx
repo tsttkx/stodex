@@ -1,6 +1,6 @@
 import { c } from '../../../ink/src/core/compiler-runtime.js';
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages.mjs';
-import * as React from 'react';
+import React from 'react';
 import { stripUnderlineAnsi } from 'src/components/shell/OutputLine.js';
 import { extractTag } from 'src/utils/uiMessages.js';
 import { removeSandboxViolationTags } from 'src/utils/sandbox/sandbox-ui-utils.js';
@@ -19,9 +19,9 @@ export function FallbackToolUseErrorMessage(t0: Props): React.ReactNode {
   3: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
   4: ((t0: { children: React.ReactNode; height?: number; }) => React.ReactNode);
   5: (number);
-  6: (string);
+  6: React.ComponentProps<typeof Text>['color'];
   7: (string);
-  8: (string);
+  8: React.ComponentProps<typeof Box>['flexDirection'];
   12: (React.JSX.Element);
   16: (false | React.JSX.Element);
   21: (React.JSX.Element);
@@ -36,9 +36,9 @@ export function FallbackToolUseErrorMessage(t0: Props): React.ReactNode {
   let T1;
   let T2;
   let plusLines;
-  let t1;
+  let t1: React.ComponentProps<typeof Text>['color'];
   let t2;
-  let t3;
+  let t3: React.ComponentProps<typeof Box>['flexDirection'];
   if ($[0] !== result || $[1] !== verbose) {
     let error: string;
     if (typeof result !== "string") {

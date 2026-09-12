@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Box } from '../ink.js';
 import { BashTool } from '../tools/BashTool/BashTool.js';
@@ -11,7 +11,11 @@ type Props = {
   verbose: boolean;
 };
 export function BashModeProgress(t0: Props): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  4: React.ReactNode;
+  1: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     input,
     progress,

@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import * as React from 'react';
+import React from 'react';
 import { NO_CONTENT_MESSAGE } from '../../constants/messages.js';
 import { COMMAND_MESSAGE_TAG, LOCAL_COMMAND_CAVEAT_TAG, TASK_NOTIFICATION_TAG, TEAMMATE_MESSAGE_TAG, TICK_TAG } from '../../constants/xml.js';
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js';
@@ -27,7 +28,23 @@ type Props = {
   timestamp?: string;
 };
 export function UserTextMessage(t0: Props): React.ReactNode {
-  const $ = _c(49);
+  const $ = c(49) as unknown[] & {
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+  18: (React.JSX.Element);
+  21: (React.JSX.Element);
+  25: (React.JSX.Element);
+  28: (React.JSX.Element);
+  31: (React.JSX.Element);
+  35: (React.JSX.Element);
+  39: (React.JSX.Element);
+  43: (React.JSX.Element);
+  48: (React.JSX.Element);
+};
   const {
     addMargin,
     param,
@@ -82,7 +99,7 @@ export function UserTextMessage(t0: Props): React.ReactNode {
   }
   if (param.text === INTERRUPT_MESSAGE || param.text === INTERRUPT_MESSAGE_FOR_TOOL_USE) {
     let t1;
-    if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[8] === MEMO_CACHE_SENTINEL) {
       t1 = <MessageResponse height={1}><InterruptedByUser /></MessageResponse>;
       $[8] = t1;
     } else {
@@ -93,7 +110,7 @@ export function UserTextMessage(t0: Props): React.ReactNode {
   if (feature("KAIROS_GITHUB_WEBHOOKS")) {
     if (param.text.startsWith("<github-webhook-activity>")) {
       let t1;
-      if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[9] === MEMO_CACHE_SENTINEL) {
         t1 = require("./UserGitHubWebhookMessage.js");
         $[9] = t1;
       } else {
@@ -190,7 +207,7 @@ export function UserTextMessage(t0: Props): React.ReactNode {
   if (feature("FORK_SUBAGENT")) {
     if (param.text.includes("<fork-boilerplate>")) {
       let t1;
-      if ($[32] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[32] === MEMO_CACHE_SENTINEL) {
         t1 = require("./UserForkBoilerplateMessage.js");
         $[32] = t1;
       } else {
@@ -214,7 +231,7 @@ export function UserTextMessage(t0: Props): React.ReactNode {
   if (feature("UDS_INBOX")) {
     if (param.text.includes("<cross-session-message")) {
       let t1;
-      if ($[36] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[36] === MEMO_CACHE_SENTINEL) {
         t1 = require("./UserCrossSessionMessage.js");
         $[36] = t1;
       } else {
@@ -238,7 +255,7 @@ export function UserTextMessage(t0: Props): React.ReactNode {
   if (feature("KAIROS") || feature("KAIROS_CHANNELS")) {
     if (param.text.includes("<channel source=\"")) {
       let t1;
-      if ($[40] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[40] === MEMO_CACHE_SENTINEL) {
         t1 = require("./UserChannelMessage.js");
         $[40] = t1;
       } else {

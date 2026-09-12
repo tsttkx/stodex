@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
-import * as React from 'react';
+import React from 'react';
 import { useSyncExternalStore } from 'react';
 import { Box, Text } from '../ink.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js';
@@ -21,12 +22,17 @@ type Props = {
 function CollapseLabel(t0: {
   upgradeMessage: string | null
 }): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  1: (() => string) | typeof MEMO_CACHE_SENTINEL;
+  3: (number[]);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     upgradeMessage
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = require("../services/contextCollapse/index.js");
     $[0] = t1;
   } else {
@@ -37,7 +43,7 @@ function CollapseLabel(t0: {
     subscribe
   } = t1 as typeof import('../services/contextCollapse/index.js');
   let t2;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = () => {
       const s = getStats();
       const idleWarn = s.health.emptySpawnWarningEmitted ? 1 : 0;
@@ -87,7 +93,14 @@ function CollapseLabel(t0: {
   return t5;
 }
 export function TokenWarning(t0: Props): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  2: ({ percentLeft: number; isAboveWarningThreshold: boolean; isAboveErrorThreshold: boolean; isAboveAutoCompactThreshold: boolean; isAtBlockingLimit: boolean; });
+  3: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  4: (string | null) | typeof MEMO_CACHE_SENTINEL;
+  7: (number);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+};
   const {
     tokenUsage,
     model
@@ -111,7 +124,7 @@ export function TokenWarning(t0: Props): React.ReactNode {
     return null;
   }
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = isAutoCompactEnabled();
     $[3] = t2;
   } else {
@@ -119,7 +132,7 @@ export function TokenWarning(t0: Props): React.ReactNode {
   }
   const showAutoCompactWarning = t2;
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = getUpgradeMessage("warning");
     $[4] = t3;
   } else {
@@ -157,7 +170,7 @@ export function TokenWarning(t0: Props): React.ReactNode {
   }
   if (collapseMode && feature("CONTEXT_COLLAPSE")) {
     let t4;
-    if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[8] === MEMO_CACHE_SENTINEL) {
       t4 = <Box flexDirection="row"><CollapseLabel upgradeMessage={upgradeMessage} /></Box>;
       $[8] = t4;
     } else {

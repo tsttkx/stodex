@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { createContext, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { fileURLToPath } from 'url';
@@ -275,7 +276,24 @@ export function computeUnseenDivider(messages: readonly Message[], dividerIndex:
  * so nothing can accidentally render outside it.
  */
 export function FullscreenLayout(t0: Props): React.ReactNode {
-  const $ = _c(47);
+  const $ = c(47) as unknown[] & {
+  2: (listener: () => void) => () => void;
+  0: ({ setStickyPrompt: React.Dispatch<React.SetStateAction<StickyPrompt | null>>; }) | typeof MEMO_CACHE_SENTINEL;
+  5: (() => boolean);
+  6: ([]) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element | null);
+  10: (React.JSX.Element);
+  15: (React.JSX.Element);
+  21: (false | React.JSX.Element);
+  23: (false | React.JSX.Element);
+  28: (React.JSX.Element);
+  29: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  30: (React.JSX.Element);
+  32: (React.JSX.Element);
+  37: (false | React.JSX.Element);
+  41: (React.JSX.Element);
+  46: (React.JSX.Element);
+};
   const {
     scrollable,
     bottom,
@@ -300,7 +318,7 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
   } = useTerminalSize();
   const [stickyPrompt, setStickyPrompt] = useState<StickyPrompt | null>(null);
   let t4;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t4 = {
       setStickyPrompt
     };
@@ -311,7 +329,7 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
   const chromeCtx = t4;
   let t5;
   if ($[1] !== scrollRef) {
-    t5 = listener => scrollRef?.current?.subscribe(listener) ?? _temp;
+    t5 = (listener: () => void) => scrollRef?.current?.subscribe(listener) ?? _temp;
     $[1] = scrollRef;
     $[2] = t5;
   } else {
@@ -336,7 +354,7 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
   }
   const pillVisible = useSyncExternalStore(subscribe, t6);
   let t7: [];
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t7 = [];
     $[6] = t7;
   } else {
@@ -408,7 +426,7 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
     }
     let t15;
     let t16;
-    if ($[29] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[29] === MEMO_CACHE_SENTINEL) {
       t15 = <SuggestionsOverlay />;
       t16 = <DialogOverlay />;
       $[29] = t15;
@@ -486,7 +504,7 @@ function _temp3() {
     ink.onHyperlinkClick = undefined;
   };
 }
-function _temp2(url) {
+function _temp2(url: string) {
   if (url.startsWith("file:")) {
     try {
       openPath(fileURLToPath(url));
@@ -500,7 +518,13 @@ function NewMessagesPill(t0: {
   count: number
   onClick?: () => void
 }): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  1: (() => void);
+  3: (string);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     count,
     onClick
@@ -508,7 +532,7 @@ function NewMessagesPill(t0: {
   const [hover, setHover] = useState(false);
   let t1;
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = () => setHover(true);
     t2 = () => setHover(false);
     $[0] = t1;
@@ -563,7 +587,12 @@ function StickyPromptHeader(t0: {
   text: string
   onClick: () => void
 }): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  1: (() => void);
+  3: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     text,
     onClick
@@ -572,7 +601,7 @@ function StickyPromptHeader(t0: {
   const t1 = hover ? "userMessageBackgroundHover" : "userMessageBackground";
   let t2;
   let t3;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = () => setHover(true);
     t3 = () => setHover(false);
     $[0] = t2;
@@ -611,7 +640,9 @@ function StickyPromptHeader(t0: {
 // flex-end here: they would create empty padding rows that shift visible
 // items down into the prompt area when the list has fewer items than max.
 function SuggestionsOverlay(): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  3: (React.JSX.Element);
+};
   const data = usePromptOverlay();
   if (!data || data.suggestions.length === 0) {
     return null;
@@ -633,7 +664,9 @@ function SuggestionsOverlay(): React.ReactNode {
 // pattern as SuggestionsOverlay. Renders later in tree order so it paints
 // over suggestions if both are ever up (they shouldn't be).
 function DialogOverlay(): React.ReactNode {
-  const $ = _c(2);
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const node = usePromptOverlayDialog();
   if (!node) {
     return null;

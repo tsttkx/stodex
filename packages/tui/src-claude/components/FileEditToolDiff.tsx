@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { StructuredPatchHunk } from 'diff';
-import * as React from 'react';
+import React from 'react';
 import { Suspense, use, useState } from 'react';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Box, Text } from '../ink.js';
@@ -21,7 +22,11 @@ type DiffData = {
   fileContent: string | undefined;
 };
 export function FileEditToolDiff(props: Props): React.ReactNode {
-  const $ = _c(7);
+  const $ = c(7) as unknown[] & {
+  2: (() => Promise<DiffData>);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element);
+};
   let t0;
   if ($[0] !== props.edits || $[1] !== props.file_path) {
     t0 = () => loadDiffData(props.file_path, props.edits);
@@ -33,7 +38,7 @@ export function FileEditToolDiff(props: Props): React.ReactNode {
   }
   const [dataPromise] = useState(t0);
   let t1;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t1 = <DiffFrame placeholder={true} />;
     $[3] = t1;
   } else {
@@ -54,7 +59,9 @@ function DiffBody(t0: {
   promise: Promise<DiffData>
   file_path: string
 }): React.ReactNode {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  5: (React.JSX.Element);
+};
   const {
     promise,
     file_path
@@ -85,7 +92,10 @@ function DiffFrame(t0: {
   children?: React.ReactNode
   placeholder?: boolean
 }): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  2: React.ReactNode;
+  4: (React.JSX.Element);
+};
   const {
     children,
     placeholder

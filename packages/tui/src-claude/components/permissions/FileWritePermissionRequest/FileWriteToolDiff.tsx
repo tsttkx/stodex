@@ -1,5 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { useMemo } from 'react';
 import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
 import { Box, NoSelect, Text } from '../../../ink.js';
@@ -14,7 +14,12 @@ type Props = {
   oldContent: string;
 };
 export function FileWriteToolDiff(t0: Props): React.ReactNode {
-  const $ = _c(15);
+  const $ = c(15) as unknown[] & {
+  3: ReturnType<typeof getPatchForDisplay>;
+  5: (string);
+  12: (React.JSX.Element | React.JSX.Element[]);
+  14: (React.JSX.Element);
+};
   const {
     file_path,
     content,

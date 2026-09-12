@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { Suspense, use, useMemo } from 'react';
 import { useSettings } from '../../../hooks/useSettings.js';
 import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
@@ -37,7 +38,10 @@ const BOX_CHARS = {
  * The parent component should pass maxLines based on its available height budget.
  */
 export function PreviewBox(props: PreviewBoxProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+};
   const settings = useSettings();
   if (settings.syntaxHighlightingDisabled) {
     let t0;
@@ -61,9 +65,12 @@ export function PreviewBox(props: PreviewBoxProps): React.ReactNode {
   return t0;
 }
 function PreviewBoxWithHighlight(props: PreviewBoxProps): React.ReactNode {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  0: (Promise<CliHighlight | null>) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element);
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = getCliHighlightPromise();
     $[0] = t0;
   } else {
@@ -82,7 +89,22 @@ function PreviewBoxWithHighlight(props: PreviewBoxProps): React.ReactNode {
   return t1;
 }
 function PreviewBoxBody(t0: PreviewBoxProps & { highlight: CliHighlight | null }): React.ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+  13: React.JSX.Element[];
+  22: (line: string, index: number) => React.JSX.Element;
+  3: (string);
+  9: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  10: (string);
+  11: React.ComponentProps<typeof Box>['flexDirection'];
+  12: (React.JSX.Element);
+  14: (string | null);
+  16: (string);
+  18: (string);
+  20: (React.JSX.Element);
+  24: ("" | React.JSX.Element | null);
+  26: (React.JSX.Element);
+  33: (React.JSX.Element);
+};
   const {
     content,
     maxLines,
@@ -111,7 +133,7 @@ function PreviewBoxBody(t0: PreviewBoxProps & { highlight: CliHighlight | null }
   const rendered = t2;
   let T0;
   let bottomBorder;
-  let t3;
+  let t3: React.ComponentProps<typeof Box>['flexDirection'];
   let t4;
   let t5;
   let truncationBar;
@@ -161,7 +183,7 @@ function PreviewBoxBody(t0: PreviewBoxProps & { highlight: CliHighlight | null }
     }
     let t8;
     if ($[21] !== innerWidth) {
-      t8 = (line_0, index) => {
+      t8 = (line_0: string, index: number) => {
         const lineWidth = stringWidth(line_0);
         const displayLine = lineWidth > innerWidth ? sliceAnsi(line_0, 0, innerWidth) : line_0;
         const padding = " ".repeat(Math.max(0, innerWidth - stringWidth(displayLine)));

@@ -1,5 +1,6 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+import React from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useSettings } from '../hooks/useSettings.js';
 import { Ansi, Box, type DOMElement, measureElement, NoSelect, Text, useTheme } from '../ink.js';
@@ -16,7 +17,15 @@ type Props = {
 };
 const DEFAULT_WIDTH = 80;
 export const HighlightedCode = memo(function HighlightedCode(t0: Props): React.ReactElement {
-  const $ = _c(21);
+  const $ = c(21) as unknown[] & {
+  0: ReturnType<typeof expectColorFile> | typeof MEMO_CACHE_SENTINEL;
+  3: InstanceType<NonNullable<ReturnType<typeof expectColorFile>>>;
+  11: string[] | null;
+  5: (() => void);
+  6: ((number | undefined)[]);
+  13: (string);
+  20: (React.JSX.Element);
+};
   const {
     code,
     filePath,
@@ -36,7 +45,7 @@ export const HighlightedCode = memo(function HighlightedCode(t0: Props): React.R
       break bb0;
     }
     let t3;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t3 = expectColorFile();
       $[0] = t3;
     } else {
@@ -138,7 +147,13 @@ function CodeLine(t0: {
   line: string
   gutterWidth: number
 }): React.ReactNode {
-  const $ = _c(13);
+  const $ = c(13) as unknown[] & {
+  2: (string);
+  5: (string);
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+  12: (React.JSX.Element);
+};
   const {
     line,
     gutterWidth
