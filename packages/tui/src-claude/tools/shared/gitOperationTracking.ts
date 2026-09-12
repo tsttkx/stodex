@@ -9,6 +9,8 @@
  */
 
 import { getCommitCounter, getPrCounter } from '../../bootstrap/state.js'
+import type { CommitKind, BranchAction, PrAction } from '../../types/gitOperation.js'
+export type { CommitKind, BranchAction, PrAction } from '../../types/gitOperation.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -31,16 +33,6 @@ const GIT_PUSH_RE = gitCmdRe('push')
 const GIT_CHERRY_PICK_RE = gitCmdRe('cherry-pick')
 const GIT_MERGE_RE = gitCmdRe('merge', '(?!-)')
 const GIT_REBASE_RE = gitCmdRe('rebase')
-
-export type CommitKind = 'committed' | 'amended' | 'cherry-picked'
-export type BranchAction = 'merged' | 'rebased'
-export type PrAction =
-  | 'created'
-  | 'edited'
-  | 'merged'
-  | 'commented'
-  | 'closed'
-  | 'ready'
 
 const GH_PR_ACTIONS: readonly { re: RegExp; action: PrAction; op: string }[] = [
   { re: /\bgh\s+pr\s+create\b/, action: 'created', op: 'pr_create' },

@@ -5,6 +5,7 @@ import type { ScrollBoxHandle } from "@anthropic/ink"
 import type { SessionMessage } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
 import { Buffer } from "node:buffer"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import React from "react"
@@ -21,6 +22,55 @@ import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
 import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
+import { AssistantToolUseMessage } from "../src-claude/components/messages/AssistantToolUseMessage"
+import { CollapsedReadSearchContent } from "../src-claude/components/messages/CollapsedReadSearchContent"
+import { buildMessageLookups } from "../src-claude/utils/uiMessages"
+import type { CollapsedReadSearchGroup, ProgressMessage } from "../src-claude/types/message"
+
+test.each([undefined, null, {}, { type: 42 }, { type: "hook_progress" }])("tool activity still renders with an invalid progress payload: %j", async (data) => {
+  const messages: ProgressMessage[] = [{ type: "progress", uuid: randomUUID(), data, parentToolUseID: "pending-bash" }]
+  const output = await renderText(<ClaudeAppStateProvider>
+    <AssistantToolUseMessage param={{ type: "tool_use", id: "pending-bash", name: "Bash", input: { command: "echo READY" } }}
+      addMargin tools={presentationTools} commands={[]} verbose={false} inProgressToolUseIDs={new Set(["pending-bash"])}
+      progressMessagesForMessage={messages} shouldAnimate={false} shouldShowDot
+      lookups={buildMessageLookups(messages, messages)} />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("Bash")
+  expect(output).toContain("echoREADY")
+  expect(output).not.toMatch(/TypeError|Errorrendering/)
+})
+
+test.each([
+  { data: { type: "repl_tool_call", phase: "start", toolName: "Read" }, hint: "Read" },
+  { data: { type: "repl_tool_call", phase: "start", toolInput: null, toolName: "Read" }, hint: "Read" },
+  { data: { type: "repl_tool_call", phase: "start", toolInput: { file_path: "SOURCE_HINT" }, toolName: "Read" }, hint: "SOURCE_HINT" },
+  { data: { type: "bash_progress", elapsedTimeSeconds: 4, totalLines: 8 }, hint: "4s·8lines" },
+  { data: { type: "bash_progress", elapsedTimeSeconds: 4 }, hint: "4s" },
+  { data: { type: "powershell_progress", elapsedTimeSeconds: 5, totalLines: 1 }, hint: "5s·1line" },
+  { data: { type: "bash_progress", elapsedTimeSeconds: "wrong", totalLines: 8 }, hint: "Running1shellcommand" },
+])("collapsed activity validates its live hint: %j", async ({ data, hint }) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const assistant = createAssistantMessage({ content: [{ type: "tool_use", id: "pending-bash", name: "Bash", input: { command: "echo READY" } }] })
+  const progress: ProgressMessage = { type: "progress", uuid: randomUUID(), data, parentToolUseID: "pending-bash" }
+  const group: CollapsedReadSearchGroup = {
+    type: "collapsed_read_search", uuid: randomUUID(), messages: [assistant], displayMessage: assistant,
+    searchCount: 0, readCount: 0, listCount: 0, replCount: 0, memorySearchCount: 0, memoryReadCount: 0,
+    memoryWriteCount: 0, readFilePaths: [], searchArgs: [], bashCount: 1,
+  }
+  try {
+    const output = await renderText(<ClaudeAppStateProvider>
+      <CollapsedReadSearchContent message={group} inProgressToolUseIDs={new Set(["pending-bash"])}
+        shouldAnimate={false} verbose={false} tools={presentationTools} isActiveGroup
+        lookups={buildMessageLookups([assistant, progress], [assistant, progress])} />
+    </ClaudeAppStateProvider>)
+    expect(output).toContain(hint)
+    expect(output).not.toMatch(/NaN|undefined|TypeError/)
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+})
 
 test.each([false, true])("auto mode classifier denial is identified in the native transcript with verbose=%s", async (verbose) => {
   const adapted = adaptMessageBundles(adaptSessionMessages([{

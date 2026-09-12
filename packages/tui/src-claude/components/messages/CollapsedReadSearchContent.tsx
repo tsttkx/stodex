@@ -1,4 +1,5 @@
 import type { AssistantMessage } from '../../types/message.js'
+import type { ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CommitKind } from '../../types/message.js'
 import type { StopHookInfo } from '../../types/message.js'
 import { c as _c } from "react/compiler-runtime";
@@ -43,7 +44,10 @@ type Props = {
 };
 
 /** Render a single tool use in verbose mode */
-function VerboseToolUse(t0): React.ReactNode {
+function VerboseToolUse(t0: Pick<Props, 'tools' | 'lookups' | 'inProgressToolUseIDs' | 'shouldAnimate'> & {
+  content: ToolUseBlockParam;
+  theme: ThemeName;
+}): React.ReactNode {
   const $ = _c(24);
   const {
     content,
@@ -209,13 +213,19 @@ export function CollapsedReadSearchContent({
     for (const id_0 of toolUseIds) {
       if (!inProgressToolUseIDs.has(id_0)) continue;
       const latest = lookups.progressMessagesByToolUseID.get(id_0)?.at(-1)?.data;
-      if (latest?.type === 'repl_tool_call' && latest.phase === 'start') {
-        const input = latest.toolInput as {
-          command?: string;
-          pattern?: string;
-          file_path?: string;
-        };
-        incomingHint = input.file_path ?? (input.pattern ? `"${input.pattern}"` : undefined) ?? input.command ?? latest.toolName;
+      if (
+        typeof latest === 'object' && latest !== null &&
+        'type' in latest && latest.type === 'repl_tool_call' &&
+        'phase' in latest && latest.phase === 'start'
+      ) {
+        const input = 'toolInput' in latest && typeof latest.toolInput === 'object' && latest.toolInput !== null
+          ? latest.toolInput
+          : {};
+        const file = 'file_path' in input && typeof input.file_path === 'string' ? input.file_path : undefined;
+        const pattern = 'pattern' in input && typeof input.pattern === 'string' && input.pattern ? `"${input.pattern}"` : undefined;
+        const command = 'command' in input && typeof input.command === 'string' ? input.command : undefined;
+        const name = 'toolName' in latest && typeof latest.toolName === 'string' ? latest.toolName : undefined;
+        incomingHint = file ?? pattern ?? command ?? name;
       }
     }
   }
@@ -287,12 +297,19 @@ export function CollapsedReadSearchContent({
     for (const id_1 of toolUseIds) {
       if (!inProgressToolUseIDs.has(id_1)) continue;
       const data = lookups.progressMessagesByToolUseID.get(id_1)?.at(-1)?.data;
-      if (data?.type !== 'bash_progress' && data?.type !== 'powershell_progress') {
+      if (
+        typeof data !== 'object' || data === null || !('type' in data) ||
+        (data.type !== 'bash_progress' && data.type !== 'powershell_progress') ||
+        !('elapsedTimeSeconds' in data) || typeof data.elapsedTimeSeconds !== 'number' ||
+        !Number.isFinite(data.elapsedTimeSeconds)
+      ) {
         continue;
       }
       if (elapsed === undefined || data.elapsedTimeSeconds > elapsed) {
         elapsed = data.elapsedTimeSeconds;
-        lines = data.totalLines;
+        lines = 'totalLines' in data && typeof data.totalLines === 'number' && Number.isFinite(data.totalLines)
+          ? data.totalLines
+          : 0;
       }
     }
     if (elapsed !== undefined && elapsed >= 2) {
@@ -472,7 +489,7 @@ export function CollapsedReadSearchContent({
           {isActiveGroup && <Text key="ellipsis">…</Text>} <CtrlOToExpand />
         </Text>
       </Box>
-      {isActiveGroup && displayedHint !== undefined &&
+      {isActiveGroup && (displayedHint !== undefined || shellProgressSuffix !== '') &&
     // Keep the live hint to one row as paths and commands change. Full input
     // remains available in the expanded group.
     <Box flexDirection="row">
@@ -480,7 +497,7 @@ export function CollapsedReadSearchContent({
             <Text dimColor>{'  ⎿  '}</Text>
           </Box>
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
-            <Text dimColor wrap="truncate-end">{displayedHint.replace(/[\r\n]+/g, ' ')}{shellProgressSuffix}</Text>
+            <Text dimColor wrap="truncate-end">{displayedHint?.replace(/[\r\n]+/g, ' ')}{shellProgressSuffix}</Text>
           </Box>
         </Box>}
       {message.hookTotalMs !== undefined && message.hookTotalMs > 0 && <Text dimColor>

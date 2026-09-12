@@ -11,6 +11,8 @@ import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messag
 import type { APIError } from '@anthropic-ai/sdk'
 import type { GoalCompletion } from '../../src-ink/goal-completion.js'
 import type { Attachment } from './attachment.js'
+import type { CommitKind, BranchAction, PrAction } from './gitOperation.js'
+export type { CommitKind, BranchAction, PrAction } from './gitOperation.js'
 
 export type MessageType =
   | 'user'
@@ -110,7 +112,8 @@ type SystemCompactMarkerMessage = SystemMessageBase & {
 export type SystemCompactBoundaryMessage = SystemCompactMarkerMessage & { compactMetadata: CompactMetadata }
 export type TombstoneMessage = Message
 export type ToolUseSummaryMessage = Message
-export type MessageOrigin = string
+// Queued messages use structured provenance; older continuation events use string tags.
+export type MessageOrigin = string | { kind: string; server?: string }
 export type CompactMetadata = Record<string, unknown> & {
   preCompactDiscoveredTools?: string[]
   preservedSegment?: { headUuid: UUID; tailUuid: UUID; anchorUuid: UUID }
@@ -206,9 +209,6 @@ export type GroupedToolUseMessage = MessageBase & {
 export type CollapsibleMessage = AssistantMessage | NormalizedUserMessage | GroupedToolUseMessage
 export type HookResultMessage = Message
 
-export type CommitKind = string
-export type BranchAction = string
-export type PrAction = string
 
 export type CollapsedReadSearchGroup = {
   type: 'collapsed_read_search'

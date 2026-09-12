@@ -422,10 +422,17 @@ export function buildMessageLookups(
       const id = String(message.parentToolUseID ?? message.toolUseID ?? '')
       if (id) {
         const progress = progressMessagesByToolUseID.get(id) ?? []
-        progress.push(message as ProgressMessage)
+        progress.push(message)
         progressMessagesByToolUseID.set(id, progress)
-        if (message.data?.type === 'hook_progress') {
-          const event = String(message.data.hookEvent)
+        if (
+          typeof message.data === 'object' &&
+          message.data !== null &&
+          'type' in message.data &&
+          message.data.type === 'hook_progress' &&
+          'hookEvent' in message.data &&
+          typeof message.data.hookEvent === 'string'
+        ) {
+          const event = message.data.hookEvent
           const counts = inProgressHookCounts.get(id) ?? new Map<string, number>()
           counts.set(event, (counts.get(event) ?? 0) + 1)
           inProgressHookCounts.set(id, counts)

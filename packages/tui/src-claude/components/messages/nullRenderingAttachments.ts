@@ -18,6 +18,7 @@ const NULL_RENDERING_TYPES = [
   'command_permissions',
   'agent_mention',
   'budget_usd',
+  'bagel_console',
   'critical_system_reminder',
   'edited_image_file',
   'edited_text_file',
