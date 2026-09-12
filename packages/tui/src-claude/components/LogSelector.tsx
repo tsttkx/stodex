@@ -1,6 +1,7 @@
 import type { ContentItem } from '../types/message.js'
 import type { FuseResult } from 'fuse.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+import type { Key } from '@anthropic/ink';
 import chalk from 'chalk';
 import figures from 'figures';
 import Fuse from 'fuse.js';
@@ -32,10 +33,15 @@ import { Spinner } from './Spinner.js';
 import { TagTabs } from './TagTabs.js';
 import TextInput from './TextInput.js';
 import { type TreeNode, TreeSelect } from './ui/TreeSelect.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 type AgenticSearchState = {
   status: 'idle';
+  query?: never;
+  results?: never;
 } | {
   status: 'searching';
+  query?: never;
+  results?: never;
 } | {
   status: 'results';
   results: LogOption[];
@@ -43,6 +49,8 @@ type AgenticSearchState = {
 } | {
   status: 'error';
   message: string;
+  query?: never;
+  results?: never;
 };
 export type LogSelectorProps = {
   logs: LogOption[];
@@ -143,7 +151,87 @@ function buildLogMetadata(log: LogOption, options?: {
   return childPadding + baseMetadata + projectSuffix;
 }
 export function LogSelector(t0: LogSelectorProps): React.ReactNode {
-  const $ = _c(247);
+  const $ = c(247) as unknown[] & {
+    0: boolean | typeof MEMO_CACHE_SENTINEL;
+    2: ReturnType<typeof getTheme>;
+    4: (text: string) => string;
+    5: string | typeof MEMO_CACHE_SENTINEL;
+    6: Set<string> | typeof MEMO_CACHE_SENTINEL;
+    7: AgenticSearchState | typeof MEMO_CACHE_SENTINEL;
+    8: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    9: () => void;
+    10: string[];
+    13: Parameters<typeof useSearchInput>[0];
+    15: () => (() => void) | undefined;
+    16: string[];
+    17: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    18: string[];
+    20: string[];
+    23: string[];
+    25: LogOption[];
+    28: LogOption[];
+    30: (log: LogOption) => boolean;
+    33: LogOption[];
+    35: (log: LogOption) => boolean;
+    37: LogOption[];
+    38: ((log: LogOption) => boolean) | typeof MEMO_CACHE_SENTINEL;
+    41: LogOption[];
+    44: () => void;
+    45: React.DependencyList;
+    47: () => (() => void) | undefined;
+    48: React.DependencyList;
+    52: LogOption[];
+    53: Map<LogOption, Snippet>;
+    55: Set<ReturnType<typeof _temp6>>;
+    59: LogOption[];
+    61: (log: LogOption) => boolean;
+    64: { filteredLogs: LogOption[]; snippets: Map<LogOption, Snippet> };
+    65: [] | typeof MEMO_CACHE_SENTINEL;
+    71: LogTreeNode[];
+    72: [] | typeof MEMO_CACHE_SENTINEL;
+    78: { label: string; description: string; dimDescription: boolean; value: string }[];
+    83: (log: LogOption, index: number) => { label: string; description: string; dimDescription: boolean; value: string };
+    87: () => string;
+    91: () => Promise<void>;
+    92: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    93: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    97: () => Promise<void>;
+    101: () => void;
+    104: React.DependencyList;
+    105: (() => () => void) | typeof MEMO_CACHE_SENTINEL;
+    106: [];
+    111: () => void;
+    115: React.DependencyList;
+    117: (value: string) => void;
+    119: (node: LogTreeNode) => void;
+    120: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    122: { context: string; isActive: boolean };
+    123: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    125: { context: string; isActive: boolean };
+    128: () => void;
+    130: { context: string; isActive: boolean };
+    147: (input: string, key: Key) => void;
+    148: { isActive: boolean } | typeof MEMO_CACHE_SENTINEL;
+    153: string[];
+    158: () => void;
+    159: React.DependencyList;
+    160: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    163: React.ReactNode;
+    164: React.ReactNode | typeof MEMO_CACHE_SENTINEL;
+    165: React.ReactNode | typeof MEMO_CACHE_SENTINEL;
+    175: React.ReactNode;
+    180: React.ReactNode;
+    183: React.ReactNode;
+    184: React.ReactNode | typeof MEMO_CACHE_SENTINEL;
+    186: React.ReactNode;
+    189: React.ReactNode;
+    193: React.ReactNode;
+    196: React.ReactNode;
+    201: React.ReactNode;
+    221: React.ReactNode;
+    234: React.ReactNode;
+    246: React.ReactNode;
+  };
   const {
     logs,
     maxHeight: t1,
@@ -164,7 +252,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const exitState = useExitOnCtrlCDWithKeybindings(onCancel);
   const isTerminalFocused = useTerminalFocus();
   let t3;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t3 = isCustomTitleEnabled();
     $[0] = t3;
   } else {
@@ -197,7 +285,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const [showAllWorktrees, setShowAllWorktrees] = React.useState(false);
   const [hasMultipleWorktrees, setHasMultipleWorktrees] = React.useState(false);
   let t6;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t6 = getOriginalCwd();
     $[5] = t6;
   } else {
@@ -207,8 +295,8 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const [renameValue, setRenameValue] = React.useState("");
   const [renameCursorOffset, setRenameCursorOffset] = React.useState(0);
   let t7;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
-    t7 = new Set();
+  if ($[6] === MEMO_CACHE_SENTINEL) {
+    t7 = new Set<string>();
     $[6] = t7;
   } else {
     t7 = $[6];
@@ -220,8 +308,8 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const [previewLog, setPreviewLog] = React.useState<LogOption | null>(null);
   const prevFocusedIdRef = React.useRef<string | null>(null);
   const [selectedTagIndex, setSelectedTagIndex] = React.useState(0);
-  let t8;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  let t8: AgenticSearchState;
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t8 = {
       status: "idle"
     };
@@ -236,7 +324,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let t10;
   let t11;
   let t12;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t10 = () => {
       setViewMode("list");
       logEvent("tengu_session_search_toggled", {
@@ -308,7 +396,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   const [isSearching, setIsSearching] = React.useState(false);
   let t17;
   let t18;
-  if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[17] === MEMO_CACHE_SENTINEL) {
     t17 = () => {
       getBranch().then((branch: string) => setCurrentBranch(branch));
       getWorktreePaths(currentCwd).then((paths: string[]) => {
@@ -406,7 +494,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     let t22;
     if ($[36] !== filtered) {
       let t23;
-      if ($[38] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[38] === MEMO_CACHE_SENTINEL) {
         t23 = (log_4: LogOption) => log_4.projectPath === currentCwd;
         $[38] = t23;
       } else {
@@ -490,7 +578,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let filtered_0;
   let snippetMap;
   if ($[49] !== debouncedDeepSearchQuery || $[50] !== deepSearchResults || $[51] !== titleFilteredLogs) {
-    snippetMap = new Map();
+    snippetMap = new Map<LogOption, Snippet>();
     filtered_0 = titleFilteredLogs;
     if (deepSearchResults && debouncedDeepSearchQuery && deepSearchResults.query === debouncedDeepSearchQuery) {
       for (const result of deepSearchResults.results) {
@@ -570,7 +658,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   bb2: {
     if (!isResumeWithRenameEnabled) {
       let t30: [];
-      if ($[65] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[65] === MEMO_CACHE_SENTINEL) {
         t30 = [];
         $[65] = t30;
       } else {
@@ -659,7 +747,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   bb3: {
     if (isResumeWithRenameEnabled) {
       let t31: [];
-      if ($[72] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[72] === MEMO_CACHE_SENTINEL) {
         t31 = [];
         $[72] = t31;
       } else {
@@ -766,7 +854,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   const handleRenameSubmit = t32;
   let t33;
-  if ($[92] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[92] === MEMO_CACHE_SENTINEL) {
     t33 = () => {
       setViewMode("list");
       logEvent("tengu_session_search_toggled", {
@@ -779,7 +867,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   const exitSearchMode = t33;
   let t34;
-  if ($[93] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[93] === MEMO_CACHE_SENTINEL) {
     t34 = () => {
       setViewMode("search");
       logEvent("tengu_session_search_toggled", {
@@ -794,7 +882,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   let t35;
   if ($[94] !== logs || $[95] !== onAgenticSearch || $[96] !== searchQuery) {
     t35 = async () => {
-      if (!searchQuery.trim() || !onAgenticSearch || true) {
+      if (!searchQuery.trim() || !onAgenticSearch || !isAgenticSearchEnabled) {
         return;
       }
       agenticSearchAbortRef.current?.abort();
@@ -873,7 +961,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   React.useEffect(t36, t37);
   let t38;
   let t39: [];
-  if ($[105] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[105] === MEMO_CACHE_SENTINEL) {
     t38 = () => () => {
       agenticSearchAbortRef.current?.abort();
     };
@@ -930,7 +1018,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   React.useEffect(t40, t41);
   let t42;
   if ($[116] !== displayedLogs) {
-    t42 = value => {
+    t42 = (value: string) => {
       const index_1 = parseInt(value, 10);
       const log_11 = displayedLogs[index_1];
       if (!log_11 || prevFocusedIdRef.current === index_1.toString()) {
@@ -969,7 +1057,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   const handleTreeSelectFocus = t43;
   let t44;
-  if ($[120] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[120] === MEMO_CACHE_SENTINEL) {
     t44 = () => {
       agenticSearchAbortRef.current?.abort();
       setAgenticSearchState({
@@ -995,7 +1083,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   useKeybinding("confirm:no", t44, t46);
   let t47;
-  if ($[123] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[123] === MEMO_CACHE_SENTINEL) {
     t47 = () => {
       setViewMode("list");
       setRenameValue("");
@@ -1045,7 +1133,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   useKeybinding("confirm:no", t50, t52);
   let t53;
   if ($[131] !== agenticSearchState.status || $[132] !== branchFilterEnabled || $[133] !== focusedLog || $[134] !== handleAgenticSearch || $[135] !== hasMultipleWorktrees || $[136] !== hasTags || $[137] !== isAgenticSearchOptionFocused || $[138] !== onAgenticSearch || $[139] !== onToggleAllProjects || $[140] !== searchQuery || $[141] !== setSearchQuery || $[142] !== showAllProjects || $[143] !== showAllWorktrees || $[144] !== tagTabs || $[145] !== uniqueTags || $[146] !== viewMode) {
-    t53 = (input, key) => {
+    t53 = (input: string, key: Key) => {
       if (viewMode === "preview") {
         return;
       }
@@ -1173,7 +1261,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     t53 = $[147];
   }
   let t54;
-  if ($[148] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[148] === MEMO_CACHE_SENTINEL) {
     t54 = {
       isActive: true
     };
@@ -1231,7 +1319,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   if (viewMode === "preview" && previewLog && isResumeWithRenameEnabled) {
     let t57;
-    if ($[160] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[160] === MEMO_CACHE_SENTINEL) {
       t57 = () => {
         setViewMode("list");
         setPreviewLog(null);
@@ -1253,14 +1341,14 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
   }
   const t57 = maxHeight - 1;
   let t58;
-  if ($[164] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[164] === MEMO_CACHE_SENTINEL) {
     t58 = <Box flexShrink={0}><Divider color="suggestion" /></Box>;
     $[164] = t58;
   } else {
     t58 = $[164];
   }
   let t59;
-  if ($[165] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[165] === MEMO_CACHE_SENTINEL) {
     t59 = <Box flexShrink={0}><Text> </Text></Box>;
     $[165] = t59;
   } else {
@@ -1304,7 +1392,7 @@ export function LogSelector(t0: LogSelectorProps): React.ReactNode {
     t63 = $[183];
   }
   let t64;
-  if ($[184] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[184] === MEMO_CACHE_SENTINEL) {
     t64 = <Box flexShrink={0}><Text> </Text></Box>;
     $[184] = t64;
   } else {
@@ -1462,7 +1550,8 @@ function _temp7(r_0: { log: LogOption; score?: number; searchableText: string; }
 function _temp6(log_6: LogOption) {
   return log_6.messages[0]?.uuid;
 }
-function _temp5(fuseIndex_0: [null, string, React.Dispatch<React.SetStateAction<{ results: Array<{ log: LogOption; score?: number; searchableText: string; }>; query: string; } | null>>, React.Dispatch<React.SetStateAction<boolean>>], debouncedDeepSearchQuery_0, setDeepSearchResults_0, setIsSearching_0) {
+function _temp5(fuseIndex_0: Fuse<{ log: LogOption; searchableText: string }> | null, debouncedDeepSearchQuery_0: string, setDeepSearchResults_0: React.Dispatch<React.SetStateAction<{ results: Array<{ log: LogOption; score?: number; searchableText: string }>; query: string } | null>>, setIsSearching_0: React.Dispatch<React.SetStateAction<boolean>>) {
+  if (!fuseIndex_0) return;
   const results = fuseIndex_0.search(debouncedDeepSearchQuery_0);
   results.sort(_temp3);
   setDeepSearchResults_0({
@@ -1506,7 +1595,7 @@ function _temp2(log_1: LogOption) {
   }
   return false;
 }
-function _temp(log: LogOption) {
+function _temp(log: LogOption): [LogOption, string] {
   return [log, buildSearchableText(log)];
 }
 function extractSearchableText(message: SerializedMessage): string {
