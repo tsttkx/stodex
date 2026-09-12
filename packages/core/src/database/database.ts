@@ -65,4 +65,8 @@ export function path(input: {
   return existsSync(current) || !existsSync(legacy) ? current : legacy
 }
 
-export const node = makeGlobalNode({ service: Service, layer: layerFromPath(path()), deps: [] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer: Layer.unwrap(Effect.sync(() => layerFromPath(path()))),
+  deps: [],
+})

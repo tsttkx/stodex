@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { LRUCache } from "lru-cache"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
@@ -47,6 +48,20 @@ interface SqliteConnection extends Connection {
 const make = (options: Config) =>
   Effect.gen(function* () {
     const native = (yield* Sqlite.Native) as Database
+    // Bun's query cache stops retaining statements after 20 distinct queries.
+    // Own their lifetime so overflow queries cannot keep the database open.
+    const statements = new LRUCache<string, ReturnType<Database["prepare"]>>({
+      max: 20,
+      dispose: (statement) => statement.finalize(),
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => statements.clear()))
+    const prepare = (query: string) => {
+      const cached = statements.get(query)
+      if (cached) return cached
+      const statement = native.prepare(query)
+      statements.set(query, statement)
+      return statement
+    }
 
     const compiler = Statement.makeCompilerSqlite(options.transformQueryNames)
     const transformRows = options.transformResultNames
@@ -55,7 +70,7 @@ const make = (options: Config) =>
 
     const run = (query: string, params: ReadonlyArray<unknown> = []) =>
       Effect.withFiber<Array<Record<string, unknown>>, SqlError>((fiber) => {
-        const statement = native.query(query)
+        const statement = prepare(query)
         // @ts-ignore bun-types missing safeIntegers method, fixed in https://github.com/oven-sh/bun/pull/26627
         statement.safeIntegers(Context.get(fiber.context, Client.SafeIntegers))
         try {
@@ -71,7 +86,7 @@ const make = (options: Config) =>
 
     const runValues = (query: string, params: ReadonlyArray<unknown> = []) =>
       Effect.withFiber<Array<unknown[]>, SqlError>((fiber) => {
-        const statement = native.query(query)
+        const statement = prepare(query)
         // @ts-ignore bun-types missing safeIntegers method, fixed in https://github.com/oven-sh/bun/pull/26627
         statement.safeIntegers(Context.get(fiber.context, Client.SafeIntegers))
         try {
