@@ -3,7 +3,9 @@ import React, { useState } from "react"
 import { PassThrough } from "node:stream"
 import { instances, ModalContext, renderSync, ThemeProvider } from "@anthropic/ink"
 import type { Frame } from "../../ink/src/core/frame"
+import type { DOMNode } from "../../ink/src/core/dom"
 import { cellAt } from "../../ink/src/core/screen"
+import reconciler from "../../ink/src/core/reconciler"
 import { SkillsPanel } from "../src-ink/skills-panel"
 import type { SkillInfo } from "../src-ink/state"
 import { createClaudeCommandCatalog } from "../src-ink/claude-command-catalog"
@@ -44,14 +46,22 @@ function harness(input = skills, options: {
   })
   const ink = instances.get(stdout as unknown as NodeJS.WriteStream)!
   ink.setAltScreenActive(true)
+  reconciler.flushPassiveEffects()
   const rows = () => {
     const screen = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
     return Array.from({ length: screen.height }, (_, row) => Array.from({ length: screen.width }, (_, col) => cellAt(screen, col, row)?.char ?? "").join(""))
   }
+  function searchBox(node: DOMNode): DOMNode | undefined {
+    if (node.style.borderStyle === "round") return node
+    if (node.nodeName !== "#text") return node.childNodes.map(searchBox).find((child) => child !== undefined)
+  }
   return {
     rows, saves, result, stdout, stdin,
     text: () => rows().join("\n"),
+    // Read the committed border state because headless runs may omit ANSI styles.
+    searchFocused: () => searchBox((ink as unknown as { rootNode: DOMNode }).rootNode)?.style.borderDimColor === false,
     async key(value: string, check?: () => boolean) {
+      reconciler.flushPassiveEffects()
       const previous = result.frames
       stdin.write(value)
       await waitFor(check ?? (() => result.frames !== previous || result.closed), () => rows().join("\n"))
@@ -159,13 +169,15 @@ test("empty search results cannot toggle the former selection", async () => {
   const view = harness()
   try {
     await waitFor(() => view.text().includes("docx"), view.text)
-    await view.key("/")
+    expect(view.searchFocused()).toBe(false)
+    await view.key("/", view.searchFocused)
     await view.key("missing", () => view.text().includes("No matching skills"))
-    await view.key("\u001b")
+    // A repaint may precede parsing the buffered Esc. Wait for the search
+    // field to lose focus before sending Enter, so it cannot become Alt+Enter.
+    await view.key("\u001b", () => !view.searchFocused())
     view.stdin.write("\r")
-    // Enter is a no-op with an empty list. Let it reach the input handler
-    // before sending Esc, without waiting for a redraw that need not occur.
-    await Bun.sleep(100)
+    // An empty-list Enter produces no frame; wait for stdin to consume it.
+    await waitFor(() => view.stdin.readableLength === 0, view.text)
     expect(view.saves).toEqual([])
     await view.key("\u001b", () => view.result.closed)
     expect(view.saves).toEqual([])
