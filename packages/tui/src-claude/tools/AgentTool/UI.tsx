@@ -27,7 +27,7 @@ import { buildSubagentLookups, createAssistantMessage, EMPTY_LOOKUPS } from '../
 import type { ModelAlias } from '../../utils/model/aliases.js';
 import { getMainLoopModel, parseUserSpecifiedModel, renderModelName } from '../../utils/model/model.js';
 import type { Theme, ThemeName } from '../../utils/theme.js';
-import { getTokenCountFromUsage, getTokenUsage } from '../../utils/tokens.js';
+import { getTokenCountFromUsage, getTokenUsage } from '../../utils/tokenUsage.js';
 import type { outputSchema, Progress, RemoteLaunchedOutput } from './AgentTool.js';
 import { inputSchema } from './inputSchema.js';
 import { getAgentColor } from './agentColorManager.js';

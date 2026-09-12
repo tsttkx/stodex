@@ -1,35 +1,9 @@
 import { roughTokenCountEstimationForMessages } from '../services/tokenEstimation.js'
 import type { AssistantMessage, Message } from '../types/message.js'
-import { SYNTHETIC_MESSAGES, SYNTHETIC_MODEL } from './messages.js'
+import { SYNTHETIC_MODEL } from './messages.js'
 import { jsonStringify } from './slowOperations.js'
-
-export function getTokenUsage(message: Message) {
-  if (
-    message?.type === 'assistant' &&
-    message.message && typeof message.message === 'object' &&
-    'usage' in message.message &&
-    !(
-      message.message.content?.[0]?.type === 'text' &&
-      SYNTHETIC_MESSAGES.has(message.message.content[0].text)
-    ) &&
-    message.message.model !== SYNTHETIC_MODEL
-  ) {
-    const usage = message.message.usage
-    if (!usage || typeof usage.input_tokens !== 'number' || typeof usage.output_tokens !== 'number') return undefined
-    if (![usage.input_tokens, usage.output_tokens].every(value => Number.isFinite(value) && value >= 0)) return undefined
-    if ([usage.cache_creation_input_tokens, usage.cache_read_input_tokens].some(value => value != null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0))) return undefined
-    // Partial stream usage cannot replace a complete response's context size.
-    // Providers may omit cache counters; preserve their additional metadata.
-    return {
-      ...usage,
-      input_tokens: usage.input_tokens,
-      output_tokens: usage.output_tokens,
-      cache_creation_input_tokens: typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0,
-      cache_read_input_tokens: typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0,
-    }
-  }
-  return undefined
-}
+import { getTokenCountFromUsage, getTokenUsage } from './tokenUsage.js'
+export { getTokenCountFromUsage, getTokenUsage } from './tokenUsage.js'
 
 /**
  * Get the API response id for an assistant message with real (non-synthetic) usage.
@@ -46,19 +20,6 @@ function getAssistantMessageId(message: Message): string | undefined {
     return message.message.id
   }
   return undefined
-}
-
-/**
- * Calculate total context window tokens from an API response's usage data.
- * Includes input_tokens + cache tokens + output_tokens.
- *
- * This represents the full context size at the time of that API call.
- * Use tokenCountWithEstimation() when you need context size from messages.
- */
-export function getTokenCountFromUsage(usage: AssistantMessage['message']['usage']): number {
-  if (!usage) return 0
-  return [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens, usage.output_tokens]
-    .reduce<number>((sum, value) => sum + (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0), 0)
 }
 
 export function tokenCountFromLastAPIResponse(messages: Message[]): number {
