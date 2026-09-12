@@ -22,7 +22,7 @@ type Props = {
   onKillAgent?: () => void;
   onBack?: () => void;
 };
-export function AsyncAgentDetailDialog(t0) {
+export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   const $ = _c(54);
   const {
     agent,

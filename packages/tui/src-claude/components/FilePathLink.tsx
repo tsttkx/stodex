@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { pathToFileURL } from 'url';
 import Link from '../ink/components/Link.js';
@@ -14,8 +14,11 @@ type Props = {
  * This helps terminals like iTerm correctly identify file paths
  * even when they appear inside parentheses or other text.
  */
-export function FilePathLink(t0) {
-  const $ = _c(5);
+export function FilePathLink(t0: Props): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  1: (import("url").URL);
+  4: (React.JSX.Element);
+};
   const {
     filePath,
     children

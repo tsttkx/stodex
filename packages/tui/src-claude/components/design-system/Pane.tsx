@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { useIsInsideModal } from '../../context/modalContext.js';
 import { Box } from '../../ink.js';
@@ -30,8 +30,13 @@ type PaneProps = {
  *   <Tabs title="Sandbox:">...</Tabs>
  * </Pane>
  */
-export function Pane(t0) {
-  const $ = _c(9);
+export function Pane(t0: PaneProps): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+};
   const {
     children,
     color

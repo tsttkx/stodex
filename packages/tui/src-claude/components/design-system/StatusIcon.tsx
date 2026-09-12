@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import React from 'react';
 import { Text } from '../../ink.js';
@@ -69,8 +69,10 @@ const STATUS_CONFIG: Record<Status, {
  *   Waiting for response
  * </Text>
  */
-export function StatusIcon(t0) {
-  const $ = _c(5);
+export function StatusIcon(t0: Props): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  4: (React.JSX.Element);
+};
   const {
     status,
     withSpace: t1

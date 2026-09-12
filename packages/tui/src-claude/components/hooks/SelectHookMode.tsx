@@ -21,7 +21,7 @@ type Props = {
   onSelect: (hook: IndividualHookConfig) => void;
   onCancel: () => void;
 };
-export function SelectHookMode(t0) {
+export function SelectHookMode(t0: Props): React.ReactNode {
   const $ = _c(19);
   const {
     selectedEvent,
@@ -99,7 +99,7 @@ export function SelectHookMode(t0) {
   }
   return t5;
 }
-function _temp2(hook, index) {
+function _temp2(hook: IndividualHookConfig, index: number) {
   return {
     label: `[${hook.config.type}] ${getHookDisplayText(hook.config)}`,
     value: index.toString(),

@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { ReactNode } from 'react';
 import React from 'react';
 import { supportsHyperlinks } from '../supports-hyperlinks.js';
@@ -8,8 +8,11 @@ export type Props = {
   readonly url: string;
   readonly fallback?: ReactNode;
 };
-export default function Link(t0) {
-  const $ = _c(5);
+export default function Link(t0: Props): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+};
   const {
     children,
     url,

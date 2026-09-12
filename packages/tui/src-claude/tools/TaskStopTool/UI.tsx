@@ -34,9 +34,7 @@ export function renderToolResultMessage(
   _progressMessagesForMessage: unknown[],
   { verbose }: { verbose: boolean },
 ): React.ReactNode {
-  if ("external" === 'ant') {
-    return null
-  }
+  ;
   if (output.stopped === false) return <MessageResponse><Text>Task is not running or is unavailable.</Text></MessageResponse>
 
   const rawCommand = output.command ?? ''

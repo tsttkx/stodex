@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { envDynamic } from 'src/utils/envDynamic.js';
 import { Box, Text } from '../ink.js';
@@ -11,8 +12,24 @@ interface Props {
   onDone: () => void;
   installationStatus: IDEExtensionInstallationStatus | null;
 }
-export function IdeOnboardingDialog(t0) {
-  const $ = _c(23);
+export function IdeOnboardingDialog(t0: Props): React.ReactNode {
+  const $ = c(23) as unknown[] & {
+  1: ({ "confirm:yes": () => void; "confirm:no": () => void; });
+  2: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  4: (import("../utils/ide.js").IdeType | null);
+  6: (string);
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  19: (React.JSX.Element);
+  20: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  22: (React.JSX.Element);
+};
   const {
     onDone,
     installationStatus
@@ -30,7 +47,7 @@ export function IdeOnboardingDialog(t0) {
     t1 = $[1];
   }
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Confirmation"
     };
@@ -62,7 +79,7 @@ export function IdeOnboardingDialog(t0) {
   const pluginOrExtension = isJetBrains ? "plugin" : "extension";
   const mentionShortcut = env.platform === "darwin" ? "Cmd+Option+K" : "Ctrl+Alt+K";
   let t5;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t5 = <Text color="claude">✻ </Text>;
     $[7] = t5;
   } else {
@@ -78,42 +95,42 @@ export function IdeOnboardingDialog(t0) {
   }
   const t7 = installedVersion ? `installed ${pluginOrExtension} v${installedVersion}` : undefined;
   let t8;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t8 = <Text color="suggestion">⧉ open files</Text>;
     $[10] = t8;
   } else {
     t8 = $[10];
   }
   let t9;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t9 = <Text>• Claude has context of {t8}{" "}and <Text color="suggestion">⧉ selected lines</Text></Text>;
     $[11] = t9;
   } else {
     t9 = $[11];
   }
   let t10;
-  if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[12] === MEMO_CACHE_SENTINEL) {
     t10 = <Text color="diffAddedWord">+11</Text>;
     $[12] = t10;
   } else {
     t10 = $[12];
   }
   let t11;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t11 = <Text>• Review Claude Code's changes{" "}{t10}{" "}<Text color="diffRemovedWord">-22</Text> in the comfort of your IDE</Text>;
     $[13] = t11;
   } else {
     t11 = $[13];
   }
   let t12;
-  if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[14] === MEMO_CACHE_SENTINEL) {
     t12 = <Text>• Cmd+Esc<Text dimColor={true}> for Quick Launch</Text></Text>;
     $[14] = t12;
   } else {
     t12 = $[14];
   }
   let t13;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t13 = <Box flexDirection="column" gap={1}>{t9}{t11}{t12}<Text>• {mentionShortcut}<Text dimColor={true}> to reference files or lines in your input</Text></Text></Box>;
     $[15] = t13;
   } else {
@@ -130,7 +147,7 @@ export function IdeOnboardingDialog(t0) {
     t14 = $[19];
   }
   let t15;
-  if ($[20] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[20] === MEMO_CACHE_SENTINEL) {
     t15 = <Box paddingX={1}><Text dimColor={true} italic={true}>Press Enter to continue</Text></Box>;
     $[20] = t15;
   } else {

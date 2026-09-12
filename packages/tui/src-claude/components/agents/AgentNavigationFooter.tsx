@@ -1,12 +1,14 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { Box, Text } from '../../ink.js';
 type Props = {
   instructions?: string;
 };
-export function AgentNavigationFooter(t0) {
-  const $ = _c(2);
+export function AgentNavigationFooter(t0: Props): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const {
     instructions: t1
   } = t0;

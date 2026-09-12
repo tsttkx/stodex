@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ReactNode } from 'react';
 import React from 'react';
 import { Text } from 'src/ink.js';
@@ -10,8 +11,10 @@ type TaskStatusTextProps = {
   label?: string;
   suffix?: string;
 };
-export function TaskStatusText(t0) {
-  const $ = _c(4);
+export function TaskStatusText(t0: TaskStatusTextProps): ReactNode {
+  const $ = c(4) as unknown[] & {
+  3: (React.JSX.Element);
+};
   const {
     status,
     label,
@@ -31,8 +34,15 @@ export function TaskStatusText(t0) {
   }
   return t1;
 }
-export function ShellProgress(t0) {
-  const $ = _c(4);
+export function ShellProgress(t0: {
+  shell: DeepImmutable<LocalShellTaskState>
+}): ReactNode {
+  const $ = c(4) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     shell
   } = t0;
@@ -40,7 +50,7 @@ export function ShellProgress(t0) {
     case "completed":
       {
         let t1;
-        if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[0] === MEMO_CACHE_SENTINEL) {
           t1 = <TaskStatusText status="completed" label="done" />;
           $[0] = t1;
         } else {
@@ -51,7 +61,7 @@ export function ShellProgress(t0) {
     case "failed":
       {
         let t1;
-        if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[1] === MEMO_CACHE_SENTINEL) {
           t1 = <TaskStatusText status="failed" label="error" />;
           $[1] = t1;
         } else {
@@ -62,7 +72,7 @@ export function ShellProgress(t0) {
     case "killed":
       {
         let t1;
-        if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[2] === MEMO_CACHE_SENTINEL) {
           t1 = <TaskStatusText status="killed" label="stopped" />;
           $[2] = t1;
         } else {
@@ -74,7 +84,7 @@ export function ShellProgress(t0) {
     case "pending":
       {
         let t1;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t1 = <TaskStatusText status="running" />;
           $[3] = t1;
         } else {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode, useCallback, useState } from 'react';
 import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
@@ -11,7 +12,18 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import type { AgentWizardData } from '../types.js';
 export function PromptStep() {
-  const $ = _c(20);
+  const $ = c(20) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  2: (() => Promise<void>);
+  3: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  7: (() => void);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element);
+  14: (React.JSX.Element);
+  16: ("" | React.JSX.Element | null);
+  19: (React.JSX.Element);
+};
   const {
     goNext,
     goBack,
@@ -20,9 +32,9 @@ export function PromptStep() {
   } = useWizard();
   const [systemPrompt, setSystemPrompt] = useState(wizardData.systemPrompt || "");
   const [cursorOffset, setCursorOffset] = useState(systemPrompt.length);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
       context: "Settings"
     };
@@ -47,7 +59,7 @@ export function PromptStep() {
   }
   const handleExternalEditor = t1;
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Chat"
     };
@@ -79,7 +91,7 @@ export function PromptStep() {
   }
   const handleSubmit = t3;
   let t4;
-  if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[8] === MEMO_CACHE_SENTINEL) {
     t4 = <Byline><KeyboardShortcutHint shortcut="Type" action="enter text" /><KeyboardShortcutHint shortcut="Enter" action="continue" /><ConfigurableShortcutHint action="chat:externalEditor" context="Chat" fallback="ctrl+g" description="open in editor" /><ConfigurableShortcutHint action="confirm:no" context="Settings" fallback="Esc" description="go back" /></Byline>;
     $[8] = t4;
   } else {
@@ -87,7 +99,7 @@ export function PromptStep() {
   }
   let t5;
   let t6;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t5 = <Text>Enter the system prompt for your agent:</Text>;
     t6 = <Text dimColor={true}>Be comprehensive for best results</Text>;
     $[9] = t5;

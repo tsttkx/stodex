@@ -11,7 +11,7 @@ import {
 } from '../../constants/prompts.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import { getSystemContext, getUserContext } from '../../context.js'
-import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import type { CanUseToolFn } from '../../types/permissions.js'
 // Agent execution remains owned by Stodex's coordinator/session pipeline.
 // Keep Claude's complete AgentTool presentation and lifecycle code available,
 // but do not pull Claude's provider/query service (or its account/analytics

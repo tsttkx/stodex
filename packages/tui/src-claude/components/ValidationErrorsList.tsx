@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import setWith from 'lodash-es/setWith.js';
 import * as React from 'react';
 import { Box, Text, useTheme } from '../ink.js';
@@ -59,8 +59,15 @@ function buildNestedTree(errors: ValidationError[]): TreeNode {
 /**
  * Groups and displays validation errors using treeify with deduplication
  */
-export function ValidationErrorsList(t0) {
-  const $ = _c(9);
+export function ValidationErrorsList(t0: {
+  errors: ValidationError[]
+}): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  2: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  3: (string);
+  4: (React.JSX.Element[]);
+  8: (React.JSX.Element);
+};
   const {
     errors
   } = t0;
@@ -125,7 +132,7 @@ export function ValidationErrorsList(t0) {
   }
   return t3;
 }
-function _temp3(pair, index) {
+function _temp3(pair, index: number) {
   return <Box key={`suggestion-pair-${index}`} flexDirection="column" marginBottom={1}>{pair.suggestion && <Text dimColor={true} wrap="wrap">{pair.suggestion}</Text>}{pair.docLink && <Text dimColor={true} wrap="wrap">Learn more: {pair.docLink}</Text>}</Box>;
 }
 function _temp2(a, b) {
@@ -137,7 +144,7 @@ function _temp2(a, b) {
   }
   return (a.path || "").localeCompare(b.path || "");
 }
-function _temp(acc, error) {
+function _temp(acc, error: ValidationError) {
   const file = error.file || "(file not specified)";
   if (!acc[file]) {
     acc[file] = [];

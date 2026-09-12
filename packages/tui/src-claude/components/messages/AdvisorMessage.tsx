@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React from 'react';
 import { Box, Text } from '../../ink.js';
@@ -17,8 +18,21 @@ type Props = {
   verbose: boolean;
   advisorModel?: string;
 };
-export function AdvisorMessage(t0) {
-  const $ = _c(30);
+export function AdvisorMessage(t0: Props): React.ReactNode {
+  const $ = c(30) as unknown[] & {
+  1: (string | null);
+  4: (boolean);
+  7: (boolean);
+  11: (React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element | null);
+  16: (React.JSX.Element | null);
+  21: (React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+  27: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  29: (React.JSX.Element);
+};
   const {
     block,
     addMargin,
@@ -69,7 +83,7 @@ export function AdvisorMessage(t0) {
       t6 = $[11];
     }
     let t7;
-    if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[12] === MEMO_CACHE_SENTINEL) {
       t7 = <Text bold={true}>Advising</Text>;
       $[12] = t7;
     } else {
@@ -136,7 +150,7 @@ export function AdvisorMessage(t0) {
     case "advisor_redacted_result":
       {
         let t1;
-        if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[27] === MEMO_CACHE_SENTINEL) {
           t1 = <Text dimColor={true}>{figures.tick} Advisor has reviewed the conversation and will apply the feedback</Text>;
           $[27] = t1;
         } else {

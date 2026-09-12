@@ -1,17 +1,21 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { createContext, useContext, useMemo } from 'react';
 import { Mailbox } from '../utils/mailbox.js';
 const MailboxContext = createContext<Mailbox | undefined>(undefined);
 type Props = {
   children: React.ReactNode;
 };
-export function MailboxProvider(t0) {
-  const $ = _c(3);
+export function MailboxProvider(t0: Props): React.ReactNode {
+  const $ = c(3) as unknown[] & {
+  0: (Mailbox) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+};
   const {
     children
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = new Mailbox();
     $[0] = t1;
   } else {
@@ -28,7 +32,7 @@ export function MailboxProvider(t0) {
   }
   return t2;
 }
-export function useMailbox() {
+export function useMailbox(): Mailbox {
   const mailbox = useContext(MailboxContext);
   if (!mailbox) {
     throw new Error("useMailbox must be used within a MailboxProvider");

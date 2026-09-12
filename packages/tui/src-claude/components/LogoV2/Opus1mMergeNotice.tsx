@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useEffect, useState } from 'react';
 import { UP_ARROW } from '../../constants/figures.js';
@@ -11,7 +12,11 @@ export function shouldShowOpus1mMergeNotice(): boolean {
   return isOpus1mMergeEnabled() && (getGlobalConfig().opus1mMergeNoticeSeenCount ?? 0) < MAX_SHOW_COUNT;
 }
 export function Opus1mMergeNotice() {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: (() => void);
+  2: (boolean[]);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const [show] = useState(shouldShowOpus1mMergeNotice);
   let t0;
   let t1;
@@ -44,7 +49,7 @@ export function Opus1mMergeNotice() {
     return null;
   }
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = <Box paddingLeft={2}><AnimatedAsterisk char={UP_ARROW} /><Text dimColor={true}>{" "}Opus now defaults to 1M context · 5x more room, same pricing</Text></Box>;
     $[3] = t2;
   } else {

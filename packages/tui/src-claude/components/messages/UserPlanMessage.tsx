@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { Markdown } from '../Markdown.js';
@@ -6,15 +7,19 @@ type Props = {
   addMargin: boolean;
   planContent: string;
 };
-export function UserPlanMessage(t0) {
-  const $ = _c(6);
+export function UserPlanMessage(t0: Props): React.ReactNode {
+  const $ = c(6) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+};
   const {
     addMargin,
     planContent
   } = t0;
   const t1 = addMargin ? 1 : 0;
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = <Box marginBottom={1}><Text bold={true} color="planMode">Plan to implement</Text></Box>;
     $[0] = t2;
   } else {

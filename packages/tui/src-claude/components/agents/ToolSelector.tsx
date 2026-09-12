@@ -58,7 +58,7 @@ function getToolBuckets(): ToolBuckets {
     },
     EXECUTION: {
       name: 'Execution tools',
-      toolNames: new Set([BashTool.name, "external" === 'ant' ? TungstenTool.name : undefined].filter(n => n !== undefined))
+      toolNames: new Set([BashTool.name, (undefined)].filter(n => n !== undefined))
     },
     MCP: {
       name: 'MCP tools',
@@ -89,12 +89,12 @@ function getMcpServerBuckets(tools: Tools): Array<{
       }
     }
   });
-  return Array.from(serverMap.entries()).map(([serverName, tools]) => ({
+  return Array.from(serverMap.entries()).map(([serverName, tools]: [string, Tool[]]) => ({
     serverName,
     tools
-  })).sort((a, b) => a.serverName.localeCompare(b.serverName));
+  })).sort((a: { serverName: string; tools: Tool[]; }, b: { serverName: string; tools: Tool[]; }) => a.serverName.localeCompare(b.serverName));
 }
-export function ToolSelector(t0) {
+export function ToolSelector(t0: Props): React.ReactNode {
   const $ = _c(69);
   const {
     tools,
@@ -125,7 +125,7 @@ export function ToolSelector(t0) {
     t2 = $[4];
   }
   const expandedInitialTools = t2;
-  const [selectedTools, setSelectedTools] = useState(expandedInitialTools);
+  const [selectedTools, setSelectedTools] = useState<string[]>(expandedInitialTools);
   const [focusIndex, setFocusIndex] = useState(0);
   const [showIndividualTools, setShowIndividualTools] = useState(false);
   let t3;
@@ -180,7 +180,7 @@ export function ToolSelector(t0) {
   const handleToggleTool = t6;
   let t7;
   if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
-    t7 = (toolNames_0, select) => {
+    t7 = (toolNames_0: string[], select: boolean) => {
       setSelectedTools(current_0 => {
         if (select) {
           const toolsToAdd = toolNames_0.filter(t_2 => !current_0.includes(t_2));

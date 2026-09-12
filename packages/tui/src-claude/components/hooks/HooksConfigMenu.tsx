@@ -1,3 +1,5 @@
+import type { Tool } from '../../Tool.js'
+import type { AppState } from '../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 /**
  * HooksConfigMenu is a read-only browser for configured hooks.
@@ -15,7 +17,7 @@ import * as React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js';
 import { useAppState, useAppStateStore } from 'src/state/AppState.js';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { useSettingsChange } from '../../hooks/useSettingsChange.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
@@ -48,7 +50,7 @@ type ModeState = {
   event: HookEvent;
   hook: IndividualHookConfig;
 };
-export function HooksConfigMenu(t0) {
+export function HooksConfigMenu(t0: Props): React.ReactNode {
   const $ = _c(100);
   const {
     toolNames,
@@ -63,7 +65,7 @@ export function HooksConfigMenu(t0) {
   } else {
     t1 = $[0];
   }
-  const [modeState, setModeState] = useState(t1);
+  const [modeState, setModeState] = useState<ModeState>(t1);
   const [disabledByPolicy, setDisabledByPolicy] = useState(_temp);
   const [restrictedByPolicy, setRestrictedByPolicy] = useState(_temp2);
   let t2;
@@ -558,13 +560,13 @@ export function HooksConfigMenu(t0) {
 function _temp6() {
   return <Text>Esc to close</Text>;
 }
-function _temp5(sum, hooks) {
+function _temp5(sum: number, hooks: IndividualHookConfig[]) {
   return sum + hooks.length;
 }
-function _temp4(tool) {
+function _temp4(tool: Tool) {
   return tool.name;
 }
-function _temp3(s) {
+function _temp3(s: AppState) {
   return s.mcp;
 }
 function _temp2() {

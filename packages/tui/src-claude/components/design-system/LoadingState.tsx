@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, Text } from '../../ink.js';
 import { Spinner } from '../Spinner.js';
@@ -45,8 +46,13 @@ type LoadingStateProps = {
  *   subtitle="Fetching your Claude Code sessions..."
  * />
  */
-export function LoadingState(t0) {
-  const $ = _c(10);
+export function LoadingState(t0: LoadingStateProps): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  6: ("" | React.JSX.Element | undefined);
+  9: (React.JSX.Element);
+};
   const {
     message,
     bold: t1,
@@ -56,7 +62,7 @@ export function LoadingState(t0) {
   const bold = t1 === undefined ? false : t1;
   const dimColor = t2 === undefined ? false : t2;
   let t3;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t3 = <Spinner />;
     $[0] = t3;
   } else {

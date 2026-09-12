@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages.mjs';
 import * as React from 'react';
 import { stripUnderlineAnsi } from 'src/components/shell/OutputLine.js';
@@ -13,8 +13,20 @@ type Props = {
   result: ToolResultBlockParam['content'];
   verbose: boolean;
 };
-export function FallbackToolUseErrorMessage(t0) {
-  const $ = _c(25);
+export function FallbackToolUseErrorMessage(t0: Props): React.ReactNode {
+  const $ = c(25) as unknown[] & {
+  2: (({ color, backgroundColor, dimColor, bold, italic, underline, strikethrough, inverse, wrap, children, }: import("../../../ink/src/index.js").TextProps) => React.ReactNode);
+  3: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
+  4: ((t0: { children: React.ReactNode; height?: number; }) => React.ReactNode);
+  5: (number);
+  6: (string);
+  7: (string);
+  8: (string);
+  12: (React.JSX.Element);
+  16: (false | React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     result,
     verbose

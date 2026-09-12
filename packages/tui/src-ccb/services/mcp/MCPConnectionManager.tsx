@@ -1,5 +1,5 @@
 import React, { createContext, type ReactNode, useContext, useMemo } from 'react';
-import type { Command } from '../../commands.js';
+import type { Command } from '../../types/command.js';
 import type { Tool } from '../../Tool.js';
 import type { MCPServerConnection, ScopedMcpServerConfig, ServerResource } from './types.js';
 import { useManageMCPConnections } from './useManageMCPConnections.js';

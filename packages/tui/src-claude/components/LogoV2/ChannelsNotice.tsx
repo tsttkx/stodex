@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // Conditionally require()'d in LogoV2.tsx behind feature('KAIROS') ||
 // feature('KAIROS_CHANNELS'). No feature() guard here — the whole file
 // tree-shakes via the require pattern when both flags are false (see
@@ -15,8 +16,24 @@ import { getMcpConfigsByScope } from '../../services/mcp/config.js';
 import { getClaudeAIOAuthTokens, getSubscriptionType } from '../../utils/auth.js';
 import { loadInstalledPluginsV2 } from '../../utils/plugins/installedPluginsManager.js';
 import { getSettingsForSource } from '../../utils/settings/settings.js';
-export function ChannelsNotice() {
-  const $ = _c(32);
+export function ChannelsNotice(): React.ReactNode {
+  const $ = c(32) as unknown[] & {
+  2: (React.JSX.Element);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  14: (React.JSX.Element);
+  15: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+  18: (React.JSX.Element[]);
+  21: (React.JSX.Element);
+  23: (React.JSX.Element);
+  25: (React.JSX.Element);
+  27: (React.JSX.Element[]);
+  31: (React.JSX.Element);
+};
   const [t0] = useState(_temp);
   const {
     channels,
@@ -42,7 +59,7 @@ export function ChannelsNotice() {
       t1 = $[2];
     }
     let t2;
-    if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[3] === MEMO_CACHE_SENTINEL) {
       t2 = <Text dimColor={true}>Channels are not currently available</Text>;
       $[3] = t2;
     } else {
@@ -69,7 +86,7 @@ export function ChannelsNotice() {
       t1 = $[8];
     }
     let t2;
-    if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[9] === MEMO_CACHE_SENTINEL) {
       t2 = <Text dimColor={true}>Channels require claude.ai authentication · run /login, then restart</Text>;
       $[9] = t2;
     } else {
@@ -97,7 +114,7 @@ export function ChannelsNotice() {
     }
     let t2;
     let t3;
-    if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[15] === MEMO_CACHE_SENTINEL) {
       t2 = <Text dimColor={true}>Inbound messages will be silently dropped</Text>;
       t3 = <Text dimColor={true}>Have an administrator set channelsEnabled: true in managed settings to enable</Text>;
       $[15] = t2;
@@ -161,13 +178,13 @@ export function ChannelsNotice() {
   }
   return t4;
 }
-function _temp4(u_0) {
+function _temp4(u_0: Unmatched) {
   return <Text key={`${formatEntry(u_0.entry)}:${u_0.why}`} color="warning">{formatEntry(u_0.entry)} · {u_0.why}</Text>;
 }
-function _temp3(u) {
+function _temp3(u: Unmatched) {
   return <Text key={`${formatEntry(u.entry)}:${u.why}`} color="warning">{formatEntry(u.entry)} · {u.why}</Text>;
 }
-function _temp2(c) {
+function _temp2(c: ChannelEntry) {
   return !c.dev;
 }
 function _temp() {

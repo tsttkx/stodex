@@ -1,3 +1,4 @@
+import type { ExitState } from '../../hooks/useExitOnCtrlCD.js'
 import { c as _c } from "react/compiler-runtime";
 import React from 'react';
 import { ScrollBox, useInput, useTerminalSize, type ScrollBoxHandle } from '@anthropic/ink';
@@ -14,14 +15,14 @@ type Props = {
   server: ServerInfo;
   onBack: () => void;
 };
-export function MCPToolDetailView(t0) {
+export function MCPToolDetailView(t0: Props): React.ReactNode {
   const $ = _c(44);
   const {
     tool,
     server,
     onBack
   } = t0;
-  const [toolDescription, setToolDescription] = React.useState("");
+  const [toolDescription, setToolDescription] = React.useState<string>("");
   let t1;
   let toolName;
   if ($[0] !== server.name || $[1] !== tool) {
@@ -210,7 +211,7 @@ export function MCPToolDetailView(t0) {
   }
   return t18;
 }
-function _temp(exitState) {
+function _temp(exitState: ExitState) {
   return exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="go back" />;
 }
 

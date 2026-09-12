@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import Text from '../../ink/components/Text.js';
 type Props = {
@@ -35,8 +35,12 @@ type Props = {
  *   </Byline>
  * </Text>
  */
-export function KeyboardShortcutHint(t0) {
-  const $ = _c(9);
+export function KeyboardShortcutHint(t0: Props): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  2: (string | React.JSX.Element);
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+};
   const {
     shortcut,
     action,

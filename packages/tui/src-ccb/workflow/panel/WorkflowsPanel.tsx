@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Ansi,
   Box,
@@ -13,8 +13,7 @@ import {
   useTheme,
   wrapText,
 } from "@anthropic/ink"
-import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from "../../types/command.js"
-import type { WorkflowService } from "../service.js"
+import type { LocalJSXCommandOnDone } from "../../../src-claude/types/command-result.js"
 import type { AgentProgress, RunProgress } from "../progress/store.js"
 import { filterActiveRuns, filterAgentsByPhase, mergePhases } from "./selectors.js"
 import { agentVisual, PHASE_MARK } from "./status.js"
@@ -25,9 +24,6 @@ import type { CliHighlight } from "../../utils/cliHighlight.js"
 import { safeParseJSON } from "../../utils/json.js"
 import { useSettings } from "../../../src-claude/stodex/ui-settings.js"
 
-const emptyRuns: RunProgress[] = []
-const getEmptyRuns = () => emptyRuns
-const subscribeEmptyRuns = () => () => {}
 export type WorkflowPanelAdapter = {
   runs: RunProgress[]
   startAtList?: boolean
@@ -40,7 +36,6 @@ export type WorkflowPanelAdapter = {
   killAgent?: (runId: string, agentId: number, sessionId?: string) => boolean | Promise<boolean>
   restartAgent?: (runId: string, agentId: number, sessionId?: string) => void | Promise<void>
   pause?: (run: RunProgress) => void | Promise<void>
-  resume?: (run: RunProgress, context?: LocalJSXCommandContext) => void | Promise<void>
   onWorkflowOpen?: (run: RunProgress) => void
   onViewingRunChange?: (runId?: string) => void
   loadHistory?: () => Promise<void>
@@ -73,21 +68,14 @@ export function WorkflowsPanel({
   availableRows,
 }: {
   onDone: LocalJSXCommandOnDone
-  context?: LocalJSXCommandContext
-  adapter?: WorkflowPanelAdapter
+  adapter: WorkflowPanelAdapter
   availableRows?: number
 }) {
   const terminal = useTerminalSize()
   const modal = useContext(ModalContext)
   const navigation = useContext(WorkflowNavigationContext)
   const saved = useRef(navigation?.current).current
-  const [service, setService] = useState<WorkflowService>()
-  const nativeRuns = useSyncExternalStore(
-    service?.subscribe ?? subscribeEmptyRuns,
-    service?.listRuns ?? getEmptyRuns,
-    getEmptyRuns,
-  )
-  const sourceRuns = adapter?.runs ?? nativeRuns
+  const sourceRuns = adapter.runs
   const activeRunIDs = new Set(filterActiveRuns(sourceRuns).map((item) => item.runId))
   const [history, setHistory] = useState(saved?.history ?? false)
   const [runID, setRunID] = useState(saved?.activeRunId ?? adapter?.activeRunId)
@@ -159,27 +147,11 @@ export function WorkflowsPanel({
     })
   }, [history, adapter?.loadHistory])
   useEffect(() => {
-    if (adapter) {
-      if (loaded.current) return
-      loaded.current = true
-      void adapter.load?.().catch((error) => {
-        if (mounted.current) done.current(`Workflow refresh failed: ${String(error)}`)
-      })
-      return
-    }
-    let cancelled = false
-    void (async () => {
-      const { getWorkflowService } = await import("../service.js")
-      if (cancelled) return
-      const value = getWorkflowService()
-      setService(value)
-      await value.loadPersistedRuns()
-    })().catch((error) => {
-      if (!cancelled) done.current(`Workflow load failed: ${String(error)}`)
+    if (loaded.current) return
+    loaded.current = true
+    void adapter.load?.().catch((error) => {
+      if (mounted.current) done.current(`Workflow refresh failed: ${String(error)}`)
     })
-    return () => {
-      cancelled = true
-    }
   }, [adapter])
   const requested = useRef(saved?.requestedRunId ?? adapter?.activeRunId)
   useEffect(() => {
@@ -419,12 +391,8 @@ export function WorkflowsPanel({
       setConfirmation(undefined)
       void Promise.resolve(
         target.agent
-          ? adapter?.killAgent
-            ? adapter.killAgent(target.run.runId, target.agent.id, target.agent.sessionId)
-            : service?.killAgent(target.run.runId, target.agent.id)
-          : adapter?.kill
-            ? adapter.kill(target.run.runId)
-            : service?.kill(target.run.runId),
+          ? adapter.killAgent?.(target.run.runId, target.agent.id, target.agent.sessionId)
+          : adapter.kill?.(target.run.runId),
       )
         .then((result) => {
           if (result === false) throw new Error("Agent is no longer running")

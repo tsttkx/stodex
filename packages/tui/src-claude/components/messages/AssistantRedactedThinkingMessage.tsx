@@ -1,18 +1,22 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, Text } from '../../ink.js';
 type Props = {
   addMargin: boolean;
 };
-export function AssistantRedactedThinkingMessage(t0) {
-  const $ = _c(3);
+export function AssistantRedactedThinkingMessage(t0: Props): React.ReactNode {
+  const $ = c(3) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+};
   const {
     addMargin: t1
   } = t0;
   const addMargin = t1 === undefined ? false : t1;
   const t2 = addMargin ? 1 : 0;
   let t3;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t3 = <Text dimColor={true} italic={true}>✻ Thinking…</Text>;
     $[0] = t3;
   } else {

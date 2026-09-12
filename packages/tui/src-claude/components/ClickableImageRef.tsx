@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { pathToFileURL } from 'url';
 import Link from '../ink/components/Link.js';
@@ -20,8 +20,13 @@ type Props = {
  * - Terminal doesn't support hyperlinks
  * - Image file is not found in the store
  */
-export function ClickableImageRef(t0) {
-  const $ = _c(13);
+export function ClickableImageRef(t0: Props): React.ReactNode {
+  const $ = c(13) as unknown[] & {
+  3: (React.JSX.Element);
+  4: (React.JSX.Element);
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+};
   const {
     imageId,
     backgroundColor,

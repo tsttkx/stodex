@@ -1,3 +1,5 @@
+import type { ModelOption } from '../utils/model/modelOptions.js'
+import type { AppState } from '../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import capitalize from 'lodash-es/capitalize.js';
 import * as React from 'react';
@@ -36,7 +38,7 @@ export type Props = {
   skipSettingsWrite?: boolean;
 };
 const NO_PREFERENCE = '__NO_PREFERENCE__';
-export function ModelPicker(t0) {
+export function ModelPicker(t0: Props): React.ReactNode {
   const $ = _c(82);
   const {
     initial,
@@ -56,7 +58,7 @@ export function ModelPicker(t0) {
   const setAppState = useSetAppState();
   const exitState = useExitOnCtrlCDWithKeybindings();
   const initialValue = initial === null ? NO_PREFERENCE : initial;
-  const [focusedValue, setFocusedValue] = useState(initialValue);
+  const [focusedValue, setFocusedValue] = useState<string | undefined>(initialValue);
   const isFastMode = useAppState(_temp);
   const [hasToggledEffort, setHasToggledEffort] = useState(false);
   const effortValue = useAppState(_temp2);
@@ -68,7 +70,7 @@ export function ModelPicker(t0) {
   } else {
     t1 = $[1];
   }
-  const [effort, setEffort] = useState(t1);
+  const [effort, setEffort] = useState<EffortLevel | undefined>(t1);
   const t2 = isFastMode ?? false;
   let t3;
   if ($[2] !== t2) {
@@ -228,7 +230,7 @@ export function ModelPicker(t0) {
   useKeybindings(t12, t13);
   let t14;
   if ($[35] !== effort || $[36] !== hasToggledEffort || $[37] !== onSelect || $[38] !== setAppState || $[39] !== skipSettingsWrite) {
-    t14 = function handleSelect(value_0) {
+    t14 = function handleSelect(value_0: string): void {
       logEvent("tengu_model_command_menu_effort", {
         effort: effort as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
@@ -391,23 +393,25 @@ export function ModelPicker(t0) {
   return t29;
 }
 function _temp4() {}
-function _temp3(opt_0) {
+function _temp3(opt_0: ModelOption) {
   return {
     ...opt_0,
     value: opt_0.value === null ? NO_PREFERENCE : opt_0.value
   };
 }
-function _temp2(s_0) {
+function _temp2(s_0: AppState) {
   return s_0.effortValue;
 }
-function _temp(s) {
+function _temp(s: AppState) {
   return isFastModeEnabled() ? s.fastMode : false;
 }
 function resolveOptionModel(value?: string): string | undefined {
   if (!value) return undefined;
   return value === NO_PREFERENCE ? getDefaultMainLoopModel() : parseUserSpecifiedModel(value);
 }
-function EffortLevelIndicator(t0) {
+function EffortLevelIndicator(t0: {
+  effort?: EffortLevel
+}): React.ReactNode {
   const $ = _c(5);
   const {
     effort

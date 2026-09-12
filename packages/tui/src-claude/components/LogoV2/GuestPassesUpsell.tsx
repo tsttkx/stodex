@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useState } from 'react';
 import { Text } from '../../ink.js';
@@ -56,9 +57,11 @@ export function incrementGuestPassesSeenCount(): void {
 
 // Condensed layout for mini welcome screen
 export function GuestPassesUpsell() {
-  const $ = _c(1);
+  const $ = c(1) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     const reward = getCachedReferrerReward();
     t0 = <Text dimColor={true}><Text color="claude">[✻]</Text> <Text color="claude">[✻]</Text>{" "}<Text color="claude">[✻]</Text> ·{" "}{reward ? `Share Claude Code and earn ${formatCreditAmount(reward)} of extra usage · /passes` : "3 guest passes at /passes"}</Text>;
     $[0] = t0;

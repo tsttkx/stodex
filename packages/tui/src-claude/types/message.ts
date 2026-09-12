@@ -21,7 +21,7 @@ export type ContentItem = ContentBlockParam | ContentBlock
 export type MessageContent = string | ContentBlockParam[] | ContentBlock[]
 export type TypedMessageContent = ContentItem[]
 
-export type Message = {
+type MessageBase = {
   type: MessageType
   uuid: UUID
   isMeta?: boolean
@@ -46,20 +46,29 @@ export type Message = {
   [key: string]: unknown
 }
 
-export type AssistantMessage = Message & {
+export type Message =
+  | AssistantMessage
+  | UserMessage
+  | SystemMessage
+  | AttachmentMessage
+  | ProgressMessage
+  | GroupedToolUseMessage
+  | CollapsedReadSearchGroup
+
+export type AssistantMessage = MessageBase & {
   type: 'assistant'
-  message: NonNullable<Message['message']> & { content: TypedMessageContent }
+  message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
 }
-export type AttachmentMessage<T = { type: string; [key: string]: unknown }> = Message & {
+export type AttachmentMessage<T = { type: string; [key: string]: unknown }> = MessageBase & {
   type: 'attachment'
   attachment: T
 }
-export type ProgressMessage<T = unknown> = Message & { type: 'progress'; data: T }
-export type SystemLocalCommandMessage = Message & { type: 'system' }
-export type SystemMessage = Message & { type: 'system' }
-export type UserMessage = Message & {
+export type ProgressMessage<T = unknown> = MessageBase & { type: 'progress'; data: T }
+export type SystemLocalCommandMessage = MessageBase & { type: 'system' }
+export type SystemMessage = MessageBase & { type: 'system' }
+export type UserMessage = MessageBase & {
   type: 'user'
-  message: NonNullable<Message['message']> & { content: TypedMessageContent }
+  message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
   imagePasteIds?: number[]
 }
 export type NormalizedUserMessage = UserMessage
@@ -115,7 +124,7 @@ export type SystemStopHookSummaryMessage = Message & {
   hookInfos: StopHookInfo[]
 }
 
-export type GroupedToolUseMessage = Message & {
+export type GroupedToolUseMessage = MessageBase & {
   type: 'grouped_tool_use'
   toolName: string
   messages: NormalizedAssistantMessage[]

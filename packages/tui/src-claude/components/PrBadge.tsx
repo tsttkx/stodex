@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Link, Text } from '../ink.js';
 import type { PrReviewState } from '../utils/ghPrStatus.js';
@@ -8,8 +8,15 @@ type Props = {
   reviewState?: PrReviewState;
   bold?: boolean;
 };
-export function PrBadge(t0) {
-  const $ = _c(21);
+export function PrBadge(t0: Props): React.ReactNode {
+  const $ = c(21) as unknown[] & {
+  1: ("error" | "warning" | "success" | "merged" | undefined);
+  6: (React.JSX.Element);
+  8: (React.JSX.Element);
+  13: (React.JSX.Element);
+  17: (React.JSX.Element);
+  20: (React.JSX.Element);
+};
   const {
     number,
     url,

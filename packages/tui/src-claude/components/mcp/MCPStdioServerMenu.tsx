@@ -1,6 +1,6 @@
 import figures from 'figures'
 import React, { useEffect, useRef, useState } from 'react'
-import type { CommandResultDisplay } from '../../commands.js'
+import type { CommandResultDisplay } from '../../types/command.js'
 import { Box, Text } from '../../ink.js'
 import { useMcpReconnect, useMcpToggleEnabled } from '../../services/mcp/MCPConnectionManager.js'
 import { describeMcpConfigFilePath } from '../../services/mcp/utils.js'

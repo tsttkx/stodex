@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { useEffect, useState } from 'react';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { Box, color, Text, useTheme } from '../../ink.js';
 import { useMcpReconnect } from '../../services/mcp/MCPConnectionManager.js';
 import { useAppStateStore } from '../../state/AppState.js';
@@ -12,8 +13,20 @@ type Props = {
     display?: CommandResultDisplay;
   }) => void;
 };
-export function MCPReconnect(t0) {
-  const $ = _c(25);
+export function MCPReconnect(t0: Props): React.ReactNode {
+  const $ = c(25) as unknown[] & {
+  4: (() => void);
+  5: ((string | import("../../state/AppStateStore.js").AppStateStore | ((result?: string, options?: { display?: CommandResultDisplay; }) => void) | ((serverName: string) => Promise<{ client: import("../../services/mcp/types.js").MCPServerConnection; tools: import("../../Tool.js").Tool[]; commands: import("../../commands.js").Command[]; resources?: import("../../services/mcp/types.js").ServerResource[]; }>))[]);
+  7: (React.JSX.Element);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: (React.JSX.Element);
+  12: (string);
+  14: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: (React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     serverName,
     onComplete
@@ -22,7 +35,7 @@ export function MCPReconnect(t0) {
   const store = useAppStateStore();
   const reconnectMcpServer = useMcpReconnect();
   const [isReconnecting, setIsReconnecting] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
   let t1;
   let t2;
   if ($[0] !== onComplete || $[1] !== reconnectMcpServer || $[2] !== serverName || $[3] !== store) {
@@ -93,7 +106,7 @@ export function MCPReconnect(t0) {
       t3 = $[7];
     }
     let t4;
-    if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[8] === MEMO_CACHE_SENTINEL) {
       t4 = <Box><Spinner /><Text> Establishing connection to MCP server</Text></Box>;
       $[8] = t4;
     } else {

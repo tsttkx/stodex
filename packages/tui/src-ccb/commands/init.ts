@@ -1,5 +1,5 @@
 import { feature } from 'bun:bundle'
-import type { Command } from '../commands.js'
+import type { Command } from '../types/command.js'
 import { maybeMarkProjectOnboardingComplete } from '../projectOnboardingState.js'
 import { AUTONOMY_AGENTS_PATH_POSIX } from '../utils/autonomyAuthority.js'
 import { isEnvTruthy } from '../utils/envUtils.js'

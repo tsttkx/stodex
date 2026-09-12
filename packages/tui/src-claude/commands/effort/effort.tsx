@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import type { AppState } from '../../state/AppStateStore.js'
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { EffortPanel } from '../../components/EffortPanel/EffortPanel.js';
 import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
@@ -117,7 +118,9 @@ export function executeEffort(args: string): EffortCommandResult {
   }
   return setEffortValue(normalized);
 }
-function ShowCurrentEffort(t0) {
+function ShowCurrentEffort(t0: {
+  onDone: (result: string) => void
+}): React.ReactNode {
   const {
     onDone
   } = t0;
@@ -129,11 +132,17 @@ function ShowCurrentEffort(t0) {
   onDone(message);
   return null;
 }
-function _temp(s) {
+function _temp(s: AppState) {
   return s.effortValue;
 }
-function ApplyEffortAndClose(t0) {
-  const $ = _c(6);
+function ApplyEffortAndClose(t0: {
+  result: EffortCommandResult
+  onDone: (result: string) => void
+}): React.ReactNode {
+  const $ = c(6) as unknown[] & {
+  4: (() => void);
+  5: ((string | ((updater: (prev: AppState) => AppState) => void) | { value: EffortValue | undefined; } | ((result: string) => void) | undefined)[]);
+};
   const {
     result,
     onDone

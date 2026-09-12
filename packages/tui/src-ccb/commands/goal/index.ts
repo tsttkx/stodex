@@ -1,4 +1,4 @@
-import type { Command } from 'src/commands.js'
+import type { Command } from 'src/types/command.js'
 
 const goal = {
   type: 'local-jsx',

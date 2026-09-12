@@ -101,7 +101,7 @@ type ListItemProps = {
  *   <Text color="claude">Custom styled content</Text>
  * </ListItem>
  */
-export function ListItem(t0) {
+export function ListItem(t0: ListItemProps): React.ReactNode {
   const $ = _c(32);
   const {
     isFocused,
@@ -119,7 +119,7 @@ export function ListItem(t0) {
   const disabled = t3 === undefined ? false : t3;
   let t4;
   if ($[0] !== disabled || $[1] !== isFocused || $[2] !== showScrollDown || $[3] !== showScrollUp) {
-    t4 = function renderIndicator() {
+    t4 = function renderIndicator(): ReactNode {
       if (disabled) {
         return <Text> </Text>;
       }
@@ -145,7 +145,7 @@ export function ListItem(t0) {
   const renderIndicator = t4;
   let t5;
   if ($[5] !== disabled || $[6] !== isFocused || $[7] !== isSelected || $[8] !== styled) {
-    const getTextColor = function getTextColor() {
+    const getTextColor = function getTextColor(): 'success' | 'suggestion' | 'inactive' | undefined {
       if (disabled) {
         return "inactive";
       }

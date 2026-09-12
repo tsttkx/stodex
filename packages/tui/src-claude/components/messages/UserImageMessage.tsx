@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { pathToFileURL } from 'url';
 import Link from '../../ink/components/Link.js';
@@ -17,8 +17,12 @@ type Props = {
  * Uses MessageResponse styling to appear connected to the message above,
  * unless addMargin is true (image starts a new user turn without text).
  */
-export function UserImageMessage(t0) {
-  const $ = _c(7);
+export function UserImageMessage(t0: Props): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     imageId,
     addMargin

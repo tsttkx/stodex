@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import chalk from 'chalk';
 import * as React from 'react';
 import { LIGHTNING_BOLT } from '../constants/figures.js';
@@ -9,14 +10,17 @@ import { color } from './design-system/color.js';
 type Props = {
   cooldown?: boolean;
 };
-export function FastIcon(t0) {
-  const $ = _c(2);
+export function FastIcon(t0: Props): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     cooldown
   } = t0;
   if (cooldown) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <Text color="promptBorder" dimColor={true}>{LIGHTNING_BOLT}</Text>;
       $[0] = t1;
     } else {
@@ -25,7 +29,7 @@ export function FastIcon(t0) {
     return t1;
   }
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = <Text color="fastMode">{LIGHTNING_BOLT}</Text>;
     $[1] = t1;
   } else {

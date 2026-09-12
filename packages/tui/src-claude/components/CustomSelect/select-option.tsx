@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React, { type ReactNode } from 'react';
 import { ListItem } from '../design-system/ListItem.js';
 export type SelectOptionProps = {
@@ -38,8 +38,10 @@ export type SelectOptionProps = {
    */
   readonly declareCursor?: boolean;
 };
-export function SelectOption(t0) {
-  const $ = _c(8);
+export function SelectOption(t0: SelectOptionProps): React.ReactNode {
+  const $ = c(8) as unknown[] & {
+  7: (React.JSX.Element);
+};
   const {
     isFocused,
     isSelected,

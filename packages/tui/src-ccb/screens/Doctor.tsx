@@ -7,7 +7,7 @@ import { getModelMaxOutputTokens } from 'src/utils/context.js';
 import { getClaudeConfigHomeDir } from 'src/utils/envUtils.js';
 import type { SettingSource } from 'src/utils/settings/constants.js';
 import { getOriginalCwd } from '../bootstrap/state.js';
-import type { CommandResultDisplay } from '../commands.js';
+import type { CommandResultDisplay } from '../types/command.js';
 import { Pane } from '@anthropic/ink';
 import { PressEnterToContinue } from '../components/PressEnterToContinue.js';
 import { SandboxDoctorSection } from '../components/sandbox/SandboxDoctorSection.js';

@@ -1,6 +1,6 @@
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { UUID } from 'crypto'
-import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import type { CanUseToolFn } from './permissions.js'
 import type { CompactionResult } from '../services/compact/compact.js'
 import type { ScopedMcpServerConfig } from '../services/mcp/types.js'
 import type { ToolUseContext } from '../Tool.js'
@@ -12,6 +12,8 @@ import type { ThemeName } from '../utils/theme.js'
 import type { LogOption } from './logs.js'
 import type { Message } from './message.js'
 import type { PluginManifest } from './plugin.js'
+import type { CommandResultDisplay, LocalJSXCommandOnDone } from './command-result.js'
+export type { CommandResultDisplay, LocalJSXCommandOnDone } from './command-result.js'
 
 export type LocalCommandResult =
   | { type: 'text'; value: string }
@@ -103,29 +105,6 @@ export type ResumeEntrypoint =
   | 'slash_command_session_id'
   | 'slash_command_title'
   | 'fork'
-
-export type CommandResultDisplay = 'skip' | 'system' | 'user'
-
-/**
- * Callback when a command completes.
- * @param result - Optional user-visible message to display
- * @param options - Optional configuration for command completion
- * @param options.display - How to display the result: 'skip' | 'system' | 'user' (default)
- * @param options.shouldQuery - If true, send messages to the model after command completes
- * @param options.metaMessages - Additional messages to insert as isMeta (model-visible but hidden)
- */
-export type LocalJSXCommandOnDone = (
-  result?: string,
-  options?: {
-    display?: CommandResultDisplay
-    shouldQuery?: boolean
-    metaMessages?: string[]
-    nextInput?: string
-    submitNextInput?: boolean
-    /** Override the args shown in the command breadcrumb (e.g. truncated). Full args still reach metaMessages. */
-    displayArgs?: string
-  },
-) => void
 
 /**
  * The call signature for a local JSX command implementation.

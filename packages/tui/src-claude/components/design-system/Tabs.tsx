@@ -63,7 +63,7 @@ const TabsContext = createContext<TabsContextValue>({
   blurHeader: () => {},
   registerOptIn: () => () => {}
 });
-export function Tabs(t0) {
+export function Tabs(t0: TabsProps): React.ReactNode {
   const $ = _c(25);
   const {
     title,
@@ -244,10 +244,10 @@ function _temp4(sum, t0) {
   const [, tabTitle] = t0;
   return sum + (tabTitle ? stringWidth(tabTitle) : 0) + 2 + 1;
 }
-function _temp3(n_0) {
+function _temp3(n_0: number) {
   return n_0 - 1;
 }
-function _temp2(n) {
+function _temp2(n: number) {
   return n + 1;
 }
 function _temp(child) {
@@ -258,7 +258,7 @@ type TabProps = {
   id?: string;
   children: React.ReactNode;
 };
-export function Tab(t0) {
+export function Tab(t0: TabProps): React.ReactNode {
   const $ = _c(4);
   const {
     title,
@@ -286,7 +286,7 @@ export function Tab(t0) {
   }
   return t2;
 }
-export function useTabsWidth() {
+export function useTabsWidth(): number | undefined {
   const {
     width
   } = useContext(TabsContext);
@@ -304,7 +304,11 @@ export function useTabsWidth() {
  * no onUpFromFirstItem to recover. Split the component so the hook only runs
  * when the Select renders.
  */
-export function useTabHeaderFocus() {
+export function useTabHeaderFocus(): {
+  headerFocused: boolean
+  focusHeader: () => void
+  blurHeader: () => void
+} {
   const $ = _c(6);
   const {
     headerFocused,

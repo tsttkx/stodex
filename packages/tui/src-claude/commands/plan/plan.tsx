@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { handlePlanModeTransition } from '../../bootstrap/state.js';
-import type { LocalJSXCommandContext } from '../../commands.js';
+import type { LocalJSXCommandContext } from '../../types/command.js';
 import { Box, Text } from '../../ink.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
 import { getExternalEditor } from '../../utils/editor.js';
@@ -11,15 +12,25 @@ import { prepareContextForPlanMode } from '../../utils/permissions/permissionSet
 import { getPlan, getPlanFilePath } from '../../utils/plans.js';
 import { editFileInEditor } from '../../utils/promptEditor.js';
 import { renderToString } from '../../utils/staticRender.js';
-function PlanDisplay(t0) {
-  const $ = _c(11);
+function PlanDisplay(t0: {
+  planContent: string
+  planPath: string
+  editorName: string | undefined
+}): React.ReactNode {
+  const $ = c(11) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+  6: ("" | React.JSX.Element | undefined);
+  10: (React.JSX.Element);
+};
   const {
     planContent,
     planPath,
     editorName
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Text bold={true}>Current Plan</Text>;
     $[0] = t1;
   } else {

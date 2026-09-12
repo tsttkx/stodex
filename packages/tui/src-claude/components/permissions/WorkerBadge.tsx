@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { Box, Text } from '../../ink.js';
@@ -12,8 +12,12 @@ export type WorkerBadgeProps = {
  * Renders a colored badge showing the worker's name for permission prompts.
  * Used to indicate which swarm worker is requesting the permission.
  */
-export function WorkerBadge(t0) {
-  const $ = _c(7);
+export function WorkerBadge(t0: WorkerBadgeProps): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  1: (keyof import("../../../../ink/src/index.js").Theme | import("../../../../ink/src/index.js").Color | undefined);
+  3: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     name,
     color

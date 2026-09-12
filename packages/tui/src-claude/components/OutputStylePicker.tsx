@@ -14,7 +14,7 @@ const DEFAULT_OUTPUT_STYLE_DESCRIPTION = 'Claude completes coding tasks efficien
 function mapConfigsToOptions(styles: {
   [styleName: string]: OutputStyleConfig | null;
 }): OptionWithDescription[] {
-  return Object.entries(styles).map(([style, config]) => ({
+  return Object.entries(styles).map(([style, config]: [string, OutputStyleConfig | null]) => ({
     label: config?.name ?? DEFAULT_OUTPUT_STYLE_LABEL,
     value: style,
     description: config?.description ?? DEFAULT_OUTPUT_STYLE_DESCRIPTION
@@ -26,7 +26,7 @@ export type OutputStylePickerProps = {
   onCancel: () => void;
   isStandaloneCommand?: boolean;
 };
-export function OutputStylePicker(t0) {
+export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   const $ = _c(16);
   const {
     initialStyle,
@@ -44,7 +44,7 @@ export function OutputStylePicker(t0) {
   } else {
     t1 = $[0];
   }
-  const [styleOptions, setStyleOptions] = useState(t1);
+  const [styleOptions, setStyleOptions] = useState<OptionWithDescription[]>(t1);
   const [isLoading, setIsLoading] = useState(true);
   let t2;
   let t3;

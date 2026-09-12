@@ -3,7 +3,7 @@ import { useState } from 'react'
 import type {
   CommandResultDisplay,
   LocalJSXCommandContext,
-} from '../../commands.js'
+} from '../../types/command.js'
 import { Dialog } from '../../components/design-system/Dialog.js'
 import { FastIcon, getFastIconString } from '../../components/FastIcon.js'
 import { Box, Link, Text } from '../../ink.js'

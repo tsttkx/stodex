@@ -1,3 +1,4 @@
+import type { AppState } from '../../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import type { Base64ImageSource, ImageBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs';
 import React, { Suspense, use, useCallback, useMemo, useRef, useState } from 'react';
@@ -27,7 +28,7 @@ const MIN_CONTENT_HEIGHT = 12;
 const MIN_CONTENT_WIDTH = 40;
 // Lines used by chrome around the content area (nav bar, title, footer, help text, etc.)
 const CONTENT_CHROME_OVERHEAD = 15;
-export function AskUserQuestionPermissionRequest(props) {
+export function AskUserQuestionPermissionRequest(props: PermissionRequestProps): React.ReactNode {
   const $ = _c(4);
   const settings = useSettings();
   if (settings.syntaxHighlightingDisabled) {
@@ -51,7 +52,7 @@ export function AskUserQuestionPermissionRequest(props) {
   }
   return t0;
 }
-function AskUserQuestionWithHighlight(props) {
+function AskUserQuestionWithHighlight(props: PermissionRequestProps): React.ReactNode {
   const $ = _c(4);
   let t0;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
@@ -72,7 +73,9 @@ function AskUserQuestionWithHighlight(props) {
   }
   return t1;
 }
-function AskUserQuestionPermissionRequestBody(t0) {
+function AskUserQuestionPermissionRequestBody(t0: PermissionRequestProps & {
+  highlight: CliHighlight | null
+}): React.ReactNode {
   const $ = _c(115);
   const {
     toolUseConfirm,
@@ -168,11 +171,11 @@ function AskUserQuestionPermissionRequestBody(t0) {
   } else {
     t6 = $[15];
   }
-  const [pastedContentsByQuestion, setPastedContentsByQuestion] = useState(t6);
+  const [pastedContentsByQuestion, setPastedContentsByQuestion] = useState<Record<string, Record<number, PastedContent>>>(t6);
   const nextPasteIdRef = useRef(0);
   let t7;
   if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
-    t7 = function onImagePaste(questionText, base64Image, mediaType, filename, dimensions, _sourcePath) {
+    t7 = function onImagePaste(questionText: string, base64Image: string, mediaType: string, filename: string, dimensions: ImageDimensions, _sourcePath: string) {
       nextPasteIdRef.current = nextPasteIdRef.current + 1;
       const pasteId = nextPasteIdRef.current;
       const newContent = {
@@ -200,7 +203,7 @@ function AskUserQuestionPermissionRequestBody(t0) {
   const onImagePaste = t7;
   let t8;
   if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
-    t8 = (questionText_0, id) => {
+    t8 = (questionText_0: string, id: number) => {
       setPastedContentsByQuestion(prev_0 => {
         const questionContents = {
           ...(prev_0[questionText_0] ?? {})
@@ -462,7 +465,7 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
   const handleQuestionAnswer = t16;
   let t17;
   if ($[62] !== answers || $[63] !== handleCancel || $[64] !== submitAnswers) {
-    t17 = function handleFinalResponse(value) {
+    t17 = function handleFinalResponse(value: 'submit' | 'cancel'): void {
       if (value === "cancel") {
         handleCancel();
         return;
@@ -537,7 +540,7 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
   if (currentQuestion) {
     let t23;
     if ($[78] !== currentQuestion.question) {
-      t23 = (base64, mediaType_0, filename_0, dims, path) => onImagePaste(currentQuestion.question, base64, mediaType_0, filename_0, dims, path);
+      t23 = (base64: string, mediaType_0: string | undefined, filename_0: string | undefined, dims: ImageDimensions | undefined, path: string | undefined) => onImagePaste(currentQuestion.question, base64, mediaType_0, filename_0, dims, path);
       $[78] = currentQuestion.question;
       $[79] = t23;
     } else {
@@ -609,22 +612,22 @@ Questions asked and answers provided:\n${questionsWithAnswers_0}`;
   }
   return null;
 }
-function _temp6(c_1) {
+function _temp6(c_1: PastedContent) {
   return c_1.type === "image";
 }
-function _temp5(c_0) {
+function _temp5(c_0: PastedContent) {
   return c_0.type === "image";
 }
-function _temp4(s) {
+function _temp4(s: AppState) {
   return s.toolPermissionContext.mode;
 }
-function _temp3(c) {
+function _temp3(c: PastedContent) {
   return c.type === "image";
 }
-function _temp2(contents) {
+function _temp2(contents: Record<number, PastedContent>) {
   return Object.values(contents);
 }
-function _temp(opt) {
+function _temp(opt: { label: string; description: string; preview?: string | undefined; }) {
   return opt.preview;
 }
 async function convertImagesToBlocks(images: PastedContent[]): Promise<ImageBlockParam[] | undefined> {

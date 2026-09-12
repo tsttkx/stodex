@@ -4,7 +4,7 @@ import { readFile } from 'fs/promises';
 import { join } from 'path';
 import * as React from 'react';
 import { useCallback, useEffect, useState } from 'react';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { Select } from '../../components/CustomSelect/select.js';
 import { Dialog } from '../../components/design-system/Dialog.js';
 import { Spinner } from '../../components/Spinner.js';
@@ -29,10 +29,10 @@ const INTERNAL_MARKETPLACE_NAME = 'claude-code-marketplace';
 const INTERNAL_MARKETPLACE_REPO = 'anthropics/claude-code-marketplace';
 const OFFICIAL_MARKETPLACE_REPO = 'anthropics/claude-plugins-official';
 function getMarketplaceName(): string {
-  return "external" === 'ant' ? INTERNAL_MARKETPLACE_NAME : OFFICIAL_MARKETPLACE_NAME;
+  return (OFFICIAL_MARKETPLACE_NAME);
 }
 function getMarketplaceRepo(): string {
-  return "external" === 'ant' ? INTERNAL_MARKETPLACE_REPO : OFFICIAL_MARKETPLACE_REPO;
+  return (OFFICIAL_MARKETPLACE_REPO);
 }
 function getPluginId(): string {
   return `thinkback@${getMarketplaceName()}`;
@@ -268,7 +268,15 @@ function ThinkbackInstaller({
 }
 type MenuAction = 'play' | 'edit' | 'fix' | 'regenerate';
 type GenerativeAction = Exclude<MenuAction, 'play'>;
-function ThinkbackMenu(t0) {
+function ThinkbackMenu(t0: {
+  onDone: (
+    result?: string,
+    options?: { display?: CommandResultDisplay; shouldQuery?: boolean },
+  ) => void
+  onAction: (action: GenerativeAction) => void
+  skillDir: string
+  hasGenerated: boolean
+}): React.ReactNode {
   const $ = _c(19);
   const {
     onDone,
@@ -308,7 +316,7 @@ function ThinkbackMenu(t0) {
   const options = t1;
   let t2;
   if ($[2] !== onAction || $[3] !== onDone || $[4] !== skillDir) {
-    t2 = function handleSelect(value) {
+    t2 = function handleSelect(value: MenuAction): void {
       setHasSelected(true);
       if (value === "play") {
         playAnimation(skillDir).then(() => {
@@ -330,7 +338,7 @@ function ThinkbackMenu(t0) {
   const handleSelect = t2;
   let t3;
   if ($[6] !== onDone) {
-    t3 = function handleCancel() {
+    t3 = function handleCancel(): void {
       onDone(undefined, {
         display: "skip"
       });
@@ -384,18 +392,23 @@ function ThinkbackMenu(t0) {
 const EDIT_PROMPT = 'Use the Skill tool to invoke the "thinkback" skill with mode=edit to modify my existing Claude Code year in review animation. Ask me what I want to change. When the animation is ready, tell the user to run /think-back again to play it.';
 const FIX_PROMPT = 'Use the Skill tool to invoke the "thinkback" skill with mode=fix to fix validation or rendering errors in my existing Claude Code year in review animation. Run the validator, identify errors, and fix them. When the animation is ready, tell the user to run /think-back again to play it.';
 const REGENERATE_PROMPT = 'Use the Skill tool to invoke the "thinkback" skill with mode=regenerate to create a completely new Claude Code year in review animation from scratch. Delete the existing animation and start fresh. When the animation is ready, tell the user to run /think-back again to play it.';
-function ThinkbackFlow(t0) {
+function ThinkbackFlow(t0: {
+  onDone: (
+    result?: string,
+    options?: { display?: CommandResultDisplay; shouldQuery?: boolean },
+  ) => void
+}): React.ReactNode {
   const $ = _c(27);
   const {
     onDone
   } = t0;
   const [installComplete, setInstallComplete] = useState(false);
-  const [installError, setInstallError] = useState(null);
-  const [skillDir, setSkillDir] = useState(null);
-  const [hasGenerated, setHasGenerated] = useState(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [skillDir, setSkillDir] = useState<string | null>(null);
+  const [hasGenerated, setHasGenerated] = useState<boolean | null>(null);
   let t1;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
-    t1 = function handleReady() {
+    t1 = function handleReady(): void {
       setInstallComplete(true);
     };
     $[0] = t1;
@@ -468,7 +481,7 @@ function ThinkbackFlow(t0) {
   useEffect(t5, t6);
   let t7;
   if ($[12] !== onDone) {
-    t7 = function handleAction(action) {
+    t7 = function handleAction(action: GenerativeAction): void {
       const prompts = {
         edit: EDIT_PROMPT,
         fix: FIX_PROMPT,

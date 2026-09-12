@@ -1,7 +1,7 @@
 import { c as _c } from "react/compiler-runtime";
 import type { StructuredPatchHunk } from 'diff';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { useRegisterOverlay } from '../../context/overlayContext.js';
 import { type DiffData, useDiffData } from '../../hooks/useDiffData.js';
 import { type TurnDiff, useTurnDiffs } from '../../hooks/useTurnDiffs.js';
@@ -36,7 +36,7 @@ function turnDiffToDiffData(turn: TurnDiff): DiffData {
     isLargeFile: false,
     isTruncated: false,
     isNewFile: f.isNewFile
-  })).sort((a, b) => a.path.localeCompare(b.path));
+  })).sort((a: { path: string; linesAdded: number; linesRemoved: number; isBinary: boolean; isLargeFile: boolean; isTruncated: boolean; isNewFile: boolean; }, b: { path: string; linesAdded: number; linesRemoved: number; isBinary: boolean; isLargeFile: boolean; isTruncated: boolean; isNewFile: boolean; }) => a.path.localeCompare(b.path));
   const hunks = new Map<string, StructuredPatchHunk[]>();
   for (const f of turn.files.values()) {
     hunks.set(f.filePath, f.hunks);
@@ -52,7 +52,7 @@ function turnDiffToDiffData(turn: TurnDiff): DiffData {
     loading: false
   };
 }
-export function DiffDialog(t0) {
+export function DiffDialog(t0: Props): React.ReactNode {
   const $ = _c(73);
   const {
     messages,
@@ -60,9 +60,9 @@ export function DiffDialog(t0) {
   } = t0;
   const gitDiffData = useDiffData();
   const turnDiffs = useTurnDiffs(messages);
-  const [viewMode, setViewMode] = useState("list");
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [sourceIndex, setSourceIndex] = useState(0);
+  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [sourceIndex, setSourceIndex] = useState<number>(0);
   let t1;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = {
@@ -310,7 +310,7 @@ export function DiffDialog(t0) {
   const title = t21;
   let t22;
   if ($[48] !== onDone || $[49] !== viewMode) {
-    t22 = function handleCancel() {
+    t22 = function handleCancel(): void {
       if (viewMode === "detail") {
         setViewMode("list");
       } else {
@@ -374,7 +374,7 @@ function _temp3(prev_1) {
 function _temp2(prev) {
   return Math.max(0, prev - 1);
 }
-function _temp(turn) {
+function _temp(turn: TurnDiff) {
   return {
     type: "turn",
     turn

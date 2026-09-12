@@ -1,9 +1,10 @@
+import type { AppState } from '../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import type { ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import React, { useMemo } from 'react';
 import { useTerminalSize } from 'src/hooks/useTerminalSize.js';
 import type { ThemeName } from 'src/utils/theme.js';
-import type { Command } from '../../commands.js';
+import type { Command } from '../../types/command.js';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, Text, useTheme } from '../../ink.js';
@@ -32,7 +33,7 @@ type Props = {
   lookups: ReturnType<typeof buildMessageLookups>;
   isTranscriptMode?: boolean;
 };
-export function AssistantToolUseMessage(t0) {
+export function AssistantToolUseMessage(t0: Props): React.ReactNode {
   const $ = _c(81);
   const {
     param,
@@ -292,13 +293,13 @@ export function AssistantToolUseMessage(t0) {
   }
   return t16;
 }
-function _temp3(state_1) {
+function _temp3(state_1: AppState) {
   return !!state_1.toolPermissionContext.strippedDangerousRules;
 }
-function _temp2(state_0) {
+function _temp2(state_0: AppState) {
   return state_0.toolPermissionContext.mode;
 }
-function _temp(state) {
+function _temp(state: AppState) {
   return state.pendingWorkerRequest;
 }
 function renderToolUseMessage(tool: Tool, input: unknown, {
@@ -337,7 +338,7 @@ function renderToolUseProgressMessage(tool: Tool, tools: Tools, lookups: ReturnT
   columns: number;
   rows: number;
 }): React.ReactNode {
-  const toolProgressMessages = progressMessagesForMessage.filter((msg): msg is ProgressMessage<ToolProgressData> => msg.data.type !== 'hook_progress');
+  const toolProgressMessages = progressMessagesForMessage.filter((msg: ProgressMessage): msg is ProgressMessage<ToolProgressData> => msg.data.type !== 'hook_progress');
   try {
     const toolMessages = tool.renderToolUseProgressMessage?.(toolProgressMessages, {
       tools,

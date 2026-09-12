@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import type { KeybindingAction, KeybindingContextName } from '../keybindings/types.js';
 import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
@@ -30,8 +30,10 @@ type Props = {
  *   description="expand"
  * />
  */
-export function ConfigurableShortcutHint(t0) {
-  const $ = _c(5);
+export function ConfigurableShortcutHint(t0: Props): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  4: (React.JSX.Element);
+};
   const {
     action,
     context,

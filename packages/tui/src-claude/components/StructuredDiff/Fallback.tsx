@@ -78,7 +78,7 @@ type Props = {
 
 // Threshold for when we show a full-line diff instead of word-level diffing
 const CHANGE_THRESHOLD = 0.4;
-export function StructuredDiffFallback(t0) {
+export function StructuredDiffFallback(t0: Props): React.ReactNode {
   const $ = _c(10);
   const {
     patch,
@@ -119,7 +119,7 @@ export function StructuredDiffFallback(t0) {
 }
 
 // Transform lines to line objects with type information
-function _temp(node, i) {
+function _temp(node: React.ReactNode, i: number) {
   return <Box key={i}>{node}</Box>;
 }
 export function transformLinesToObjects(lines: string[]): LineObject[] {
@@ -251,7 +251,7 @@ function generateWordDiffElements(item: DiffLine, width: number, maxWidth: numbe
 
   // Check if we should use word-level diffing
   const totalLength = removedLineText.length + addedLineText.length;
-  const changedLength = wordDiffs.filter(part => part.added || part.removed).reduce((sum, part) => sum + part.value.length, 0);
+  const changedLength = wordDiffs.filter(part => part.added || part.removed).reduce((sum: number, part: DiffPart) => sum + part.value.length, 0);
   const changeRatio = changedLength / totalLength;
   if (changeRatio > CHANGE_THRESHOLD || dim) {
     return null; // Fall back to standard rendering for major changes
@@ -269,7 +269,7 @@ function generateWordDiffElements(item: DiffLine, width: number, maxWidth: numbe
   }[] = [];
   let currentLine: React.ReactNode[] = [];
   let currentLineWidth = 0;
-  wordDiffs.forEach((part, partIndex) => {
+  wordDiffs.forEach((part: DiffPart, partIndex: number) => {
     // Determine if this part should be shown for this line type
     let shouldShow = false;
     let partBgColor: 'diffAddedWord' | 'diffRemovedWord' | undefined;
@@ -293,7 +293,7 @@ function generateWordDiffElements(item: DiffLine, width: number, maxWidth: numbe
     // Use wrapText to wrap this individual part if it's long
     const partWrapped = wrapText(part.value, availableContentWidth, 'wrap');
     const partLines = partWrapped.split('\n');
-    partLines.forEach((partLine, lineIdx) => {
+    partLines.forEach((partLine: string, lineIdx: number) => {
       if (!partLine) return;
 
       // Check if we need to start a new line
@@ -324,7 +324,7 @@ function generateWordDiffElements(item: DiffLine, width: number, maxWidth: numbe
   return wrappedLines.map(({
     content,
     contentWidth
-  }, lineIndex) => {
+  }: { content: React.ReactNode[]; contentWidth: number; }, lineIndex: number) => {
     const key = `${type}-${i}-${lineIndex}`;
     const lineBgColor = type === 'add' ? dim ? 'diffAddedDimmed' : 'diffAdded' : dim ? 'diffRemovedDimmed' : 'diffRemoved';
     const lineNum = lineIndex === 0 ? i : undefined;
@@ -362,11 +362,11 @@ function formatDiff(lines: string[], startingLineNumber: number, width: number, 
   // Find max line number width for alignment
   const maxLineNumber = Math.max(...ls.map(({
     i
-  }) => i), 0);
+  }: DiffLine) => i), 0);
   const maxWidth = Math.max(maxLineNumber.toString().length + 1, 0);
 
   // Step 4: Render formatting
-  return ls.flatMap((item): React.ReactNode[] => {
+  return ls.flatMap((item: DiffLine): React.ReactNode[] => {
     const {
       type,
       code,
@@ -392,7 +392,7 @@ function formatDiff(lines: string[], startingLineNumber: number, width: number, 
     const availableContentWidth = Math.max(1, safeWidth - maxWidth - 1 - diffPrefixWidth); // -1 for space after line number
     const wrappedText = wrapText(code, availableContentWidth, 'wrap');
     const wrappedLines = wrappedText.split('\n');
-    return wrappedLines.map((line, lineIndex) => {
+    return wrappedLines.map((line: string, lineIndex: number) => {
       const key = `${type}-${i}-${lineIndex}`;
       const lineNum = lineIndex === 0 ? i : undefined;
       const lineNumStr = (lineNum !== undefined ? lineNum.toString().padStart(maxWidth) : ' '.repeat(maxWidth)) + ' ';

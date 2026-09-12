@@ -68,7 +68,7 @@ function MarketplaceList({
 }
 
 function McpRedirectBanner(): React.ReactNode {
-  if ("external" !== 'ant') {
+  {
     return null
   }
 

@@ -189,7 +189,7 @@ export type SelectProps<T> = {
    */
   readonly onRemoveImage?: (id: number) => void;
 };
-export function Select(t0) {
+export function Select<T>(t0: SelectProps<T>): React.ReactNode {
   const $ = _c(72);
   const {
     isDisabled: t1,
@@ -237,7 +237,7 @@ export function Select(t0) {
   } else {
     t7 = $[1];
   }
-  const [inputValues, setInputValues] = useState(t7);
+  const [inputValues, setInputValues] = useState<Map<T, string>>(t7);
   let t8;
   if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
     t8 = new Map();
@@ -245,7 +245,7 @@ export function Select(t0) {
   } else {
     t8 = $[2];
   }
-  const lastInitialValues = useRef(t8);
+  const lastInitialValues = useRef<Map<T, string>>(t8);
   let t10;
   let t9;
   if ($[3] !== inputValues || $[4] !== options) {
@@ -626,7 +626,7 @@ export function Select(t0) {
 // the other Select layouts, this one doesn't render through SelectOption →
 // ListItem, so it declares the native cursor directly. Parks the cursor
 // on the pointer indicator so screen readers / magnifiers track focus.
-function _temp9(c_3) {
+function _temp9(c_3: PastedContent) {
   return c_3.type === "image";
 }
 function _temp8(opt_0) {
@@ -635,10 +635,10 @@ function _temp8(opt_0) {
 function _temp7(opt) {
   return opt.type === "input";
 }
-function _temp6(c_2) {
+function _temp6(c_2: PastedContent) {
   return c_2.type === "image";
 }
-function _temp5(c_1) {
+function _temp5(c_1: PastedContent) {
   return c_1.type === "image";
 }
 function _temp4() {
@@ -651,13 +651,16 @@ function _temp3() {
     flexDirection: "column" as const
   };
 }
-function _temp2(c) {
+function _temp2(c: PastedContent) {
   return c.type === "image";
 }
-function _temp(c_0) {
+function _temp(c_0: PastedContent) {
   return c_0.type === "image";
 }
-function TwoColumnRow(t0) {
+function TwoColumnRow(t0: {
+  isFocused: boolean
+  children: ReactNode
+}): React.ReactNode {
   const $ = _c(5);
   const {
     isFocused,

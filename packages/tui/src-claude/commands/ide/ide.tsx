@@ -5,7 +5,7 @@ import { logEvent } from 'src/services/analytics/index.js'
 import type {
   CommandResultDisplay,
   LocalJSXCommandContext,
-} from '../../commands.js'
+} from '../../types/command.js'
 import { Select } from '../../components/CustomSelect/index.js'
 import { Dialog } from '../../components/design-system/Dialog.js'
 import {

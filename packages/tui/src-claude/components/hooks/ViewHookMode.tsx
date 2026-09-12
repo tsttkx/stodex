@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * ViewHookMode shows read-only details for a single configured hook.
  *
@@ -14,8 +15,25 @@ type Props = {
   eventSupportsMatcher: boolean;
   onCancel: () => void;
 };
-export function ViewHookMode(t0) {
-  const $ = _c(40);
+export function ViewHookMode(t0: Props): React.ReactNode {
+  const $ = c(40) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (false | React.JSX.Element);
+  6: (React.JSX.Element);
+  8: (string);
+  10: (React.JSX.Element);
+  12: ("" | React.JSX.Element | undefined);
+  18: (React.JSX.Element);
+  20: (string);
+  22: (React.JSX.Element);
+  24: (string);
+  26: (React.JSX.Element);
+  29: (React.JSX.Element);
+  31: (false | "" | React.JSX.Element | undefined);
+  32: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  36: (React.JSX.Element);
+  39: (React.JSX.Element);
+};
   const {
     selectedHook,
     eventSupportsMatcher,
@@ -132,7 +150,7 @@ export function ViewHookMode(t0) {
     t13 = $[31];
   }
   let t14;
-  if ($[32] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[32] === MEMO_CACHE_SENTINEL) {
     t14 = <Text dimColor={true}>To modify or remove this hook, edit settings.json directly or ask Claude to help.</Text>;
     $[32] = t14;
   } else {

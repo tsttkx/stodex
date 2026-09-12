@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Box } from '../ink.js';
 type QueuedMessageContextValue = {
@@ -8,7 +8,7 @@ type QueuedMessageContextValue = {
   paddingWidth: number;
 };
 const QueuedMessageContext = React.createContext<QueuedMessageContextValue | undefined>(undefined);
-export function useQueuedMessage() {
+export function useQueuedMessage(): QueuedMessageContextValue | undefined {
   return React.useContext(QueuedMessageContext);
 }
 const PADDING_X = 2;
@@ -17,8 +17,12 @@ type Props = {
   useBriefLayout?: boolean;
   children: React.ReactNode;
 };
-export function QueuedMessageProvider(t0) {
-  const $ = _c(9);
+export function QueuedMessageProvider(t0: Props): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  2: ({ isQueued: boolean; isFirst: boolean; paddingWidth: number; });
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+};
   const {
     isFirst,
     useBriefLayout,

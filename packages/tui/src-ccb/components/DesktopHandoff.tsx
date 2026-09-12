@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { CommandResultDisplay } from '../commands.js';
+import type { CommandResultDisplay } from '../types/command.js';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- raw input for "any key" dismiss and y/n prompt
 import { Box, Text, useInput, LoadingState } from '@anthropic/ink';
 import { getDesktopInstallStatus, openCurrentSessionInDesktop } from '../utils/desktopDeepLink.js';

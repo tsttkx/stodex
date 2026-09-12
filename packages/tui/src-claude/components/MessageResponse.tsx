@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useContext } from 'react';
 import { Box, NoSelect, Text } from '../ink.js';
@@ -7,8 +8,13 @@ type Props = {
   children: React.ReactNode;
   height?: number;
 };
-export function MessageResponse(t0) {
-  const $ = _c(8);
+export function MessageResponse(t0: Props): React.ReactNode {
+  const $ = c(8) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     children,
     height
@@ -18,7 +24,7 @@ export function MessageResponse(t0) {
     return children;
   }
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <NoSelect fromLeftEdge={true} flexShrink={0}><Text dimColor={true}>{"  "}⎿  </Text></NoSelect>;
     $[0] = t1;
   } else {
@@ -60,8 +66,12 @@ export function MessageResponse(t0) {
 // is rendered as a descendant of another MessageResponse. We use it
 // to avoid rendering nested ⎿ characters.
 const MessageResponseContext = React.createContext(false);
-function MessageResponseProvider(t0) {
-  const $ = _c(2);
+function MessageResponseProvider(t0: {
+  children: React.ReactNode
+}): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const {
     children
   } = t0;

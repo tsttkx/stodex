@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { useState } from 'react';
 import { Box, Text } from '../ink.js';
@@ -9,8 +10,16 @@ type Props = {
   onComplete: (language: string | undefined) => void;
   onCancel: () => void;
 };
-export function LanguagePicker(t0) {
-  const $ = _c(13);
+export function LanguagePicker(t0: Props): React.ReactNode {
+  const $ = c(13) as unknown[] & {
+  0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: (() => void);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+};
   const {
     initialLanguage,
     onComplete,
@@ -19,7 +28,7 @@ export function LanguagePicker(t0) {
   const [language, setLanguage] = useState(initialLanguage);
   const [cursorOffset, setCursorOffset] = useState((initialLanguage ?? "").length);
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       context: "Settings"
     };
@@ -30,7 +39,7 @@ export function LanguagePicker(t0) {
   useKeybinding("confirm:no", onCancel, t1);
   let t2;
   if ($[1] !== language || $[2] !== onComplete) {
-    t2 = function handleSubmit() {
+    t2 = function handleSubmit(): void {
       const trimmed = language?.trim();
       onComplete(trimmed || undefined);
     };
@@ -42,14 +51,14 @@ export function LanguagePicker(t0) {
   }
   const handleSubmit = t2;
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = <Text>Enter your preferred response and voice language:</Text>;
     $[4] = t3;
   } else {
     t3 = $[4];
   }
   let t4;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = <Text>{figures.pointer}</Text>;
     $[5] = t4;
   } else {
@@ -67,7 +76,7 @@ export function LanguagePicker(t0) {
     t6 = $[9];
   }
   let t7;
-  if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[10] === MEMO_CACHE_SENTINEL) {
     t7 = <Text dimColor={true}>Leave empty for default (English)</Text>;
     $[10] = t7;
   } else {

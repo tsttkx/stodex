@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import { basename } from 'path';
 import * as React from 'react';
 import { useIdeConnectionStatus } from '../hooks/useIdeConnectionStatus.js';
@@ -9,8 +9,12 @@ type IdeStatusIndicatorProps = {
   ideSelection: IDESelection | undefined;
   mcpClients?: MCPServerConnection[];
 };
-export function IdeStatusIndicator(t0) {
-  const $ = _c(7);
+export function IdeStatusIndicator(t0: IdeStatusIndicatorProps): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  2: (React.JSX.Element);
+  4: (string);
+  6: (React.JSX.Element);
+};
   const {
     ideSelection,
     mcpClients

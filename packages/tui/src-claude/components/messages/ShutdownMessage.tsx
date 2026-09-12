@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { isShutdownApproved, isShutdownRejected, isShutdownRequest, type ShutdownRejectedMessage, type ShutdownRequestMessage } from '../../utils/teammateMailbox.js';
@@ -9,8 +10,12 @@ type ShutdownRequestProps = {
 /**
  * Renders a shutdown request with a warning-colored border.
  */
-export function ShutdownRequestDisplay(t0) {
-  const $ = _c(7);
+export function ShutdownRequestDisplay(t0: ShutdownRequestProps): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  1: (React.JSX.Element);
+  3: ("" | React.JSX.Element | undefined);
+  6: (React.JSX.Element);
+};
   const {
     request
   } = t0;
@@ -48,8 +53,13 @@ type ShutdownRejectedProps = {
 /**
  * Renders a shutdown rejected message with a subtle (grey) border.
  */
-export function ShutdownRejectedDisplay(t0) {
-  const $ = _c(8);
+export function ShutdownRejectedDisplay(t0: ShutdownRejectedProps): React.ReactNode {
+  const $ = c(8) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element);
+};
   const {
     response
   } = t0;
@@ -70,7 +80,7 @@ export function ShutdownRejectedDisplay(t0) {
     t2 = $[3];
   }
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = <Box marginTop={1}><Text dimColor={true}>Teammate is continuing to work. You may request shutdown again later.</Text></Box>;
     $[4] = t3;
   } else {

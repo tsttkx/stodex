@@ -1,8 +1,9 @@
+import type { ContentItem } from '../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
-import type { Command } from '../commands.js';
+import type { Command } from '../types/command.js';
 import { Box } from '../ink.js';
-import type { Screen } from '../screens/REPL.js';
+import type { Screen } from '../types/screen.js';
 import type { Tools } from '../Tool.js';
 import type { RenderableMessage } from '../types/message.js';
 import { getDisplayMessageFromCollapsed, getToolSearchOrReadInfo, getToolUseIdsFromCollapsedGroup, hasAnyToolInProgress } from '../utils/collapseReadSearch.js';
@@ -90,7 +91,7 @@ export function hasContentAfterIndex(messages: RenderableMessage[], index: numbe
   }
   return false;
 }
-function MessageRowImpl(t0) {
+function MessageRowImpl(t0: Props): React.ReactNode {
   const $ = _c(64);
   const {
     message: msg,
@@ -290,7 +291,7 @@ function MessageRowImpl(t0) {
  * Checks if a message is "streaming" - i.e., its content may still be changing.
  * Exported for testing.
  */
-function _temp(c) {
+function _temp(c: ContentItem) {
   return c.type === "text";
 }
 export function isMessageStreaming(msg: RenderableMessage, streamingToolUseIDs: Set<string>): boolean {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { useCallback, useEffect, useState } from 'react';
 import { useNotifications } from 'src/context/notifications.js';
 import { getIsRemoteMode } from '../../bootstrap/state.js';
@@ -7,14 +8,18 @@ import type { ValidationError } from '../../utils/settings/validation.js';
 import { useSettingsChange } from '../useSettingsChange.js';
 const SETTINGS_ERRORS_NOTIFICATION_KEY = 'settings-errors';
 export function useSettingsErrors() {
-  const $ = _c(6);
+  const $ = c(6) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  4: (() => void);
+  5: ((((content: import("../../context/notifications.js").Notification) => void) | ((key: string) => void) | ValidationError[])[]);
+};
   const {
     addNotification,
     removeNotification
   } = useNotifications();
   const [errors_0, setErrors] = useState(_temp);
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = () => {
       const {
         errors: errors_1

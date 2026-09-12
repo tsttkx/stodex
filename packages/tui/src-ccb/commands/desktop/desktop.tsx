@@ -1,5 +1,5 @@
 import React from 'react';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { DesktopHandoff } from '../../components/DesktopHandoff.js';
 
 export async function call(

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { EnterPlanModeTool } from 'src/tools/EnterPlanModeTool/EnterPlanModeTool.js';
@@ -143,8 +144,14 @@ function getNotificationMessage(toolUseConfirm: ToolUseConfirm): string {
 }
 
 // TODO: Move this to Tool.renderPermissionRequest
-export function PermissionRequest(t0) {
-  const $ = _c(18);
+export function PermissionRequest(t0: PermissionRequestProps): React.ReactNode {
+  const $ = c(18) as unknown[] & {
+  3: (() => void);
+  4: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  6: (string);
+  8: (React.ComponentType<PermissionRequestProps<AnyObject>>);
+  17: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     toolUseContext,
@@ -169,7 +176,7 @@ export function PermissionRequest(t0) {
     t1 = $[3];
   }
   let t2;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Confirmation"
     };

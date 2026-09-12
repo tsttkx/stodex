@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { useMemo, useRef } from 'react';
@@ -229,8 +230,11 @@ export function SpinnerAnimationRow({
       {status}
     </Box>;
 }
-function SpinnerModeGlyph(t0) {
-  const $ = _c(2);
+function SpinnerModeGlyph(t0: { mode: SpinnerMode }): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     mode
   } = t0;
@@ -241,7 +245,7 @@ function SpinnerModeGlyph(t0) {
     case "thinking":
       {
         let t1;
-        if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[0] === MEMO_CACHE_SENTINEL) {
           t1 = <Box width={2}><Text dimColor={true}>{figures.arrowDown}</Text></Box>;
           $[0] = t1;
         } else {
@@ -252,7 +256,7 @@ function SpinnerModeGlyph(t0) {
     case "requesting":
       {
         let t1;
-        if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[1] === MEMO_CACHE_SENTINEL) {
           t1 = <Box width={2}><Text dimColor={true}>{figures.arrowUp}</Text></Box>;
           $[1] = t1;
         } else {

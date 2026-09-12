@@ -35,7 +35,7 @@ import {
   type RunProgress,
 } from './progress/store.js'
 import { createWorkflowPorts } from './ports.js'
-import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import type { CanUseToolFn } from '../types/permissions.js'
 import type { ToolUseContext } from '../Tool.js'
 
 /**

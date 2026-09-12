@@ -18,7 +18,7 @@ type Props = {
   allAgents?: AgentDefinition[];
   onBack: () => void;
 };
-export function AgentDetail(t0) {
+export function AgentDetail(t0: Props): React.ReactNode {
   const $ = _c(48);
   const {
     agent,
@@ -68,7 +68,7 @@ export function AgentDetail(t0) {
     t4 = $[6];
   }
   const handleKeyDown = t4;
-  const renderToolsList = function renderToolsList() {
+  const renderToolsList = function renderToolsList(): React.ReactNode {
     if (resolvedTools.hasWildcard) {
       return <Text>All tools</Text>;
     }

@@ -59,15 +59,11 @@ const fullInputSchema = lazySchema(() => {
   return baseInputSchema()
     .merge(multiAgentInputSchema)
     .extend({
-      isolation: ("external" === 'ant'
-        ? z.enum(['worktree', 'remote'])
-        : z.enum(['worktree'])
+      isolation: ((z.enum(['worktree']))
       )
         .optional()
         .describe(
-          "external" === 'ant'
-            ? 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo. "remote" launches the agent in a remote CCR environment (always runs in background).'
-            : 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.',
+          ('Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.'),
         ),
       cwd: z
         .string()

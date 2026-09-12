@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { use } from 'react';
 import { Box } from '../ink.js';
@@ -15,14 +16,17 @@ type Props = {
  * moved neutral or positive status to src/components/Status.tsx instead, which
  * users can access through /status.
  */
-export function StatusNotices(t0) {
-  const $ = _c(4);
+export function StatusNotices(t0: Props): React.ReactNode {
+  const $ = c(4) as unknown[] & {
+  0: (Promise<import("../utils/claudemd.js").MemoryFileInfo[]>) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element);
+};
   const {
     agentDefinitions
   } = t0 === undefined ? {} : t0;
   const t1 = getGlobalConfig();
   let t2;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t2 = getMemoryFiles();
     $[0] = t2;
   } else {

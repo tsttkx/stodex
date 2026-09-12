@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
 import type { UUID } from 'crypto';
@@ -8,13 +9,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DOMElement, MatchPosition, ScrollBoxHandle } from '@anthropic/ink';
 import { every } from 'src/utils/set.js';
 import { getIsRemoteMode } from '../bootstrap/state.js';
-import type { Command } from '../commands.js';
+import type { Command } from '../types/command.js';
 import { BLACK_CIRCLE } from '../constants/figures.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { useTerminalNotification } from '../ink/useTerminalNotification.js';
 import { Box, Text } from '../ink.js';
 import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
-import type { Screen } from '../screens/REPL.js';
+import type { Screen } from '../types/screen.js';
 import type { Tools } from '../Tool.js';
 import { findToolByName } from '../Tool.js';
 import type { AgentDefinitionsResult } from '../tools/AgentTool/loadAgentsDir.js';
@@ -49,16 +50,21 @@ import type { JumpHandle } from './VirtualMessageList.js';
 // and pegs CPU at 100%. Memo on agentDefinitions so a new messages array
 // doesn't invalidate the logo subtree. LogoV2/StatusNotices internally
 // subscribe to useAppState/useSettings for their own updates.
-const LogoHeader = React.memo(function LogoHeader(t0) {
+const LogoHeader = React.memo(function LogoHeader(t0: {
+  agentDefinitions: AgentDefinitionsResult | undefined
+}): React.ReactNode {
   // Stodex supplies its own welcome panel and passes hideLogo.
   const { LogoV2 } = require('./LogoV2/LogoV2.js') as typeof import('./LogoV2/LogoV2.js');
   const { StatusNotices } = require('./StatusNotices.js') as typeof import('./StatusNotices.js');
-  const $ = _c(3);
+  const $ = c(3) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+};
   const {
     agentDefinitions
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <LogoV2 />;
     $[0] = t1;
   } else {
@@ -199,7 +205,7 @@ export function dropTextInBriefTurns<T extends {
   }
   if (turnsWithBrief.size === 0) return messages;
   // Second pass: drop text blocks whose turn called Brief.
-  return messages.filter((_, i) => {
+  return messages.filter((_, i: number) => {
     const t = textIndexToTurn[i];
     return t === undefined || !turnsWithBrief.has(t);
   });
@@ -496,7 +502,7 @@ const MessagesImpl = ({
     const compactAwareMessages = verbose || isFullscreenEnvEnabled() ? normalizedMessages : getMessagesAfterCompactBoundary(normalizedMessages, {
       includeSnipped: true
     });
-    const messagesToShowNotTruncated = reorderMessagesInUI(compactAwareMessages.filter((msg_2): msg_2 is Exclude<NormalizedMessage, ProgressMessageType> => msg_2.type !== 'progress')
+    const messagesToShowNotTruncated = reorderMessagesInUI(compactAwareMessages.filter((msg_2: MessageType): msg_2 is Exclude<NormalizedMessage, ProgressMessageType> => msg_2.type !== 'progress')
     // CC-724: drop attachment messages that AttachmentMessage renders as
     // null (hook_success, hook_additional_context, hook_cancelled, etc.)
     // BEFORE counting/slicing so they don't inflate the "N messages"
@@ -719,7 +725,7 @@ function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
   }
   return true;
 }
-export const Messages = React.memo(MessagesImpl, (prev, next) => {
+export const Messages = React.memo(MessagesImpl, (prev: Readonly<Props>, next: Readonly<Props>) => {
   const keys = Object.keys(prev) as (keyof typeof prev)[];
   for (const key of keys) {
     if (key === 'onOpenRateLimitOptions' || key === 'scrollRef' || key === 'trackStickyPrompt' || key === 'setCursor' || key === 'cursorNavRef' || key === 'jumpRef' || key === 'onSearchMatchesChange' || key === 'scanElement' || key === 'setPositions') continue;
@@ -727,7 +733,7 @@ export const Messages = React.memo(MessagesImpl, (prev, next) => {
       if (key === 'streamingToolUses') {
         const p = prev.streamingToolUses;
         const n = next.streamingToolUses;
-        if (p.length === n.length && p.every((item, i) => item.contentBlock === n[i]?.contentBlock)) {
+        if (p.length === n.length && p.every((item: StreamingToolUse, i: number) => item.contentBlock === n[i]?.contentBlock)) {
           continue;
         }
       }
@@ -746,7 +752,7 @@ export const Messages = React.memo(MessagesImpl, (prev, next) => {
       if (key === 'tools') {
         const p = prev.tools;
         const n = next.tools;
-        if (p.length === n.length && p.every((tool, i) => tool.name === n[i]?.name)) {
+        if (p.length === n.length && p.every((tool, i: number) => tool.name === n[i]?.name)) {
           continue;
         }
       }

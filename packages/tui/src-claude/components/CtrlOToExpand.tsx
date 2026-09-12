@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import chalk from 'chalk';
 import React, { useContext } from 'react';
 import { Text } from '../ink.js';
@@ -11,8 +11,12 @@ import { InVirtualListContext } from './messageActions.js';
 // Similar to MessageResponseContext, this helps us avoid showing
 // too many "(ctrl+o to expand)" hints in sub agent output
 const SubAgentContext = React.createContext(false);
-export function SubAgentProvider(t0) {
-  const $ = _c(2);
+export function SubAgentProvider(t0: {
+  children: React.ReactNode
+}): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const {
     children
   } = t0;
@@ -26,8 +30,10 @@ export function SubAgentProvider(t0) {
   }
   return t1;
 }
-export function CtrlOToExpand() {
-  const $ = _c(2);
+export function CtrlOToExpand(): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const isInSubAgent = useContext(SubAgentContext);
   const inVirtualList = useContext(InVirtualListContext);
   const expandShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");

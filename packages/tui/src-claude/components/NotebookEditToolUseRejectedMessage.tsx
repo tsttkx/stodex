@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import { relative } from 'path';
 import * as React from 'react';
 import { getCwd } from 'src/utils/cwd.js';
@@ -13,8 +13,16 @@ type Props = {
   edit_mode?: 'replace' | 'insert' | 'delete';
   verbose: boolean;
 };
-export function NotebookEditToolUseRejectedMessage(t0) {
-  const $ = _c(20);
+export function NotebookEditToolUseRejectedMessage(t0: Props): React.ReactNode {
+  const $ = c(20) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (string);
+  6: (React.JSX.Element);
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+  16: (false | React.JSX.Element);
+  19: (React.JSX.Element);
+};
   const {
     notebook_path,
     cell_id,

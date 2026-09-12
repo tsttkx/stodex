@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { type ExitState, useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { Box, Text } from '../../ink.js';
@@ -27,8 +27,18 @@ type DialogProps = {
    */
   isCancelActive?: boolean;
 };
-export function Dialog(t0) {
-  const $ = _c(27);
+export function Dialog(t0: DialogProps): React.ReactNode {
+  const $ = c(27) as unknown[] & {
+  1: ({ context: string; isActive: boolean; });
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+  9: (false | "" | 0 | 0n | React.JSX.Element | null | undefined);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+  20: (false | React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+};
   const {
     title,
     subtitle,

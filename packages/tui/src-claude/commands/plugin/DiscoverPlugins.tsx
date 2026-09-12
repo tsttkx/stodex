@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -648,8 +649,18 @@ export function DiscoverPlugins({
       <DiscoverPluginsKeyHint hasSelection={selectedForInstall.size > 0} canToggle={selectedIndex < filteredPlugins.length && !filteredPlugins[selectedIndex]?.isInstalled} />
     </Box>;
 }
-function DiscoverPluginsKeyHint(t0) {
-  const $ = _c(10);
+function DiscoverPluginsKeyHint(t0: {
+  hasSelection: boolean
+  canToggle: boolean
+}): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  1: (false | React.JSX.Element);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (false | React.JSX.Element);
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     hasSelection,
     canToggle
@@ -663,7 +674,7 @@ function DiscoverPluginsKeyHint(t0) {
     t1 = $[1];
   }
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = <Text>type to search</Text>;
     $[2] = t2;
   } else {
@@ -679,7 +690,7 @@ function DiscoverPluginsKeyHint(t0) {
   }
   let t4;
   let t5;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = <ConfigurableShortcutHint action="select:accept" context="Select" fallback="Enter" description="details" />;
     t5 = <ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="back" />;
     $[5] = t4;
@@ -703,8 +714,17 @@ function DiscoverPluginsKeyHint(t0) {
 /**
  * Context-aware empty state message for the Discover screen
  */
-function EmptyStateMessage(t0) {
-  const $ = _c(6);
+function EmptyStateMessage(t0: {
+  reason: EmptyMarketplaceReason | null
+}): React.ReactNode {
+  const $ = c(6) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     reason
   } = t0;
@@ -712,7 +732,7 @@ function EmptyStateMessage(t0) {
     case "git-not-installed":
       {
         let t1;
-        if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[0] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>Git is required to install marketplaces.</Text><Text dimColor={true}>Please install git and restart Claude Code.</Text></>;
           $[0] = t1;
         } else {
@@ -723,7 +743,7 @@ function EmptyStateMessage(t0) {
     case "all-blocked-by-policy":
       {
         let t1;
-        if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[1] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>Your organization policy does not allow any external marketplaces.</Text><Text dimColor={true}>Contact your administrator.</Text></>;
           $[1] = t1;
         } else {
@@ -734,7 +754,7 @@ function EmptyStateMessage(t0) {
     case "policy-restricts-sources":
       {
         let t1;
-        if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[2] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>Your organization restricts which marketplaces can be added.</Text><Text dimColor={true}>Switch to the Marketplaces tab to view allowed sources.</Text></>;
           $[2] = t1;
         } else {
@@ -745,7 +765,7 @@ function EmptyStateMessage(t0) {
     case "all-marketplaces-failed":
       {
         let t1;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>Failed to load marketplace data.</Text><Text dimColor={true}>Check your network connection.</Text></>;
           $[3] = t1;
         } else {
@@ -756,7 +776,7 @@ function EmptyStateMessage(t0) {
     case "all-plugins-installed":
       {
         let t1;
-        if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[4] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>All available plugins are already installed.</Text><Text dimColor={true}>Check for new plugins later or add more marketplaces.</Text></>;
           $[4] = t1;
         } else {
@@ -768,7 +788,7 @@ function EmptyStateMessage(t0) {
     default:
       {
         let t1;
-        if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[5] === MEMO_CACHE_SENTINEL) {
           t1 = <><Text dimColor={true}>No plugins available.</Text><Text dimColor={true}>Add a marketplace first using the Marketplaces tab.</Text></>;
           $[5] = t1;
         } else {

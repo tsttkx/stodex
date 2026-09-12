@@ -1,4 +1,4 @@
-import type { Command } from '../../commands.js'
+import type { Command } from '../../types/command.js'
 
 const fork = {
   type: 'local-jsx',

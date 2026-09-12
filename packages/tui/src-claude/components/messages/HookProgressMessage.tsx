@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js';
 import type { buildMessageLookups } from 'src/utils/uiMessages.js';
@@ -11,8 +12,18 @@ type Props = {
   verbose: boolean;
   isTranscriptMode?: boolean;
 };
-export function HookProgressMessage(t0) {
-  const $ = _c(22);
+export function HookProgressMessage(t0: Props): React.ReactNode {
+  const $ = c(22) as unknown[] & {
+  3: (number);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+  13: (React.JSX.Element);
+  14: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+  18: (React.JSX.Element);
+  21: (React.JSX.Element);
+};
   const {
     hookEvent,
     lookups,
@@ -79,7 +90,7 @@ export function HookProgressMessage(t0) {
     return null;
   }
   let t2;
-  if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[14] === MEMO_CACHE_SENTINEL) {
     t2 = <Text dimColor={true}>Running </Text>;
     $[14] = t2;
   } else {

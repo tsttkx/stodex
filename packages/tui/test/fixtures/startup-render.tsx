@@ -47,6 +47,8 @@ try {
   stdin.write("STARTUP_INPUT")
   await waitFor("STARTUP_INPUT")
   await import("../../src-ink/claude-mcp-panel")
+  await import("../../src-ink/claude-help-panel")
+  await import("../../src-ink/workflow/WorkflowsPanel")
   const executionModules = Object.keys(require.cache)
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => /src-(claude|ccb)\/(?:utils\/(?:messages|permissions\/permissionSetup)\.ts|services\/api\.ts|tools\/(?:AgentTool\/AgentTool|BashTool\/BashTool)\.tsx|components\/LogoV2\/LogoV2\.tsx)$/.test(file))

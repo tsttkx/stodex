@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import type { StructuredPatchHunk } from 'diff';
 import * as React from 'react';
 import { memo } from 'react';
@@ -93,7 +93,14 @@ function renderColorDiff(patch: StructuredPatchHunk, firstLine: string | null, f
   return entry;
 }
 export const StructuredDiff = memo(function StructuredDiff(t0: Props) {
-  const $ = _c(26);
+  const $ = c(26) as unknown[] & {
+  9: (CachedRender | null);
+  13: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: (React.JSX.Element);
+  22: (React.JSX.Element);
+  25: (React.JSX.Element);
+};
   const {
     patch,
     dim,

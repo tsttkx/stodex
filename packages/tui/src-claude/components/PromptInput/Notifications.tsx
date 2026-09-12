@@ -1,3 +1,4 @@
+import type { AppState } from '../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
 import * as React from 'react';
@@ -52,7 +53,7 @@ type Props = {
   isInputWrapped?: boolean;
   isNarrow?: boolean;
 };
-export function Notifications(t0) {
+export function Notifications(t0: Props): ReactNode {
   const $ = _c(34);
   const {
     apiKeyStatus,
@@ -104,7 +105,7 @@ export function Notifications(t0) {
   let t6;
   if ($[5] !== addNotification) {
     t5 = () => {
-      setEnvHookNotifier((text, isError) => {
+      setEnvHookNotifier((text: string, isError: boolean) => {
         addNotification({
           key: "env-hook",
           text,
@@ -210,7 +211,7 @@ export function Notifications(t0) {
 function _temp2() {
   return setEnvHookNotifier(null);
 }
-function _temp(s) {
+function _temp(s: AppState) {
   return s.notifications;
 }
 function NotificationContent({

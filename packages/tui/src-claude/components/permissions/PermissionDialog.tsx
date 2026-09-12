@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Box } from '../../ink.js';
 import type { Theme } from '../../utils/theme.js';
@@ -14,8 +14,13 @@ type Props = {
   titleRight?: React.ReactNode;
   children: React.ReactNode;
 };
-export function PermissionDialog(t0) {
-  const $ = _c(15);
+export function PermissionDialog(t0: Props): React.ReactNode {
+  const $ = c(15) as unknown[] & {
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+  10: (React.JSX.Element);
+  14: (React.JSX.Element);
+};
   const {
     title,
     subtitle,

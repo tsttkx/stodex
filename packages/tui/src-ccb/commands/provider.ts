@@ -1,4 +1,4 @@
-import type { Command } from '../commands.js'
+import type { Command } from '../types/command.js'
 import type { LocalCommandCall } from '../types/command.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { updateSettingsForSource } from '../utils/settings/settings.js'

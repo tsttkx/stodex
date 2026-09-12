@@ -25,7 +25,7 @@ import type {
 import type { QueuedCommand } from 'src/types/textInputTypes.js';
 import { addInvokedSkill, getSessionId } from '../../bootstrap/state.js';
 import { COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG } from '../../constants/xml.js';
-import type { CanUseToolFn } from '../../hooks/useCanUseTool.js';
+import type { CanUseToolFn } from '../../types/permissions.js';
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
@@ -37,7 +37,7 @@ import { resetMicrocompactState } from '../../services/compact/microCompact.js';
 import type { Progress as AgentProgress } from '@claude-code-best/builtin-tools/tools/AgentTool/AgentTool.js';
 import { runAgent } from '@claude-code-best/builtin-tools/tools/AgentTool/runAgent.js';
 import { renderToolUseProgressMessage } from '@claude-code-best/builtin-tools/tools/AgentTool/UI.js';
-import type { CommandResultDisplay } from '../../types/command.js';
+import type { CommandResultDisplay } from 'src/types/command.js';
 import { createAbortController } from '../abortController.js';
 import { getAgentContext } from '../agentContext.js';
 import { createAttachmentMessage, getAttachmentMessages } from '../attachments.js';

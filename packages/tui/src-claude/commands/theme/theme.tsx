@@ -1,6 +1,6 @@
 import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { Pane } from '../../components/design-system/Pane.js';
 import { ThemePicker } from '../../components/ThemePicker.js';
 import { useTheme } from '../../ink.js';
@@ -10,7 +10,7 @@ type Props = {
     display?: CommandResultDisplay;
   }) => void;
 };
-function ThemePickerCommand(t0) {
+function ThemePickerCommand(t0: Props): React.ReactNode {
   const $ = _c(8);
   const {
     onDone

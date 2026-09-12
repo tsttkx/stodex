@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import { homedir } from 'os';
 import { relative } from 'path';
 import React from 'react';
@@ -18,8 +18,13 @@ export function getRelativeMemoryPath(path: string): string {
   }
   return relativeToHome || relativeToCwd || path;
 }
-export function MemoryUpdateNotification(t0) {
-  const $ = _c(4);
+export function MemoryUpdateNotification(t0: {
+  memoryPath: string
+}): React.ReactNode {
+  const $ = c(4) as unknown[] & {
+  1: (string);
+  3: (React.JSX.Element);
+};
   const {
     memoryPath
   } = t0;

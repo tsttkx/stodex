@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Text } from '../../ink.js';
 import type { Theme } from '../../utils/theme.js';
@@ -9,8 +9,10 @@ type Props = {
   messageColor: keyof Theme;
   shimmerColor: keyof Theme;
 };
-export function ShimmerChar(t0) {
-  const $ = _c(3);
+export function ShimmerChar(t0: Props): React.ReactNode {
+  const $ = c(3) as unknown[] & {
+  2: (React.JSX.Element);
+};
   const {
     char,
     index,

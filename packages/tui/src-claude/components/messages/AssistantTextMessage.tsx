@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import React, { useContext } from 'react';
 import { ERROR_MESSAGE_USER_ABORT, isRateLimitErrorMessage } from '../../stodex/ui-boundary.js';
@@ -24,10 +25,13 @@ type Props = {
   width?: number | string;
   onOpenRateLimitOptions?: () => void;
 };
-function InvalidApiKeyMessage() {
-  const $ = _c(2);
+function InvalidApiKeyMessage(): React.ReactNode {
+  const $ = c(2) as unknown[] & {
+  0: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = isMacOsKeychainLocked();
     $[0] = t0;
   } else {
@@ -35,7 +39,7 @@ function InvalidApiKeyMessage() {
   }
   const isKeychainLocked = t0;
   let t1;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t1 = <MessageResponse><Box flexDirection="column"><Text color="error">{INVALID_API_KEY_ERROR_MESSAGE}</Text>{isKeychainLocked && <Text dimColor={true}>· Run in another terminal: security unlock-keychain</Text>}</Box></MessageResponse>;
     $[1] = t1;
   } else {
@@ -43,8 +47,28 @@ function InvalidApiKeyMessage() {
   }
   return t1;
 }
-export function AssistantTextMessage(t0) {
-  const $ = _c(34);
+export function AssistantTextMessage(t0: Props): React.ReactNode {
+  const $ = c(34) as unknown[] & {
+  2: (React.JSX.Element);
+  3: (null) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  16: (React.JSX.Element);
+  18: (false | React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (false | React.JSX.Element);
+  26: (React.JSX.Element);
+  29: (React.JSX.Element);
+  33: (React.JSX.Element);
+};
   const {
     param: t1,
     addMargin,
@@ -82,7 +106,7 @@ export function AssistantTextMessage(t0) {
     case PROMPT_TOO_LONG_ERROR_MESSAGE:
       {
         let t2;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t2 = getUpgradeMessage("warning");
           $[3] = t2;
         } else {
@@ -90,7 +114,7 @@ export function AssistantTextMessage(t0) {
         }
         const upgradeHint = t2;
         let t3;
-        if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[4] === MEMO_CACHE_SENTINEL) {
           t3 = <MessageResponse height={1}><Text color="error">Context limit reached · /compact or /clear to continue{upgradeHint ? ` · ${upgradeHint}` : ""}</Text></MessageResponse>;
           $[4] = t3;
         } else {
@@ -101,7 +125,7 @@ export function AssistantTextMessage(t0) {
     case CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE:
       {
         let t2;
-        if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[5] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse height={1}><Text color="error">Credit balance too low · Add funds: https://platform.claude.com/settings/billing</Text></MessageResponse>;
           $[5] = t2;
         } else {
@@ -112,7 +136,7 @@ export function AssistantTextMessage(t0) {
     case INVALID_API_KEY_ERROR_MESSAGE:
       {
         let t2;
-        if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[6] === MEMO_CACHE_SENTINEL) {
           t2 = <InvalidApiKeyMessage />;
           $[6] = t2;
         } else {
@@ -123,7 +147,7 @@ export function AssistantTextMessage(t0) {
     case INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL:
       {
         let t2;
-        if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[7] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse height={1}><Text color="error">{INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL}</Text></MessageResponse>;
           $[7] = t2;
         } else {
@@ -147,7 +171,7 @@ export function AssistantTextMessage(t0) {
     case TOKEN_REVOKED_ERROR_MESSAGE:
       {
         let t2;
-        if ($[10] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[10] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse height={1}><Text color="error">{TOKEN_REVOKED_ERROR_MESSAGE}</Text></MessageResponse>;
           $[10] = t2;
         } else {
@@ -158,7 +182,7 @@ export function AssistantTextMessage(t0) {
     case API_TIMEOUT_ERROR_MESSAGE:
       {
         let t2;
-        if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[11] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse height={1}><Text color="error">{API_TIMEOUT_ERROR_MESSAGE}{process.env.API_TIMEOUT_MS && <>{" "}(API_TIMEOUT_MS={process.env.API_TIMEOUT_MS}ms, try increasing it)</>}</Text></MessageResponse>;
           $[11] = t2;
         } else {
@@ -169,14 +193,14 @@ export function AssistantTextMessage(t0) {
     case CUSTOM_OFF_SWITCH_MESSAGE:
       {
         let t2;
-        if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[12] === MEMO_CACHE_SENTINEL) {
           t2 = <Text color="error">We are experiencing high demand for Opus 4.</Text>;
           $[12] = t2;
         } else {
           t2 = $[12];
         }
         let t3;
-        if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[13] === MEMO_CACHE_SENTINEL) {
           t3 = <MessageResponse><Box flexDirection="column" gap={1}>{t2}<Text>To continue immediately, use /model to switch to{" "}{renderModelName(getDefaultSonnetModel())} and continue coding.</Text></Box></MessageResponse>;
           $[13] = t3;
         } else {
@@ -187,7 +211,7 @@ export function AssistantTextMessage(t0) {
     case ERROR_MESSAGE_USER_ABORT:
       {
         let t2;
-        if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[14] === MEMO_CACHE_SENTINEL) {
           t2 = <MessageResponse height={1}><InterruptedByUser /></MessageResponse>;
           $[14] = t2;
         } else {

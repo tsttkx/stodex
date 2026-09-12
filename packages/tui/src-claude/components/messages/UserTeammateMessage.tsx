@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import figures from 'figures';
 import * as React from 'react';
@@ -147,8 +147,14 @@ type TeammateMessageContentProps = {
   summary?: string;
   isTranscriptMode?: boolean;
 };
-export function TeammateMessageContent(t0) {
-  const $ = _c(14);
+export function TeammateMessageContent(t0: TeammateMessageContentProps): React.ReactNode {
+  const $ = c(14) as unknown[] & {
+  2: (React.JSX.Element);
+  4: ("" | React.JSX.Element | undefined);
+  7: (React.JSX.Element);
+  10: (false | React.JSX.Element | undefined);
+  13: (React.JSX.Element);
+};
   const {
     displayName,
     inkColor,

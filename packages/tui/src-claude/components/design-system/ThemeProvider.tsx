@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import { feature } from 'bun:bundle';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import useStdin from '../../ink/hooks/use-stdin.js';
@@ -120,7 +120,9 @@ export function ThemeProvider({
  * accepts any ThemeSetting (including 'auto').
  */
 export function useTheme() {
-  const $ = _c(3);
+  const $ = c(3) as unknown[] & {
+  2: (("dark" | "light" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi" | ((setting: ThemeSetting) => void))[]);
+};
   const {
     currentTheme,
     setThemeSetting
@@ -145,7 +147,9 @@ export function useThemeSetting() {
   return useContext(ThemeContext).themeSetting;
 }
 export function usePreviewTheme() {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  3: ({ setPreviewTheme: (setting: ThemeSetting) => void; savePreview: () => void; cancelPreview: () => void; });
+};
   const {
     setPreviewTheme,
     savePreview,

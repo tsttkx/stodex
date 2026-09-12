@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Box, Text } from '../ink.js';
 type Props = {
@@ -11,8 +11,12 @@ type Props = {
   cursorOffset?: number;
   borderless?: boolean;
 };
-export function SearchBox(t0) {
-  const $ = _c(17);
+export function SearchBox(t0: Props): React.ReactNode {
+  const $ = c(17) as unknown[] & {
+  5: (React.JSX.Element);
+  9: (React.JSX.Element);
+  16: (React.JSX.Element);
+};
   const {
     query,
     placeholder: t1,

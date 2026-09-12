@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Box, Text } from '../ink.js';
 import { formatNumber } from '../utils/format.js';
@@ -20,8 +20,17 @@ type Props = {
   lastToolInfo?: string | null;
   hideType?: boolean;
 };
-export function AgentProgressLine(t0) {
-  const $ = _c(32);
+export function AgentProgressLine(t0: Props): React.ReactNode {
+  const $ = c(32) as unknown[] & {
+  4: (() => string);
+  6: (React.JSX.Element);
+  13: (React.JSX.Element);
+  17: (false | React.JSX.Element);
+  21: (React.JSX.Element);
+  24: (React.JSX.Element);
+  28: (false | React.JSX.Element);
+  31: (React.JSX.Element);
+};
   const {
     agentType,
     description,

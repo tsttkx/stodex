@@ -439,3 +439,17 @@ export type ToolPermissionContext = {
   readonly awaitAutomatedChecksBeforeDialog?: boolean
   readonly prePlanMode?: PermissionMode
 }
+
+import type { Tool, ToolUseContext } from '../Tool.js'
+import type { AssistantMessage } from './message.js'
+
+export type CanUseToolFn<
+  Input extends Record<string, unknown> = Record<string, unknown>,
+> = (
+  tool: Tool,
+  input: Input,
+  toolUseContext: ToolUseContext,
+  assistantMessage: AssistantMessage,
+  toolUseID: string,
+  forceDecision?: PermissionDecision<Input>,
+) => Promise<PermissionDecision<Input>>

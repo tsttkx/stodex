@@ -1,6 +1,9 @@
 import type { LocalJSXCommandCall } from '../../types/command.js';
+import { useMemo, useState, useSyncExternalStore } from 'react';
+import type { LocalJSXCommandOnDone } from '../../../src-claude/types/command-result.js';
 import { SentryErrorBoundary } from '../../components/SentryErrorBoundary.js';
 import { WorkflowsPanel } from './WorkflowsPanel.js';
+import { getWorkflowService } from '../service.js';
 
 /**
  * local-jsx call for /workflows: builds the panel element and returns it for Ink to render.
@@ -11,6 +14,18 @@ import { WorkflowsPanel } from './WorkflowsPanel.js';
  */
 export const call: LocalJSXCommandCall = async (onDone, context, _args) => (
   <SentryErrorBoundary name="WorkflowsPanel">
-    <WorkflowsPanel onDone={onDone} context={context} />
+    <NativeWorkflowsPanel onDone={onDone} />
   </SentryErrorBoundary>
 );
+
+function NativeWorkflowsPanel({ onDone }: { onDone: LocalJSXCommandOnDone }) {
+  const [service] = useState(getWorkflowService);
+  const runs = useSyncExternalStore(service.subscribe, service.listRuns, service.listRuns);
+  const adapter = useMemo(() => ({
+    runs,
+    load: () => service.loadPersistedRuns(),
+    kill: (runId: string) => service.kill(runId),
+    killAgent: (runId: string, agentId: number) => service.killAgent(runId, agentId),
+  }), [runs, service]);
+  return <WorkflowsPanel onDone={onDone} adapter={adapter} />;
+}

@@ -99,7 +99,7 @@ type ProcessedMessage = {
  */
 function processProgressMessages(messages: ProgressMessage<Progress>[], tools: Tools, isAgentRunning: boolean): ProcessedMessage[] {
   // Only process for ants
-  if ("external" !== 'ant') {
+  {
     return messages.filter((m): m is ProgressMessage<AgentToolProgress> => hasProgressMessage(m.data) && m.data.message.type !== 'user').map(m => ({
       type: 'original',
       message: m
@@ -181,7 +181,11 @@ function processProgressMessages(messages: ProgressMessage<Progress>[], tools: T
 const ESTIMATED_LINES_PER_TOOL = 9;
 const TERMINAL_BUFFER_LINES = 7;
 type Output = z.input<ReturnType<typeof outputSchema>>;
-export function AgentPromptDisplay(t0) {
+export function AgentPromptDisplay(t0: {
+  prompt: string
+  theme?: ThemeName // deprecated, kept for compatibility - Markdown uses useTheme internally
+  dim?: boolean // deprecated, kept for compatibility - dimColor cannot be applied to Box (Markdown returns Box)
+}): React.ReactNode {
   const $ = _c(3);
   const {
     prompt,
@@ -205,7 +209,10 @@ export function AgentPromptDisplay(t0) {
   }
   return t3;
 }
-export function AgentResponseDisplay(t0) {
+export function AgentResponseDisplay(t0: {
+  content: { type: string; text: string }[]
+  theme?: ThemeName // deprecated, kept for compatibility - Markdown uses useTheme internally
+}): React.ReactNode {
   const $ = _c(5);
   const {
     content
@@ -235,7 +242,7 @@ export function AgentResponseDisplay(t0) {
   }
   return t3;
 }
-function _temp(block, index) {
+function _temp(block: { type: string; text: string; }, index: number) {
   return <Box key={index} paddingLeft={2} marginTop={index === 0 ? 0 : 1}><Markdown>{block.text}</Markdown></Box>;
 }
 type VerboseAgentTranscriptProps = {
@@ -243,7 +250,7 @@ type VerboseAgentTranscriptProps = {
   tools: Tools;
   verbose: boolean;
 };
-function VerboseAgentTranscript(t0) {
+function VerboseAgentTranscript(t0: VerboseAgentTranscriptProps): React.ReactNode {
   const $ = _c(15);
   const {
     progressMessages,
@@ -385,11 +392,7 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
     }
   });
   return <Box flexDirection="column">
-      {"external" === 'ant' && <MessageResponse>
-          <Text color="warning">
-            [ANT-ONLY] API calls: {getDisplayPath(getDumpPromptsPath(agentId))}
-          </Text>
-        </MessageResponse>}
+      {false}
       {isTranscriptMode && prompt && <MessageResponse>
           <AgentPromptDisplay prompt={prompt} theme={theme} />
         </MessageResponse>}
@@ -591,11 +594,7 @@ export function renderToolUseRejectedMessage(_input: {
   const firstData = progressMessagesForMessage[0]?.data;
   const agentId = firstData && hasProgressMessage(firstData) ? firstData.agentId : undefined;
   return <>
-      {"external" === 'ant' && agentId && <MessageResponse>
-          <Text color="warning">
-            [ANT-ONLY] API calls: {getDisplayPath(getDumpPromptsPath(agentId))}
-          </Text>
-        </MessageResponse>}
+      {false}
       {renderToolUseProgressMessage(progressMessagesForMessage, {
       tools,
       verbose,
@@ -672,7 +671,7 @@ export function renderGroupedAgentToolUse(toolUses: Array<{
     isError,
     progressMessages,
     result
-  }) => {
+  }: { param: ToolUseBlockParam; isResolved: boolean; isError: boolean; isInProgress: boolean; progressMessages: ProgressMessage<Progress>[]; result?: { param: ToolResultBlockParam; output: Output; }; }) => {
     const stats = calculateAgentStats(progressMessages);
     const lastToolInfo = extractLastToolInfo(progressMessages, tools);
     const parsedInput = inputSchema().safeParse(param.input);
@@ -754,7 +753,7 @@ export function renderGroupedAgentToolUse(toolUses: Array<{
         </Text>
         {!allAsync && <CtrlOToExpand />}
       </Box>
-      {agentStats.map((stat, index) => <AgentProgressLine key={stat.id} agentType={stat.agentType} description={stat.description} descriptionColor={stat.descriptionColor} taskDescription={stat.taskDescription} toolUseCount={stat.toolUseCount} tokens={stat.tokens} color={stat.color} isLast={index === agentStats.length - 1} isResolved={stat.isResolved} isError={stat.isError} isAsync={stat.isAsync} shouldAnimate={shouldAnimate} lastToolInfo={stat.lastToolInfo} hideType={allSameType} name={stat.name} />)}
+      {agentStats.map((stat: { id: string; agentType: string; description: string | undefined; toolUseCount: number; tokens: number | null; isResolved: boolean; isError: boolean; isAsync: boolean; color: keyof Theme | undefined; descriptionColor: keyof Theme | undefined; lastToolInfo: string | null; taskDescription: string | undefined; name: string | undefined; }, index: number) => <AgentProgressLine key={stat.id} agentType={stat.agentType} description={stat.description} descriptionColor={stat.descriptionColor} taskDescription={stat.taskDescription} toolUseCount={stat.toolUseCount} tokens={stat.tokens} color={stat.color} isLast={index === agentStats.length - 1} isResolved={stat.isResolved} isError={stat.isError} isAsync={stat.isAsync} shouldAnimate={shouldAnimate} lastToolInfo={stat.lastToolInfo} hideType={allSameType} name={stat.name} />)}
     </Box>;
 }
 export function userFacingName(input: Partial<{

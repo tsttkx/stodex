@@ -1,3 +1,4 @@
+import type { StopHookInfo } from '../../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
 import { basename } from 'path';
@@ -40,7 +41,7 @@ type Props = {
 };
 
 /** Render a single tool use in verbose mode */
-function VerboseToolUse(t0) {
+function VerboseToolUse(t0): React.ReactNode {
   const $ = _c(24);
   const {
     content,
@@ -240,7 +241,7 @@ export function CollapsedReadSearchContent({
               {message.hookCount === 1 ? 'hook' : 'hooks'} (
               {formatSecondsShort(message.hookTotalMs ?? 0)})
             </Text>
-            {message.hookInfos.map((info, idx) => <Text key={`hook-${idx}`} dimColor>
+            {message.hookInfos.map((info: StopHookInfo, idx: number) => <Text key={`hook-${idx}`} dimColor>
                 {'     ⎿ '}
                 {info.command} ({formatSecondsShort(info.durationMs ?? 0)})
               </Text>)}

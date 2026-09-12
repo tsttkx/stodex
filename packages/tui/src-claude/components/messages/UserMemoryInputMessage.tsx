@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import sample from 'lodash-es/sample.js';
 import * as React from 'react';
 import { useMemo } from 'react';
@@ -12,8 +13,15 @@ type Props = {
   addMargin: boolean;
   text: string;
 };
-export function UserMemoryInputMessage(t0) {
-  const $ = _c(10);
+export function UserMemoryInputMessage(t0: Props): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  1: (string | null);
+  2: (string) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+};
   const {
     text,
     addMargin
@@ -28,7 +36,7 @@ export function UserMemoryInputMessage(t0) {
   }
   const input = t1;
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = getSavingMessage();
     $[2] = t2;
   } else {
@@ -40,7 +48,7 @@ export function UserMemoryInputMessage(t0) {
   }
   const t3 = addMargin ? 1 : 0;
   let t4;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t4 = <Text color="remember" backgroundColor="memoryBackgroundColor">#</Text>;
     $[3] = t4;
   } else {
@@ -55,7 +63,7 @@ export function UserMemoryInputMessage(t0) {
     t5 = $[5];
   }
   let t6;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t6 = <MessageResponse height={1}><Text dimColor={true}>{savingText}</Text></MessageResponse>;
     $[6] = t6;
   } else {

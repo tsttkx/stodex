@@ -10,7 +10,7 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import { ColorPicker } from '../../ColorPicker.js';
 import type { AgentWizardData } from '../types.js';
-export function ColorStep() {
+export function ColorStep(): ReactNode {
   const $ = _c(14);
   const {
     goNext,

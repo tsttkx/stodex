@@ -1,3 +1,4 @@
+import type { ProjectConfig } from '../utils/config.js'
 import { c as _c } from "react/compiler-runtime";
 import React, { useCallback } from 'react';
 import { logEvent } from 'src/services/analytics/index.js';
@@ -11,7 +12,7 @@ type Props = {
   isStandaloneDialog?: boolean;
   externalIncludes?: ExternalClaudeMdInclude[];
 };
-export function ClaudeMdExternalIncludesDialog(t0) {
+export function ClaudeMdExternalIncludesDialog(t0: Props): React.ReactNode {
   const $ = _c(18);
   const {
     onDone,
@@ -114,17 +115,17 @@ export function ClaudeMdExternalIncludesDialog(t0) {
   }
   return t11;
 }
-function _temp4(include, i) {
+function _temp4(include: ExternalClaudeMdInclude, i: number) {
   return <Text key={i} dimColor={true}>{"  "}{include.path}</Text>;
 }
-function _temp3(current_0) {
+function _temp3(current_0: ProjectConfig) {
   return {
     ...current_0,
     hasClaudeMdExternalIncludesApproved: true,
     hasClaudeMdExternalIncludesWarningShown: true
   };
 }
-function _temp2(current) {
+function _temp2(current: ProjectConfig) {
   return {
     ...current,
     hasClaudeMdExternalIncludesApproved: false,

@@ -9,7 +9,7 @@ import { Pane, Tab, Tabs } from '@anthropic/ink';
 import { Status, buildDiagnostics } from './Status.js';
 import { Config } from './Config.js';
 import { Usage } from './Usage.js';
-import type { LocalJSXCommandContext, CommandResultDisplay } from '../../commands.js';
+import type { LocalJSXCommandContext, CommandResultDisplay } from '../../types/command.js';
 
 type Props = {
   onClose: (result?: string, options?: { display?: CommandResultDisplay }) => void;

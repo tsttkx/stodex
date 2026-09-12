@@ -19,7 +19,7 @@ type Props = {
   onCreateNew?: () => void;
   changes?: string[];
 };
-export function AgentsList(t0) {
+export function AgentsList(t0: Props): React.ReactNode {
   const $ = _c(96);
   const {
     source,
@@ -29,7 +29,7 @@ export function AgentsList(t0) {
     onCreateNew,
     changes
   } = t0;
-  const [selectedAgent, setSelectedAgent] = React.useState(null);
+  const [selectedAgent, setSelectedAgent] = React.useState<ResolvedAgent | null>(null);
   const [isCreateNewSelected, setIsCreateNewSelected] = React.useState(true);
   let t1;
   if ($[0] !== agents) {
@@ -407,10 +407,10 @@ function _temp1(a_9) {
 function _temp0(a_8) {
   return a_8.source !== "built-in";
 }
-function _temp9(g_0) {
+function _temp9(g_0: import("../../tools/AgentTool/agentDisplay.js").AgentSourceGroup) {
   return g_0.source !== "built-in";
 }
-function _temp8(a_6) {
+function _temp8(a_6: ResolvedAgent) {
   return !a_6.overriddenBy;
 }
 function _temp7(a_5) {
@@ -425,13 +425,13 @@ function _temp5(a_3) {
 function _temp4(a_2) {
   return a_2.source === "built-in";
 }
-function _temp3(g) {
+function _temp3(g: import("../../tools/AgentTool/agentDisplay.js").AgentSourceGroup) {
   return g.source !== "built-in";
 }
 function _temp2(a) {
   return a.source !== "built-in";
 }
-function _temp(agent) {
+function _temp(agent: ResolvedAgent) {
   return {
     isOverridden: !!agent.overriddenBy,
     overriddenBy: agent.overriddenBy || null

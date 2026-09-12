@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { renderPlaceholder } from '../hooks/renderPlaceholder.js';
 import { usePasteHandler } from '../hooks/usePasteHandler.js';
@@ -19,8 +19,12 @@ type BaseTextInputComponentProps = BaseTextInputProps & {
 /**
  * A base component for text inputs that handles rendering and basic input
  */
-export function BaseTextInput(t0) {
-  const $ = _c(14);
+export function BaseTextInput(t0: BaseTextInputComponentProps): React.ReactNode {
+  const $ = c(14) as unknown[] & {
+  3: ({ line: number; column: number; active: boolean; });
+  9: (React.JSX.Element);
+  13: (React.JSX.Element);
+};
   const {
     inputState,
     children,

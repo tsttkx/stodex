@@ -15,7 +15,7 @@ type MemoryOption = {
   label: string;
   value: AgentMemoryScope | 'none';
 };
-export function MemoryStep() {
+export function MemoryStep(): ReactNode {
   const $ = _c(13);
   const {
     goNext,

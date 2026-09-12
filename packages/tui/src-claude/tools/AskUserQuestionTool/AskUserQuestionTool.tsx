@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { getAllowedChannels, getQuestionPreviewFormat } from 'src/bootstrap/state.js';
@@ -80,13 +81,18 @@ export const _sdkOutputSchema = outputSchema;
 export type Question = z.infer<ReturnType<typeof questionSchema>>;
 export type QuestionOption = z.infer<ReturnType<typeof questionOptionSchema>>;
 export type Output = z.infer<OutputSchema>;
-function AskUserQuestionResultMessage(t0) {
-  const $ = _c(3);
+function AskUserQuestionResultMessage(t0: {
+  answers: Output['answers']
+}): React.ReactNode {
+  const $ = c(3) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+};
   const {
     answers
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Box flexDirection="row"><Text color={getModeColor("default")}>{BLACK_CIRCLE} </Text><Text>User answered Claude's questions:</Text></Box>;
     $[0] = t1;
   } else {
@@ -102,7 +108,7 @@ function AskUserQuestionResultMessage(t0) {
   }
   return t2;
 }
-function _temp(t0) {
+function _temp(t0: [string, string]) {
   const [questionText, answer] = t0;
   return <Text key={questionText} color="inactive">· {questionText} → {answer}</Text>;
 }
@@ -225,7 +231,7 @@ export const AskUserQuestionTool: Tool<InputSchema, Output> = buildTool({
     answers,
     annotations
   }, toolUseID) {
-    const answersText = Object.entries(answers).map(([questionText, answer]) => {
+    const answersText = Object.entries(answers).map(([questionText, answer]: [string, string]) => {
       const annotation = annotations?.[questionText];
       const parts = [`"${questionText}"="${answer}"`];
       if (annotation?.preview) {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { Box, Text } from 'src/ink.js';
@@ -19,8 +20,43 @@ type Props = {
   gap?: number;
   paddingX?: number;
 };
-export function PromptInputHelpMenu(props) {
-  const $ = _c(99);
+export function PromptInputHelpMenu(props: Props): React.ReactNode {
+  const $ = c(99) as unknown[] & {
+  1: (string);
+  3: (string);
+  5: (string);
+  7: (string);
+  9: (string);
+  11: (string);
+  13: (string);
+  15: (string);
+  17: (string);
+  19: (string);
+  22: (React.JSX.Element | null);
+  24: (React.JSX.Element);
+  26: (React.JSX.Element);
+  28: (React.JSX.Element);
+  30: (React.JSX.Element);
+  32: (React.JSX.Element);
+  39: (React.JSX.Element);
+  41: (React.JSX.Element);
+  44: (React.JSX.Element);
+  47: (React.JSX.Element);
+  50: (React.JSX.Element);
+  51: (string) | typeof MEMO_CACHE_SENTINEL;
+  53: (React.JSX.Element);
+  61: (React.JSX.Element);
+  64: (React.JSX.Element);
+  66: (false | React.JSX.Element);
+  69: (React.JSX.Element);
+  72: (React.JSX.Element);
+  75: (false | React.JSX.Element);
+  78: (React.JSX.Element);
+  81: (React.JSX.Element);
+  83: (false | React.JSX.Element);
+  92: (React.JSX.Element);
+  98: (React.JSX.Element);
+};
   const {
     dimColor,
     fixedWidth,
@@ -228,7 +264,7 @@ export function PromptInputHelpMenu(props) {
     t32 = $[50];
   }
   let t33;
-  if ($[51] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[51] === MEMO_CACHE_SENTINEL) {
     t33 = getNewlineInstructions();
     $[51] = t33;
   } else {

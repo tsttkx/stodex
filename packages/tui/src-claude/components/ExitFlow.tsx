@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import sample from 'lodash-es/sample.js';
 import React from 'react';
 import { gracefulShutdown } from '../utils/gracefulShutdown.js';
@@ -12,8 +12,11 @@ type Props = {
   onCancel?: () => void;
   showWorktree: boolean;
 };
-export function ExitFlow(t0) {
-  const $ = _c(5);
+export function ExitFlow(t0: Props): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  1: ((resultMessage: string) => Promise<void>);
+  4: (React.JSX.Element);
+};
   const {
     showWorktree,
     onDone,
@@ -21,7 +24,7 @@ export function ExitFlow(t0) {
   } = t0;
   let t1;
   if ($[0] !== onDone) {
-    t1 = async function onExit(resultMessage) {
+    t1 = async function onExit(resultMessage: string) {
       onDone(resultMessage ?? getRandomGoodbyeMessage());
       await gracefulShutdown(0, "prompt_input_exit");
     };

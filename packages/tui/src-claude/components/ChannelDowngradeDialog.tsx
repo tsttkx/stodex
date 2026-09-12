@@ -13,7 +13,7 @@ type Props = {
  * Dialog shown when switching from latest to stable channel.
  * Allows user to choose whether to downgrade or stay on current version.
  */
-export function ChannelDowngradeDialog(t0) {
+export function ChannelDowngradeDialog(t0: Props): React.ReactNode {
   const $ = _c(17);
   const {
     currentVersion,
@@ -21,7 +21,7 @@ export function ChannelDowngradeDialog(t0) {
   } = t0;
   let t1;
   if ($[0] !== onChoice) {
-    t1 = function handleSelect(value) {
+    t1 = function handleSelect(value: ChannelDowngradeChoice): void {
       onChoice(value);
     };
     $[0] = onChoice;
@@ -32,7 +32,7 @@ export function ChannelDowngradeDialog(t0) {
   const handleSelect = t1;
   let t2;
   if ($[2] !== onChoice) {
-    t2 = function handleCancel() {
+    t2 = function handleCancel(): void {
       onChoice("cancel");
     };
     $[2] = onChoice;

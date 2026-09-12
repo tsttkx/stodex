@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import React from 'react';
 import { CtrlOToExpand } from '../../components/CtrlOToExpand.js';
@@ -13,8 +14,26 @@ import { truncate } from '../../utils/format.js';
 import { extractTag } from '../../utils/uiMessages.js';
 
 // Reusable component for search result summaries
-function SearchResultSummary(t0) {
-  const $ = _c(26);
+function SearchResultSummary(t0: {
+  count: number
+  countLabel: string
+  secondaryCount?: number
+  secondaryLabel?: string
+  content?: string
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(26) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (string);
+  7: (React.JSX.Element);
+  10: (React.JSX.Element | null);
+  11: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  14: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: (React.JSX.Element);
+  21: (false | React.JSX.Element);
+  25: (React.JSX.Element);
+};
   const {
     count,
     countLabel,
@@ -62,7 +81,7 @@ function SearchResultSummary(t0) {
   const secondaryText = t4;
   if (verbose) {
     let t5;
-    if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[11] === MEMO_CACHE_SENTINEL) {
       t5 = <Text dimColor={true}>  ⎿  </Text>;
       $[11] = t5;
     } else {

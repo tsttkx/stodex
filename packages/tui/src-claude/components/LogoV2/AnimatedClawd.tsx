@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { Box } from '../../ink.js';
@@ -55,7 +55,11 @@ const CLAWD_HEIGHT = 3;
  * elsewhere this renders and behaves identically to plain `<Clawd />`.
  */
 export function AnimatedClawd() {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     pose,
     bounceOffset,

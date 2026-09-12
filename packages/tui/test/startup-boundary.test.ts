@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-test("first render, typing, and MCP panel loading do not load the copied execution engine", async () => {
+test("first render, typing, and MCP, Help, and Workflow panels do not load the copied execution engine", async () => {
   const directory = await mkdtemp(join(tmpdir(), "stodex-startup-"))
   try {
     const child = Bun.spawn({

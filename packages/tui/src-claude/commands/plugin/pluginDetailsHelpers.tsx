@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * Shared helper functions and types for plugin details views
  *
@@ -76,8 +77,16 @@ export function buildPluginDetailsMenuOptions(hasHomepage: string | undefined, g
 /**
  * Key hint component for plugin selection screens
  */
-export function PluginSelectionKeyHint(t0) {
-  const $ = _c(7);
+export function PluginSelectionKeyHint(t0: {
+  hasSelection: boolean
+}): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  1: (false | React.JSX.Element);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element);
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     hasSelection
   } = t0;
@@ -92,7 +101,7 @@ export function PluginSelectionKeyHint(t0) {
   let t2;
   let t3;
   let t4;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = <ConfigurableShortcutHint action="plugin:toggle" context="Plugin" fallback="Space" description="toggle" />;
     t3 = <ConfigurableShortcutHint action="select:accept" context="Select" fallback="Enter" description="details" />;
     t4 = <ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="back" />;

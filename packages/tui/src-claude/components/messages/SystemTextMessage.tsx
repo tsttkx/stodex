@@ -1,3 +1,4 @@
+import type { StopHookInfo } from '../../types/message.js'
 import { TurnCompletionMessage, TurnRecapMessage } from "../../../src-ink/turn-recap"
 import { GoalCompletionMessage, type GoalCompletion } from "../../../src-ink/goal-completion"
 import { c as _c } from "react/compiler-runtime";
@@ -35,7 +36,7 @@ type Props = {
   verbose: boolean;
   isTranscriptMode?: boolean;
 };
-export function SystemTextMessage(t0) {
+export function SystemTextMessage(t0: Props): React.ReactNode {
   const $ = _c(51);
   const {
     message,
@@ -253,7 +254,12 @@ export function SystemTextMessage(t0) {
   }
   return t4;
 }
-function StopHookSummaryMessage(t0) {
+function StopHookSummaryMessage(t0: {
+  message: SystemStopHookSummaryMessage
+  addMargin: boolean
+  verbose: boolean
+  isTranscriptMode?: boolean
+}): React.ReactNode {
   const $ = _c(47);
   const {
     message,
@@ -283,13 +289,13 @@ function StopHookSummaryMessage(t0) {
   }
   const totalDurationMs = t1;
   if (hookErrors.length === 0 && !preventedContinuation && !message.hookLabel) {
-    if (true || totalDurationMs < HOOK_TIMING_DISPLAY_THRESHOLD_MS) {
+    {
       return null;
     }
   }
   let t2;
   if ($[3] !== totalDurationMs) {
-    t2 = false && totalDurationMs > 0 ? ` (${formatSecondsShort(totalDurationMs)})` : "";
+    t2 = ("");
     $[3] = totalDurationMs;
     $[4] = t2;
   } else {
@@ -420,18 +426,24 @@ function StopHookSummaryMessage(t0) {
   }
   return t15;
 }
-function _temp3(info_0, idx_0) {
-  const durationStr_0 = false && info_0.durationMs !== undefined ? ` (${formatSecondsShort(info_0.durationMs)})` : "";
+function _temp3(info_0: StopHookInfo, idx_0: number) {
+  const durationStr_0 = ("");
   return <Text key={`cmd-${idx_0}`} dimColor={true}>⎿  {info_0.command === "prompt" ? `prompt: ${info_0.promptText || ""}` : info_0.command}{durationStr_0}</Text>;
 }
-function _temp2(info, idx) {
-  const durationStr = false && info.durationMs !== undefined ? ` (${formatSecondsShort(info.durationMs)})` : "";
+function _temp2(info: StopHookInfo, idx: number) {
+  const durationStr = ("");
   return <Text key={`cmd-${idx}`} dimColor={true}>{"     \u23BF "}{info.command === "prompt" ? `prompt: ${info.promptText || ""}` : info.command}{durationStr}</Text>;
 }
-function _temp(sum, h) {
+function _temp(sum: number, h: StopHookInfo) {
   return sum + (h.durationMs ?? 0);
 }
-function SystemTextMessageInner(t0) {
+function SystemTextMessageInner(t0: {
+  content: string
+  addMargin: boolean
+  dot: boolean
+  color?: TextProps['color']
+  dimColor?: boolean
+}): React.ReactNode {
   const $ = _c(18);
   const {
     content,
@@ -496,7 +508,10 @@ function SystemTextMessageInner(t0) {
   }
   return t7;
 }
-function TurnDurationMessage(t0) {
+function TurnDurationMessage(t0: {
+  message: SystemTurnDurationMessage
+  addMargin: boolean
+}): React.ReactNode {
   const $ = _c(17);
   const {
     message,
@@ -596,7 +611,10 @@ function TurnDurationMessage(t0) {
 function _temp4() {
   return sample(TURN_COMPLETION_VERBS) ?? "Worked";
 }
-function MemorySavedMessage(t0) {
+function MemorySavedMessage(t0: {
+  message: SystemMemorySavedMessage
+  addMargin: boolean
+}): React.ReactNode {
   const $ = _c(16);
   const {
     message,
@@ -671,7 +689,7 @@ function MemorySavedMessage(t0) {
 function _temp5(p) {
   return <MemoryFileRow key={p} path={p} />;
 }
-function MemoryFileRow(t0) {
+function MemoryFileRow(t0: { path: string }): React.ReactNode {
   const $ = _c(16);
   const {
     path
@@ -735,7 +753,10 @@ function MemoryFileRow(t0) {
   }
   return t8;
 }
-function ThinkingMessage(t0) {
+function ThinkingMessage(t0: {
+  message: SystemThinkingMessage
+  addMargin: boolean
+}): React.ReactNode {
   const $ = _c(7);
   const {
     message,
@@ -770,7 +791,10 @@ function ThinkingMessage(t0) {
   }
   return t4;
 }
-function BridgeStatusMessage(t0) {
+function BridgeStatusMessage(t0: {
+  message: SystemBridgeStatusMessage
+  addMargin: boolean
+}): React.ReactNode {
   const $ = _c(13);
   const {
     message,

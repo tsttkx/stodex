@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { marked, type Token, type Tokens } from 'marked';
 import React, { Suspense, use, useMemo, useRef } from 'react';
 import { useSettings } from '../hooks/useSettings.js';
@@ -75,8 +76,11 @@ function cachedLexer(content: string): Token[] {
  * - Tables are rendered as React components with proper flexbox layout
  * - Other content is rendered as ANSI strings via formatToken
  */
-export function Markdown(props) {
-  const $ = _c(4);
+export function Markdown(props: Props): React.ReactNode {
+  const $ = c(4) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+};
   const settings = useSettings();
   if (settings.syntaxHighlightingDisabled) {
     let t0;
@@ -99,10 +103,13 @@ export function Markdown(props) {
   }
   return t0;
 }
-function MarkdownWithHighlight(props) {
-  const $ = _c(4);
+function MarkdownWithHighlight(props: Props): React.ReactNode {
+  const $ = c(4) as unknown[] & {
+  0: (Promise<CliHighlight | null>) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element);
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = getCliHighlightPromise();
     $[0] = t0;
   } else {
@@ -120,8 +127,11 @@ function MarkdownWithHighlight(props) {
   }
   return t1;
 }
-function MarkdownBody(t0) {
-  const $ = _c(7);
+function MarkdownBody(t0: Props & { highlight: CliHighlight | null }): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  4: (React.JSX.Element[]);
+  6: (React.JSX.Element);
+};
   const {
     children,
     dimColor,
@@ -134,7 +144,7 @@ function MarkdownBody(t0) {
     const tokens = cachedLexer(stripPromptXMLTags(children));
     elements = [];
     let nonTableContent = "";
-    const flushNonTableContent = function flushNonTableContent() {
+    const flushNonTableContent = function flushNonTableContent(): void {
       if (nonTableContent) {
         elements.push(<Ansi key={elements.length} dimColor={dimColor}>{nonTableContent.trim()}</Ansi>);
         nonTableContent = "";

@@ -3,7 +3,7 @@ import figures from 'figures';
 import * as React from 'react';
 import { useCallback, useEffect } from 'react';
 import { getOriginalCwd } from '../../../bootstrap/state.js';
-import type { CommandResultDisplay } from '../../../commands.js';
+import type { CommandResultDisplay } from '../../../types/command.js';
 import { Select } from '../../../components/CustomSelect/select.js';
 import { Box, Text } from '../../../ink.js';
 import type { ToolPermissionContext } from '../../../Tool.js';
@@ -22,7 +22,7 @@ type DirectoryItem = {
   isCurrent: boolean;
   isDeletable: boolean;
 };
-export function WorkspaceTab(t0) {
+export function WorkspaceTab(t0: Props): React.ReactNode {
   const $ = _c(23);
   const {
     onExit,
@@ -134,13 +134,13 @@ export function WorkspaceTab(t0) {
   }
   return t8;
 }
-function _temp2(dir) {
+function _temp2(dir: DirectoryItem) {
   return {
     label: dir.path,
     value: dir.path
   };
 }
-function _temp(path) {
+function _temp(path: string) {
   return {
     path,
     isCurrent: false,

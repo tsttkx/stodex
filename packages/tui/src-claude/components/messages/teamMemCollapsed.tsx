@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Text } from '../../ink.js';
 import type { CollapsedReadSearchGroup } from '../../types/message.js';
@@ -17,8 +18,22 @@ export function checkHasTeamMemOps(message: CollapsedReadSearchGroup): boolean {
  * This module is only loaded when feature('TEAMMEM') is true,
  * so DCE removes it entirely from external builds.
  */
-export function TeamMemCountParts(t0) {
-  const $ = _c(23);
+export function TeamMemCountParts(t0: {
+  message: CollapsedReadSearchGroup
+  isActiveGroup: boolean | undefined
+  hasPrecedingParts: boolean
+}): React.ReactNode {
+  const $ = c(23) as unknown[] & {
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  22: (React.JSX.Element);
+};
   const {
     message,
     isActiveGroup,
@@ -38,7 +53,7 @@ export function TeamMemCountParts(t0) {
       const verb = isActiveGroup ? count === 0 ? "Recalling" : "recalling" : count === 0 ? "Recalled" : "recalled";
       if (count > 0) {
         let t2;
-        if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[6] === MEMO_CACHE_SENTINEL) {
           t2 = <Text key="comma-tmr">, </Text>;
           $[6] = t2;
         } else {
@@ -72,7 +87,7 @@ export function TeamMemCountParts(t0) {
       const verb_0 = isActiveGroup ? count === 0 ? "Searching" : "searching" : count === 0 ? "Searched" : "searched";
       if (count > 0) {
         let t2;
-        if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[13] === MEMO_CACHE_SENTINEL) {
           t2 = <Text key="comma-tms">, </Text>;
           $[13] = t2;
         } else {
@@ -96,7 +111,7 @@ export function TeamMemCountParts(t0) {
       const verb_1 = isActiveGroup ? count === 0 ? "Writing" : "writing" : count === 0 ? "Wrote" : "wrote";
       if (count > 0) {
         let t2;
-        if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[16] === MEMO_CACHE_SENTINEL) {
           t2 = <Text key="comma-tmw">, </Text>;
           $[16] = t2;
         } else {

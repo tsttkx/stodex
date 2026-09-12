@@ -22,7 +22,7 @@ type Props = {
   onBack?: () => void;
   onForeground?: () => void;
 };
-export function InProcessTeammateDetailDialog(t0) {
+export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   const $ = _c(63);
   const {
     teammate,

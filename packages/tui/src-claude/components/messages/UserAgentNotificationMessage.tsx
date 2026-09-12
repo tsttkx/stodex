@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
@@ -21,8 +21,14 @@ function getStatusColor(status: string | null): TextProps['color'] {
       return 'text';
   }
 }
-export function UserAgentNotificationMessage(t0) {
-  const $ = _c(12);
+export function UserAgentNotificationMessage(t0: Props): React.ReactNode {
+  const $ = c(12) as unknown[] & {
+  1: (string | null);
+  3: (keyof import("../../../../ink/src/index.js").Theme | import("../../../../ink/src/index.js").Color | undefined);
+  5: (React.JSX.Element);
+  8: (React.JSX.Element);
+  11: (React.JSX.Element);
+};
   const {
     addMargin,
     param: t1

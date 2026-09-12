@@ -1,3 +1,5 @@
+import type { CanUseToolFn } from '../types/permissions.js'
+export type { CanUseToolFn } from '../types/permissions.js'
 import { feature } from 'bun:bundle';
 import { APIUserAbortError } from '@anthropic-ai/sdk';
 import * as React from 'react';
@@ -34,14 +36,7 @@ import { handleSwarmWorkerPermission } from './toolPermission/handlers/swarmWork
 import { createPermissionContext, createPermissionQueueOps } from './toolPermission/PermissionContext.js';
 import { logPermissionDecision } from './toolPermission/permissionLogging.js';
 
-export type CanUseToolFn<Input extends Record<string, unknown> = Record<string, unknown>> = (
-  tool: ToolType,
-  input: Input,
-  toolUseContext: ToolUseContext,
-  assistantMessage: AssistantMessage,
-  toolUseID: string,
-  forceDecision?: PermissionDecision<Input>,
-) => Promise<PermissionDecision<Input>>;
+
 
 function useCanUseTool(
   setToolUseConfirmQueue: React.Dispatch<React.SetStateAction<ToolUseConfirm[]>>,

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import figures from 'figures';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -39,11 +40,15 @@ const CHECKING_TEXT = 'Attempting to auto-approve\u2026';
 // all children) for the ~1-3 seconds the classifier typically takes. Inner also
 // has a Compiler bailout (see below), so nothing was auto-memoized — the full
 // JSX tree was reconstructed 20-60 times per classifier check.
-function ClassifierCheckingSubtitle() {
-  const $ = _c(6);
+function ClassifierCheckingSubtitle(): React.ReactNode {
+  const $ = c(6) as unknown[] & {
+  0: (string[]) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  5: (React.JSX.Element);
+};
   const [ref, glimmerIndex] = useShimmerAnimation("requesting", CHECKING_TEXT, false);
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = [...CHECKING_TEXT];
     $[0] = t0;
   } else {
@@ -51,7 +56,7 @@ function ClassifierCheckingSubtitle() {
   }
   let t1;
   if ($[1] !== glimmerIndex) {
-    t1 = <Text>{t0.map((char, i) => <ShimmerChar key={i} char={char} index={i} glimmerIndex={glimmerIndex} messageColor="inactive" shimmerColor="subtle" />)}</Text>;
+    t1 = <Text>{t0.map((char: string, i: number) => <ShimmerChar key={i} char={char} index={i} glimmerIndex={glimmerIndex} messageColor="inactive" shimmerColor="subtle" />)}</Text>;
     $[1] = glimmerIndex;
     $[2] = t1;
   } else {
@@ -68,8 +73,14 @@ function ClassifierCheckingSubtitle() {
   }
   return t2;
 }
-export function BashPermissionRequest(props) {
-  const $ = _c(21);
+export function BashPermissionRequest(props: PermissionRequestProps): React.ReactNode {
+  const $ = c(21) as unknown[] & {
+  1: (string);
+  2: (string | undefined);
+  3: (import("../../../tools/BashTool/sedEditParser.js").SedEditInfo | null);
+  11: (React.JSX.Element);
+  20: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     toolUseContext,

@@ -13,7 +13,7 @@ import {
 } from 'fs/promises'
 import { tmpdir } from 'os'
 import { extname, join } from 'path'
-import type { Command } from '../commands.js'
+import type { Command } from '../types/command.js'
 import { queryWithModel } from '../services/api/claude.js'
 import {
   AGENT_TOOL_NAME,

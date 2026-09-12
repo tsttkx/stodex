@@ -3,7 +3,7 @@ import {
   unwrapHostHandle,
   type HostHandle,
 } from '@claude-code-best/workflow-engine'
-import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import type { CanUseToolFn } from '../types/permissions.js'
 import type { AssistantMessage } from '../types/message.js'
 import type { AgentId } from '../types/ids.js'
 import type { ToolUseContext } from '../Tool.js'

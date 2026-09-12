@@ -1,5 +1,5 @@
 import { memoize } from 'lodash-es'
-import type { Command } from 'src/commands.js'
+import type { Command } from 'src/types/command.js'
 import {
   getCommandName,
   getSkillToolCommands,

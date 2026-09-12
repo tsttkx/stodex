@@ -1,9 +1,11 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
 export function CompactBoundaryMessage() {
-  const $ = _c(2);
+  const $ = c(2) as unknown[] & {
+  1: (React.JSX.Element);
+};
   const historyShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");
   let t0;
   if ($[0] !== historyShortcut) {

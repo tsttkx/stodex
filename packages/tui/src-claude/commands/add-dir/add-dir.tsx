@@ -1,9 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import chalk from 'chalk';
 import figures from 'figures';
 import React, { useEffect } from 'react';
 import { getAdditionalDirectoriesForClaudeMd, setAdditionalDirectoriesForClaudeMd } from '../../bootstrap/state.js';
-import type { LocalJSXCommandContext } from '../../commands.js';
+import type { LocalJSXCommandContext } from '../../types/command.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { AddWorkspaceDirectory } from '../../components/permissions/rules/AddWorkspaceDirectory.js';
 import { Box, Text } from '../../ink.js';
@@ -12,8 +12,18 @@ import { applyPermissionUpdate, persistPermissionUpdate } from '../../utils/perm
 import type { PermissionUpdateDestination } from '../../utils/permissions/PermissionUpdateSchema.js';
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js';
 import { addDirHelpMessage, validateDirectoryForWorkspace } from './validation.js';
-function AddDirError(t0) {
-  const $ = _c(10);
+function AddDirError(t0: {
+  message: string
+  args: string
+  onDone: () => void
+}): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  1: (() => () => void);
+  2: ((() => void)[]);
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     message,
     args,

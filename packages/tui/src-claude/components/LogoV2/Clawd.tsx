@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { env } from '../../utils/env.js';
@@ -70,8 +71,21 @@ const APPLE_EYES: Record<ClawdPose, string> = {
   'look-right': ' ▝   ▝ ',
   'arms-up': ' ▗   ▖ '
 };
-export function Clawd(t0) {
-  const $ = _c(26);
+export function Clawd(t0: Props): React.ReactNode {
+  const $ = c(26) as unknown[] & {
+  1: (Props);
+  3: (React.JSX.Element);
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+  13: (React.JSX.Element);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  18: (React.JSX.Element);
+  21: (React.JSX.Element);
+  22: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  25: (React.JSX.Element);
+};
   let t1;
   if ($[0] !== t0) {
     t1 = t0 === undefined ? {} : t0;
@@ -139,7 +153,7 @@ export function Clawd(t0) {
     t7 = $[15];
   }
   let t8;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[16] === MEMO_CACHE_SENTINEL) {
     t8 = <Text color="clawd_body" backgroundColor="clawd_background">█████</Text>;
     $[16] = t8;
   } else {
@@ -163,7 +177,7 @@ export function Clawd(t0) {
     t10 = $[21];
   }
   let t11;
-  if ($[22] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[22] === MEMO_CACHE_SENTINEL) {
     t11 = <Text color="clawd_body">{"  "}▘▘ ▝▝{"  "}</Text>;
     $[22] = t11;
   } else {
@@ -180,13 +194,21 @@ export function Clawd(t0) {
   }
   return t12;
 }
-function AppleTerminalClawd(t0) {
-  const $ = _c(10);
+function AppleTerminalClawd(t0: { pose: ClawdPose }): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     pose
   } = t0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Text color="clawd_body">▗</Text>;
     $[0] = t1;
   } else {
@@ -202,7 +224,7 @@ function AppleTerminalClawd(t0) {
     t3 = $[2];
   }
   let t4;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t4 = <Text color="clawd_body">▖</Text>;
     $[3] = t4;
   } else {
@@ -218,7 +240,7 @@ function AppleTerminalClawd(t0) {
   }
   let t6;
   let t7;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t6 = <Text backgroundColor="clawd_body">{" ".repeat(7)}</Text>;
     t7 = <Text color="clawd_body">▘▘ ▝▝</Text>;
     $[6] = t6;

@@ -1,7 +1,7 @@
 import * as React from 'react';
-import type { Command } from '../commands.js';
+import type { Command } from '../types/command.js';
 import { Box } from '@anthropic/ink';
-import type { Screen } from '../screens/REPL.js';
+import type { Screen } from '../types/screen.js';
 import type { Tools } from '../Tool.js';
 import type { RenderableMessage } from '../types/message.js';
 import {

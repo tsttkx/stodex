@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { useMemo } from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
@@ -44,8 +44,18 @@ const URL_IN_JSON = /https?:\/\/[^\s"'<>\\]+/g;
 export function linkifyUrlsInText(content: string): string {
   return content.replace(URL_IN_JSON, url => createHyperlink(url));
 }
-export function OutputLine(t0) {
-  const $ = _c(11);
+export function OutputLine(t0: {
+  content: string
+  verbose: boolean
+  isError?: boolean
+  isWarning?: boolean
+  linkifyUrls?: boolean
+}): React.ReactNode {
+  const $ = c(11) as unknown[] & {
+  5: (string);
+  7: (React.JSX.Element);
+  10: (React.JSX.Element);
+};
   const {
     content,
     verbose,

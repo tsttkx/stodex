@@ -224,7 +224,7 @@ type ListProps<T> = Pick<Props<T>, 'visibleCount' | 'direction' | 'getKey' | 're
   focusedIndex: number;
   emptyText: string;
 };
-function List(t0) {
+function List<T>(t0: ListProps<T>): React.ReactNode {
   const $ = _c(27);
   const {
     visible,

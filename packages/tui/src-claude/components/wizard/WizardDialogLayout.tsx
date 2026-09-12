@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React, { type ReactNode } from 'react';
 import type { Theme } from '../../utils/theme.js';
 import { Dialog } from '../design-system/Dialog.js';
@@ -11,8 +11,12 @@ type Props = {
   subtitle?: string;
   footerText?: ReactNode;
 };
-export function WizardDialogLayout(t0) {
-  const $ = _c(11);
+export function WizardDialogLayout(t0: Props): ReactNode {
+  const $ = c(11) as unknown[] & {
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+  10: (React.JSX.Element);
+};
   const {
     title: titleOverride,
     color: t1,

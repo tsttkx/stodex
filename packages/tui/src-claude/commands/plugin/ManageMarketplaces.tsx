@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import figures from 'figures';
 import * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
@@ -763,8 +763,16 @@ type ManageMarketplacesKeyHintsProps = {
   exitState: Props['exitState'];
   hasPendingActions: boolean;
 };
-function ManageMarketplacesKeyHints(t0) {
-  const $ = _c(18);
+function ManageMarketplacesKeyHints(t0: ManageMarketplacesKeyHintsProps): React.ReactNode {
+  const $ = c(18) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (false | React.JSX.Element);
+  5: (false | React.JSX.Element);
+  7: (false | React.JSX.Element);
+  9: (false | React.JSX.Element);
+  11: (React.JSX.Element);
+  17: (React.JSX.Element);
+};
   const {
     exitState,
     hasPendingActions

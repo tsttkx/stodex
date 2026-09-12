@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { stringWidth } from '../../ink/stringWidth.js';
@@ -63,8 +63,15 @@ type DividerProps = {
  * // With centered title
  * <Divider title="3 new messages" />
  */
-export function Divider(t0) {
-  const $ = _c(21);
+export function Divider(t0: DividerProps): React.ReactNode {
+  const $ = c(21) as unknown[] & {
+  2: (string);
+  4: (React.JSX.Element);
+  7: (string);
+  13: (React.JSX.Element);
+  16: (string);
+  20: (React.JSX.Element);
+};
   const {
     width,
     color,

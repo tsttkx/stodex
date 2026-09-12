@@ -16,7 +16,7 @@
  */
 import * as React from 'react';
 
-import type { LocalJSXCommandContext } from 'src/commands.js';
+import type { LocalJSXCommandContext } from 'src/types/command.js';
 import {
   clearGoal,
   completeGoal,

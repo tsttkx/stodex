@@ -192,7 +192,7 @@ type VirtualItemProps = {
 // verbose). Memoing with a comparator that ignores renderItem would use a
 // STALE closure on bail (wrong selection highlight, stale verbose). Including
 // renderItem in the comparator defeats memo since it's fresh each render.
-function VirtualItem(t0) {
+function VirtualItem(t0: VirtualItemProps): React.ReactNode {
   const $ = _c(30);
   const {
     itemKey: k,
@@ -859,7 +859,7 @@ export function VirtualMessageList({
   }, []);
   return <>
       <Box ref={spacerRef} height={topSpacer} flexShrink={0} />
-      {messages.slice(start, end).map((msg, i) => {
+      {messages.slice(start, end).map((msg: RenderableMessage, i: number) => {
       const idx = start + i;
       const k = keys[idx]!;
       const clickable = !!onItemClick && (isItemClickable?.(msg) ?? true);

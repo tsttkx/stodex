@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Markdown } from '../../components/Markdown.js';
 import { Box, Text } from '../../ink.js';
@@ -14,8 +15,13 @@ type PlanApprovalRequestProps = {
  * Renders a plan approval request with a planMode-colored border,
  * showing the plan content and instructions for approving/rejecting.
  */
-export function PlanApprovalRequestDisplay(t0) {
-  const $ = _c(10);
+export function PlanApprovalRequestDisplay(t0: PlanApprovalRequestProps): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  1: (React.JSX.Element);
+  3: (React.JSX.Element);
+  5: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     request
   } = t0;
@@ -63,8 +69,16 @@ type PlanApprovalResponseProps = {
 /**
  * Renders a plan approval response with a success (green) or error (red) border.
  */
-export function PlanApprovalResponseDisplay(t0) {
-  const $ = _c(13);
+export function PlanApprovalResponseDisplay(t0: PlanApprovalResponseProps): React.ReactNode {
+  const $ = c(13) as unknown[] & {
+  1: (React.JSX.Element);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  6: (React.JSX.Element);
+  8: ("" | React.JSX.Element | undefined);
+  9: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  12: (React.JSX.Element);
+};
   const {
     response,
     senderName
@@ -79,7 +93,7 @@ export function PlanApprovalResponseDisplay(t0) {
       t1 = $[1];
     }
     let t2;
-    if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[2] === MEMO_CACHE_SENTINEL) {
       t2 = <Box marginTop={1}><Text>You can now proceed with implementation. Your plan mode restrictions have been lifted.</Text></Box>;
       $[2] = t2;
     } else {
@@ -112,7 +126,7 @@ export function PlanApprovalResponseDisplay(t0) {
     t2 = $[8];
   }
   let t3;
-  if ($[9] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[9] === MEMO_CACHE_SENTINEL) {
     t3 = <Box marginTop={1}><Text dimColor={true}>Please revise your plan based on the feedback and call ExitPlanMode again.</Text></Box>;
     $[9] = t3;
   } else {

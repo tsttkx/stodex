@@ -1,10 +1,13 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Text } from '../ink.js';
 export function PressEnterToContinue() {
-  const $ = _c(1);
+  const $ = c(1) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = <Text color="permission">Press <Text bold={true}>Enter</Text> to continue…</Text>;
     $[0] = t0;
   } else {

@@ -1,3 +1,4 @@
+import type { AppState } from '../../state/AppStateStore.js'
 import { c as _c } from "react/compiler-runtime";
 import { toString as qrToString } from 'qrcode';
 import * as React from 'react';
@@ -11,13 +12,13 @@ import { logForDebugging } from '../../utils/debug.js';
 type Props = {
   onDone: () => void;
 };
-function SessionInfo(t0) {
+function SessionInfo(t0: Props): React.ReactNode {
   const $ = _c(19);
   const {
     onDone
   } = t0;
   const remoteSessionUrl = useAppState(_temp);
-  const [qrCode, setQrCode] = useState("");
+  const [qrCode, setQrCode] = useState<string>("");
   let t1;
   let t2;
   if ($[0] !== remoteSessionUrl) {
@@ -26,7 +27,7 @@ function SessionInfo(t0) {
         return;
       }
       const url = remoteSessionUrl;
-      const generateQRCode = async function generateQRCode() {
+      const generateQRCode = async function generateQRCode(): Promise<void> {
         const qr = await qrToString(url, {
           type: "utf8",
           errorCorrectionLevel: "L"
@@ -122,16 +123,16 @@ function SessionInfo(t0) {
   }
   return t9;
 }
-function _temp4(line_0, i) {
+function _temp4(line_0: string, i: number) {
   return <Text key={i}>{line_0}</Text>;
 }
-function _temp3(line) {
+function _temp3(line: string) {
   return line.length > 0;
 }
 function _temp2(e) {
   logForDebugging("QR code generation failed", e);
 }
-function _temp(s) {
+function _temp(s: AppState) {
   return s.remoteSessionUrl;
 }
 export const call: LocalJSXCommandCall = async onDone => {

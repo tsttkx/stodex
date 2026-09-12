@@ -4,7 +4,7 @@ import {
   type ReadResourceResult,
   ReadResourceResultSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import type { Command } from '../commands.js'
+import type { Command } from '../types/command.js'
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import { normalizeNameForMCP } from '../services/mcp/normalization.js'
 import { memoizeWithLRU } from '../utils/memoize.js'

@@ -1,3 +1,4 @@
+import type { GlobalConfig } from '../utils/config.js'
 import { c as _c } from "react/compiler-runtime";
 import React, { useCallback } from 'react';
 import { Text } from '../ink.js';
@@ -8,7 +9,7 @@ import { Dialog } from './design-system/Dialog.js';
 type IdeAutoConnectDialogProps = {
   onComplete: () => void;
 };
-export function IdeAutoConnectDialog(t0) {
+export function IdeAutoConnectDialog(t0: IdeAutoConnectDialogProps): React.ReactNode {
   const $ = _c(9);
   const {
     onComplete
@@ -77,7 +78,7 @@ export function shouldShowAutoConnectDialog(): boolean {
 type IdeDisableAutoConnectDialogProps = {
   onComplete: (disableAutoConnect: boolean) => void;
 };
-export function IdeDisableAutoConnectDialog(t0) {
+export function IdeDisableAutoConnectDialog(t0: IdeDisableAutoConnectDialogProps): React.ReactNode {
   const $ = _c(10);
   const {
     onComplete
@@ -141,7 +142,7 @@ export function IdeDisableAutoConnectDialog(t0) {
   }
   return t5;
 }
-function _temp(current) {
+function _temp(current: GlobalConfig) {
   return {
     ...current,
     autoConnectIde: false

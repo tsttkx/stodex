@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { BLACK_CIRCLE } from '../constants/figures.js';
 import { useBlink } from '../hooks/useBlink.js';
@@ -8,8 +8,11 @@ type Props = {
   isUnresolved: boolean;
   shouldAnimate: boolean;
 };
-export function ToolUseLoader(t0) {
-  const $ = _c(7);
+export function ToolUseLoader(t0: Props): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  3: (React.JSX.Element);
+  6: (React.JSX.Element);
+};
   const {
     isError,
     isUnresolved,

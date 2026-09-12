@@ -1,3 +1,4 @@
+import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import { c as _c } from "react/compiler-runtime";
 import { feature } from 'bun:bundle';
 import figures from 'figures';
@@ -112,7 +113,7 @@ export function renderToolResultMessage(output: string | MCPToolResult, _progres
   const warningMessage = showWarning ? `${figures.warning} Large MCP response (~${formatNumber(estimatedTokens)} tokens), this can fill up context quickly` : null;
   let contentElement: React.ReactNode;
   if (Array.isArray(mcpOutput)) {
-    const contentBlocks = mcpOutput.map((item, i) => {
+    const contentBlocks = mcpOutput.map((item: ContentBlockParam, i: number) => {
       if (item.type === 'image') {
         return <Box key={i} justifyContent="space-between" overflowX="hidden" width="100%">
             <MessageResponse height={1}>
@@ -156,7 +157,10 @@ export function renderToolResultMessage(output: string | MCPToolResult, _progres
  * 2. If JSON is a small flat-ish object, render as aligned key: value.
  * 3. Otherwise fall through to OutputLine (pretty-print + truncate).
  */
-function MCPTextOutput(t0) {
+function MCPTextOutput(t0: {
+  content: string
+  verbose: boolean
+}): React.ReactNode {
   const $ = _c(18);
   const {
     content,
@@ -255,11 +259,11 @@ function MCPTextOutput(t0) {
  * Parse content as a JSON object and return its entries. Null if content
  * doesn't parse, isn't an object, is too large, or has 0/too-many keys.
  */
-function _temp2(t0) {
+function _temp2(t0: [string, string]) {
   const [k_0] = t0;
   return stringWidth(k_0);
 }
-function _temp(t0) {
+function _temp(t0: [string, string]) {
   const [k, v] = t0;
   return `${k}: ${v}`;
 }

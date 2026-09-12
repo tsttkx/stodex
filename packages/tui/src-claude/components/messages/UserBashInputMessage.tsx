@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
@@ -7,8 +8,13 @@ type Props = {
   addMargin: boolean;
   param: TextBlockParam;
 };
-export function UserBashInputMessage(t0) {
-  const $ = _c(8);
+export function UserBashInputMessage(t0: Props): React.ReactNode {
+  const $ = c(8) as unknown[] & {
+  1: (string | null);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  4: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     param: t1,
     addMargin
@@ -30,7 +36,7 @@ export function UserBashInputMessage(t0) {
   }
   const t3 = addMargin ? 1 : 0;
   let t4;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t4 = <Text color="bashBorder">! </Text>;
     $[2] = t4;
   } else {

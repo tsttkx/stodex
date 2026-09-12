@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import type { StructuredPatchHunk } from 'diff';
 import { isAbsolute, relative, resolve } from 'path';
@@ -36,8 +37,21 @@ export function countLines(content: string): number {
   const parts = content.split(EOL);
   return content.endsWith(EOL) ? parts.length - 1 : parts.length;
 }
-function FileWriteToolCreatedMessage(t0) {
-  const $ = _c(25);
+function FileWriteToolCreatedMessage(t0: {
+  filePath: string
+  content: string
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(25) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (string);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+  12: (string);
+  16: (React.JSX.Element);
+  20: (false | React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     filePath,
     content,
@@ -205,8 +219,19 @@ type RejectionDiffData = {
 } | {
   type: 'error';
 };
-function WriteRejectionDiff(t0) {
-  const $ = _c(20);
+function WriteRejectionDiff(t0: {
+  filePath: string
+  content: string
+  style?: 'condensed'
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(20) as unknown[] & {
+  2: (() => Promise<RejectionDiffData>);
+  4: (string);
+  9: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: (React.JSX.Element);
+};
   const {
     filePath,
     content,
@@ -268,8 +293,18 @@ function WriteRejectionDiff(t0) {
   }
   return t5;
 }
-function WriteRejectionBody(t0) {
-  const $ = _c(8);
+function WriteRejectionBody(t0: {
+  promise: Promise<RejectionDiffData>
+  filePath: string
+  firstLine: string | null
+  createFallback: React.ReactNode
+  style?: 'condensed'
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(8) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  7: (React.JSX.Element);
+};
   const {
     promise,
     filePath,
@@ -284,7 +319,7 @@ function WriteRejectionBody(t0) {
   }
   if (data.type === "error") {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <MessageResponse><Text>(No changes)</Text></MessageResponse>;
       $[0] = t1;
     } else {

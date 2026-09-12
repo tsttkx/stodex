@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import * as path from 'path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { logEvent } from 'src/services/analytics/index.js';
-import type { CommandResultDisplay, LocalJSXCommandContext } from '../../commands.js';
+import type { CommandResultDisplay, LocalJSXCommandContext } from '../../types/command.js';
 import { Select } from '../../components/CustomSelect/index.js';
 import { Dialog } from '@anthropic/ink';
 import {

@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Text } from '../../../ink.js';
 import { BashTool } from '../../../tools/BashTool/BashTool.js';
@@ -6,8 +7,14 @@ import type { PermissionRuleValue } from '../../../utils/permissions/PermissionR
 type RuleSubtitleProps = {
   ruleValue: PermissionRuleValue;
 };
-export function PermissionRuleDescription(t0) {
-  const $ = _c(9);
+export function PermissionRuleDescription(t0: RuleSubtitleProps): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  1: (string);
+  3: (React.JSX.Element);
+  5: (React.JSX.Element);
+  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+};
   const {
     ruleValue
   } = t0;
@@ -46,7 +53,7 @@ export function PermissionRuleDescription(t0) {
           }
         } else {
           let t1;
-          if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+          if ($[6] === MEMO_CACHE_SENTINEL) {
             t1 = <Text dimColor={true}>Any Bash command</Text>;
             $[6] = t1;
           } else {

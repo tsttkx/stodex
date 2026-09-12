@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react"
 import path from "node:path"
 import { Box, Dialog, Text, useTerminalSize } from "@anthropic/ink"
 import TextInput from "../../../src-ink/claude/TextInput"
-import type { LocalJSXCommandOnDone } from "../../types/command"
+import type { LocalJSXCommandOnDone } from "../../../src-claude/types/command-result"
 
 export type WorkflowSaveDraft = {
   runId: string

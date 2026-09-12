@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, Text } from '../../ink.js';
 import { Byline } from '../design-system/Byline.js';
@@ -7,8 +8,13 @@ type Props = {
   serverPromptsCount: number;
   serverResourcesCount: number;
 };
-export function CapabilitiesSection(t0) {
-  const $ = _c(9);
+export function CapabilitiesSection(t0: Props): React.ReactNode {
+  const $ = c(9) as unknown[] & {
+  3: (string[]);
+  4: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (string | React.JSX.Element);
+  8: (React.JSX.Element);
+};
   const {
     serverToolsCount,
     serverPromptsCount,
@@ -34,7 +40,7 @@ export function CapabilitiesSection(t0) {
     capabilities = $[3];
   }
   let t1;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t1 = <Text bold={true}>Capabilities: </Text>;
     $[4] = t1;
   } else {

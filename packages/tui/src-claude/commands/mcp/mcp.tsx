@@ -99,16 +99,7 @@ export async function call(
   }
 
   // Redirect base /mcp command to /plugins installed tab for ant users
-  if ("external" === 'ant') {
-    const { PluginSettings } = await import('../plugin/PluginSettings.js')
-    return (
-      <PluginSettings
-        onComplete={onDone}
-        args="manage"
-        showMcpRedirectMessage
-      />
-    )
-  }
+  ;
 
   return <MCPSettings onComplete={onDone} />
 }

@@ -1,8 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { BLACK_CIRCLE } from '../constants/figures.js';
 import { Box, Text } from '../ink.js';
-import type { Screen } from '../screens/REPL.js';
+import type { Screen } from '../types/screen.js';
 import type { NormalizedUserMessage } from '../types/message.js';
 import { getUserMessageText } from '../utils/uiMessages.js';
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js';
@@ -11,8 +12,20 @@ type Props = {
   message: NormalizedUserMessage;
   screen: Screen;
 };
-export function CompactSummary(t0) {
-  const $ = _c(24);
+export function CompactSummary(t0: Props): React.ReactNode {
+  const $ = c(24) as unknown[] & {
+  1: (string);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  6: (false | React.JSX.Element);
+  9: (false | React.JSX.Element);
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: (false | React.JSX.Element);
+  17: (React.JSX.Element);
+  20: (false | React.JSX.Element);
+  23: (React.JSX.Element);
+};
   const {
     message,
     screen
@@ -30,14 +43,14 @@ export function CompactSummary(t0) {
   const metadata = message.summarizeMetadata;
   if (metadata) {
     let t2;
-    if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[2] === MEMO_CACHE_SENTINEL) {
       t2 = <Box minWidth={2}><Text color="text">{BLACK_CIRCLE}</Text></Box>;
       $[2] = t2;
     } else {
       t2 = $[2];
     }
     let t3;
-    if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[3] === MEMO_CACHE_SENTINEL) {
       t3 = <Text bold={true}>Summarized conversation</Text>;
       $[3] = t3;
     } else {
@@ -73,7 +86,7 @@ export function CompactSummary(t0) {
     return t6;
   }
   let t2;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t2 = <Box minWidth={2}><Text color="text">{BLACK_CIRCLE}</Text></Box>;
     $[13] = t2;
   } else {

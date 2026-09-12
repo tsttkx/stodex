@@ -7,7 +7,7 @@ import { useWizard } from '../../../wizard/index.js';
 import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import { ModelSelector } from '../../ModelSelector.js';
 import type { AgentWizardData } from '../types.js';
-export function ModelStep() {
+export function ModelStep(): ReactNode {
   const $ = _c(8);
   const {
     goNext,

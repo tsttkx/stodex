@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { useEffect, useState } from 'react';
@@ -10,9 +11,11 @@ import { AnimatedAsterisk } from './AnimatedAsterisk.js';
 import { shouldShowOpus1mMergeNotice } from './Opus1mMergeNotice.js';
 const MAX_SHOW_COUNT = 3;
 export function VoiceModeNotice() {
-  const $ = _c(1);
+  const $ = c(1) as unknown[] & {
+  0: (React.JSX.Element | null) | typeof MEMO_CACHE_SENTINEL;
+};
   let t0;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = feature("VOICE_MODE") ? <VoiceModeNoticeInner /> : null;
     $[0] = t0;
   } else {
@@ -21,7 +24,11 @@ export function VoiceModeNotice() {
   return t0;
 }
 function VoiceModeNoticeInner() {
-  const $ = _c(4);
+  const $ = c(4) as unknown[] & {
+  1: (() => void);
+  2: (boolean[]);
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const [show] = useState(_temp);
   let t0;
   let t1;
@@ -54,7 +61,7 @@ function VoiceModeNoticeInner() {
     return null;
   }
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = <Box paddingLeft={2}><AnimatedAsterisk /><Text dimColor={true}> Voice mode is now available · /voice to enable</Text></Box>;
     $[3] = t2;
   } else {

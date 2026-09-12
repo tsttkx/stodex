@@ -1,3 +1,4 @@
+import type { UserMessage } from '../types/message.js'
 import { c as _c } from "react/compiler-runtime";
 import figures from 'figures';
 import type { RefObject } from 'react';
@@ -166,19 +167,19 @@ export const MESSAGE_ACTIONS = [action({
   key: 'enter',
   label: 'edit',
   types: ['user'],
-  run: (m, c) => void c.edit(m)
+  run: (m: UserMessage, c: MessageActionCaps) => void c.edit(m)
 }), action({
   key: 'c',
   label: 'copy',
   types: NAVIGABLE_TYPES,
-  run: (m, c) => c.copy(copyTextOf(m))
+  run: (m: NavigableOf<"attachment" | "assistant" | "user" | "system" | "grouped_tool_use" | "collapsed_read_search">, c: MessageActionCaps) => c.copy(copyTextOf(m))
 }), action({
   key: 'p',
   // `!` safe: applies() guarantees toolName ∈ PRIMARY_INPUT.
   label: s => `copy ${PRIMARY_INPUT[s.toolName!]!.label}`,
   types: ['grouped_tool_use', 'assistant'],
   applies: s => s.toolName != null && s.toolName in PRIMARY_INPUT,
-  run: (m, c) => {
+  run: (m: NavigableOf<"assistant" | "grouped_tool_use">, c: MessageActionCaps) => {
     const tc = toolCallOf(m);
     if (!tc) return;
     const val = PRIMARY_INPUT[tc.name]?.extract(tc.input);
@@ -209,7 +210,7 @@ export const MessageActionsSelectedContext = React.createContext(false);
 export const InVirtualListContext = React.createContext(false);
 
 // bg must go on the Box that HAS marginTop (margin stays outside paint) — that's inside each consumer.
-export function useSelectedMessageBg() {
+export function useSelectedMessageBg(): 'messageActionsBackground' | undefined {
   return React.useContext(MessageActionsSelectedContext) ? "messageActionsBackground" : undefined;
 }
 
@@ -271,7 +272,10 @@ export function useMessageActions(cursor: MessageActionsState | null, setCursor:
 }
 
 // Must mount inside <KeybindingSetup>.
-export function MessageActionsKeybindings(t0) {
+export function MessageActionsKeybindings(t0: {
+  handlers: Record<string, () => void>
+  isActive: boolean
+}): null {
   const $ = _c(2);
   const {
     handlers,
@@ -293,7 +297,9 @@ export function MessageActionsKeybindings(t0) {
 }
 
 // borderTop-only Box matches PromptInput's ─── line for stable footer height.
-export function MessageActionsBar(t0) {
+export function MessageActionsBar(t0: {
+  cursor: MessageActionsState
+}): React.ReactNode {
   const $ = _c(28);
   const {
     cursor

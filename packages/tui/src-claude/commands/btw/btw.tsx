@@ -1,8 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { useInterval } from 'usehooks-ts';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { Markdown } from '../../components/Markdown.js';
 import { SpinnerGlyph } from '../../components/Spinner/SpinnerGlyph.js';
 import { DOWN_ARROW, UP_ARROW } from '../../constants/figures.js';
@@ -33,22 +34,33 @@ type BtwComponentProps = {
 const CHROME_ROWS = 5;
 const OUTER_CHROME_ROWS = 6;
 const SCROLL_LINES = 3;
-function BtwSideQuestion(t0) {
-  const $ = _c(25);
+function BtwSideQuestion(t0: BtwComponentProps): React.ReactNode {
+  const $ = c(25) as unknown[] & {
+  0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  2: ((e: KeyboardEvent) => void);
+  5: (() => () => void);
+  6: ((string | ProcessUserInputContext)[]);
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  13: (React.JSX.Element);
+  16: (React.JSX.Element);
+  19: ("" | React.JSX.Element | null);
+  24: (React.JSX.Element);
+};
   const {
     question,
     context,
     onDone
   } = t0;
-  const [response, setResponse] = useState(null);
-  const [error, setError] = useState(null);
+  const [response, setResponse] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [frame, setFrame] = useState(0);
-  const scrollRef = useRef(null);
+  const scrollRef = useRef<ScrollBoxHandle>(null);
   const {
     rows
   } = useModalOrTerminalSize(useTerminalSize());
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = () => setFrame(_temp);
     $[0] = t1;
   } else {
@@ -57,7 +69,7 @@ function BtwSideQuestion(t0) {
   useInterval(t1, response || error ? null : 80);
   let t2;
   if ($[1] !== onDone) {
-    t2 = function handleKeyDown(e) {
+    t2 = function handleKeyDown(e: KeyboardEvent): void {
       if (e.key === "escape" || e.key === "return" || e.key === " " || e.ctrl && (e.key === "c" || e.key === "d")) {
         e.preventDefault();
         onDone(undefined, {
@@ -85,7 +97,7 @@ function BtwSideQuestion(t0) {
   if ($[3] !== context || $[4] !== question) {
     t3 = () => {
       const abortController = createAbortController();
-      const fetchResponse = async function fetchResponse() {
+      const fetchResponse = async function fetchResponse(): Promise<void> {
         ;
         try {
           const cacheSafeParams = await buildCacheSafeParams(context);
@@ -124,7 +136,7 @@ function BtwSideQuestion(t0) {
   useEffect(t3, t4);
   const maxContentHeight = Math.max(5, rows - CHROME_ROWS - OUTER_CHROME_ROWS);
   let t5;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t5 = <Text color="warning" bold={true}>/btw{" "}</Text>;
     $[7] = t5;
   } else {
@@ -195,7 +207,7 @@ function BtwSideQuestion(t0) {
  * applied buildEffectiveSystemPrompt extras (--agent, --system-prompt,
  * --append-system-prompt, coordinator mode).
  */
-function _temp(f) {
+function _temp(f: number) {
   return f + 1;
 }
 function stripInProgressAssistantMessage(messages: Message[]): Message[] {

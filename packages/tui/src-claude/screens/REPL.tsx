@@ -1,3 +1,5 @@
+import type { Screen } from '../types/screen.js'
+export type { Screen } from '../types/screen.js'
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle'
 import { spawnSync } from 'child_process'
@@ -903,7 +905,7 @@ export type Props = {
   thinkingConfig: ThinkingConfig
 }
 
-export type Screen = 'prompt' | 'transcript'
+
 
 export function REPL({
   commands: initialCommands,

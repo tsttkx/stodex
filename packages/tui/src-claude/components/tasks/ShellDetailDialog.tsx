@@ -1,7 +1,7 @@
 import { c as _c } from "react/compiler-runtime";
 import React, { Suspense, use, useDeferredValue, useEffect, useState } from 'react';
 import type { DeepImmutable } from 'src/types/utils.js';
-import type { CommandResultDisplay } from '../../commands.js';
+import type { CommandResultDisplay } from '../../types/command.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import { Box, Text } from '../../ink.js';
@@ -46,7 +46,7 @@ async function getTaskOutput(shell: DeepImmutable<LocalShellTaskState>): Promise
     };
   }
 }
-export function ShellDetailDialog(t0) {
+export function ShellDetailDialog(t0: Props): React.ReactNode {
   const $ = _c(57);
   const {
     shell,
@@ -65,7 +65,7 @@ export function ShellDetailDialog(t0) {
   } else {
     t1 = $[1];
   }
-  const [outputPromise, setOutputPromise] = useState(t1);
+  const [outputPromise, setOutputPromise] = useState<Promise<TaskOutputResult>>(t1);
   const deferredOutputPromise = useDeferredValue(outputPromise);
   let t2;
   if ($[2] !== shell) {
@@ -294,14 +294,14 @@ export function ShellDetailDialog(t0) {
   }
   return t26;
 }
-function _temp(setOutputPromise_0, shell_0) {
+function _temp(setOutputPromise_0: React.Dispatch<React.SetStateAction<Promise<TaskOutputResult>>>, shell_0: LocalShellTaskState) {
   return setOutputPromise_0(getTaskOutput(shell_0));
 }
 type ShellOutputContentProps = {
   outputPromise: Promise<TaskOutputResult>;
   columns: number;
 };
-function ShellOutputContent(t0) {
+function ShellOutputContent(t0: ShellOutputContentProps): React.ReactNode {
   const $ = _c(19);
   const {
     outputPromise,

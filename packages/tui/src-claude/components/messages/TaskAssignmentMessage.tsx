@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { isTaskAssignment, type TaskAssignmentMessage } from '../../utils/teammateMailbox.js';
@@ -9,8 +9,13 @@ type Props = {
 /**
  * Renders a task assignment with a cyan border (team-related color).
  */
-export function TaskAssignmentDisplay(t0) {
-  const $ = _c(11);
+export function TaskAssignmentDisplay(t0: Props): React.ReactNode {
+  const $ = c(11) as unknown[] & {
+  2: (React.JSX.Element);
+  4: (React.JSX.Element);
+  6: ("" | React.JSX.Element);
+  10: (React.JSX.Element);
+};
   const {
     assignment
   } = t0;

@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import type { StructuredPatchHunk } from 'diff';
 import { relative } from 'path';
 import * as React from 'react';
@@ -21,8 +21,22 @@ type Props = {
   style?: 'condensed';
   verbose: boolean;
 };
-export function FileEditToolUseRejectedMessage(t0) {
-  const $ = _c(38);
+export function FileEditToolUseRejectedMessage(t0: Props): React.ReactNode {
+  const $ = c(38) as unknown[] & {
+  1: (React.JSX.Element);
+  4: (string);
+  6: (React.JSX.Element);
+  9: (React.JSX.Element);
+  11: (React.JSX.Element);
+  14: (number);
+  15: (string);
+  19: (React.JSX.Element);
+  22: (false | React.JSX.Element);
+  26: (React.JSX.Element);
+  28: (React.JSX.Element);
+  34: (React.JSX.Element);
+  37: (React.JSX.Element);
+};
   const {
     file_path,
     operation,

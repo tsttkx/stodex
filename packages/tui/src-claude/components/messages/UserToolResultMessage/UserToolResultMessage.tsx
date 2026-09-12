@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import type { Tools } from '../../../Tool.js';
@@ -20,8 +21,13 @@ type Props = {
   width: number | string;
   isTranscriptMode?: boolean;
 };
-export function UserToolResultMessage(t0) {
-  const $ = _c(28);
+export function UserToolResultMessage(t0: Props): React.ReactNode {
+  const $ = c(28) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  9: (React.JSX.Element);
+  16: (React.JSX.Element);
+  27: (React.JSX.Element);
+};
   const {
     param,
     message,
@@ -39,7 +45,7 @@ export function UserToolResultMessage(t0) {
   }
   if (typeof param.content === "string" && param.content.startsWith(CANCEL_MESSAGE)) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = <UserToolCanceledMessage />;
       $[0] = t1;
     } else {

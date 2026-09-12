@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { LocalJSXCommandContext } from '../../commands.js'
+import type { LocalJSXCommandContext } from '../../types/command.js'
 import { Settings } from '../../components/Settings/Settings.js'
 import type { LocalJSXCommandOnDone } from '../../types/command.js'
 

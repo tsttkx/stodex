@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../ink/src/core/compiler-runtime.js';
 import * as React from 'react';
 import { useLayoutEffect } from 'react';
 import { PassThrough } from 'stream';
@@ -15,8 +15,14 @@ import { render, useApp } from '../ink.js';
  * before exiting. This is more robust than process.nextTick() for React 19's
  * async render cycle.
  */
-function RenderOnceAndExit(t0) {
-  const $ = _c(5);
+function RenderOnceAndExit(t0: {
+  children: React.ReactNode
+}): React.ReactNode {
+  const $ = c(5) as unknown[] & {
+  1: (() => () => void);
+  2: (((error?: Error) => void)[]);
+  4: (React.JSX.Element);
+};
   const {
     children
   } = t0;

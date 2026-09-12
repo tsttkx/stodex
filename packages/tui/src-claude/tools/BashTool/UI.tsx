@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { KeyboardShortcutHint } from '../../components/design-system/KeyboardShortcutHint.js';
@@ -27,8 +28,15 @@ const MAX_COMMAND_DISPLAY_CHARS = 160;
 
 // Simple component to show background hint and handle ctrl+b
 // When ctrl+b is pressed, backgrounds ALL running foreground commands
-export function BackgroundHint(t0) {
-  const $ = _c(9);
+export function BackgroundHint(t0: {
+  onBackground?: () => void
+}): React.ReactElement | null {
+  const $ = c(9) as unknown[] & {
+  1: ({ onBackground?: () => void; });
+  5: (() => void);
+  6: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  8: (React.JSX.Element);
+};
   let t1;
   if ($[0] !== t0) {
     t1 = t0 === undefined ? {} : t0;
@@ -58,7 +66,7 @@ export function BackgroundHint(t0) {
   }
   const handleBackground = t2;
   let t3;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t3 = {
       context: "Task"
     };

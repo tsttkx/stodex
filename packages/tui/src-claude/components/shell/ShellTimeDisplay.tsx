@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Text } from '../../ink.js';
 import { formatDuration } from '../../utils/format.js';
@@ -6,8 +6,14 @@ type Props = {
   elapsedTimeSeconds?: number;
   timeoutMs?: number;
 };
-export function ShellTimeDisplay(t0) {
-  const $ = _c(10);
+export function ShellTimeDisplay(t0: Props): React.ReactNode {
+  const $ = c(10) as unknown[] & {
+  1: (string | undefined);
+  3: (React.JSX.Element);
+  5: (string);
+  7: (React.JSX.Element);
+  9: (React.JSX.Element);
+};
   const {
     elapsedTimeSeconds,
     timeoutMs

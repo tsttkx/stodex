@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle';
 import { Box, Text, useTheme, useThemeSetting, useTerminalFocus } from '../../ink.js';
@@ -39,7 +40,7 @@ import { useSettingsBoundary } from '../../stodex/settings-boundary.js';
 import { getUserMsgOptIn, setUserMsgOptIn } from '../../bootstrap/state.js';
 import { DEFAULT_OUTPUT_STYLE_NAME } from 'src/constants/outputStyles.js';
 import { isEnvTruthy, isRunningOnHomespace } from 'src/utils/envUtils.js';
-import type { LocalJSXCommandContext, CommandResultDisplay } from '../../commands.js';
+import type { LocalJSXCommandContext, CommandResultDisplay } from '../../types/command.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js';
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js';
 import { getCliTeammateModeOverride, clearCliTeammateModeOverride } from '../../utils/swarm/backends/teammateModeSnapshot.js';
@@ -401,28 +402,7 @@ export function Config({
     }
   }] : []),
   // Speculation toggle (ant-only)
-  ...("external" === 'ant' ? [{
-    id: 'speculationEnabled',
-    label: 'Speculative execution',
-    value: globalConfig.speculationEnabled ?? true,
-    type: 'boolean' as const,
-    onChange(enabled_2: boolean) {
-      saveGlobalConfig(current_1 => {
-        if (current_1.speculationEnabled === enabled_2) return current_1;
-        return {
-          ...current_1,
-          speculationEnabled: enabled_2
-        };
-      });
-      setGlobalConfig({
-        ...getGlobalConfig(),
-        speculationEnabled: enabled_2
-      });
-      logEvent('tengu_speculation_setting_changed', {
-        enabled: enabled_2
-      });
-    }
-  }] : []), ...(isFileCheckpointingAvailable ? [{
+  ...(([])), ...(isFileCheckpointingAvailable ? [{
     id: 'fileCheckpointingEnabled',
     label: 'Rewind code (checkpoints)',
     value: globalConfig.fileCheckpointingEnabled,
@@ -1769,8 +1749,13 @@ const THEME_LABELS: Record<string, string> = {
   'dark-ansi': 'Dark mode (ANSI colors only)',
   'light-ansi': 'Light mode (ANSI colors only)'
 };
-function NotifChannelLabel(t0) {
-  const $ = _c(4);
+function NotifChannelLabel(t0: { value: string }): React.ReactNode {
+  const $ = c(4) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  1: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  3: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+};
   const {
     value
   } = t0;
@@ -1782,7 +1767,7 @@ function NotifChannelLabel(t0) {
     case "iterm2":
       {
         let t1;
-        if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[0] === MEMO_CACHE_SENTINEL) {
           t1 = <Text>iTerm2 <Text dimColor={true}>(OSC 9)</Text></Text>;
           $[0] = t1;
         } else {
@@ -1793,7 +1778,7 @@ function NotifChannelLabel(t0) {
     case "terminal_bell":
       {
         let t1;
-        if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[1] === MEMO_CACHE_SENTINEL) {
           t1 = <Text>Terminal Bell <Text dimColor={true}>(\a)</Text></Text>;
           $[1] = t1;
         } else {
@@ -1804,7 +1789,7 @@ function NotifChannelLabel(t0) {
     case "kitty":
       {
         let t1;
-        if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[2] === MEMO_CACHE_SENTINEL) {
           t1 = <Text>Kitty <Text dimColor={true}>(OSC 99)</Text></Text>;
           $[2] = t1;
         } else {
@@ -1815,7 +1800,7 @@ function NotifChannelLabel(t0) {
     case "ghostty":
       {
         let t1;
-        if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[3] === MEMO_CACHE_SENTINEL) {
           t1 = <Text>Ghostty <Text dimColor={true}>(OSC 777)</Text></Text>;
           $[3] = t1;
         } else {

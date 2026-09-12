@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import type { StructuredPatchHunk } from 'diff';
 import * as React from 'react';
@@ -157,8 +157,20 @@ type RejectionDiffData = {
   firstLine: string | null;
   fileContent: string | undefined;
 };
-function EditRejectionDiff(t0) {
-  const $ = _c(16);
+function EditRejectionDiff(t0: {
+  filePath: string
+  oldString: string
+  newString: string
+  replaceAll: boolean
+  style?: 'condensed'
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(16) as unknown[] & {
+  4: (() => Promise<RejectionDiffData>);
+  7: (React.JSX.Element);
+  12: (React.JSX.Element);
+  15: (React.JSX.Element);
+};
   const {
     filePath,
     oldString,
@@ -210,8 +222,15 @@ function EditRejectionDiff(t0) {
   }
   return t4;
 }
-function EditRejectionBody(t0) {
-  const $ = _c(7);
+function EditRejectionBody(t0: {
+  promise: Promise<RejectionDiffData>
+  filePath: string
+  style?: 'condensed'
+  verbose: boolean
+}): React.ReactNode {
+  const $ = c(7) as unknown[] & {
+  6: (React.JSX.Element);
+};
   const {
     promise,
     filePath,

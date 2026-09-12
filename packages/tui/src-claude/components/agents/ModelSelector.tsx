@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
 import { getAgentModelOptions } from '../../utils/model/agent.js';
@@ -8,8 +9,13 @@ interface ModelSelectorProps {
   onComplete: (model?: string) => void;
   onCancel?: () => void;
 }
-export function ModelSelector(t0) {
-  const $ = _c(11);
+export function ModelSelector(t0: ModelSelectorProps): React.ReactNode {
+  const $ = c(11) as unknown[] & {
+  1: ({ value: string; label: string; description: string; }[]);
+  2: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  5: (() => void);
+  10: (React.JSX.Element);
+};
   const {
     initialModel,
     onComplete,
@@ -37,7 +43,7 @@ export function ModelSelector(t0) {
   const modelOptions = t1;
   const defaultModel = initialModel ?? "sonnet";
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = <Box marginBottom={1}><Text dimColor={true}>Model determines the agent's reasoning capabilities and speed.</Text></Box>;
     $[2] = t2;
   } else {

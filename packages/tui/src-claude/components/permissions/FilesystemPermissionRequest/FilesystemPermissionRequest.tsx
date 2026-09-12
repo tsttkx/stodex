@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import React from 'react';
 import { Box, Text, useTheme } from '../../../ink.js';
 import { FallbackPermissionRequest } from '../FallbackPermissionRequest.js';
@@ -16,8 +16,15 @@ function pathFromToolUse(toolUseConfirm: ToolUseConfirm): string | null {
   }
   return null;
 }
-export function FilesystemPermissionRequest(t0) {
-  const $ = _c(30);
+export function FilesystemPermissionRequest(t0: PermissionRequestProps): React.ReactNode {
+  const $ = c(30) as unknown[] & {
+  1: (string | null);
+  4: (string);
+  11: (React.JSX.Element);
+  16: (React.ReactNode);
+  19: (React.JSX.Element);
+  29: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     onDone,
