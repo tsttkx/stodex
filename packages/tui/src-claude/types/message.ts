@@ -7,6 +7,8 @@ import type {
   ContentBlockParam,
 } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import type { APIError } from '@anthropic-ai/sdk'
+import type { GoalCompletion } from '../../src-ink/goal-completion.js'
 
 export type MessageType =
   | 'user'
@@ -24,6 +26,7 @@ export type TypedMessageContent = ContentItem[]
 type MessageBase = {
   type: MessageType
   uuid: UUID
+  timestamp?: string
   isMeta?: boolean
   isCompactSummary?: boolean
   toolUseResult?: unknown
@@ -64,8 +67,34 @@ export type AttachmentMessage<T = { type: string; [key: string]: unknown }> = Me
   attachment: T
 }
 export type ProgressMessage<T = unknown> = MessageBase & { type: 'progress'; data: T }
-export type SystemLocalCommandMessage = MessageBase & { type: 'system' }
-export type SystemMessage = MessageBase & { type: 'system' }
+type SystemMessageBase = MessageBase & {
+  type: 'system'
+  message?: never
+  attachment?: never
+  content?: string
+  level?: SystemMessageLevel
+}
+export type SystemLocalCommandMessage = SystemMessageBase & { subtype: 'local_command'; content: string }
+export type SystemMessage =
+  | SystemLocalCommandMessage
+  | SystemCompactMarkerMessage
+  | SystemAPIErrorMessage
+  | SystemFileSnapshotMessage
+  | SystemAgentsKilledMessage
+  | SystemApiMetricsMessage
+  | SystemAwaySummaryMessage
+  | SystemBridgeStatusMessage
+  | SystemInformationalMessage
+  | SystemMemorySavedMessage
+  | SystemMicrocompactBoundaryMessage
+  | SystemPermissionRetryMessage
+  | SystemScheduledTaskFireMessage
+  | SystemTurnDurationMessage
+  | SystemThinkingMessage
+  | SystemStopHookSummaryMessage
+  | (SystemMessageBase & { subtype: 'completed_turn'; durationMs: number; completedAt: number })
+  | (SystemMessageBase & { subtype: 'turn_recap'; content: string })
+  | (SystemMessageBase & { subtype: 'goal_completed'; goalCompletion: GoalCompletion })
 export type UserMessage = MessageBase & {
   type: 'user'
   message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
@@ -74,24 +103,33 @@ export type UserMessage = MessageBase & {
 export type NormalizedUserMessage = UserMessage
 export type RequestStartEvent = { type: string; [key: string]: unknown }
 export type StreamEvent = { type: string; [key: string]: unknown }
-export type SystemCompactBoundaryMessage = Message & {
-  type: 'system'
-  compactMetadata: {
-    preservedSegment?: {
-      headUuid: UUID
-      tailUuid: UUID
-      anchorUuid: UUID
-      [key: string]: unknown
-    }
-    [key: string]: unknown
-  }
+// Stodex's display-only compaction marker does not carry the provider's replay metadata.
+type SystemCompactMarkerMessage = SystemMessageBase & {
+  subtype: 'compact_boundary'
+  content: string
+  compactMetadata?: CompactMetadata
 }
+export type SystemCompactBoundaryMessage = SystemCompactMarkerMessage & { compactMetadata: CompactMetadata }
 export type TombstoneMessage = Message
 export type ToolUseSummaryMessage = Message
 export type MessageOrigin = string
-export type CompactMetadata = Record<string, unknown>
-export type SystemAPIErrorMessage = Message & { type: 'system' }
-export type SystemFileSnapshotMessage = Message & { type: 'system' }
+export type CompactMetadata = Record<string, unknown> & {
+  preCompactDiscoveredTools?: string[]
+  preservedSegment?: { headUuid: UUID; tailUuid: UUID; anchorUuid: UUID }
+}
+export type SystemAPIErrorMessage = SystemMessageBase & {
+  subtype: 'api_error'
+  error: APIError
+  cause?: Error
+  retryInMs: number
+  retryAttempt: number
+  maxRetries: number
+}
+export type SystemFileSnapshotMessage = SystemMessageBase & {
+  subtype: 'file_snapshot'
+  content: string
+  snapshotFiles: { key: string; path: string; content: string }[]
+}
 export type NormalizedAssistantMessage<T = unknown> = AssistantMessage
 export type NormalizedMessage = Message
 export type PartialCompactDirection = string
@@ -102,26 +140,59 @@ export type StopHookInfo = {
   [key: string]: unknown
 }
 
-export type SystemAgentsKilledMessage = Message & { type: 'system' }
-export type SystemApiMetricsMessage = Message & { type: 'system' }
-export type SystemAwaySummaryMessage = Message & { type: 'system' }
-export type SystemBridgeStatusMessage = Message & { type: 'system' }
-export type SystemInformationalMessage = Message & { type: 'system' }
-export type SystemMemorySavedMessage = Message & { type: 'system' }
+export type SystemAgentsKilledMessage = SystemMessageBase & { subtype: 'agents_killed' }
+export type SystemApiMetricsMessage = SystemMessageBase & {
+  subtype: 'api_metrics'
+  ttftMs: number
+  otps: number
+  isP50?: boolean
+  hookDurationMs?: number
+  turnDurationMs?: number
+  toolDurationMs?: number
+  classifierDurationMs?: number
+  toolCount?: number
+  hookCount?: number
+  classifierCount?: number
+  configWriteCount?: number
+}
+export type SystemAwaySummaryMessage = SystemMessageBase & { subtype: 'away_summary'; content: string }
+export type SystemBridgeStatusMessage = SystemMessageBase & { subtype: 'bridge_status'; content: string; url: string; upgradeNudge?: string }
+export type SystemInformationalMessage = SystemMessageBase & { subtype: 'informational'; content: string; preventContinuation?: boolean }
+export type SystemMemorySavedMessage = SystemMessageBase & { subtype: 'memory_saved'; writtenPaths: string[]; verb?: string; teamCount?: number }
 export type SystemMessageLevel = string
-export type SystemMicrocompactBoundaryMessage = Message & { type: 'system' }
-export type SystemPermissionRetryMessage = Message & { type: 'system' }
-export type SystemScheduledTaskFireMessage = Message & { type: 'system' }
-export type SystemTurnDurationMessage = Message & { type: 'system' }
-export type SystemThinkingMessage = Message & { type: 'system' }
+export type SystemMicrocompactBoundaryMessage = SystemMessageBase & {
+  subtype: 'microcompact_boundary'
+  content: string
+  microcompactMetadata: {
+    trigger: 'auto'
+    preTokens: number
+    tokensSaved: number
+    compactedToolIds: string[]
+    clearedAttachmentUUIDs: string[]
+  }
+}
+export type SystemPermissionRetryMessage = SystemMessageBase & { subtype: 'permission_retry'; content: string; commands: string[] }
+export type SystemScheduledTaskFireMessage = SystemMessageBase & { subtype: 'scheduled_task_fire'; content: string }
+export type SystemTurnDurationMessage = SystemMessageBase & {
+  subtype: 'turn_duration'
+  durationMs: number
+  budgetTokens?: number
+  budgetLimit?: number
+  budgetNudges?: number
+  messageCount?: number
+}
+export type SystemThinkingMessage = SystemMessageBase & { subtype: 'thinking'; content: string }
 
-export type SystemStopHookSummaryMessage = Message & {
-  type: 'system'
-  subtype: string
+export type SystemStopHookSummaryMessage = SystemMessageBase & {
+  subtype: 'stop_hook_summary'
   hookLabel: string
   hookCount: number
   totalDurationMs?: number
   hookInfos: StopHookInfo[]
+  hookErrors: string[]
+  preventedContinuation: boolean
+  stopReason?: string
+  hasOutput: boolean
 }
 
 export type GroupedToolUseMessage = MessageBase & {

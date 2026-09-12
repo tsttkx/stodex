@@ -163,7 +163,7 @@ function adaptBundle(source: MessageBundle): AdaptedBundle {
     const tokens = bundle.info.role === 'assistant' ? bundle.info.tokens : undefined
     return [{ part, message: {
       type: 'system' as const,
-      subtype: 'goal_completed',
+      subtype: 'goal_completed' as const,
       uuid: stableUUID(`goal-completed:${bundle.info.id}:${part.id}`),
       timestamp: new Date(part.state.time.end).toISOString(),
       goalCompletion: {
@@ -517,7 +517,7 @@ function adaptProgressMessage(bundle: MessageBundle, part: PartTool, toolID: str
 function systemMessage(
   bundle: MessageBundle,
   partID: string,
-  subtype: string,
+  subtype: 'compact_boundary' | 'informational',
   content: string,
   level: 'info' | 'warning' | 'error' = 'info',
 ): Message {

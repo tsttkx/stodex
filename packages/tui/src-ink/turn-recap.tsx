@@ -47,7 +47,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
     controllerRef.current = controller
     void actions.sideQuestion(RECAP_PROMPT, controller.signal).then(text => {
       if (controller.signal.aborted || !text?.trim() || text.startsWith("(The model tried to call")) return
-      const message = { type: "system" as const, subtype: "turn_recap", uuid: randomUUID(), content: text.trim(), timestamp: new Date().toISOString() }
+      const message = { type: "system" as const, subtype: "turn_recap" as const, uuid: randomUUID(), content: text.trim(), timestamp: new Date().toISOString() }
       setOutputs(outputs => outputs.map(output => output.id === id ? { ...output, messages: [...(output.messages ?? []), message] } : output))
     }).catch(() => undefined)
   }, [actions.sideQuestion, sessionID, busy, messages, showRecaps, enabled, setOutputs])

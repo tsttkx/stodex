@@ -9,23 +9,30 @@ export type {
   AssistantMessage,
   AttachmentMessage,
   ProgressMessage,
-  SystemLocalCommandMessage,
-  SystemMessage,
   UserMessage,
   NormalizedUserMessage,
   RequestStartEvent,
   StreamEvent,
-  SystemCompactBoundaryMessage,
   TombstoneMessage,
   ToolUseSummaryMessage,
   MessageOrigin,
-  CompactMetadata,
-  SystemAPIErrorMessage,
-  SystemFileSnapshotMessage,
   NormalizedAssistantMessage,
   NormalizedMessage,
   PartialCompactDirection,
   StopHookInfo,
+  GroupedToolUseMessage,
+  CollapsibleMessage,
+  HookResultMessage,
+} from '@ant/model-provider'
+
+// Both migrated UI trees render the same system-message payloads.
+export type {
+  CompactMetadata,
+  SystemLocalCommandMessage,
+  SystemMessage,
+  SystemCompactBoundaryMessage,
+  SystemAPIErrorMessage,
+  SystemFileSnapshotMessage,
   SystemAgentsKilledMessage,
   SystemApiMetricsMessage,
   SystemAwaySummaryMessage,
@@ -38,11 +45,8 @@ export type {
   SystemScheduledTaskFireMessage,
   SystemStopHookSummaryMessage,
   SystemTurnDurationMessage,
-  GroupedToolUseMessage,
-  CollapsibleMessage,
-  HookResultMessage,
   SystemThinkingMessage,
-} from '@ant/model-provider'
+} from '../../src-claude/types/message.js'
 
 // UI-specific types that depend on main-project internals
 import type {
