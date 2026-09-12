@@ -2,7 +2,7 @@ import { c } from '../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { StructuredPatchHunk } from 'diff';
 import React from 'react';
-import { Suspense, use, useState } from 'react';
+import { Suspense, use, useMemo } from 'react';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Box, Text } from '../ink.js';
 import type { FileEdit } from '../tools/FileEditTool/types.js';
@@ -36,7 +36,7 @@ export function FileEditToolDiff(props: Props): React.ReactNode {
   } else {
     t0 = $[2];
   }
-  const [dataPromise] = useState(t0);
+  const dataPromise = useMemo(t0, [props.edits, props.file_path]);
   let t1;
   if ($[3] === MEMO_CACHE_SENTINEL) {
     t1 = <DiffFrame placeholder={true} />;
