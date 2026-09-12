@@ -1,8 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useMemo } from 'react';
 import type { DeepImmutable } from 'src/types/utils.js';
 import { useElapsedTime } from '../../hooks/useElapsedTime.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text, useTheme } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
 import { getEmptyToolPermissionContext } from '../../Tool.js';
@@ -23,7 +24,30 @@ type Props = {
   onForeground?: () => void;
 };
 export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
-  const $ = _c(63);
+  const $ = c(63) as unknown[] & {
+  41: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+  9: (event: KeyboardEvent) => void;
+  0: (import("../../Tool.js").Tools) | typeof MEMO_CACHE_SENTINEL;
+  2: ({ "confirm:yes": () => void; });
+  3: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  11: (string);
+  13: (string);
+  15: (keyof import("../../../../ink/src/index.js").Theme | import("../../../../ink/src/index.js").Color | undefined);
+  18: (React.JSX.Element);
+  20: ("" | React.JSX.Element);
+  23: (React.JSX.Element);
+  25: (false | React.JSX.Element);
+  27: (false | React.JSX.Element);
+  29: (false | React.JSX.Element);
+  33: (React.JSX.Element);
+  36: (React.JSX.Element);
+  45: (false | React.JSX.Element | undefined);
+  46: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  48: (React.JSX.Element);
+  51: (false | "" | React.JSX.Element | undefined);
+  59: (React.JSX.Element);
+  62: (React.JSX.Element);
+};
   const {
     teammate,
     onDone,
@@ -33,7 +57,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   } = t0;
   const [theme] = useTheme();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getTools(getEmptyToolPermissionContext());
     $[0] = t1;
   } else {
@@ -52,7 +76,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
     t2 = $[2];
   }
   let t3;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t3 = {
       context: "Confirmation"
     };
@@ -63,7 +87,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   useKeybindings(t2, t3);
   let t4;
   if ($[4] !== onBack || $[5] !== onDone || $[6] !== onForeground || $[7] !== onKill || $[8] !== teammate.status) {
-    t4 = e => {
+    t4 = (e: KeyboardEvent) => {
       if (e.key === " ") {
         e.preventDefault();
         onDone();
@@ -195,7 +219,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   const subtitle = t15;
   let t16;
   if ($[37] !== onBack || $[38] !== onForeground || $[39] !== onKill || $[40] !== teammate.status) {
-    t16 = exitState => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{teammate.status === "running" && onKill && <KeyboardShortcutHint shortcut="x" action="stop" />}{teammate.status === "running" && onForeground && <KeyboardShortcutHint shortcut="f" action="foreground" />}</Byline>;
+    t16 = (exitState: Parameters<NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>>[0]) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{teammate.status === "running" && onKill && <KeyboardShortcutHint shortcut="x" action="stop" />}{teammate.status === "running" && onForeground && <KeyboardShortcutHint shortcut="f" action="foreground" />}</Byline>;
     $[37] = onBack;
     $[38] = onForeground;
     $[39] = onKill;
@@ -206,7 +230,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   }
   let t17;
   if ($[42] !== teammate.progress || $[43] !== teammate.status || $[44] !== theme) {
-    t17 = teammate.status === "running" && teammate.progress?.recentActivities && teammate.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{teammate.progress.recentActivities.map((activity_0, i) => <Text key={i} dimColor={i < teammate.progress.recentActivities.length - 1} wrap="truncate-end">{i === teammate.progress.recentActivities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity_0, tools, theme)}</Text>)}</Box>;
+    t17 = teammate.status === "running" && teammate.progress?.recentActivities && teammate.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{teammate.progress.recentActivities.map((activity_0, i, activities) => <Text key={i} dimColor={i < activities.length - 1} wrap="truncate-end">{i === activities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity_0, tools, theme)}</Text>)}</Box>;
     $[42] = teammate.progress;
     $[43] = teammate.status;
     $[44] = theme;
@@ -215,7 +239,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
     t17 = $[45];
   }
   let t18;
-  if ($[46] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[46] === MEMO_CACHE_SENTINEL) {
     t18 = <Text bold={true} dimColor={true}>Prompt</Text>;
     $[46] = t18;
   } else {

@@ -14,7 +14,7 @@ type Props = {
 };
 export function ExitFlow(t0: Props): React.ReactNode {
   const $ = c(5) as unknown[] & {
-  1: ((resultMessage: string) => Promise<void>);
+  1: ((resultMessage?: string) => Promise<void>);
   4: (React.JSX.Element);
 };
   const {
@@ -24,7 +24,7 @@ export function ExitFlow(t0: Props): React.ReactNode {
   } = t0;
   let t1;
   if ($[0] !== onDone) {
-    t1 = async function onExit(resultMessage: string) {
+    t1 = async function onExit(resultMessage?: string) {
       onDone(resultMessage ?? getRandomGoodbyeMessage());
       await gracefulShutdown(0, "prompt_input_exit");
     };

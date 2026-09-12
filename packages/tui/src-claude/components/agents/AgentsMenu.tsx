@@ -1,7 +1,8 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import chalk from 'chalk';
-import * as React from 'react';
+import React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import type { SettingSource } from 'src/utils/settings/constants.js';
 import type { CommandResultDisplay } from '../../types/command.js';
@@ -31,13 +32,78 @@ type Props = {
   }) => void;
 };
 export function AgentsMenu(t0: Props): React.ReactNode {
-  const $ = _c(157);
+  const $ = c(157) as unknown[] & {
+  121: (value: string) => void;
+  68: (value: string) => void;
+  139: (agent: AgentDefinition) => boolean;
+  93: (agent: AgentDefinition) => boolean;
+  59: (agent: AgentDefinition) => boolean;
+  38: (agent: AgentDefinition) => void;
+  27: (agent: AgentDefinition) => Promise<void>;
+  0: ModeState | typeof MEMO_CACHE_SENTINEL;
+  1: ([]) | typeof MEMO_CACHE_SENTINEL;
+  3: (import("../../tools/AgentTool/types.js").BuiltInAgentDefinition[]);
+  5: (AgentDefinition[]);
+  7: (AgentDefinition[]);
+  9: (AgentDefinition[]);
+  11: (AgentDefinition[]);
+  13: (AgentDefinition[]);
+  15: (import("../../tools/AgentTool/types.js").PluginAgentDefinition[]);
+  24: ({ "built-in": import("../../tools/AgentTool/types.js").BuiltInAgentDefinition[]; userSettings: AgentDefinition[]; projectSettings: AgentDefinition[]; policySettings: AgentDefinition[]; localSettings: AgentDefinition[]; flagSettings: AgentDefinition[]; plugin: import("../../tools/AgentTool/types.js").PluginAgentDefinition[]; all: AgentDefinition[]; });
+  25: ((message: string) => void) | typeof MEMO_CACHE_SENTINEL;
+  30: (AgentDefinition[]);
+  33: (ResolvedAgent[]);
+  36: (() => void);
+  39: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  45: (React.JSX.Element);
+  46: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  48: (React.JSX.Element);
+  49: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  52: (React.JSX.Element);
+  56: (AgentDefinition | undefined);
+  60: ({ label: string; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  62: ({ label: string; value: string; }[]);
+  63: ({ label: string; value: string; }) | typeof MEMO_CACHE_SENTINEL;
+  65: ({ label: string; value: string; }[]);
+  70: (() => void);
+  72: (() => void);
+  76: (React.JSX.Element);
+  78: (false | React.JSX.Element);
+  81: (React.JSX.Element);
+  85: (React.JSX.Element);
+  86: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  88: (React.JSX.Element);
+  91: (AgentDefinition | undefined);
+  96: (() => void);
+  99: (() => void);
+  104: (React.JSX.Element);
+  108: (React.JSX.Element);
+  109: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  111: (React.JSX.Element);
+  112: ({ label: string; value: string; }[]) | typeof MEMO_CACHE_SENTINEL;
+  114: (() => void);
+  116: (React.JSX.Element);
+  118: (React.JSX.Element);
+  123: (() => void);
+  126: (React.JSX.Element);
+  131: (React.JSX.Element);
+  132: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  134: (React.JSX.Element);
+  137: (AgentDefinition | undefined);
+  141: (() => void);
+  143: ((message_0: string) => void);
+  144: (() => void);
+  149: (React.JSX.Element);
+  153: (React.JSX.Element);
+  154: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  156: (React.JSX.Element);
+};
   const {
     tools,
     onExit
   } = t0;
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: ModeState;
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       mode: "list-agents",
       source: "all"
@@ -56,7 +122,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
     activeAgents: agents
   } = agentDefinitions;
   let t2: [];
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = [];
     $[1] = t2;
   } else {
@@ -150,7 +216,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
     AgentDefinition[]
   > = t10;
   let t11;
-  if ($[25] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[25] === MEMO_CACHE_SENTINEL) {
     t11 = (message: string) => {
       setChanges((prev: string[]) => [...prev, message]);
       setModeState({
@@ -165,7 +231,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
   const handleAgentCreated = t11;
   let t12;
   if ($[26] !== setAppState) {
-    t12 = async agent => {
+    t12 = async (agent: AgentDefinition) => {
       ;
       try {
         await deleteAgentFromFile(agent);
@@ -236,7 +302,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         let t16;
         if ($[37] !== modeState) {
-          t16 = agent_0 => setModeState({
+          t16 = (agent_0: AgentDefinition) => setModeState({
             mode: "agent-menu",
             agent: agent_0,
             previousMode: modeState
@@ -247,7 +313,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t16 = $[38];
         }
         let t17;
-        if ($[39] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[39] === MEMO_CACHE_SENTINEL) {
           t17 = () => setModeState({
             mode: "create-agent"
           });
@@ -268,7 +334,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t18 = $[45];
         }
         let t19;
-        if ($[46] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[46] === MEMO_CACHE_SENTINEL) {
           t19 = <AgentNavigationFooter />;
           $[46] = t19;
         } else {
@@ -287,7 +353,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
     case "create-agent":
       {
         let t13;
-        if ($[49] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[49] === MEMO_CACHE_SENTINEL) {
           t13 = () => setModeState({
             mode: "list-agents",
             source: "all"
@@ -313,7 +379,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         if ($[53] !== allAgents || $[54] !== modeState.agent.agentType || $[55] !== modeState.agent.source) {
           let t14;
           if ($[57] !== modeState.agent.agentType || $[58] !== modeState.agent.source) {
-            t14 = a_9 => a_9.agentType === modeState.agent.agentType && a_9.source === modeState.agent.source;
+            t14 = (a_9: AgentDefinition) => a_9.agentType === modeState.agent.agentType && a_9.source === modeState.agent.source;
             $[57] = modeState.agent.agentType;
             $[58] = modeState.agent.source;
             $[59] = t14;
@@ -332,7 +398,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         const agentToUse = freshAgent_1 || modeState.agent;
         const isEditable = agentToUse.source !== "built-in" && agentToUse.source !== "plugin" && agentToUse.source !== "flagSettings";
         let t14;
-        if ($[60] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[60] === MEMO_CACHE_SENTINEL) {
           t14 = {
             label: "View agent",
             value: "view"
@@ -356,7 +422,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t15 = $[62];
         }
         let t16;
-        if ($[63] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[63] === MEMO_CACHE_SENTINEL) {
           t16 = {
             label: "Back",
             value: "back"
@@ -376,7 +442,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         const menuItems = t17;
         let t18;
         if ($[66] !== agentToUse || $[67] !== modeState) {
-          t18 = value_0 => {
+          t18 = (value_0: string) => {
             bb129: switch (value_0) {
               case "view":
                 {
@@ -472,7 +538,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t24 = $[85];
         }
         let t25;
-        if ($[86] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[86] === MEMO_CACHE_SENTINEL) {
           t25 = <AgentNavigationFooter />;
           $[86] = t25;
         } else {
@@ -494,7 +560,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         if ($[89] !== allAgents || $[90] !== modeState.agent) {
           let t14;
           if ($[92] !== modeState.agent) {
-            t14 = a_8 => a_8.agentType === modeState.agent.agentType && a_8.source === modeState.agent.source;
+            t14 = (a_8: AgentDefinition) => a_8.agentType === modeState.agent.agentType && a_8.source === modeState.agent.source;
             $[92] = modeState.agent;
             $[93] = t14;
           } else {
@@ -557,7 +623,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t17 = $[108];
         }
         let t18;
-        if ($[109] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[109] === MEMO_CACHE_SENTINEL) {
           t18 = <AgentNavigationFooter instructions="Press Enter or Esc to go back" />;
           $[109] = t18;
         } else {
@@ -576,7 +642,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
     case "delete-confirm":
       {
         let t13;
-        if ($[112] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[112] === MEMO_CACHE_SENTINEL) {
           t13 = [{
             label: "Yes, delete",
             value: "yes"
@@ -619,7 +685,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         let t17;
         if ($[119] !== handleAgentDeleted || $[120] !== modeState) {
-          t17 = value => {
+          t17 = (value: string) => {
             if (value === "yes") {
               handleAgentDeleted(modeState.agent);
             } else {
@@ -667,7 +733,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t20 = $[131];
         }
         let t21;
-        if ($[132] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[132] === MEMO_CACHE_SENTINEL) {
           t21 = <AgentNavigationFooter instructions={"Press \u2191\u2193 to navigate, Enter to select, Esc to cancel"} />;
           $[132] = t21;
         } else {
@@ -689,7 +755,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         if ($[135] !== allAgents || $[136] !== modeState.agent) {
           let t14;
           if ($[138] !== modeState.agent) {
-            t14 = a_7 => a_7.agentType === modeState.agent.agentType && a_7.source === modeState.agent.source;
+            t14 = (a_7: AgentDefinition) => a_7.agentType === modeState.agent.agentType && a_7.source === modeState.agent.source;
             $[138] = modeState.agent;
             $[139] = t14;
           } else {
@@ -750,7 +816,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
           t19 = $[153];
         }
         let t20;
-        if ($[154] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[154] === MEMO_CACHE_SENTINEL) {
           t20 = <AgentNavigationFooter />;
           $[154] = t20;
         } else {

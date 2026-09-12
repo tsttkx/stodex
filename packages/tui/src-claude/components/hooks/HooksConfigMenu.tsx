@@ -1,6 +1,7 @@
 import type { Tool } from '../../Tool.js'
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * HooksConfigMenu is a read-only browser for configured hooks.
  *
@@ -13,7 +14,7 @@ import { c as _c } from "react/compiler-runtime";
  * command-type hooks and duplicating the settings.json editing surface
  * in-menu for all four types would be a maintenance burden.
  */
-import * as React from 'react';
+import React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js';
 import { useAppState, useAppStateStore } from 'src/state/AppState.js';
@@ -51,13 +52,54 @@ type ModeState = {
   hook: IndividualHookConfig;
 };
 export function HooksConfigMenu(t0: Props): React.ReactNode {
-  const $ = _c(100);
+  const $ = c(100) as unknown[] & {
+  80: (hook: IndividualHookConfig) => void;
+  62: (event: HookEvent) => void;
+  0: ModeState | typeof MEMO_CACHE_SENTINEL;
+  1: ((source: "userSettings" | "projectSettings" | "localSettings" | "flagSettings" | "policySettings") => void) | typeof MEMO_CACHE_SENTINEL;
+  4: (string[]);
+  7: ReturnType<typeof groupHooksByEventAndMatcher>;
+  10: (string[]);
+  14: (IndividualHookConfig[]);
+  16: (() => void);
+  18: ({ context: string; isActive: boolean; });
+  19: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  21: ({ context: string; isActive: boolean; });
+  24: (() => void);
+  26: ({ context: string; isActive: boolean; });
+  28: (() => void);
+  30: ({ context: string; isActive: boolean; });
+  32: ReturnType<typeof getHookEventMetadata>;
+  34: { hooksByEvent: Partial<Record<HookEvent, number>>; totalHooksCount: number };
+  35: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  37: (React.JSX.Element);
+  39: (string);
+  41: (string);
+  46: (React.JSX.Element);
+  47: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  48: (React.JSX.Element);
+  49: (React.JSX.Element);
+  50: (React.JSX.Element);
+  52: (React.JSX.Element);
+  54: (false | React.JSX.Element);
+  57: (React.JSX.Element);
+  60: (React.JSX.Element);
+  69: (React.JSX.Element);
+  71: ((matcher: string) => void);
+  72: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  78: (React.JSX.Element);
+  83: (() => void);
+  90: (React.JSX.Element);
+  93: (import("../../utils/hooks/hooksConfigManager.js").MatcherMetadata | undefined);
+  95: (() => void);
+  99: (React.JSX.Element);
+};
   const {
     toolNames,
     onExit
   } = t0;
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: ModeState;
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       mode: "select-event"
     };
@@ -69,7 +111,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
   const [disabledByPolicy, setDisabledByPolicy] = useState(_temp);
   const [restrictedByPolicy, setRestrictedByPolicy] = useState(_temp2);
   let t2;
-  if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[1] === MEMO_CACHE_SENTINEL) {
     t2 = (source: "userSettings" | "projectSettings" | "localSettings" | "flagSettings" | "policySettings") => {
       if (source === "policySettings") {
         const settings_0 = getSettings_DEPRECATED();
@@ -156,7 +198,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
   }
   useKeybinding("confirm:no", handleExit, t9);
   let t10;
-  if ($[19] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[19] === MEMO_CACHE_SENTINEL) {
     t10 = () => {
       setModeState({
         mode: "select-event"
@@ -282,7 +324,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
   } = t20;
   if (hooksDisabled_1) {
     let t21;
-    if ($[35] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[35] === MEMO_CACHE_SENTINEL) {
       t21 = <Text bold={true}>disabled</Text>;
       $[35] = t21;
     } else {
@@ -328,7 +370,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
     let t28;
     let t29;
     let t30;
-    if ($[47] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[47] === MEMO_CACHE_SENTINEL) {
       t27 = <Box marginTop={1}><Text dimColor={true}>When hooks are disabled:</Text></Box>;
       t28 = <Text dimColor={true}>· No hook commands will execute</Text>;
       t29 = <Text dimColor={true}>· StatusLine will not be displayed</Text>;
@@ -384,7 +426,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
       {
         let t21;
         if ($[61] !== combinedToolNames) {
-          t21 = event_2 => {
+          t21 = (event_2: HookEvent) => {
             if (getMatcherMetadata(event_2, combinedToolNames) !== undefined) {
               setModeState({
                 mode: "select-matcher",
@@ -436,7 +478,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
           t22 = $[71];
         }
         let t23;
-        if ($[72] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[72] === MEMO_CACHE_SENTINEL) {
           t23 = () => {
             setModeState({
               mode: "select-event"
@@ -465,7 +507,7 @@ export function HooksConfigMenu(t0: Props): React.ReactNode {
         const t21 = hookEventMetadata[modeState.event];
         let t22;
         if ($[79] !== modeState.event) {
-          t22 = hook_1 => {
+          t22 = (hook_1: IndividualHookConfig) => {
             setModeState({
               mode: "view-hook",
               event: modeState.event,

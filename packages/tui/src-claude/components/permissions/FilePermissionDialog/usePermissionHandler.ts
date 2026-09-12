@@ -26,7 +26,7 @@ function logPermissionEvent(
   event: 'accept' | 'reject',
   completionType: CompletionType,
   languageName: string | Promise<string>,
-  messageId: string,
+  messageId: string | undefined,
   hasFeedback?: boolean,
 ): void {
   void logUnaryEvent({
@@ -42,7 +42,7 @@ function logPermissionEvent(
 }
 
 export type PermissionHandlerParams = {
-  messageId: string
+  messageId: string | undefined
   path: string | null
   toolUseConfirm: ToolUseConfirm
   toolPermissionContext: ToolPermissionContext

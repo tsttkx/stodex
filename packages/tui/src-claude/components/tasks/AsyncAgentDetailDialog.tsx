@@ -1,8 +1,9 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useMemo } from 'react';
 import type { DeepImmutable } from 'src/types/utils.js';
 import { useElapsedTime } from '../../hooks/useElapsedTime.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text, useTheme } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
 import { getEmptyToolPermissionContext } from '../../Tool.js';
@@ -23,7 +24,26 @@ type Props = {
   onBack?: () => void;
 };
 export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
-  const $ = _c(54);
+  const $ = c(54) as unknown[] & {
+  30: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+  8: (event: KeyboardEvent) => void;
+  0: (import("../../Tool.js").Tools) | typeof MEMO_CACHE_SENTINEL;
+  2: ({ "confirm:yes": () => void; });
+  3: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  10: (string | null);
+  13: (React.JSX.Element);
+  15: (false | React.JSX.Element);
+  17: (false | React.JSX.Element);
+  19: (false | React.JSX.Element);
+  23: (React.JSX.Element);
+  26: (React.JSX.Element);
+  34: (false | React.JSX.Element | undefined);
+  37: (React.JSX.Element);
+  40: (false | "" | React.JSX.Element | undefined);
+  44: (React.JSX.Element);
+  50: (React.JSX.Element);
+  53: (React.JSX.Element);
+};
   const {
     agent,
     onDone,
@@ -32,7 +52,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   } = t0;
   const [theme] = useTheme();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getTools(getEmptyToolPermissionContext());
     $[0] = t1;
   } else {
@@ -51,7 +71,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
     t2 = $[2];
   }
   let t3;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t3 = {
       context: "Confirmation"
     };
@@ -62,7 +82,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   useKeybindings(t2, t3);
   let t4;
   if ($[4] !== agent.status || $[5] !== onBack || $[6] !== onDone || $[7] !== onKillAgent) {
-    t4 = e => {
+    t4 = (e: KeyboardEvent) => {
       if (e.key === " ") {
         e.preventDefault();
         onDone();
@@ -157,7 +177,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   const subtitle = t13;
   let t14;
   if ($[27] !== agent.status || $[28] !== onBack || $[29] !== onKillAgent) {
-    t14 = exitState => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
+    t14 = (exitState: Parameters<NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>>[0]) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
     $[27] = agent.status;
     $[28] = onBack;
     $[29] = onKillAgent;
@@ -167,7 +187,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   }
   let t15;
   if ($[31] !== agent.progress || $[32] !== agent.status || $[33] !== theme) {
-    t15 = agent.status === "running" && agent.progress?.recentActivities && agent.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{agent.progress.recentActivities.map((activity, i) => <Text key={i} dimColor={i < agent.progress.recentActivities.length - 1} wrap="truncate-end">{i === agent.progress.recentActivities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity, tools, theme)}</Text>)}</Box>;
+    t15 = agent.status === "running" && agent.progress?.recentActivities && agent.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{agent.progress.recentActivities.map((activity, i, activities) => <Text key={i} dimColor={i < activities.length - 1} wrap="truncate-end">{i === activities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity, tools, theme)}</Text>)}</Box>;
     $[31] = agent.progress;
     $[32] = agent.status;
     $[33] = theme;

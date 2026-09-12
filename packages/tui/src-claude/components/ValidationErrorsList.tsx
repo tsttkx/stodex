@@ -1,6 +1,6 @@
 import { c } from '../../../ink/src/core/compiler-runtime.js';
 import setWith from 'lodash-es/setWith.js';
-import * as React from 'react';
+import React from 'react';
 import { Box, Text, useTheme } from '../ink.js';
 import type { ValidationError } from '../utils/settings/validation.js';
 import { type TreeNode, treeify } from '../utils/treeify.js';
@@ -64,7 +64,7 @@ export function ValidationErrorsList(t0: {
 }): React.ReactNode {
   const $ = c(9) as unknown[] & {
   2: (({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../ink/src/index.js").BoxProps>) => React.ReactNode);
-  3: (string);
+  3: 'column';
   4: (React.JSX.Element[]);
   8: (React.JSX.Element);
 };
@@ -76,7 +76,7 @@ export function ValidationErrorsList(t0: {
     return null;
   }
   let T0;
-  let t1;
+  let t1: 'column';
   let t2;
   if ($[0] !== errors || $[1] !== themeName) {
     const errorsByFile = errors.reduce(_temp, {});
@@ -132,10 +132,10 @@ export function ValidationErrorsList(t0: {
   }
   return t3;
 }
-function _temp3(pair, index: number) {
+function _temp3(pair: { suggestion?: string; docLink?: string }, index: number) {
   return <Box key={`suggestion-pair-${index}`} flexDirection="column" marginBottom={1}>{pair.suggestion && <Text dimColor={true} wrap="wrap">{pair.suggestion}</Text>}{pair.docLink && <Text dimColor={true} wrap="wrap">Learn more: {pair.docLink}</Text>}</Box>;
 }
-function _temp2(a, b) {
+function _temp2(a: ValidationError, b: ValidationError) {
   if (!a.path && b.path) {
     return -1;
   }
@@ -144,7 +144,7 @@ function _temp2(a, b) {
   }
   return (a.path || "").localeCompare(b.path || "");
 }
-function _temp(acc, error: ValidationError) {
+function _temp(acc: Record<string, ValidationError[]>, error: ValidationError) {
   const file = error.file || "(file not specified)";
   if (!acc[file]) {
     acc[file] = [];
