@@ -82,25 +82,14 @@ describe('AC11b: layer 2 fork-path filter integration semantics', () => {
   // for layer 2 to silently fail. The actual fork execution pathway
   // requires a full Ink REPL and is exercised in REPL AC.
   test('AgentTool.tsx fork path uses filterParentToolsForFork', async () => {
-    const fs = await import('node:fs')
-    const path = await import('node:path')
-    // Resolve relative to the test worker's cwd, which is the project root.
-    const file = path.resolve(
-      'packages/builtin-tools/src/tools/AgentTool/AgentTool.tsx',
-    )
-    const src = fs.readFileSync(file, 'utf8')
+    const src = await Bun.file(new URL('../../_packages/builtin-tools/src/tools/AgentTool/AgentTool.tsx', import.meta.url)).text()
     expect(src).toContain(
       'filterParentToolsForFork(toolUseContext.options.tools)',
     )
   })
 
   test('resumeAgent.ts resumed-fork path uses filterParentToolsForFork', async () => {
-    const fs = await import('node:fs')
-    const path = await import('node:path')
-    const file = path.resolve(
-      'packages/builtin-tools/src/tools/AgentTool/resumeAgent.ts',
-    )
-    const src = fs.readFileSync(file, 'utf8')
+    const src = await Bun.file(new URL('../../_packages/builtin-tools/src/tools/AgentTool/resumeAgent.ts', import.meta.url)).text()
     expect(src).toContain(
       'filterParentToolsForFork(toolUseContext.options.tools)',
     )

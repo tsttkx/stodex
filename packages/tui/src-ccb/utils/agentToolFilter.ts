@@ -16,8 +16,7 @@
  */
 
 import { ALL_AGENT_DISALLOWED_TOOLS } from '../constants/tools.js'
-import type { Tool } from '../Tool.js'
 
-export function filterParentToolsForFork(parentTools: readonly Tool[]): Tool[] {
+export function filterParentToolsForFork<T extends { name: string }>(parentTools: readonly T[]): T[] {
   return parentTools.filter(t => !ALL_AGENT_DISALLOWED_TOOLS.has(t.name))
 }
