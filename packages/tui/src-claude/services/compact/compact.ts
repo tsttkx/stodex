@@ -327,7 +327,9 @@ export type RecompactionInfo = {
  * This ensures consistent ordering across all compaction paths.
  * Order: boundaryMarker, summaryMessages, messagesToKeep, attachments, hookResults
  */
-export function buildPostCompactMessages(result: CompactionResult): Message[] {
+export function buildPostCompactMessages(result: Pick<CompactionResult,
+  'boundaryMarker' | 'summaryMessages' | 'messagesToKeep' | 'attachments' | 'hookResults'
+>): Message[] {
   return [
     result.boundaryMarker,
     ...result.summaryMessages,

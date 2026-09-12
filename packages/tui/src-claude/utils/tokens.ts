@@ -1,10 +1,9 @@
-import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { roughTokenCountEstimationForMessages } from '../services/tokenEstimation.js'
 import type { AssistantMessage, Message } from '../types/message.js'
 import { SYNTHETIC_MESSAGES, SYNTHETIC_MODEL } from './messages.js'
 import { jsonStringify } from './slowOperations.js'
 
-export function getTokenUsage(message: Message): Usage | undefined {
+export function getTokenUsage(message: Message) {
   if (
     message?.type === 'assistant' &&
     'usage' in message.message &&
@@ -14,7 +13,19 @@ export function getTokenUsage(message: Message): Usage | undefined {
     ) &&
     message.message.model !== SYNTHETIC_MODEL
   ) {
-    return message.message.usage
+    const usage = message.message.usage
+    if (!usage || typeof usage.input_tokens !== 'number' || typeof usage.output_tokens !== 'number') return undefined
+    if (![usage.input_tokens, usage.output_tokens].every(value => Number.isFinite(value) && value >= 0)) return undefined
+    if ([usage.cache_creation_input_tokens, usage.cache_read_input_tokens].some(value => value != null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0))) return undefined
+    // Partial stream usage cannot replace a complete response's context size.
+    // Providers may omit cache counters; preserve their additional metadata.
+    return {
+      ...usage,
+      input_tokens: usage.input_tokens,
+      output_tokens: usage.output_tokens,
+      cache_creation_input_tokens: typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0,
+      cache_read_input_tokens: typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0,
+    }
   }
   return undefined
 }
@@ -43,13 +54,10 @@ function getAssistantMessageId(message: Message): string | undefined {
  * This represents the full context size at the time of that API call.
  * Use tokenCountWithEstimation() when you need context size from messages.
  */
-export function getTokenCountFromUsage(usage: Usage): number {
-  return (
-    usage.input_tokens +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    usage.output_tokens
-  )
+export function getTokenCountFromUsage(usage: AssistantMessage['message']['usage']): number {
+  if (!usage) return 0
+  return [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens, usage.output_tokens]
+    .reduce<number>((sum, value) => sum + (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0), 0)
 }
 
 export function tokenCountFromLastAPIResponse(messages: Message[]): number {
