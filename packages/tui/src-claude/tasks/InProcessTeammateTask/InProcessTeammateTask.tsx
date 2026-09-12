@@ -9,12 +9,9 @@
  * 4. Can be idle (waiting for work) or active (processing)
  */
 
-import {
-  isTerminalTaskStatus,
-  type SetAppState,
-  type Task,
-  type TaskStateBase,
-} from '../../Task.js'
+import { isTerminalTaskStatus } from '../base.js'
+import type { TaskStateBase } from '../base.js'
+import { type SetAppState, type Task } from '../../Task.js'
 import type { Message } from '../../types/message.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { createUserMessage } from '../../utils/messages.js'

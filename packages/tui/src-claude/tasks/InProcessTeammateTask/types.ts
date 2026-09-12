@@ -1,9 +1,9 @@
-import type { TaskStateBase } from '../../Task.js'
-import type { AgentToolResult } from '../../tools/AgentTool/agentToolUtils.js'
-import type { AgentDefinition } from '../../tools/AgentTool/loadAgentsDir.js'
+import type { TaskStateBase } from '../base.js'
+import type { AgentToolResult } from '../../tools/AgentTool/result.js'
+import type { AgentDefinition } from '../../tools/AgentTool/types.js'
 import type { Message } from '../../types/message.js'
 import type { PermissionMode } from '../../utils/permissions/PermissionMode.js'
-import type { AgentProgress } from '../LocalAgentTask/LocalAgentTask.js'
+import type { AgentProgress } from '../LocalAgentTask/guards.js'
 
 /**
  * Teammate identity stored in task state.

@@ -6,7 +6,7 @@ import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import { Box, Text, useTheme } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
 import { getEmptyToolPermissionContext } from '../../Tool.js';
-import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
+import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/guards.js'
 import { getTools } from '../../tools.js';
 import { formatNumber } from '../../utils/format.js';
 import { extractTag } from '../../utils/uiMessages.js';

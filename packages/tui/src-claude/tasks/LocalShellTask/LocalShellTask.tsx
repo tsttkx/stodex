@@ -10,13 +10,9 @@ import {
 } from '../../constants/xml.js'
 import { abortSpeculation } from '../../stodex/speculation.js'
 import type { AppState } from '../../state/AppState.js'
-import type {
-  LocalShellSpawnInput,
-  SetAppState,
-  Task,
-  TaskContext,
-  TaskHandle,
-} from '../../Task.js'
+import type { LocalShellSpawnInput } from '../base.js'
+import type { TaskHandle } from '../base.js'
+import type { SetAppState, Task, TaskContext } from '../../Task.js'
 import { createTaskStateBase } from '../../Task.js'
 import type { AgentId } from '../../types/ids.js'
 import { registerCleanup } from '../../utils/cleanupRegistry.js'
@@ -30,10 +26,8 @@ import {
 } from '../../utils/task/diskOutput.js'
 import { registerTask, updateTaskState } from '../../utils/task/framework.js'
 import { escapeXml } from '../../utils/xml.js'
-import {
-  backgroundAgentTask,
-  isLocalAgentTask,
-} from '../LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../LocalAgentTask/guards.js'
+import { backgroundAgentTask } from '../LocalAgentTask/LocalAgentTask.js'
 import { isMainSessionTask } from '../LocalMainSessionTask.js'
 import {
   type BashTaskKind,

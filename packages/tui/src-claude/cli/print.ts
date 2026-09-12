@@ -33,11 +33,9 @@ import {
   withDiagnosticsTiming,
 } from 'src/utils/diagLogs.js'
 import { toolMatchesName, type Tool, type Tools } from 'src/Tool.js'
-import {
-  type AgentDefinition,
-  isBuiltInAgent,
-  parseAgentsFromJson,
-} from 'src/tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../tools/AgentTool/types.js'
+import { isBuiltInAgent } from '../tools/AgentTool/types.js'
+import { parseAgentsFromJson } from 'src/tools/AgentTool/loadAgentsDir.js'
 import type { Message, NormalizedUserMessage } from 'src/types/message.js'
 import type { QueuedCommand } from 'src/types/textInputTypes.js'
 import {

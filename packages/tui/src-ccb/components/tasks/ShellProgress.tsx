@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Text } from '@anthropic/ink';
-import type { TaskStatus } from 'src/Task.js';
+import type { TaskStatus } from '../../../src-claude/tasks/base.js'
 import type { LocalShellTaskState } from 'src/tasks/LocalShellTask/guards.js';
 import type { DeepImmutable } from 'src/types/utils.js';
 

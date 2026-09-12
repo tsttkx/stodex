@@ -8,11 +8,9 @@ import {
   TOOL_USE_ID_TAG,
 } from '../../constants/xml.js'
 import type { AppState } from '../../state/AppState.js'
-import {
-  isTerminalTaskStatus,
-  type TaskStatus,
-  type TaskType,
-} from '../../Task.js'
+import { isTerminalTaskStatus } from '../../tasks/base.js'
+import type { TaskStatus } from '../../tasks/base.js'
+import type { TaskType } from '../../tasks/base.js'
 import type { TaskState } from '../../tasks/types.js'
 import { enqueuePendingNotification } from '../messageQueueManager.js'
 import { enqueueSdkEvent } from '../sdkEventQueue.js'

@@ -84,7 +84,8 @@ import {
 import type { ContentReplacementState } from '../../utils/toolResultStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
 import { resolveAgentTools } from './agentToolUtils.js'
-import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
+import type { AgentDefinition } from './types.js'
+import { isBuiltInAgent } from './types.js'
 
 /**
  * Initialize agent-specific MCP servers

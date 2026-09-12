@@ -14,22 +14,8 @@ import {
   logEvent,
 } from 'src/services/analytics/index.js';
 import { clearDumpState } from 'src/services/api/dumpPrompts.js';
-import {
-  completeAgentTask as completeAsyncAgent,
-  createActivityDescriptionResolver,
-  createProgressTracker,
-  enqueueAgentNotification,
-  failAgentTask as failAsyncAgent,
-  getProgressUpdate,
-  getTokenCountFromTracker,
-  isLocalAgentTask,
-  killAsyncAgent,
-  registerAgentForeground,
-  registerAsyncAgent,
-  unregisterAgentForeground,
-  updateAgentProgress as updateAsyncAgentProgress,
-  updateProgressFromMessage,
-} from 'src/tasks/LocalAgentTask/LocalAgentTask.js';
+import { isLocalAgentTask } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
+import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
 import {
   checkRemoteAgentEligibility,
   formatPreconditionError,

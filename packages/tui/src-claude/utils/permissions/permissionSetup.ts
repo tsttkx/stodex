@@ -1,3 +1,5 @@
+import { createDisabledBypassPermissionsContext } from './bypassAvailability.js'
+export { createDisabledBypassPermissionsContext } from './bypassAvailability.js'
 import { isBypassPermissionsModeDisabled } from './bypassAvailability.js'
 import { feature } from 'bun:bundle'
 import { relative } from 'path'
@@ -1366,27 +1368,6 @@ export function hasAutoModeOptInAnySource(): boolean {
 }
 
 export { isBypassPermissionsModeDisabled } from './bypassAvailability.js'
-
-/**
- * Creates an updated context with bypassPermissions disabled
- */
-export function createDisabledBypassPermissionsContext(
-  currentContext: ToolPermissionContext,
-): ToolPermissionContext {
-  let updatedContext = currentContext
-  if (currentContext.mode === 'bypassPermissions') {
-    updatedContext = applyPermissionUpdate(currentContext, {
-      type: 'setMode',
-      mode: 'default',
-      destination: 'session',
-    })
-  }
-
-  return {
-    ...updatedContext,
-    isBypassPermissionsModeAvailable: false,
-  }
-}
 
 /**
  * Asynchronously checks if the bypassPermissions mode should be disabled based on Statsig gate

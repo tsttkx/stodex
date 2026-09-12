@@ -1,3 +1,7 @@
+import type { AgentToolResult } from './result.js'
+export type { AgentToolResult } from './result.js'
+import { agentToolResultSchema } from './result.js'
+export { agentToolResultSchema } from './result.js'
 import { feature } from 'bun:bundle'
 import { z } from 'zod/v4'
 import { clearInvokedSkillsForAgent } from '../../bootstrap/state.js'
@@ -21,20 +25,9 @@ import type {
   ToolUseContext,
 } from '../../Tool.js'
 import { toolMatchesName } from '../../Tool.js'
-import {
-  completeAgentTask as completeAsyncAgent,
-  createActivityDescriptionResolver,
-  createProgressTracker,
-  enqueueAgentNotification,
-  failAgentTask as failAsyncAgent,
-  getProgressUpdate,
-  getTokenCountFromTracker,
-  isLocalAgentTask,
-  killAsyncAgent,
-  type ProgressTracker,
-  updateAgentProgress as updateAsyncAgentProgress,
-  updateProgressFromMessage,
-} from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../../tasks/LocalAgentTask/guards.js'
+import type { ProgressTracker } from '../../tasks/LocalAgentTask/guards.js'
+import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { asAgentId } from '../../types/ids.js'
 import type { Message as MessageType } from '../../types/message.js'
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js'
@@ -58,7 +51,7 @@ import { isInProcessTeammate } from '../../utils/teammateContext.js'
 import { getTokenCountFromUsage } from '../../utils/tokens.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../ExitPlanModeTool/constants.js'
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from './constants.js'
-import type { AgentDefinition } from './loadAgentsDir.js'
+import type { AgentDefinition } from './types.js'
 export type ResolvedAgentTools = {
   hasWildcard: boolean
   validTools: string[]
@@ -223,41 +216,6 @@ export function resolveAgentTools(
     allowedAgentTypes,
   }
 }
-
-export const agentToolResultSchema = lazySchema(() =>
-  z.object({
-    agentId: z.string(),
-    // Optional: older persisted sessions won't have this (resume replays
-    // results verbatim without re-validation). Used to gate the sync
-    // result trailer — one-shot built-ins skip the SendMessage hint.
-    agentType: z.string().optional(),
-    content: z.array(z.object({ type: z.literal('text'), text: z.string() })),
-    totalToolUseCount: z.number(),
-    totalDurationMs: z.number(),
-    totalTokens: z.number(),
-    usage: z.object({
-      input_tokens: z.number(),
-      output_tokens: z.number(),
-      cache_creation_input_tokens: z.number().nullable(),
-      cache_read_input_tokens: z.number().nullable(),
-      server_tool_use: z
-        .object({
-          web_search_requests: z.number(),
-          web_fetch_requests: z.number(),
-        })
-        .nullable(),
-      service_tier: z.enum(['standard', 'priority', 'batch']).nullable(),
-      cache_creation: z
-        .object({
-          ephemeral_1h_input_tokens: z.number(),
-          ephemeral_5m_input_tokens: z.number(),
-        })
-        .nullable(),
-    }),
-  }),
-)
-
-export type AgentToolResult = z.input<ReturnType<typeof agentToolResultSchema>>
 
 export function countToolUses(messages: MessageType[]): number {
   let count = 0

@@ -120,7 +120,7 @@ export function AppStateProvider(t0: Props): React.ReactNode {
   return t6;
 }
 function _temp(prev: AppState) {
-  const { createDisabledBypassPermissionsContext } = require('../utils/permissions/permissionSetup.js') as typeof import('../utils/permissions/permissionSetup.js');
+  const { createDisabledBypassPermissionsContext } = require('../utils/permissions/bypassAvailability.js') as typeof import('../utils/permissions/bypassAvailability.js');
   return {
     ...prev,
     toolPermissionContext: createDisabledBypassPermissionsContext(prev.toolPermissionContext)

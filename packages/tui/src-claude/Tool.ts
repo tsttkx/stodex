@@ -25,10 +25,8 @@ import type {
   MCPServerConnection,
   ServerResource,
 } from './services/mcp/types.js'
-import type {
-  AgentDefinition,
-  AgentDefinitionsResult,
-} from './tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from './tools/AgentTool/types.js'
+import type { AgentDefinitionsResult } from './tools/AgentTool/types.js'
 import type {
   AssistantMessage,
   AttachmentMessage,

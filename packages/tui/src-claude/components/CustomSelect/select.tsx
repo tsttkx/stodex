@@ -1,7 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
 import React, { type ReactNode, useEffect, useRef, useState } from 'react';
-import { useDeclaredCursor } from '../../ink/hooks/use-declared-cursor.js';
+import { useDeclaredCursor } from '@anthropic/ink';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Ansi, Box, Text } from '../../ink.js';
 import { count } from '../../utils/array.js';
@@ -9,8 +10,9 @@ import type { PastedContent } from '../../utils/config.js';
 import type { ImageDimensions } from '../../utils/imageResizer.js';
 import { SelectInputOption } from './select-input-option.js';
 import { SelectOption } from './select-option.js';
-import { useSelectInput } from './use-select-input.js';
-import { useSelectState } from './use-select-state.js';
+import { useSelectInput, type UseSelectProps } from './use-select-input.js';
+import { useSelectState, type UseSelectStateProps } from './use-select-state.js';
+const EARLY_RETURN_SENTINEL = Symbol.for("react.early_return_sentinel");
 
 // Extract text content from ReactNode for width calculation
 function getTextContent(node: ReactNode): string {
@@ -190,7 +192,25 @@ export type SelectProps<T> = {
   readonly onRemoveImage?: (id: number) => void;
 };
 export function Select<T>(t0: SelectProps<T>): React.ReactNode {
-  const $ = _c(72);
+  const $ = c(72) as unknown[] & {
+  1: (() => Map<T, string>);
+  2: (Map<T, string>) | typeof MEMO_CACHE_SENTINEL;
+  5: ((OptionWithDescription<T>[] | Map<T, string>)[]);
+  6: (() => void);
+  14: (UseSelectStateProps<T>);
+  16: (() => boolean);
+  27: (UseSelectProps<T>);
+  49: ((({ borderColor, borderTopColor, borderBottomColor, borderLeftColor, borderRightColor, backgroundColor, children, ref, ...rest }: React.PropsWithChildren<import("../../../../ink/src/index.js").BoxProps>) => React.ReactNode) | undefined);
+  50: ({ flexDirection: "column"; } | undefined);
+  51: (React.JSX.Element[] | undefined);
+  52: (React.ReactNode | typeof EARLY_RETURN_SENTINEL);
+  54: (string);
+  57: (number);
+  60: (number);
+  63: ((data: { option: OptionWithDescription<T> & { index: number; }; index: number; label: React.ReactNode; isFocused: boolean; isSelected: boolean; isOptionDisabled: boolean; shouldShowDownArrow: boolean; shouldShowUpArrow: boolean; }) => number);
+  67: ((data_0: { option: OptionWithDescription<T> & { index: number; }; index: number; label: React.ReactNode; isFocused: boolean; isSelected: boolean; isOptionDisabled: boolean; shouldShowDownArrow: boolean; shouldShowUpArrow: boolean; }) => React.JSX.Element | null);
+  71: (React.JSX.Element);
+};
   const {
     isDisabled: t1,
     hideIndexes: t2,
@@ -224,7 +244,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
   let t7;
   if ($[0] !== options) {
     t7 = () => {
-      const initialMap = new Map();
+      const initialMap = new Map<T, string>();
       options.forEach(option => {
         if (option.type === "input" && option.initialValue) {
           initialMap.set(option.value, option.initialValue);
@@ -239,8 +259,8 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
   }
   const [inputValues, setInputValues] = useState<Map<T, string>>(t7);
   let t8;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
-    t8 = new Map();
+  if ($[2] === MEMO_CACHE_SENTINEL) {
+    t8 = new Map<T, string>();
     $[2] = t8;
   } else {
     t8 = $[2];
@@ -276,7 +296,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
     t9 = $[6];
   }
   useEffect(t9, t10);
-  let t11;
+  let t11: UseSelectStateProps<T>;
   if ($[7] !== defaultFocusValue || $[8] !== defaultValue || $[9] !== onCancel || $[10] !== onChange || $[11] !== onFocus || $[12] !== options || $[13] !== visibleOptionCount) {
     t11 = {
       visibleOptionCount,
@@ -316,7 +336,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
   } else {
     t13 = $[16];
   }
-  let t14;
+  let t14: UseSelectProps<T>;
   if ($[17] !== imagesSelected || $[18] !== inputValues || $[19] !== isDisabled || $[20] !== onDownFromLastItem || $[21] !== onInputModeToggle || $[22] !== onUpFromFirstItem || $[23] !== options || $[24] !== state || $[25] !== t12 || $[26] !== t13) {
     t14 = {
       isDisabled,
@@ -349,9 +369,9 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
   let T0;
   let t15;
   let t16;
-  let t17;
+  let t17: React.ReactNode | typeof EARLY_RETURN_SENTINEL;
   if ($[28] !== hideIndexes || $[29] !== highlightText || $[30] !== imagesSelected || $[31] !== inlineDescriptions || $[32] !== inputValues || $[33] !== isDisabled || $[34] !== layout || $[35] !== onCancel || $[36] !== onChange || $[37] !== onImagePaste || $[38] !== onOpenEditor || $[39] !== onRemoveImage || $[40] !== options.length || $[41] !== pastedContents || $[42] !== selectedImageIndex || $[43] !== state.focusedValue || $[44] !== state.options || $[45] !== state.value || $[46] !== state.visibleFromIndex || $[47] !== state.visibleOptions || $[48] !== state.visibleToIndex) {
-    t17 = Symbol.for("react.early_return_sentinel");
+    t17 = EARLY_RETURN_SENTINEL;
     bb0: {
       const styles = {
         container: _temp3,
@@ -376,7 +396,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
             const isFocused = !isDisabled && state.focusedValue === option_1.value;
             const isSelected = state.value === option_1.value;
             if (option_1.type === "input") {
-              const inputValue = inputValues.has(option_1.value) ? inputValues.get(option_1.value) : option_1.initialValue || "";
+              const inputValue = inputValues.get(option_1.value) ?? option_1.initialValue ?? "";
               return <SelectInputOption key={String(option_1.value)} option={option_1} isFocused={isFocused} isSelected={isSelected} shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption} shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption} maxIndexWidth={maxIndexWidth} index={i} inputValue={inputValue} onInputChange={value => {
                 setInputValues(prev_0 => {
                   const next_0 = new Map(prev_0);
@@ -424,7 +444,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
             const isFocused_0 = !isDisabled && state.focusedValue === option_2.value;
             const isSelected_0 = state.value === option_2.value;
             if (option_2.type === "input") {
-              const inputValue_0 = inputValues.has(option_2.value) ? inputValues.get(option_2.value) : option_2.initialValue || "";
+              const inputValue_0 = inputValues.get(option_2.value) ?? option_2.initialValue ?? "";
               return <SelectInputOption key={String(option_2.value)} option={option_2} isFocused={isFocused_0} isSelected={isSelected_0} shouldShowDownArrow={areMoreOptionsBelow_0 && isLastVisibleOption_0} shouldShowUpArrow={areMoreOptionsAbove_0 && isFirstVisibleOption_0} maxIndexWidth={maxIndexWidth_0} index={i_0} inputValue={inputValue_0} onInputChange={value_1 => {
                 setInputValues(prev_1 => {
                   const next_1 = new Map(prev_1);
@@ -492,7 +512,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
       if (hasDescriptions) {
         let t19;
         if ($[61] !== hideIndexes || $[62] !== maxIndexWidth_1) {
-          t19 = data => {
+          t19 = (data: (typeof optionData)[number]): number => {
             if (data.option.type === "input") {
               return 0;
             }
@@ -510,7 +530,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
         const maxLabelWidth = Math.max(...optionData.map(t19));
         let t20;
         if ($[64] !== hideIndexes || $[65] !== maxIndexWidth_1 || $[66] !== maxLabelWidth) {
-          t20 = data_0 => {
+          t20 = (data_0: (typeof optionData)[number]) => {
             if (data_0.option.type === "input") {
               return null;
             }
@@ -535,7 +555,7 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
       t15 = styles.container();
       t16 = state.visibleOptions.map((option_4, index_4) => {
         if (option_4.type === "input") {
-          const inputValue_1 = inputValues.has(option_4.value) ? inputValues.get(option_4.value) : option_4.initialValue || "";
+          const inputValue_1 = inputValues.get(option_4.value) ?? option_4.initialValue ?? "";
           const isFirstVisibleOption_2 = option_4.index === state.visibleFromIndex;
           const isLastVisibleOption_2 = option_4.index === state.visibleToIndex - 1;
           const areMoreOptionsBelow_2 = state.visibleToIndex < options.length;
@@ -606,12 +626,14 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
     t16 = $[51];
     t17 = $[52];
   }
-  if (t17 !== Symbol.for("react.early_return_sentinel")) {
+  if (t17 !== EARLY_RETURN_SENTINEL) {
     return t17;
   }
+  // The other layouts returned above; this branch assigned Box to T0.
+  const Container = T0!;
   let t18;
   if ($[68] !== T0 || $[69] !== t15 || $[70] !== t16) {
-    t18 = <T0 {...t15}>{t16}</T0>;
+    t18 = <Container {...t15}>{t16}</Container>;
     $[68] = T0;
     $[69] = t15;
     $[70] = t16;
@@ -629,10 +651,10 @@ export function Select<T>(t0: SelectProps<T>): React.ReactNode {
 function _temp9(c_3: PastedContent) {
   return c_3.type === "image";
 }
-function _temp8(opt_0) {
+function _temp8(opt_0: OptionWithDescription<unknown>) {
   return opt_0.description;
 }
-function _temp7(opt) {
+function _temp7(opt: OptionWithDescription<unknown>) {
   return opt.type === "input";
 }
 function _temp6(c_2: PastedContent) {
@@ -661,7 +683,10 @@ function TwoColumnRow(t0: {
   isFocused: boolean
   children: ReactNode
 }): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  1: ({ line: number; column: number; active: boolean; });
+  4: (React.JSX.Element);
+};
   const {
     isFocused,
     children

@@ -5,7 +5,7 @@
 
 import type { InProcessTeammateTaskState } from '../tasks/InProcessTeammateTask/types.js'
 import { isInProcessTeammateTask } from '../tasks/InProcessTeammateTask/types.js'
-import type { LocalAgentTaskState } from '../tasks/LocalAgentTask/LocalAgentTask.js'
+import type { LocalAgentTaskState } from '../tasks/LocalAgentTask/guards.js'
 import type { AppState } from './AppStateStore.js'
 
 /**

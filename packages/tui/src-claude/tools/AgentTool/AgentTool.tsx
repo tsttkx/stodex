@@ -24,22 +24,8 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { clearDumpState } from '../../stodex/prompt-dump.js'
-import {
-  completeAgentTask as completeAsyncAgent,
-  createActivityDescriptionResolver,
-  createProgressTracker,
-  enqueueAgentNotification,
-  failAgentTask as failAsyncAgent,
-  getProgressUpdate,
-  getTokenCountFromTracker,
-  isLocalAgentTask,
-  killAsyncAgent,
-  registerAgentForeground,
-  registerAsyncAgent,
-  unregisterAgentForeground,
-  updateAgentProgress as updateAsyncAgentProgress,
-  updateProgressFromMessage,
-} from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../../tasks/LocalAgentTask/guards.js'
+import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import {
   checkRemoteAgentEligibility,
   formatPreconditionError,
@@ -90,15 +76,8 @@ import { BackgroundHint } from '../BashTool/UI.js'
 import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import { spawnTeammate } from '../shared/spawnMultiAgent.js'
 import { setAgentColor } from './agentColorManager.js'
-import {
-  agentToolResultSchema,
-  classifyHandoffIfNeeded,
-  emitTaskProgress,
-  extractPartialResult,
-  finalizeAgentTool,
-  getLastToolUseName,
-  runAsyncAgentLifecycle,
-} from './agentToolUtils.js'
+import { agentToolResultSchema } from './result.js'
+import { classifyHandoffIfNeeded, emitTaskProgress, extractPartialResult, finalizeAgentTool, getLastToolUseName, runAsyncAgentLifecycle } from './agentToolUtils.js'
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import {
   AGENT_TOOL_NAME,
@@ -112,12 +91,9 @@ import {
   isForkSubagentEnabled,
   isInForkChild,
 } from './forkSubagent.js'
-import type { AgentDefinition } from './loadAgentsDir.js'
-import {
-  filterAgentsByMcpRequirements,
-  hasRequiredMcpServers,
-  isBuiltInAgent,
-} from './loadAgentsDir.js'
+import type { AgentDefinition } from './types.js'
+import { isBuiltInAgent } from './types.js'
+import { filterAgentsByMcpRequirements, hasRequiredMcpServers } from './loadAgentsDir.js'
 import { getPrompt } from './prompt.js'
 import { runAgent } from './runAgent.js'
 import {

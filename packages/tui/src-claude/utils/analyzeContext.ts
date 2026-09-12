@@ -29,10 +29,8 @@ import {
   type ToolUseContext,
   toolMatchesName,
 } from '../Tool.js'
-import type {
-  AgentDefinition,
-  AgentDefinitionsResult,
-} from '../tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../tools/AgentTool/types.js'
+import type { AgentDefinitionsResult } from '../tools/AgentTool/types.js'
 import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
 import {
   getLimitedSkillToolCommands,

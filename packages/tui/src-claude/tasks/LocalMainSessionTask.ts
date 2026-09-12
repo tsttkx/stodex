@@ -23,10 +23,8 @@ import { type QueryParams, query } from '../stodex/query.js'
 import { roughTokenCountEstimation } from '../services/tokenEstimation.js'
 import type { SetAppState } from '../Task.js'
 import { createTaskStateBase } from '../Task.js'
-import type {
-  AgentDefinition,
-  CustomAgentDefinition,
-} from '../tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../tools/AgentTool/types.js'
+import type { CustomAgentDefinition } from '../tools/AgentTool/types.js'
 import { asAgentId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
 import { createAbortController } from '../utils/abortController.js'
@@ -49,7 +47,7 @@ import {
   initTaskOutputAsSymlink,
 } from '../utils/task/diskOutput.js'
 import { registerTask, updateTaskState } from '../utils/task/framework.js'
-import type { LocalAgentTaskState } from './LocalAgentTask/LocalAgentTask.js'
+import type { LocalAgentTaskState } from './LocalAgentTask/guards.js'
 
 // Main session tasks use LocalAgentTaskState with agentType='main-session'
 export type LocalMainSessionTaskState = LocalAgentTaskState & {

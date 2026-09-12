@@ -17,7 +17,7 @@ import {
   getAuthTokenSource,
   isClaudeAISubscriber,
 } from './auth.js'
-import type { AgentDefinitionsResult } from '../tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinitionsResult } from '../tools/AgentTool/types.js'
 import {
   getAgentDescriptionsTotalTokens,
   AGENT_DESCRIPTIONS_THRESHOLD,

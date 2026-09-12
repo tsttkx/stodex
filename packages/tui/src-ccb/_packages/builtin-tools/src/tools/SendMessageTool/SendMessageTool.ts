@@ -5,10 +5,8 @@ import { getReplBridgeHandle } from 'src/bridge/replBridgeHandle.js'
 import type { Tool, ToolUseContext } from 'src/Tool.js'
 import { buildTool, type ToolDef } from 'src/Tool.js'
 import { findTeammateTaskByAgentId } from 'src/tasks/InProcessTeammateTask/InProcessTeammateTask.js'
-import {
-  isLocalAgentTask,
-  queuePendingMessage,
-} from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
+import { queuePendingMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
 import { isMainSessionTask } from 'src/tasks/LocalMainSessionTask.js'
 import { toAgentId } from 'src/types/ids.js'
 import { generateRequestId } from 'src/utils/agentId.js'

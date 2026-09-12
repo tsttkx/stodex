@@ -9,10 +9,8 @@ import { isUsing3PServices } from 'src/utils/auth.js'
 import { hasEmbeddedSearchTools } from 'src/utils/embeddedTools.js'
 import { getSettings_DEPRECATED } from 'src/utils/settings/settings.js'
 import { jsonStringify } from '../../../utils/slowOperations.js'
-import type {
-  AgentDefinition,
-  BuiltInAgentDefinition,
-} from '../loadAgentsDir.js'
+import type { AgentDefinition } from '../types.js'
+import type { BuiltInAgentDefinition } from '../types.js'
 
 const CLAUDE_CODE_DOCS_MAP_URL =
   'https://code.claude.com/docs/en/claude_code_docs_map.md'

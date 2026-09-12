@@ -1,7 +1,7 @@
 import { c as _c } from "react/compiler-runtime";
 import React, { type PropsWithChildren, type Ref } from 'react';
 import Box from '../../ink/components/Box.js';
-import type { DOMElement } from '../../ink/dom.js';
+import type { DOMElement } from '@anthropic/ink';
 import type { ClickEvent } from '../../ink/events/click-event.js';
 import type { FocusEvent } from '../../ink/events/focus-event.js';
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';

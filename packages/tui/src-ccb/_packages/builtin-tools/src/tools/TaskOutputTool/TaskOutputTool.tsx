@@ -5,10 +5,10 @@ import { FallbackToolUseRejectedMessage } from 'src/components/FallbackToolUseRe
 import { MessageResponse } from 'src/components/MessageResponse.js';
 import { Box, Text } from '@anthropic/ink';
 import { useShortcutDisplay } from 'src/keybindings/useShortcutDisplay.js';
-import type { TaskType } from 'src/Task.js';
+import type { TaskType } from '../../../../../../src-claude/tasks/base.js'
 import type { Tool } from 'src/Tool.js';
 import { buildTool, type ToolDef } from 'src/Tool.js';
-import type { LocalAgentTaskState } from 'src/tasks/LocalAgentTask/LocalAgentTask.js';
+import type { LocalAgentTaskState } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
 import type { LocalShellTaskState } from 'src/tasks/LocalShellTask/guards.js';
 import type { RemoteAgentTaskState } from 'src/tasks/RemoteAgentTask/RemoteAgentTask.js';
 import type { TaskState } from 'src/tasks/types.js';

@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import type { TaskStateBase } from '../../Task.js'
+import type { TaskStateBase } from '../../tasks/base.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { stopTask } from '../../tasks/stopTask.js'
 import { lazySchema } from '../../utils/lazySchema.js'

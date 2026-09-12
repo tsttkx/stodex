@@ -1,3 +1,5 @@
+import type { AgentMemoryScope } from './types.js'
+export type { AgentMemoryScope } from './types.js'
 import { join, normalize, sep } from 'path'
 import { getProjectRoot } from '../../bootstrap/state.js'
 import {
@@ -8,9 +10,6 @@ import { getMemoryBaseDir } from '../../memdir/paths.js'
 import { getCwd } from '../../utils/cwd.js'
 import { findCanonicalGitRoot } from '../../utils/git.js'
 import { sanitizePath } from '../../utils/path.js'
-
-// Persistent agent memory scope: 'user' (~/.claude/agent-memory/), 'project' (.claude/agent-memory/), or 'local' (.claude/agent-memory-local/)
-export type AgentMemoryScope = 'user' | 'project' | 'local'
 
 /**
  * Sanitize an agent type name for use as a directory name.

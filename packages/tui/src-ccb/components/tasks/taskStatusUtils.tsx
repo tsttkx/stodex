@@ -3,9 +3,9 @@
  */
 
 import figures from 'figures';
-import type { TaskStatus } from 'src/Task.js';
+import type { TaskStatus } from '../../../src-claude/tasks/base.js'
 import type { InProcessTeammateTaskState } from 'src/tasks/InProcessTeammateTask/types.js';
-import { isPanelAgentTask } from 'src/tasks/LocalAgentTask/LocalAgentTask.js';
+import { isPanelAgentTask } from '../../../src-claude/tasks/LocalAgentTask/guards.js'
 import { isBackgroundTask, type TaskState } from 'src/tasks/types.js';
 import type { DeepImmutable } from 'src/types/utils.js';
 import { summarizeRecentActivities } from 'src/utils/collapseReadSearch.js';

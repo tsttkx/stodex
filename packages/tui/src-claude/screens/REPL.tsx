@@ -99,12 +99,9 @@ import {
   injectUserMessageToTeammate,
   getAllInProcessTeammateTasks,
 } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
-import {
-  isLocalAgentTask,
-  queuePendingMessage,
-  appendMessageToLocalAgent,
-  type LocalAgentTaskState,
-} from '../tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../tasks/LocalAgentTask/guards.js'
+import type { LocalAgentTaskState } from '../tasks/LocalAgentTask/guards.js'
+import { queuePendingMessage, appendMessageToLocalAgent } from '../tasks/LocalAgentTask/LocalAgentTask.js'
 import {
   registerLeaderToolUseConfirmQueue,
   unregisterLeaderToolUseConfirmQueue,
@@ -323,7 +320,7 @@ import {
 } from '../utils/hooks.js'
 import { type IDESelection, useIdeSelection } from '../hooks/useIdeSelection.js'
 import { getTools, assembleToolPool } from '../tools.js'
-import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../tools/AgentTool/types.js'
 import { resolveAgentTools } from '../tools/AgentTool/agentToolUtils.js'
 import { resumeAgentBackground } from '../tools/AgentTool/resumeAgent.js'
 import { useMainLoopModel } from '../hooks/useMainLoopModel.js'

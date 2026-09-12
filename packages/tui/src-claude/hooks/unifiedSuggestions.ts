@@ -4,7 +4,7 @@ import type { SuggestionItem } from 'src/components/PromptInput/PromptInputFoote
 import { generateFileSuggestions } from 'src/hooks/fileSuggestions.js'
 import type { ServerResource } from 'src/services/mcp/types.js'
 import { getAgentColor } from 'src/tools/AgentTool/agentColorManager.js'
-import type { AgentDefinition } from 'src/tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../tools/AgentTool/types.js'
 import { truncateToWidth } from 'src/utils/format.js'
 import { logError } from 'src/utils/log.js'
 import type { Theme } from 'src/utils/theme.js'

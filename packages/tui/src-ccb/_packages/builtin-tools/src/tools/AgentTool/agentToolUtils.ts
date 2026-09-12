@@ -21,20 +21,9 @@ import type {
   ToolUseContext,
 } from 'src/Tool.js'
 import { toolMatchesName } from 'src/Tool.js'
-import {
-  completeAgentTask as completeAsyncAgent,
-  createActivityDescriptionResolver,
-  createProgressTracker,
-  enqueueAgentNotification,
-  failAgentTask as failAsyncAgent,
-  getProgressUpdate,
-  getTokenCountFromTracker,
-  isLocalAgentTask,
-  killAsyncAgent,
-  type ProgressTracker,
-  updateAgentProgress as updateAsyncAgentProgress,
-  updateProgressFromMessage,
-} from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
+import type { ProgressTracker } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
+import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
 import { asAgentId } from 'src/types/ids.js'
 import type { Message as MessageType, ContentItem } from 'src/types/message.js'
 import { isAgentSwarmsEnabled } from 'src/utils/agentSwarmsEnabled.js'

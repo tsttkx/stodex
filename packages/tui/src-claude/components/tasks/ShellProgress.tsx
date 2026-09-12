@@ -3,7 +3,7 @@ const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { ReactNode } from 'react';
 import React from 'react';
 import { Text } from 'src/ink.js';
-import type { TaskStatus } from 'src/Task.js';
+import type { TaskStatus } from '../../tasks/base.js'
 import type { LocalShellTaskState } from 'src/tasks/LocalShellTask/guards.js';
 import type { DeepImmutable } from 'src/types/utils.js';
 type TaskStatusTextProps = {

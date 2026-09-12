@@ -1,9 +1,7 @@
 import type { Tools } from '../../Tool.js'
 import { resolveAgentTools } from '../../tools/AgentTool/agentToolUtils.js'
-import type {
-  AgentDefinition,
-  CustomAgentDefinition,
-} from '../../tools/AgentTool/loadAgentsDir.js'
+import type { AgentDefinition } from '../../tools/AgentTool/types.js'
+import type { CustomAgentDefinition } from '../../tools/AgentTool/types.js'
 import { getAgentSourceDisplayName } from './utils.js'
 
 export type AgentValidationResult = {
