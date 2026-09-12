@@ -19,8 +19,7 @@ export function MessageTimestamp(t0: Props): React.ReactNode {
     message,
     isTranscriptMode
   } = t0;
-  const shouldShowTimestamp = isTranscriptMode && message.timestamp && message.type === "assistant" && message.message.content.some(_temp);
-  if (!shouldShowTimestamp) {
+  if (!isTranscriptMode || !message.timestamp || message.type !== "assistant" || !message.message.content.some(_temp)) {
     return null;
   }
   let T0;

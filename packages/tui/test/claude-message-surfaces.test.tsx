@@ -24,8 +24,96 @@ import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
 import { AssistantToolUseMessage } from "../src-claude/components/messages/AssistantToolUseMessage"
 import { CollapsedReadSearchContent } from "../src-claude/components/messages/CollapsedReadSearchContent"
+import { Message } from "../src-claude/components/Message"
+import { MessageModel } from "../src-claude/components/MessageModel"
+import { MessageTimestamp } from "../src-claude/components/MessageTimestamp"
 import { buildMessageLookups } from "../src-claude/utils/uiMessages"
 import type { CollapsedReadSearchGroup, ProgressMessage } from "../src-claude/types/message"
+
+test("the same completed tool result updates immediately when diff folding changes", async () => {
+  const assistant = createAssistantMessage({ content: [{ type: "tool_use", id: "edit-toggle", name: "Edit", input: { file_path: "src/demo.ts", old_string: "DIFF_OLD", new_string: "DIFF_NEW" } }] })
+  const content = [{ type: "tool_result" as const, tool_use_id: "edit-toggle", content: "Edited file successfully" }]
+  const message = {
+    ...createUserMessage({ content, toolUseResult: {
+      filePath: "src/demo.ts", oldString: "DIFF_OLD", newString: "DIFF_NEW", originalFile: "DIFF_OLD\n",
+      structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-DIFF_OLD", "+DIFF_NEW"] }],
+      userModified: false, replaceAll: false,
+    } }),
+    message: { role: "user", content },
+  }
+  const props: React.ComponentProps<typeof Message> = {
+    message, tools: presentationTools, commands: [], addMargin: false, verbose: false,
+    lookups: buildMessageLookups([assistant, message], [assistant, message]),
+    inProgressToolUseIDs: new Set(), progressMessagesForMessage: [], shouldAnimate: false,
+    shouldShowDot: true, isTranscriptMode: true, isStatic: true,
+  }
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const view = (collapsed: boolean, verbose = false) => <ThemeProvider initialState="dark">
+    <ClaudeAppStateProvider><Message {...props} shouldCollapseDiffs={collapsed} verbose={verbose} /></ClaudeAppStateProvider>
+  </ThemeProvider>
+  const instance = renderSync(view(false), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  try {
+    expect(await waitForScreen(stdout, screen => screen.includes("DIFF_NEW"))).toContain("DIFF_OLD")
+    instance.rerender(view(true))
+    expect(await waitForScreen(stdout, screen => screen.includes("Added 1 line") && !screen.includes("DIFF_NEW"))).not.toContain("DIFF_OLD")
+    instance.rerender(view(true, true))
+    expect(await waitForScreen(stdout, screen => screen.includes("DIFF_NEW"))).toContain("DIFF_OLD")
+    instance.rerender(view(true))
+    await waitForScreen(stdout, screen => screen.includes("Added 1 line") && !screen.includes("DIFF_NEW"))
+    instance.rerender(view(false))
+    expect(await waitForScreen(stdout, screen => screen.includes("DIFF_NEW"))).toContain("DIFF_OLD")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test.each([undefined, null, 42, {}, "", "VISIBLE_MODEL"])("message metadata handles a missing or invalid model: %j", async (model) => {
+  const message = createAssistantMessage({ content: "Response" })
+  message.message.model = model
+  const output = await renderText(<Box><MessageModel message={message} isTranscriptMode /><MessageTimestamp message={message} isTranscriptMode /></Box>)
+  expect(output.includes("VISIBLE_MODEL")).toBe(model === "VISIBLE_MODEL")
+  expect(output).not.toMatch(/TypeError|undefined|NaN/)
+})
+
+test("reusing an assistant block for text and a provider extension does not replace its cached view with a flag", async () => {
+  const text = createAssistantMessage({ content: "CACHE_TEXT" })
+  // Advisor is a provider extension of the server-tool block shape.
+  const block = { type: "server_tool_use" as const, id: "advisor-cache", name: "advisor", input: {} }
+  const advisor = { ...createAssistantMessage({ content: [block as BetaContentBlock] }), uuid: text.uuid }
+  const props: Omit<React.ComponentProps<typeof Message>, "message"> = {
+    tools: presentationTools, commands: [], addMargin: false, verbose: false,
+    lookups: buildMessageLookups([], []), inProgressToolUseIDs: new Set(), progressMessagesForMessage: [],
+    shouldAnimate: false, shouldShowDot: true, isTranscriptMode: false, isStatic: false,
+  }
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const view = (message: typeof text) => <ThemeProvider initialState="dark">
+    <ClaudeAppStateProvider><Message {...props} message={message} /></ClaudeAppStateProvider>
+  </ThemeProvider>
+  const instance = renderSync(view(advisor), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  try {
+    await waitForScreen(stdout, screen => screen.includes("Advising"))
+    for (let i = 0; i < 2; i++) {
+      instance.rerender(view(text))
+      expect(await waitForScreen(stdout, screen => screen.includes("CACHE_TEXT"))).not.toContain("Advising")
+      instance.rerender(view(advisor))
+      expect(await waitForScreen(stdout, screen => screen.includes("Advising"))).not.toContain("CACHE_TEXT")
+    }
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
 
 test.each([undefined, null, {}, { type: 42 }, { type: "hook_progress" }])("tool activity still renders with an invalid progress payload: %j", async (data) => {
   const messages: ProgressMessage[] = [{ type: "progress", uuid: randomUUID(), data, parentToolUseID: "pending-bash" }]
@@ -1101,7 +1189,7 @@ test("a collapsed Bash activity row expands long stdout and stderr without blank
     expect(ink?.dispatchClick(lines[row]!.indexOf("Ran 1 shell command"), row)).toBe(true)
     await waitForScreen(stdout, screen => screen.includes("LONG_STDOUT_") || screen.includes("LONG_STDERR_"))
     scrollRef.current?.scrollTo(0)
-    const expanded = await waitForScreen(stdout, screen => screen.includes("LONG_STDOUT_0"))
+    const expanded = await waitForScreen(stdout, screen => screen.includes("LONG_STDOUT_0") && screen.includes("TRANSCRIPT_ANCHOR"))
     expect(expanded).toContain("TRANSCRIPT_ANCHOR")
     scrollRef.current?.scrollToBottom()
     await waitForScreen(stdout, screen => screen.includes("LONG_STDERR_79"))

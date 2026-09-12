@@ -20,9 +20,10 @@ type Props = {
   verbose: boolean;
   width: number | string;
   isTranscriptMode?: boolean;
+  shouldCollapseDiffs?: boolean;
 };
 export function UserToolResultMessage(t0: Props): React.ReactNode {
-  const $ = c(28) as unknown[] & {
+  const $ = c(29) as unknown[] & {
   0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
   9: (React.JSX.Element);
   16: (React.JSX.Element);
@@ -37,7 +38,8 @@ export function UserToolResultMessage(t0: Props): React.ReactNode {
     tools,
     verbose,
     width,
-    isTranscriptMode
+    isTranscriptMode,
+    shouldCollapseDiffs
   } = t0;
   const toolUse = useGetToolFromMessages(param.tool_use_id, tools, lookups);
   if (!toolUse) {
@@ -91,8 +93,8 @@ export function UserToolResultMessage(t0: Props): React.ReactNode {
     return t1;
   }
   let t1;
-  if ($[17] !== isTranscriptMode || $[18] !== lookups || $[19] !== message || $[20] !== progressMessagesForMessage || $[21] !== style || $[22] !== toolUse.tool || $[23] !== toolUse.toolUse.id || $[24] !== tools || $[25] !== verbose || $[26] !== width) {
-    t1 = <UserToolSuccessMessage message={message} lookups={lookups} toolUseID={toolUse.toolUse.id} progressMessagesForMessage={progressMessagesForMessage} style={style} tool={toolUse.tool} tools={tools} verbose={verbose} width={width} isTranscriptMode={isTranscriptMode} />;
+  if ($[17] !== isTranscriptMode || $[18] !== lookups || $[19] !== message || $[20] !== progressMessagesForMessage || $[21] !== style || $[22] !== toolUse.tool || $[23] !== toolUse.toolUse.id || $[24] !== tools || $[25] !== verbose || $[26] !== width || $[28] !== shouldCollapseDiffs) {
+    t1 = <UserToolSuccessMessage message={message} lookups={lookups} toolUseID={toolUse.toolUse.id} progressMessagesForMessage={progressMessagesForMessage} style={style} tool={toolUse.tool} tools={tools} verbose={verbose} width={width} isTranscriptMode={isTranscriptMode} shouldCollapseDiffs={shouldCollapseDiffs} />;
     $[17] = isTranscriptMode;
     $[18] = lookups;
     $[19] = message;
@@ -104,6 +106,7 @@ export function UserToolResultMessage(t0: Props): React.ReactNode {
     $[25] = verbose;
     $[26] = width;
     $[27] = t1;
+    $[28] = shouldCollapseDiffs;
   } else {
     t1 = $[27];
   }

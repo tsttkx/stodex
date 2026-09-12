@@ -16,8 +16,7 @@ export function MessageModel(t0: Props): React.ReactNode {
     message,
     isTranscriptMode
   } = t0;
-  const shouldShowModel = isTranscriptMode && message.type === "assistant" && message.message.model && message.message.content.some(_temp);
-  if (!shouldShowModel) {
+  if (!isTranscriptMode || message.type !== "assistant" || typeof message.message.model !== "string" || !message.message.model || !message.message.content.some(_temp)) {
     return null;
   }
   const t1 = stringWidth(message.message.model) + 8;

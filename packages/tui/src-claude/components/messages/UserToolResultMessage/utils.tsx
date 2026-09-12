@@ -1,10 +1,12 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import type { ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import { useMemo } from 'react';
 import { findToolByName, type Tool, type Tools } from '../../../Tool.js';
 import type { buildMessageLookups } from '../../../utils/uiMessages.js';
-export function useGetToolFromMessages(toolUseID: string, tools: Tools, lookups): { tool: Tool; toolUse: ToolUseBlockParam } | null {
-  const $ = _c(7);
+export function useGetToolFromMessages(toolUseID: string, tools: Tools, lookups: ReturnType<typeof buildMessageLookups>): { tool: Tool; toolUse: ToolUseBlockParam } | null {
+  const $ = c(7) as unknown[] & {
+    3: ReturnType<typeof useGetToolFromMessages>;
+    6: NonNullable<ReturnType<typeof useGetToolFromMessages>>;
+  };
   let t0;
   if ($[0] !== lookups.toolUseByToolUseID || $[1] !== toolUseID || $[2] !== tools) {
     bb0: {

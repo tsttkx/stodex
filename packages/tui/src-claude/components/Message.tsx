@@ -1,15 +1,16 @@
-import type { ContentItem } from '../types/message.js'
-import { c as _c } from "react/compiler-runtime";
+import type { ContentItem, RenderableMessage } from '../types/message.js'
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import type { BetaContentBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
-import type { ImageBlockParam, TextBlockParam, ThinkingBlockParam, ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import * as React from 'react';
+import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
+import React from 'react';
 import type { Command } from '../types/command.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Box } from '../ink.js';
 import type { Tools } from '../Tool.js';
 import { type ConnectorTextBlock, isConnectorTextBlock } from '../types/connectorText.js';
-import type { AssistantMessage, AttachmentMessage as AttachmentMessageType, CollapsedReadSearchGroup as CollapsedReadSearchGroupType, GroupedToolUseMessage as GroupedToolUseMessageType, NormalizedUserMessage, ProgressMessage, SystemMessage } from '../types/message.js';
+import type { NormalizedUserMessage, ProgressMessage } from '../types/message.js';
 import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js';
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
 import { logError } from '../utils/log.js';
@@ -31,7 +32,7 @@ import { UserToolResultMessage } from './messages/UserToolResultMessage/UserTool
 import { OffscreenFreeze } from './OffscreenFreeze.js';
 import { ExpandShellOutputProvider } from './shell/ExpandShellOutputContext.js';
 export type Props = {
-  message: NormalizedUserMessage | AssistantMessage | AttachmentMessageType | SystemMessage | GroupedToolUseMessageType | CollapsedReadSearchGroupType;
+  message: RenderableMessage;
   lookups: ReturnType<typeof buildMessageLookups>;
   // TODO: Find a way to remove this, and leave spacing to the consumer
   /** Absolute width for the container Box. When provided, eliminates a wrapper Box in the caller. */
@@ -59,7 +60,24 @@ export type Props = {
   shouldCollapseDiffs?: boolean;
 };
 function MessageImpl(t0: Props): React.ReactNode {
-  const $ = _c(94);
+  const $ = c(95) as unknown[] & {
+    4: React.JSX.Element;
+    21: React.JSX.Element[];
+    37: (param: ContentItem, index: number) => React.JSX.Element;
+    40: React.JSX.Element;
+    43: React.JSX.Element;
+    46: number[];
+    57: React.JSX.Element[];
+    60: React.JSX.Element;
+    63: React.JSX.Element;
+    64: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    67: React.JSX.Element;
+    69: TextBlockParam;
+    74: React.JSX.Element;
+    79: React.JSX.Element;
+    85: React.JSX.Element;
+    93: React.JSX.Element;
+  };
   const {
     message,
     lookups,
@@ -195,7 +213,7 @@ function MessageImpl(t0: Props): React.ReactNode {
         const isLatestBashOutput = latestBashOutputUUID === message.uuid;
         const t2 = containerWidth ?? "100%";
         let t3;
-        if ($[47] !== addMargin || $[48] !== imageIndices || $[49] !== isTranscriptMode || $[50] !== isUserContinuation || $[51] !== lookups || $[52] !== message || $[53] !== progressMessagesForMessage || $[54] !== style || $[55] !== tools || $[56] !== verbose) {
+        if ($[47] !== addMargin || $[48] !== imageIndices || $[49] !== isTranscriptMode || $[50] !== isUserContinuation || $[51] !== lookups || $[52] !== message || $[53] !== progressMessagesForMessage || $[54] !== style || $[55] !== tools || $[56] !== verbose || $[94] !== shouldCollapseDiffs) {
           t3 = message.message.content.map((param_0, index) => <UserMessage key={index} message={message} addMargin={addMargin} tools={tools} progressMessagesForMessage={progressMessagesForMessage} param={param_0} style={style} verbose={verbose} imageIndex={imageIndices[index]} isUserContinuation={isUserContinuation} lookups={lookups} isTranscriptMode={isTranscriptMode} shouldCollapseDiffs={shouldCollapseDiffs} />);
           $[47] = addMargin;
           $[48] = imageIndices;
@@ -208,6 +226,7 @@ function MessageImpl(t0: Props): React.ReactNode {
           $[55] = tools;
           $[56] = verbose;
           $[57] = t3;
+          $[94] = shouldCollapseDiffs;
         } else {
           t3 = $[57];
         }
@@ -239,7 +258,7 @@ function MessageImpl(t0: Props): React.ReactNode {
             return null;
           }
           let t2;
-          if ($[64] === Symbol.for("react.memo_cache_sentinel")) {
+          if ($[64] === MEMO_CACHE_SENTINEL) {
             t2 = <CompactBoundaryMessage />;
             $[64] = t2;
           } else {
@@ -283,7 +302,7 @@ function MessageImpl(t0: Props): React.ReactNode {
           }
         }
         if (message.subtype === "local_command") {
-          let t2;
+          let t2: TextBlockParam;
           if ($[68] !== message.content) {
             t2 = {
               type: "text",
@@ -357,8 +376,17 @@ function MessageImpl(t0: Props): React.ReactNode {
       }
   }
 }
-function UserMessage(t0): React.ReactNode {
-  const $ = _c(21);
+function UserMessage(t0: Pick<Props, 'addMargin' | 'tools' | 'progressMessagesForMessage' | 'style' | 'verbose' | 'lookups' | 'isTranscriptMode' | 'shouldCollapseDiffs'> & {
+  message: NormalizedUserMessage;
+  param: ContentItem;
+  imageIndex?: number;
+  isUserContinuation: boolean;
+}): React.ReactNode {
+  const $ = c(21) as unknown[] & {
+    6: React.JSX.Element;
+    9: React.JSX.Element;
+    20: React.JSX.Element;
+  };
   const {
     message,
     addMargin,
@@ -436,8 +464,21 @@ function UserMessage(t0): React.ReactNode {
       }
   }
 }
-function AssistantMessageBlock(t0): React.ReactNode {
-  const $ = _c(45);
+function AssistantMessageBlock(t0: Pick<Props, 'addMargin' | 'tools' | 'commands' | 'verbose' | 'inProgressToolUseIDs' | 'progressMessagesForMessage' | 'shouldAnimate' | 'shouldShowDot' | 'width' | 'isTranscriptMode' | 'lookups' | 'onOpenRateLimitOptions' | 'lastThinkingBlockId'> & {
+  param: ContentItem | BetaContentBlock | ConnectorTextBlock | AdvisorBlock;
+  inProgressToolCallCount?: number;
+  thinkingBlockId: string;
+  advisorModel?: string;
+}): React.ReactNode {
+  const $ = c(46) as unknown[] & {
+    1: TextBlockParam;
+    8: React.JSX.Element;
+    21: React.JSX.Element;
+    28: React.JSX.Element;
+    30: React.JSX.Element;
+    36: React.JSX.Element;
+    44: React.JSX.Element;
+  };
   const {
     param,
     addMargin,
@@ -459,7 +500,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
   } = t0;
   if (feature("CONNECTOR_TEXT")) {
     if (isConnectorTextBlock(param)) {
-      let t1;
+      let t1: TextBlockParam;
       if ($[0] !== param.connector_text) {
         t1 = {
           type: "text",
@@ -471,7 +512,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
         t1 = $[1];
       }
       let t2;
-      if ($[2] !== addMargin || $[3] !== onOpenRateLimitOptions || $[4] !== shouldShowDot || $[5] !== t1 || $[6] !== verbose || $[7] !== width || $[44] !== isTranscriptMode) {
+      if ($[2] !== addMargin || $[3] !== onOpenRateLimitOptions || $[4] !== shouldShowDot || $[5] !== t1 || $[6] !== verbose || $[7] !== width || $[45] !== isTranscriptMode) {
           t2 = <AssistantTextMessage param={t1} addMargin={addMargin} shouldShowDot={shouldShowDot} verbose={verbose} width={width} isTranscriptMode={isTranscriptMode} onOpenRateLimitOptions={onOpenRateLimitOptions} />;
         $[2] = addMargin;
         $[3] = onOpenRateLimitOptions;
@@ -480,7 +521,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
         $[6] = verbose;
         $[7] = width;
         $[8] = t2;
-        $[44] = isTranscriptMode;
+        $[45] = isTranscriptMode;
       } else {
         t2 = $[8];
       }
@@ -514,7 +555,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
     case "text":
       {
         let t1;
-        if ($[22] !== addMargin || $[23] !== onOpenRateLimitOptions || $[24] !== param || $[25] !== shouldShowDot || $[26] !== verbose || $[27] !== width || $[44] !== isTranscriptMode) {
+        if ($[22] !== addMargin || $[23] !== onOpenRateLimitOptions || $[24] !== param || $[25] !== shouldShowDot || $[26] !== verbose || $[27] !== width || $[45] !== isTranscriptMode) {
           t1 = <AssistantTextMessage param={param} addMargin={addMargin} shouldShowDot={shouldShowDot} verbose={verbose} width={width} isTranscriptMode={isTranscriptMode} onOpenRateLimitOptions={onOpenRateLimitOptions} />;
           $[22] = addMargin;
           $[23] = onOpenRateLimitOptions;
@@ -523,7 +564,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
           $[26] = verbose;
           $[27] = width;
           $[28] = t1;
-          $[44] = isTranscriptMode;
+          $[45] = isTranscriptMode;
         } else {
           t1 = $[28];
         }
@@ -593,14 +634,7 @@ function AssistantMessageBlock(t0): React.ReactNode {
       }
   }
 }
-export function hasThinkingContent(m: {
-  type: string;
-  message?: {
-    content: Array<{
-      type: string;
-    }>;
-  };
-}): boolean {
+export function hasThinkingContent(m: RenderableMessage): boolean {
   if (m.type !== 'assistant' || !m.message) return false;
   return m.message.content.some((b: { type: string; }) => b.type === 'thinking' || b.type === 'redacted_thinking');
 }
@@ -616,6 +650,7 @@ export function areMessagePropsEqual(prev: Props, next: Props): boolean {
   }
   // Verbose toggle changes thinking block visibility/expansion
   if (prev.verbose !== next.verbose) return false;
+  if (prev.shouldCollapseDiffs !== next.shouldCollapseDiffs) return false;
   // Only re-render if this message's "is latest bash output" status changed,
   // not when the global latestBashOutputUUID changes to a different message
   const prevIsLatest = prev.latestBashOutputUUID === prev.message.uuid;

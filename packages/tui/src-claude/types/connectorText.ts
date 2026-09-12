@@ -1,11 +1,9 @@
-import type { ContentBlock } from '@anthropic-ai/sdk/resources/messages.mjs'
-
 /**
  * Claude Code's connector blocks are provider extensions. Stodex does not
  * originate these blocks, but it must preserve them when rendering a
  * transcript returned by a compatible provider.
  */
-export type ConnectorTextBlock = ContentBlock & {
+export type ConnectorTextBlock = {
   type: 'connector_text'
   connector_text: string
   signature?: string

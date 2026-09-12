@@ -1,7 +1,7 @@
 import type { AssistantMessage } from '../types/message.js'
 import type { ContentItem } from '../types/message.js'
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import type { Command } from '../types/command.js';
 import { Box } from '../ink.js';
 import type { Screen } from '../types/screen.js';
@@ -93,7 +93,21 @@ export function hasContentAfterIndex(messages: RenderableMessage[], index: numbe
   return false;
 }
 function MessageRowImpl(t0: Props): React.ReactNode {
-  const $ = _c(64);
+  const $ = c(64) as unknown[] & {
+  5: (boolean);
+  9: (Exclude<RenderableMessage, { type: 'grouped_tool_use' | 'collapsed_read_search' }>);
+  14: (import("../types/message.js").ProgressMessage[]);
+  22: (boolean);
+  25: (boolean);
+  27: ((m: AssistantMessage) => boolean);
+  30: (boolean);
+  33: (boolean);
+  36: (boolean);
+  54: (React.JSX.Element);
+  56: (React.JSX.Element);
+  59: (React.JSX.Element);
+  63: (React.JSX.Element);
+};
   const {
     message: msg,
     isUserContinuation,
@@ -220,7 +234,7 @@ function MessageRowImpl(t0: Props): React.ReactNode {
   }
   let t5;
   if ($[34] !== displayMsg || $[35] !== isTranscriptMode) {
-    t5 = isTranscriptMode && displayMsg.type === "assistant" && displayMsg.message.content.some(_temp) && (displayMsg.timestamp || displayMsg.message.model);
+    t5 = isTranscriptMode && displayMsg.type === "assistant" && displayMsg.message.content.some(_temp) && Boolean(displayMsg.timestamp || typeof displayMsg.message.model === "string" && displayMsg.message.model);
     $[34] = displayMsg;
     $[35] = isTranscriptMode;
     $[36] = t5;

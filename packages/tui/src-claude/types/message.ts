@@ -60,6 +60,7 @@ export type Message =
 
 export type AssistantMessage = MessageBase & {
   type: 'assistant'
+  advisorModel?: string
   message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
 }
 export type AttachmentMessage<T = Attachment> = MessageBase & {
@@ -97,6 +98,7 @@ export type SystemMessage =
   | (SystemMessageBase & { subtype: 'goal_completed'; goalCompletion: GoalCompletion })
 export type UserMessage = MessageBase & {
   type: 'user'
+  planContent?: string
   message: NonNullable<MessageBase['message']> & { content: string | TypedMessageContent }
   imagePasteIds?: number[]
 }
@@ -251,11 +253,4 @@ export type CollapsedReadSearchGroup = {
   [key: string]: unknown
 }
 
-export type RenderableMessage =
-  | AssistantMessage
-  | NormalizedUserMessage
-  | (Message & { type: 'system' })
-  | (Message & { type: 'attachment'; attachment: { type: string; [key: string]: unknown } })
-  | (Message & { type: 'progress' })
-  | GroupedToolUseMessage
-  | CollapsedReadSearchGroup
+export type RenderableMessage = Exclude<NormalizedMessage, ProgressMessage>
