@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import figures from 'figures';
-import * as React from 'react';
+import React from 'react';
 import { Suspense, use } from 'react';
 import { getSessionId } from '../../bootstrap/state.js';
 import type { LocalJSXCommandContext } from '../../types/command.js';
@@ -57,7 +58,12 @@ export async function buildDiagnostics(): Promise<Diagnostic[]> {
 function PropertyValue(t0: {
   value: Property['value']
 }): React.ReactNode {
-  const $ = _c(8);
+  const $ = c(8) as unknown[] & {
+  1: React.JSX.Element[];
+  3: (item: React.ReactNode, index: number) => React.JSX.Element;
+  5: (React.JSX.Element);
+  7: (React.JSX.Element);
+};
   const {
     value
   } = t0;
@@ -66,7 +72,7 @@ function PropertyValue(t0: {
     if ($[0] !== value) {
       let t2;
       if ($[2] !== value.length) {
-        t2 = (item, i) => <Text key={i}>{item}{i < value.length - 1 ? "," : ""}</Text>;
+        t2 = (item: React.ReactNode, i: number) => <Text key={i}>{item}{i < value.length - 1 ? "," : ""}</Text>;
         $[2] = value.length;
         $[3] = t2;
       } else {
@@ -102,7 +108,16 @@ function PropertyValue(t0: {
   return value;
 }
 export function Status(t0: Props): React.ReactNode {
-  const $ = _c(20);
+  const $ = c(20) as unknown[] & {
+  0: (Property[]) | typeof MEMO_CACHE_SENTINEL;
+  5: (Property[]);
+  7: (Property[][]);
+  9: ((false | React.JSX.Element)[]);
+  11: (React.JSX.Element);
+  15: (React.JSX.Element);
+  16: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  19: (React.JSX.Element);
+};
   const {
     context,
     diagnosticsPromise
@@ -111,7 +126,7 @@ export function Status(t0: Props): React.ReactNode {
   const mcp = useAppState(_temp2);
   const [theme] = useTheme();
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = buildPrimarySection();
     $[0] = t1;
   } else {
@@ -170,7 +185,7 @@ export function Status(t0: Props): React.ReactNode {
     t6 = $[15];
   }
   let t7;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[16] === MEMO_CACHE_SENTINEL) {
     t7 = <Text dimColor={true}><ConfigurableShortcutHint action="confirm:no" context="Settings" fallback="Esc" description="cancel" /></Text>;
     $[16] = t7;
   } else {
@@ -187,10 +202,10 @@ export function Status(t0: Props): React.ReactNode {
   }
   return t8;
 }
-function _temp4(properties, i) {
+function _temp4(properties: Property[], i: number) {
   return properties.length > 0 && <Box key={i} flexDirection="column">{properties.map(_temp3)}</Box>;
 }
-function _temp3(t0, j) {
+function _temp3(t0: Property, j: number) {
   const {
     label,
     value
@@ -206,7 +221,11 @@ function _temp(s: AppState) {
 function Diagnostics(t0: {
   promise: Promise<Diagnostic[]>
 }): React.ReactNode {
-  const $ = _c(5);
+  const $ = c(5) as unknown[] & {
+  0: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  2: (React.JSX.Element[]);
+  4: (React.JSX.Element);
+};
   const {
     promise
   } = t0;
@@ -215,7 +234,7 @@ function Diagnostics(t0: {
     return null;
   }
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = <Text bold={true}>System Diagnostics</Text>;
     $[0] = t1;
   } else {

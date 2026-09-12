@@ -1,11 +1,12 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 /**
  * SelectMatcherMode shows the configured matchers for a selected hook event.
  *
  * The /hooks menu is read-only: this view no longer offers "add new matcher"
  * and simply lets the user drill into each matcher to see its hooks.
  */
-import * as React from 'react';
+import React from 'react';
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js';
 import { Box, Text } from '../../ink.js';
 import { type HookSource, hookSourceInlineDisplayString, type IndividualHookConfig } from '../../utils/hooks/hooksSettings.js';
@@ -26,7 +27,16 @@ type Props = {
   onCancel: () => void;
 };
 export function SelectMatcherMode(t0: Props): React.ReactNode {
-  const $ = _c(25);
+  const $ = c(25) as unknown[] & {
+  3: MatcherWithSource[];
+  6: (matcher: string) => MatcherWithSource;
+  7: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  11: (React.JSX.Element);
+  13: ({ label: string; value: string; description: string; }[]);
+  15: ((value: string) => void);
+  19: (React.JSX.Element);
+  24: (React.JSX.Element);
+};
   const {
     selectedEvent,
     matchersForSelectedEvent,
@@ -39,7 +49,7 @@ export function SelectMatcherMode(t0: Props): React.ReactNode {
   if ($[0] !== hooksByEventAndMatcher || $[1] !== matchersForSelectedEvent || $[2] !== selectedEvent) {
     let t2;
     if ($[4] !== hooksByEventAndMatcher || $[5] !== selectedEvent) {
-      t2 = matcher => {
+      t2 = (matcher: string) => {
         const hooks = hooksByEventAndMatcher[selectedEvent]?.[matcher] || [];
         const sources = Array.from(new Set(hooks.map(_temp)));
         return {
@@ -66,7 +76,7 @@ export function SelectMatcherMode(t0: Props): React.ReactNode {
   if (matchersForSelectedEvent.length === 0) {
     const t2 = `${selectedEvent} - Matchers`;
     let t3;
-    if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[7] === MEMO_CACHE_SENTINEL) {
       t3 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Claude.</Text></Box>;
       $[7] = t3;
     } else {

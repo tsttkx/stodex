@@ -1,6 +1,7 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
-import * as React from 'react';
+import React from 'react';
 import { Suspense, useState } from 'react';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
@@ -20,7 +21,16 @@ type Props = {
   defaultTab: 'Status' | 'Config' | 'Usage' | 'Gates';
 };
 export function Settings(t0: Props): React.ReactNode {
-  const $ = _c(25);
+  const $ = c(25) as unknown[] & {
+  14: React.JSX.Element[];
+  18: React.JSX.Element[];
+  2: (() => void);
+  4: ({ context: string; isActive: boolean; });
+  7: (React.JSX.Element);
+  11: (React.JSX.Element);
+  12: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  24: (React.JSX.Element);
+};
   const {
     onClose,
     context,
@@ -87,13 +97,13 @@ export function Settings(t0: Props): React.ReactNode {
     t5 = $[11];
   }
   let t6;
-  if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[12] === MEMO_CACHE_SENTINEL) {
     t6 = <Tab key="usage" title="Usage"><Usage /></Tab>;
     $[12] = t6;
   } else {
     t6 = $[12];
   }
-  let t7;
+  let t7: React.JSX.Element[];
   if ($[13] !== contentHeight) {
     t7 = ([]);
     $[13] = contentHeight;

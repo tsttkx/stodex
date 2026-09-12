@@ -1,11 +1,12 @@
 import type { TaskState } from '../../tasks/types.js'
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
 import { mkdir } from 'fs/promises';
 import { join } from 'path';
-import * as React from 'react';
+import React from 'react';
 import { use, useEffect, useState } from 'react';
 import { getOriginalCwd } from '../../bootstrap/state.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
@@ -44,7 +45,31 @@ type Props = {
   onCancel: () => void;
 };
 export function MemoryFileSelector(t0: Props): React.ReactNode {
-  const $ = _c(58);
+  const $ = c(58) as unknown[] & {
+  45: (value: string) => void;
+  0: ({ label: string; value: string; description: string; }) | typeof MEMO_CACHE_SENTINEL;
+  1: ({ label: string; value: string; description: string; }) | typeof MEMO_CACHE_SENTINEL;
+  3: (string);
+  5: (() => void);
+  8: (boolean[]);
+  11: (string);
+  13: (() => void);
+  15: (() => void);
+  16: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  20: (() => void);
+  22: ({ context: string; isActive: boolean; });
+  24: (() => void);
+  26: ({ context: string; isActive: boolean; });
+  27: (() => void) | typeof MEMO_CACHE_SENTINEL;
+  29: ({ context: string; isActive: boolean; });
+  31: (React.JSX.Element);
+  34: (React.JSX.Element);
+  40: (false | React.JSX.Element);
+  43: (React.JSX.Element);
+  47: (() => void);
+  54: (React.JSX.Element);
+  57: (React.JSX.Element);
+};
   const {
     onSelect,
     onCancel
@@ -119,7 +144,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   const agentDefinitions = useAppState(_temp3);
   if (isAutoMemoryEnabled()) {
     let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[0] === MEMO_CACHE_SENTINEL) {
       t1 = {
         label: "Open auto-memory folder",
         value: `${OPEN_FOLDER_PREFIX}${getAutoMemPath()}`,
@@ -132,7 +157,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
     folderOptions.push(t1);
     if (feature("TEAMMEM") && teamMemPaths.isTeamMemoryEnabled()) {
       let t2;
-      if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[1] === MEMO_CACHE_SENTINEL) {
         t2 = {
           label: "Open team memory folder",
           value: `${OPEN_FOLDER_PREFIX}${teamMemPaths.getTeamMemPath()}`,
@@ -244,7 +269,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   const handleToggleAutoDream = t6;
   useExitOnCtrlCDWithKeybindings();
   let t7;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[16] === MEMO_CACHE_SENTINEL) {
     t7 = {
       context: "Confirmation"
     };
@@ -306,7 +331,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   }
   useKeybinding("select:next", t10, t11);
   let t12;
-  if ($[27] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[27] === MEMO_CACHE_SENTINEL) {
     t12 = () => {
       setFocusedToggle(_temp7);
     };
@@ -368,7 +393,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   }
   let t20;
   if ($[44] !== onSelect) {
-    t20 = value => {
+    t20 = (value: string) => {
       if (value.startsWith(OPEN_FOLDER_PREFIX)) {
         const folderPath = value.slice(OPEN_FOLDER_PREFIX.length);
         mkdir(folderPath, {

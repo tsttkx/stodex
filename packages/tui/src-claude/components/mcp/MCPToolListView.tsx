@@ -1,5 +1,6 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Text } from '../../ink.js';
 import { extractMcpToolDisplayName, getMcpDisplayName } from '../../services/mcp/mcpStringUtils.js';
@@ -19,7 +20,15 @@ type Props = {
   onBack: () => void;
 };
 export function MCPToolListView(t0: Props): React.ReactNode {
-  const $ = _c(21);
+  const $ = c(21) as unknown[] & {
+  6: { label: string; value: string; description: string | undefined; descriptionColor: 'error' | 'success' | undefined }[];
+  8: (tool: Tool, index: number) => { label: string; value: string; description: string | undefined; descriptionColor: 'error' | 'success' | undefined };
+  0: ([]) | typeof MEMO_CACHE_SENTINEL;
+  3: (Tool[]);
+  10: (string);
+  15: (React.JSX.Element);
+  20: (React.JSX.Element);
+};
   const {
     server,
     onSelectTool,
@@ -30,7 +39,7 @@ export function MCPToolListView(t0: Props): React.ReactNode {
   bb0: {
     if (server.client.type !== "connected") {
       let t2: [];
-      if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[0] === MEMO_CACHE_SENTINEL) {
         t2 = [];
         $[0] = t2;
       } else {
@@ -55,7 +64,7 @@ export function MCPToolListView(t0: Props): React.ReactNode {
   if ($[4] !== server.name || $[5] !== serverTools) {
     let t3;
     if ($[7] !== server.name) {
-      t3 = (tool, index) => {
+      t3 = (tool: Tool, index: number): { label: string; value: string; description: string | undefined; descriptionColor: 'error' | 'success' | undefined } => {
         const toolName = getMcpDisplayName(tool.name, server.name);
         const fullDisplayName = tool.userFacingName ? tool.userFacingName({}) : toolName;
         const displayName = extractMcpToolDisplayName(fullDisplayName);
@@ -133,7 +142,7 @@ export function MCPToolListView(t0: Props): React.ReactNode {
   }
   return t8;
 }
-function _temp2(exitState) {
+function _temp2(exitState: Parameters<NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>>[0]) {
   return exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline><KeyboardShortcutHint shortcut={"\u2191\u2193"} action="navigate" /><KeyboardShortcutHint shortcut="Enter" action="select" /><ConfigurableShortcutHint action="confirm:no" context="Confirmation" fallback="Esc" description="back" /></Byline>;
 }
 function _temp(s: AppState) {

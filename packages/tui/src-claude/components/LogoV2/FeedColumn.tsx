@@ -1,5 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
-import * as React from 'react';
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { Box } from '../../ink.js';
 import { Divider } from '../design-system/Divider.js';
 import type { FeedConfig } from './Feed.js';
@@ -9,7 +9,12 @@ type FeedColumnProps = {
   maxWidth: number;
 };
 export function FeedColumn(t0: FeedColumnProps): React.ReactNode {
-  const $ = _c(10);
+  const $ = c(10) as unknown[] & {
+  4: React.JSX.Element[];
+  7: (feed: FeedConfig, index: number) => React.JSX.Element;
+  1: (number);
+  9: (React.JSX.Element);
+};
   const {
     feeds,
     maxWidth
@@ -29,7 +34,7 @@ export function FeedColumn(t0: FeedColumnProps): React.ReactNode {
   if ($[2] !== actualWidth || $[3] !== feeds) {
     let t3;
     if ($[5] !== actualWidth || $[6] !== feeds.length) {
-      t3 = (feed_0, index) => <React.Fragment key={index}><Feed config={feed_0} actualWidth={actualWidth} />{index < feeds.length - 1 && <Divider color="claude" width={actualWidth} />}</React.Fragment>;
+      t3 = (feed_0: FeedConfig, index: number) => <React.Fragment key={index}><Feed config={feed_0} actualWidth={actualWidth} />{index < feeds.length - 1 && <Divider color="claude" width={actualWidth} />}</React.Fragment>;
       $[5] = actualWidth;
       $[6] = feeds.length;
       $[7] = t3;

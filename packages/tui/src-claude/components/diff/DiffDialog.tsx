@@ -1,10 +1,11 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import type { StructuredPatchHunk } from 'diff';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandResultDisplay } from '../../types/command.js';
 import { useRegisterOverlay } from '../../context/overlayContext.js';
 import { type DiffData, useDiffData } from '../../hooks/useDiffData.js';
-import { type TurnDiff, useTurnDiffs } from '../../hooks/useTurnDiffs.js';
+import { type TurnDiff, type TurnFileDiff, useTurnDiffs } from '../../hooks/useTurnDiffs.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
 import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
@@ -53,7 +54,32 @@ function turnDiffToDiffData(turn: TurnDiff): DiffData {
   };
 }
 export function DiffDialog(t0: Props): React.ReactNode {
-  const $ = _c(73);
+  const $ = c(73) as unknown[] & {
+  54: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+  0: DiffSource | typeof MEMO_CACHE_SENTINEL;
+  2: DiffSource[];
+  5: (DiffData);
+  8: (StructuredPatchHunk[]);
+  11: (() => void);
+  12: (number[]);
+  14: (() => void);
+  15: (number[]);
+  18: (() => void);
+  19: (() => void);
+  21: (() => void);
+  24: (() => void);
+  26: (() => void);
+  29: (() => void);
+  36: ({ "diff:previousSource": () => void; "diff:nextSource": () => void; "diff:back": () => void; "diff:viewDetails": () => void; "diff:previousFile": () => void; "diff:nextFile": () => void; });
+  37: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  39: (React.JSX.Element | null);
+  42: (React.JSX.Element | null);
+  44: ("" | React.JSX.Element);
+  47: (React.JSX.Element);
+  50: (() => void);
+  65: (React.JSX.Element);
+  72: (React.JSX.Element);
+};
   const {
     messages,
     onDone
@@ -63,8 +89,8 @@ export function DiffDialog(t0: Props): React.ReactNode {
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [sourceIndex, setSourceIndex] = useState<number>(0);
-  let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: DiffSource;
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = {
       type: "current"
     };
@@ -238,7 +264,7 @@ export function DiffDialog(t0: Props): React.ReactNode {
     t15 = $[36];
   }
   let t16;
-  if ($[37] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[37] === MEMO_CACHE_SENTINEL) {
     t16 = {
       context: "DiffDialog"
     };
@@ -328,7 +354,7 @@ export function DiffDialog(t0: Props): React.ReactNode {
   const handleCancel = t22;
   let t23;
   if ($[51] !== dismissShortcut || $[52] !== sources.length || $[53] !== viewMode) {
-    t23 = exitState => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : viewMode === "list" ? <Byline>{sources.length > 1 && <Text>←/→ source</Text>}<Text>↑/↓ select</Text><Text>Enter view</Text><Text>{dismissShortcut} close</Text></Byline> : <Byline><Text>← back</Text><Text>{dismissShortcut} close</Text></Byline>;
+    t23 = (exitState: Parameters<NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>>[0]) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : viewMode === "list" ? <Byline>{sources.length > 1 && <Text>←/→ source</Text>}<Text>↑/↓ select</Text><Text>Enter view</Text><Text>{dismissShortcut} close</Text></Byline> : <Byline><Text>← back</Text><Text>{dismissShortcut} close</Text></Byline>;
     $[51] = dismissShortcut;
     $[52] = sources.length;
     $[53] = viewMode;
@@ -368,13 +394,13 @@ export function DiffDialog(t0: Props): React.ReactNode {
   }
   return t25;
 }
-function _temp3(prev_1) {
+function _temp3(prev_1: number) {
   return Math.max(0, prev_1 - 1);
 }
-function _temp2(prev) {
+function _temp2(prev: number) {
   return Math.max(0, prev - 1);
 }
-function _temp(turn: TurnDiff) {
+function _temp(turn: TurnDiff): DiffSource {
   return {
     type: "turn",
     turn
