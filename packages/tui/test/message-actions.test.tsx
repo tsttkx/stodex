@@ -7,6 +7,16 @@ import { MessageSelector } from "../src-ink/MessageSelector"
 import { MessageActionsBar, copyTextOf, isNavigableMessage, selectableUserMessage } from "../src-ink/message-actions"
 import type { MessageBundle } from "../src-ink/state"
 
+test("native system message copying falls back when optional content is absent", async () => {
+  const { copyTextOf } = await import("../src-claude/components/messageActions")
+  const message = { type: "system" as const, subtype: "agents_killed" as const,
+    uuid: "00000000-0000-4000-8000-000000000001" as const }
+  expect(copyTextOf(message)).toBe("agents_killed")
+  expect(copyTextOf({ ...message, content: undefined })).toBe("agents_killed")
+  expect(copyTextOf({ ...message, content: "Stopped" })).toBe("Stopped")
+  expect(copyTextOf({ ...message, content: "" })).toBe("")
+})
+
 test("message actions preserve Claude copy and navigation predicates", () => {
   const user = bundle("user", "Inspect this file")
   const assistant = bundle("assistant", "Done")

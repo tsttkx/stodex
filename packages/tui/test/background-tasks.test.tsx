@@ -17,7 +17,23 @@ import { buildTaskViewModel, PANEL_GRACE_MS } from "../src-ink/tasks/model"
 import type { LocalAgentTask } from "../src-ink/tasks/types"
 import { ToolMessage } from "../src-ink/tool-message"
 import { UserAgentNotificationMessage } from "../src-claude/components/messages/UserAgentNotificationMessage"
+import { BackgroundTask } from "../src-claude/components/tasks/BackgroundTask"
+import type { LocalWorkflowTaskState } from "../src-claude/tasks/LocalWorkflowTask/types"
 import type { TuiInput } from "../src-ink/types"
+
+test.each([
+  [undefined, "running"], [0, "0agents"], [1, "1agent"], [2, "2agents"],
+] as const)("native workflow task handles agent count %s", async (agentCount, label) => {
+  const task: LocalWorkflowTaskState = {
+    id: "workflow-starting", type: "local_workflow", status: "running",
+    workflowName: "review-ui", workflowFile: "review-ui.js", description: "Review workflow UI",
+    agentCount, startTime: 1, outputFile: "", outputOffset: 0, notified: false,
+  }
+  const output = await renderText(<BackgroundTask task={task} />)
+  expect(output).toContain("review-ui")
+  expect(output).toContain(label)
+  expect(output).not.toContain("undefined")
+})
 
 test("task model admits running foreground and background Agents while excluding workflow sessions", () => {
   const now = Date.now()

@@ -265,7 +265,7 @@ export function BackgroundTask(t0: Props): React.ReactNode {
         }
         let t3;
         if ($[57] !== task.agentCount || $[58] !== task.status) {
-          t3 = task.status === "running" ? `${task.agentCount} ${plural(task.agentCount, "agent")}` : task.status === "completed" ? "done" : undefined;
+          t3 = task.status === "running" && task.agentCount !== undefined ? `${task.agentCount} ${plural(task.agentCount, "agent")}` : task.status === "completed" ? "done" : undefined;
           $[57] = task.agentCount;
           $[58] = task.status;
           $[59] = t3;
