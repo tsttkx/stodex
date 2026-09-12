@@ -4,11 +4,11 @@
  */
 
 import type {
-  BetaContentBlock,
   BetaWebSearchTool20250305,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js'
 import { queryModelWithStreaming } from 'src/services/api/claude.js'
+import type { ContentItem } from 'src/types/message.js'
 import {
   createTrace,
   endTrace,
@@ -93,7 +93,7 @@ export class ApiSearchAdapter implements WebSearchAdapter {
       },
     })
 
-    const allContentBlocks: BetaContentBlock[] = []
+    const allContentBlocks: ContentItem[] = []
     let currentToolUseId: string | null = null
     let currentToolUseJson = ''
     const toolUseQueries = new Map<string, string>()
@@ -101,30 +101,13 @@ export class ApiSearchAdapter implements WebSearchAdapter {
 
     for await (const event of queryStream) {
       if (event.type === 'assistant') {
-        const msg = event as { message: { content: BetaContentBlock[] } }
+        const msg = event
         allContentBlocks.push(...msg.message.content)
         continue
       }
 
       if (event.type === 'stream_event') {
-        const streamEvt = event as {
-          event?: {
-            type: string
-            content_block?: {
-              type: string
-              id?: string
-              tool_use_id?: string
-              content?: unknown
-              [key: string]: unknown
-            }
-            delta?: {
-              type: string
-              partial_json?: string
-              [key: string]: unknown
-            }
-            [key: string]: unknown
-          }
-        }
+        const streamEvt = event
 
         if (streamEvt.event?.type === 'content_block_start') {
           const contentBlock = streamEvt.event.content_block
@@ -190,7 +173,7 @@ export class ApiSearchAdapter implements WebSearchAdapter {
   }
 }
 
-function extractSearchResults(blocks: BetaContentBlock[]): SearchResult[] {
+function extractSearchResults(blocks: ContentItem[]): SearchResult[] {
   const results: SearchResult[] = []
 
   for (const block of blocks) {

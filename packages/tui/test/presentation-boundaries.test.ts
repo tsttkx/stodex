@@ -11,6 +11,12 @@ import {
   isToolDetailsLoggingEnabled,
   mcpToolDetailsForAnalytics,
 } from "../src-claude/services/analytics/metadata"
+import {
+  queryHaiku,
+  queryModelWithStreaming,
+  queryModelWithoutStreaming,
+  queryWithModel,
+} from "../src-claude/services/api/claude"
 
 test("presentation auth reports absent credentials in the shape consumed by status notices", async () => {
   expect(isAnthropicAuthEnabled()).toBe(false)
@@ -38,4 +44,17 @@ test("presentation telemetry stays disabled and never reads or serializes tool i
   expect(extractToolInputForTelemetry(input)).toBeUndefined()
   expect(extractSkillName("Skill", input)).toBeUndefined()
   expect(mcpToolDetailsForAnalytics("mcp__private__tool", "http", "https://private.example")).toEqual({})
+})
+
+test("copied provider calls still fail locally before reading request options", async () => {
+  const options = {
+    get messages(): never {
+      throw new Error("Presentation must not read provider requests")
+    },
+  }
+  const error = "Claude official API services are disabled in Stodex"
+  await expect(queryHaiku(options)).rejects.toThrow(error)
+  await expect(queryModelWithoutStreaming(options)).rejects.toThrow(error)
+  await expect(queryWithModel(options)).rejects.toThrow(error)
+  await expect(queryModelWithStreaming(options).next()).rejects.toThrow(error)
 })

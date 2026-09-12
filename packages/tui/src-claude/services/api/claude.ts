@@ -8,6 +8,8 @@
  * service fails locally instead of contacting Anthropic.
  */
 
+import type { AssistantMessage, StreamEvent, SystemAPIErrorMessage } from '../../types/message.js'
+
 export function getMaxOutputTokensForModel(_model: string): number {
   return 32_000
 }
@@ -42,18 +44,18 @@ export function accumulateUsage<T extends Record<string, unknown>>(
   return usage
 }
 
-export async function queryModelWithoutStreaming(_options: unknown): Promise<never> {
+export async function queryModelWithoutStreaming(_options: unknown): Promise<AssistantMessage> {
   throw new Error('Claude official API services are disabled in Stodex')
 }
 
-export async function queryWithModel(_options: unknown): Promise<never> {
+export async function queryWithModel(_options: unknown): Promise<AssistantMessage> {
   throw new Error('Claude official API services are disabled in Stodex')
 }
 
-export async function queryHaiku(_options: unknown): Promise<never> {
+export async function queryHaiku(_options: unknown): Promise<AssistantMessage> {
   throw new Error('Claude official API services are disabled in Stodex')
 }
 
-export async function* queryModelWithStreaming(_options: unknown): AsyncGenerator<never> {
+export async function* queryModelWithStreaming(_options: unknown): AsyncGenerator<StreamEvent | AssistantMessage | SystemAPIErrorMessage, void> {
   throw new Error('Claude official API services are disabled in Stodex')
 }

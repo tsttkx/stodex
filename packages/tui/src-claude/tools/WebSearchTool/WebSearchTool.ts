@@ -1,9 +1,9 @@
 import type {
-  BetaContentBlock,
   BetaWebSearchTool20250305,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { getAPIProvider } from 'src/utils/model/providers.js'
 import type { PermissionResult } from 'src/utils/permissions/PermissionResult.js'
+import type { ContentItem } from '../../types/message.js'
 import { z } from 'zod/v4'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { queryModelWithStreaming } from '../../services/api/claude.js'
@@ -84,7 +84,7 @@ function makeToolSchema(input: Input): BetaWebSearchTool20250305 {
 }
 
 function makeOutputFromSearchResponse(
-  result: BetaContentBlock[],
+  result: ContentItem[],
   query: string,
   durationSeconds: number,
 ): Output {
@@ -290,7 +290,7 @@ export const WebSearchTool = buildTool({
       },
     })
 
-    const allContentBlocks: BetaContentBlock[] = []
+    const allContentBlocks: ContentItem[] = []
     let currentToolUseId = null
     let currentToolUseJson = ''
     let progressCounter = 0
