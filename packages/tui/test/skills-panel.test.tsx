@@ -163,6 +163,10 @@ test("empty search results cannot toggle the former selection", async () => {
     await view.key("missing", () => view.text().includes("No matching skills"))
     await view.key("\u001b")
     view.stdin.write("\r")
+    // Enter is a no-op with an empty list. Let it reach the input handler
+    // before sending Esc, without waiting for a redraw that need not occur.
+    await Bun.sleep(100)
+    expect(view.saves).toEqual([])
     await view.key("\u001b", () => view.result.closed)
     expect(view.saves).toEqual([])
     expect(view.text()).not.toContain("❯")
