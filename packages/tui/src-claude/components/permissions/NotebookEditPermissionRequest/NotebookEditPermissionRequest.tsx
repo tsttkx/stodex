@@ -1,4 +1,4 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
 import { basename } from 'path';
 import React from 'react';
 import type { z } from 'zod/v4';
@@ -10,7 +10,29 @@ import type { PermissionRequestProps } from '../types.js';
 import { NotebookEditToolDiff } from './NotebookEditToolDiff.js';
 type NotebookEditInput = z.infer<typeof NotebookEditTool.inputSchema>;
 export function NotebookEditPermissionRequest(props: PermissionRequestProps): React.ReactNode {
-  const $ = _c(52);
+  const $ = c(52) as unknown[] & {
+  7: typeof FilePermissionDialog;
+  5: typeof Text;
+  6: typeof Text;
+  8: (string);
+  9: (string);
+  10: ({ notebook_path: string; new_source: string; cell_id?: string | undefined; cell_type?: "code" | "markdown" | undefined; edit_mode?: "replace" | "insert" | "delete" | undefined; });
+  11: (boolean);
+  12: (string);
+  13: (string);
+  14: (string);
+  15: (string);
+  16: (string);
+  17: PermissionRequestProps['toolUseConfirm'];
+  18: PermissionRequestProps['toolUseContext'];
+  19: (() => void);
+  20: (() => void);
+  21: PermissionRequestProps['workerBadge'];
+  25: (React.JSX.Element);
+  31: (React.JSX.Element);
+  39: (React.JSX.Element);
+  51: (React.JSX.Element);
+};
   const parseInput = _temp;
   let T0;
   let T1;
@@ -151,7 +173,7 @@ export function NotebookEditPermissionRequest(props: PermissionRequestProps): Re
   }
   return t15;
 }
-function _temp(input) {
+function _temp(input: unknown) {
   const result = NotebookEditTool.inputSchema.safeParse(input);
   if (!result.success) {
     logError(new Error(`Failed to parse notebook edit input: ${result.error.message}`));

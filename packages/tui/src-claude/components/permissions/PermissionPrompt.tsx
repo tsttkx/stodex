@@ -1,5 +1,6 @@
 import type { AppState } from '../../state/AppStateStore.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { Box, Text } from '../../ink.js';
 import type { KeybindingAction } from '../../keybindings/types.js';
@@ -44,7 +45,22 @@ const DEFAULT_PLACEHOLDERS: Record<FeedbackType, string> = {
  * - Transforming options to Select-compatible format
  */
 export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>): React.ReactNode {
-  const $ = _c(54);
+  const $ = c(54) as unknown[] & {
+  41: (value: T) => void;
+  35: React.ReactNode;
+  26: (value: T) => void;
+  17: (value: T) => void;
+  11: (option: PermissionPromptOption<T>) => OptionWithDescription<T>;
+  8: OptionWithDescription<T>[];
+  4: (option: PermissionPromptOption<T>) => boolean;
+  2: (PermissionPromptOption<T> | undefined);
+  29: (Record<string, () => void>);
+  30: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
+  33: (() => void);
+  47: (React.JSX.Element);
+  49: (React.JSX.Element);
+  53: (React.JSX.Element);
+};
   const {
     options,
     onSelect,
@@ -65,7 +81,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   if ($[0] !== focusedValue || $[1] !== options) {
     let t3;
     if ($[3] !== focusedValue) {
-      t3 = opt => opt.value === focusedValue;
+      t3 = (opt: PermissionPromptOption<T>) => opt.value === focusedValue;
       $[3] = focusedValue;
       $[4] = t3;
     } else {
@@ -85,7 +101,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   if ($[5] !== acceptInputMode || $[6] !== options || $[7] !== rejectInputMode) {
     let t4;
     if ($[9] !== acceptInputMode || $[10] !== rejectInputMode) {
-      t4 = opt_0 => {
+      t4 = (opt_0: PermissionPromptOption<T>): OptionWithDescription<T> => {
         const {
           value,
           label,
@@ -136,7 +152,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   const selectOptions = t3;
   let t4;
   if ($[12] !== acceptInputMode || $[13] !== options || $[14] !== rejectInputMode || $[15] !== toolAnalyticsContext?.isMcp || $[16] !== toolAnalyticsContext?.toolName) {
-    t4 = value_0 => {
+    t4 = (value_0: T) => {
       const option = options.find(opt_1 => opt_1.value === value_0);
       if (!option?.feedbackConfig) {
         return;
@@ -182,7 +198,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   const handleInputModeToggle = t4;
   let t5;
   if ($[18] !== acceptFeedback || $[19] !== acceptFeedbackModeEntered || $[20] !== onSelect || $[21] !== options || $[22] !== rejectFeedback || $[23] !== rejectFeedbackModeEntered || $[24] !== toolAnalyticsContext?.isMcp || $[25] !== toolAnalyticsContext?.toolName) {
-    t5 = value_1 => {
+    t5 = (value_1: T) => {
       const option_0 = options.find(opt_2 => opt_2.value === value_1);
       if (!option_0) {
         return;
@@ -240,7 +256,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   }
   const keybindingHandlers = handlers;
   let t6;
-  if ($[30] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[30] === MEMO_CACHE_SENTINEL) {
     t6 = {
       context: "Confirmation"
     };
@@ -273,7 +289,7 @@ export function PermissionPrompt<T extends string>(t0: PermissionPromptProps<T>)
   }
   let t9;
   if ($[36] !== acceptFeedback || $[37] !== acceptInputMode || $[38] !== options || $[39] !== rejectFeedback || $[40] !== rejectInputMode) {
-    t9 = value_2 => {
+    t9 = (value_2: T) => {
       const newOption = options.find(opt_4 => opt_4.value === value_2);
       if (newOption?.feedbackConfig?.type !== "accept" && acceptInputMode && !acceptFeedback.trim()) {
         setAcceptInputMode(false);

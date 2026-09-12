@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback, useMemo } from 'react';
 import { logError } from 'src/utils/log.js';
 import { getOriginalCwd } from '../../../bootstrap/state.js';
@@ -16,7 +17,31 @@ import type { PermissionRequestProps } from '../types.js';
 import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js';
 type SkillOptionValue = 'yes' | 'yes-exact' | 'yes-prefix' | 'no';
 export function SkillPermissionRequest(props: PermissionRequestProps): React.ReactNode {
-  const $ = _c(51);
+  const $ = c(51) as unknown[] & {
+  20: string;
+  28: (value: SkillOptionValue, feedback?: string) => void;
+  1: (string);
+  2: UnaryEvent | typeof MEMO_CACHE_SENTINEL;
+  3: (string) | typeof MEMO_CACHE_SENTINEL;
+  4: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  5: PermissionPromptOption<SkillOptionValue>[] | typeof MEMO_CACHE_SENTINEL;
+  7: (PermissionPromptOption<SkillOptionValue>[]);
+  8: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  10: PermissionPromptOption<SkillOptionValue>;
+  12: (React.JSX.Element);
+  13: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  15: PermissionPromptOption<SkillOptionValue>;
+  16: PermissionPromptOption<SkillOptionValue> | typeof MEMO_CACHE_SENTINEL;
+  18: (PermissionPromptOption<SkillOptionValue>[]);
+  23: ToolAnalyticsContext;
+  32: (() => void);
+  33: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  35: (React.JSX.Element);
+  37: (React.JSX.Element);
+  42: (React.JSX.Element);
+  45: (React.JSX.Element);
+  50: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     onDone,
@@ -34,8 +59,8 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   }
   const skill = t0;
   const commandObj = toolUseConfirm.permissionResult.behavior === "ask" && toolUseConfirm.permissionResult.metadata && "command" in toolUseConfirm.permissionResult.metadata ? toolUseConfirm.permissionResult.metadata.command : undefined;
-  let t1;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  let t1: UnaryEvent;
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t1 = {
       completion_type: "tool_use_single",
       language_name: "none"
@@ -47,7 +72,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   const unaryEvent = t1;
   usePermissionRequestLogging(toolUseConfirm, unaryEvent);
   let t2;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[3] === MEMO_CACHE_SENTINEL) {
     t2 = getOriginalCwd();
     $[3] = t2;
   } else {
@@ -55,15 +80,15 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   }
   const originalCwd = t2;
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = shouldShowAlwaysAllowOptions();
     $[4] = t3;
   } else {
     t3 = $[4];
   }
   const showAlwaysAllowOptions = t3;
-  let t4;
-  if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+  let t4: PermissionPromptOption<SkillOptionValue>[];
+  if ($[5] === MEMO_CACHE_SENTINEL) {
     t4 = [{
       label: "Yes",
       value: "yes",
@@ -82,13 +107,13 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
     if (showAlwaysAllowOptions) {
       const t5 = <Text bold={true}>{skill}</Text>;
       let t6;
-      if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[8] === MEMO_CACHE_SENTINEL) {
         t6 = <Text bold={true}>{originalCwd}</Text>;
         $[8] = t6;
       } else {
         t6 = $[8];
       }
-      let t7;
+      let t7: PermissionPromptOption<SkillOptionValue>;
       if ($[9] !== t5) {
         t7 = {
           label: <Text>Yes, and don't ask again for {t5} in{" "}{t6}</Text>,
@@ -113,13 +138,13 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
           t9 = $[12];
         }
         let t10;
-        if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+        if ($[13] === MEMO_CACHE_SENTINEL) {
           t10 = <Text bold={true}>{originalCwd}</Text>;
           $[13] = t10;
         } else {
           t10 = $[13];
         }
-        let t11;
+        let t11: PermissionPromptOption<SkillOptionValue>;
         if ($[14] !== t9) {
           t11 = {
             label: <Text>Yes, and don't ask again for{" "}{t9} commands in{" "}{t10}</Text>,
@@ -138,8 +163,8 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   } else {
     alwaysAllowOptions = $[7];
   }
-  let t5;
-  if ($[16] === Symbol.for("react.memo_cache_sentinel")) {
+  let t5: PermissionPromptOption<SkillOptionValue>;
+  if ($[16] === MEMO_CACHE_SENTINEL) {
     t5 = {
       label: "No",
       value: "no",
@@ -161,7 +186,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
     t6 = $[18];
   }
   const options = t6;
-  let t7;
+  let t7: string;
   if ($[19] !== toolUseConfirm.tool.name) {
     t7 = sanitizeToolNameForAnalytics(toolUseConfirm.tool.name);
     $[19] = toolUseConfirm.tool.name;
@@ -185,7 +210,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   const toolAnalyticsContext = t9;
   let t10;
   if ($[24] !== onDone || $[25] !== onReject || $[26] !== skill || $[27] !== toolUseConfirm) {
-    t10 = (value, feedback) => {
+    t10 = (value: SkillOptionValue, feedback?: string) => {
       bb33: switch (value) {
         case "yes":
           {
@@ -302,7 +327,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   const handleCancel = t11;
   const t12 = `Use skill "${skill}"?`;
   let t13;
-  if ($[33] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[33] === MEMO_CACHE_SENTINEL) {
     t13 = <Text>Claude may use instructions, code, or files from this Skill.</Text>;
     $[33] = t13;
   } else {
@@ -358,7 +383,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   }
   return t19;
 }
-function _temp(input) {
+function _temp(input: unknown) {
   const result = SkillTool.inputSchema.safeParse(input);
   if (!result.success) {
     logError(new Error(`Failed to parse skill tool input: ${result.error.message}`));

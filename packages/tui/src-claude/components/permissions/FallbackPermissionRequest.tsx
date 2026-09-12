@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React, { useCallback, useMemo } from 'react';
 import { getOriginalCwd } from '../../bootstrap/state.js';
 import { Box, Text, useTheme } from '../../ink.js';
@@ -14,7 +15,32 @@ import type { PermissionRequestProps } from './types.js';
 import { PermissionRuleExplanation } from './PermissionRuleExplanation.js';
 type FallbackOptionValue = 'yes' | 'yes-dont-ask-again' | 'no';
 export function FallbackPermissionRequest(t0: PermissionRequestProps): React.ReactNode {
-  const $ = _c(58);
+  const $ = c(58) as unknown[] & {
+  23: string;
+  8: (value: FallbackOptionValue, feedback?: string) => void;
+  2: (string);
+  3: (string);
+  4: UnaryEvent | typeof MEMO_CACHE_SENTINEL;
+  12: (() => void);
+  13: (string) | typeof MEMO_CACHE_SENTINEL;
+  14: (boolean) | typeof MEMO_CACHE_SENTINEL;
+  15: PermissionPromptOption<FallbackOptionValue> | typeof MEMO_CACHE_SENTINEL;
+  17: (PermissionPromptOption<FallbackOptionValue>[]);
+  18: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
+  20: PermissionPromptOption<FallbackOptionValue>;
+  21: PermissionPromptOption<FallbackOptionValue> | typeof MEMO_CACHE_SENTINEL;
+  26: ToolAnalyticsContext;
+  30: (React.ReactNode);
+  32: (string | React.JSX.Element);
+  36: (React.JSX.Element);
+  38: (string);
+  40: (React.JSX.Element);
+  43: (React.JSX.Element);
+  45: (React.JSX.Element);
+  50: (React.JSX.Element);
+  53: (React.JSX.Element);
+  57: (React.JSX.Element);
+};
   const {
     toolUseConfirm,
     onDone,
@@ -36,8 +62,8 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
     t1 = $[3];
   }
   const userFacingName = t1;
-  let t2;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  let t2: UnaryEvent;
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t2 = {
       completion_type: "tool_use_single",
       language_name: "none"
@@ -50,7 +76,7 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
   usePermissionRequestLogging(toolUseConfirm, unaryEvent);
   let t3;
   if ($[5] !== onDone || $[6] !== onReject || $[7] !== toolUseConfirm) {
-    t3 = (value, feedback) => {
+    t3 = (value: FallbackOptionValue, feedback?: string) => {
       bb8: switch (value) {
         case "yes":
           {
@@ -139,7 +165,7 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
   }
   const handleCancel = t4;
   let t5;
-  if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[13] === MEMO_CACHE_SENTINEL) {
     t5 = getOriginalCwd();
     $[13] = t5;
   } else {
@@ -147,15 +173,15 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
   }
   const originalCwd = t5;
   let t6;
-  if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[14] === MEMO_CACHE_SENTINEL) {
     t6 = shouldShowAlwaysAllowOptions();
     $[14] = t6;
   } else {
     t6 = $[14];
   }
   const showAlwaysAllowOptions = t6;
-  let t7;
-  if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
+  let t7: PermissionPromptOption<FallbackOptionValue>;
+  if ($[15] === MEMO_CACHE_SENTINEL) {
     t7 = {
       label: "Yes",
       value: "yes",
@@ -173,13 +199,13 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
     if (showAlwaysAllowOptions) {
       const t8 = <Text bold={true}>{userFacingName}</Text>;
       let t9;
-      if ($[18] === Symbol.for("react.memo_cache_sentinel")) {
+      if ($[18] === MEMO_CACHE_SENTINEL) {
         t9 = <Text bold={true}>{originalCwd}</Text>;
         $[18] = t9;
       } else {
         t9 = $[18];
       }
-      let t10;
+      let t10: PermissionPromptOption<FallbackOptionValue>;
       if ($[19] !== t8) {
         t10 = {
           label: <Text>Yes, and don't ask again for {t8}{" "}commands in {t9}</Text>,
@@ -192,8 +218,8 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
       }
       result.push(t10);
     }
-    let t8;
-    if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
+    let t8: PermissionPromptOption<FallbackOptionValue>;
+    if ($[21] === MEMO_CACHE_SENTINEL) {
       t8 = {
         label: "No",
         value: "no",
@@ -212,7 +238,7 @@ export function FallbackPermissionRequest(t0: PermissionRequestProps): React.Rea
     result = $[17];
   }
   const options = result;
-  let t8;
+  let t8: string;
   if ($[22] !== toolUseConfirm.tool.name) {
     t8 = sanitizeToolNameForAnalytics(toolUseConfirm.tool.name);
     $[22] = toolUseConfirm.tool.name;
