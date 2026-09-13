@@ -59,6 +59,7 @@
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@types/react": "^19.2.14",
+    "@types/react-reconciler": "^0.33.0",
     "@typescript/native-preview": "catalog:"
   }
 }
