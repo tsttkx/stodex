@@ -70,6 +70,7 @@ export type NotebookOutputImage = {
 export type NotebookCellSourceStreamOutput = {
   output_type: 'stream'
   text: string // 已截断/拼接后的文本
+  image?: never
 }
 
 /** 经 `processOutput` 规范化后的富输出。 */
@@ -83,6 +84,7 @@ export type NotebookCellSourceRichOutput = {
 export type NotebookCellSourceErrorOutput = {
   output_type: 'error'
   text: string // 合并 ename/evalue/traceback 后的单段文本
+  image?: never
 }
 
 /** 送入工具链前的单元输出联合。 */
