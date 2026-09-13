@@ -34,6 +34,7 @@ import { registerCleanup } from '../../utils/cleanupRegistry.js'
 import { getToolSearchOrReadInfo } from '../../utils/collapseReadSearch.js'
 import { enqueuePendingNotification } from '../../utils/messageQueueManager.js'
 import { getAgentTranscriptPath } from '../../utils/sessionStorage.js'
+import { getTokenUsage } from '../../utils/tokenUsage.js'
 import {
   evictTaskOutput,
   getTaskOutputPath,
@@ -71,13 +72,13 @@ export function updateProgressFromMessage(
   if (message.type !== 'assistant') {
     return
   }
-  const usage = message.message.usage
-  // Keep latest input (it's cumulative in the API), sum outputs
-  tracker.latestInputTokens =
-    usage.input_tokens +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0)
-  tracker.cumulativeOutputTokens += usage.output_tokens
+  const usage = getTokenUsage(message)
+  // Partial usage must not corrupt the counters or suppress tool activity.
+  if (usage) {
+    tracker.latestInputTokens =
+      usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
+    tracker.cumulativeOutputTokens += usage.output_tokens
+  }
   for (const content of message.message.content) {
     if (content.type === 'tool_use') {
       tracker.toolUseCount++
