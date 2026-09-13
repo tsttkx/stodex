@@ -1,5 +1,6 @@
 import type { ExitState } from '../../hooks/useExitOnCtrlCD.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 import figures from 'figures';
 import React, { useMemo, useState } from 'react';
 import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js';
@@ -80,7 +81,26 @@ const AGENT_VERB = {
   plan_ready: 'done'
 } as const;
 function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode {
-  const $ = _c(70);
+  const $ = c(70) as unknown[] & {
+    1: string | null;
+    5: { agentsWorking: number; toolCalls: number; lastToolCall: string | null };
+    7: string; 10: () => void;
+    11: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    12: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    13: { label: string; value: 'stop' } | typeof MEMO_CACHE_SENTINEL;
+    14: Array<{ label: string; value: 'stop' | 'back' }> | typeof MEMO_CACHE_SENTINEL;
+    17: React.JSX.Element; 19: React.JSX.Element;
+    20: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    23: React.JSX.Element; 26: React.JSX.Element; 28: React.ReactNode; 30: string;
+    32: string; 39: React.JSX.Element; 41: React.ReactNode; 43: React.JSX.Element;
+    46: React.JSX.Element;
+    47: { label: string; value: 'open' } | typeof MEMO_CACHE_SENTINEL;
+    50: Array<{ label: string; value: 'stop' }>;
+    51: { label: string; value: 'back' } | typeof MEMO_CACHE_SENTINEL;
+    53: Array<{ label: string; value: 'open' | 'stop' | 'back' }>;
+    57: (value: 'open' | 'stop' | 'back') => void;
+    60: React.JSX.Element; 65: React.JSX.Element; 69: React.JSX.Element;
+  };
   const {
     session,
     onDone,
@@ -161,21 +181,21 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
   const [confirmingStop, setConfirmingStop] = useState(false);
   if (confirmingStop) {
     let t6;
-    if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[11] === MEMO_CACHE_SENTINEL) {
       t6 = () => setConfirmingStop(false);
       $[11] = t6;
     } else {
       t6 = $[11];
     }
     let t7;
-    if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[12] === MEMO_CACHE_SENTINEL) {
       t7 = <Text dimColor={true}>This will terminate the Claude Code on the web session.</Text>;
       $[12] = t7;
     } else {
       t7 = $[12];
     }
     let t8;
-    if ($[13] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[13] === MEMO_CACHE_SENTINEL) {
       t8 = {
         label: "Terminate session",
         value: "stop" as const
@@ -185,7 +205,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
       t8 = $[13];
     }
     let t9;
-    if ($[14] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[14] === MEMO_CACHE_SENTINEL) {
       t9 = [t8, {
         label: "Back",
         value: "back" as const
@@ -222,7 +242,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
     t7 = $[19];
   }
   let t8;
-  if ($[20] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[20] === MEMO_CACHE_SENTINEL) {
     t8 = <Text bold={true}>ultraplan</Text>;
     $[20] = t8;
   } else {
@@ -310,7 +330,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
     t18 = $[46];
   }
   let t19;
-  if ($[47] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[47] === MEMO_CACHE_SENTINEL) {
     t19 = {
       label: "Review in Claude Code on the web",
       value: "open" as const
@@ -332,7 +352,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
     t20 = $[50];
   }
   let t21;
-  if ($[51] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[51] === MEMO_CACHE_SENTINEL) {
     t21 = {
       label: "Back",
       value: "back" as const
@@ -351,7 +371,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
   }
   let t23;
   if ($[54] !== goBackOrClose || $[55] !== onDone || $[56] !== sessionUrl) {
-    t23 = v_0 => {
+    t23 = (v_0: 'open' | 'stop' | 'back') => {
       switch (v_0) {
         case "open":
           {
@@ -427,7 +447,11 @@ function StagePipeline(t0: {
   completed: boolean
   hasProgress: boolean
 }): React.ReactNode {
-  const $ = _c(15);
+  const $ = c(15) as unknown[] & {
+    1: number; 3: React.JSX.Element;
+    4: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    8: React.JSX.Element[]; 10: React.ReactNode; 14: React.JSX.Element;
+  };
   const {
     stage,
     completed,
@@ -452,7 +476,7 @@ function StagePipeline(t0: {
     t2 = $[3];
   }
   let t3;
-  if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[4] === MEMO_CACHE_SENTINEL) {
     t3 = <Text dimColor={true}> → </Text>;
     $[4] = t3;
   } else {
@@ -511,7 +535,19 @@ function reviewCountsLine(session: DeepImmutable<RemoteAgentTaskState>): string 
 }
 type MenuAction = 'open' | 'stop' | 'back' | 'dismiss';
 function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode {
-  const $ = _c(56);
+  const $ = c(56) as unknown[] & {
+    1: () => void; 3: string;
+    4: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    5: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    6: { label: string; value: 'stop' } | typeof MEMO_CACHE_SENTINEL;
+    7: Array<{ label: string; value: 'stop' | 'back' }> | typeof MEMO_CACHE_SENTINEL;
+    10: React.JSX.Element; 14: Array<{ label: string; value: MenuAction }>;
+    19: (action: MenuAction) => void; 21: React.JSX.Element;
+    22: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    25: React.JSX.Element; 28: React.JSX.Element; 32: React.JSX.Element;
+    34: string; 36: React.JSX.Element; 38: React.JSX.Element; 41: React.JSX.Element;
+    44: React.JSX.Element; 47: React.JSX.Element; 51: React.JSX.Element; 55: React.JSX.Element;
+  };
   const {
     session,
     onDone,
@@ -546,21 +582,21 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
   const statusLabel = completed ? "ready" : running ? "running" : session.status;
   if (confirmingStop) {
     let t3;
-    if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[4] === MEMO_CACHE_SENTINEL) {
       t3 = () => setConfirmingStop(false);
       $[4] = t3;
     } else {
       t3 = $[4];
     }
     let t4;
-    if ($[5] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[5] === MEMO_CACHE_SENTINEL) {
       t4 = <Text dimColor={true}>This archives the remote session and stops local tracking. The review will not complete and any findings so far are discarded.</Text>;
       $[5] = t4;
     } else {
       t4 = $[5];
     }
     let t5;
-    if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[6] === MEMO_CACHE_SENTINEL) {
       t5 = {
         label: "Stop ultrareview",
         value: "stop" as const
@@ -570,7 +606,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
       t5 = $[6];
     }
     let t6;
-    if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[7] === MEMO_CACHE_SENTINEL) {
       t6 = [t5, {
         label: "Back",
         value: "back" as const
@@ -597,7 +633,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
     }
     return t7;
   }
-  let t3;
+  let t3: Array<{ label: string; value: MenuAction }>;
   if ($[11] !== completed || $[12] !== onKill || $[13] !== running) {
     t3 = completed ? [{
       label: "Open in Claude Code on the web",
@@ -625,7 +661,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
   const options: { label: string; value: MenuAction }[] = t3;
   let t4;
   if ($[15] !== goBackOrClose || $[16] !== handleClose || $[17] !== onDone || $[18] !== sessionUrl) {
-    t4 = action => {
+    t4 = (action: MenuAction) => {
       bb45: switch (action) {
         case "open":
           {
@@ -668,7 +704,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
     t6 = $[21];
   }
   let t7;
-  if ($[22] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[22] === MEMO_CACHE_SENTINEL) {
     t7 = <Text bold={true}>ultrareview</Text>;
     $[22] = t7;
   } else {
@@ -777,7 +813,7 @@ function ReviewSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactNode
   }
   return t20;
 }
-function _temp(exitState) {
+function _temp(exitState: ExitState) {
   return exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline><KeyboardShortcutHint shortcut="Enter" action="select" /><KeyboardShortcutHint shortcut="Esc" action="go back" /></Byline>;
 }
 export function RemoteSessionDetailDialog({
@@ -797,7 +833,7 @@ export function RemoteSessionDetailDialog({
   // Ultraplan/review sessions never read this — skip the normalize work for them.
   const lastMessages = useMemo(() => {
     if (session.isUltraplan || session.isRemoteReview) return [];
-    return normalizeMessages(toInternalMessages(session.log as SDKMessage[])).filter((_: Message) => _.type !== 'progress').slice(-3);
+    return normalizeMessages(toInternalMessages(session.log as SDKMessage[])).filter(_ => _.type !== 'progress').slice(-3);
   }, [session]);
   if (session.isUltraplan) {
     return <UltraplanSessionDetail session={session} onDone={onDone} onBack={onBack} onKill={onKill} />;
@@ -886,7 +922,7 @@ export function RemoteSessionDetailDialog({
               <Text bold>Recent messages</Text>:
             </Text>
             <Box flexDirection="column" height={10} overflowY="hidden">
-              {lastMessages.map((msg: Message, i: number) => <Message key={i} message={msg} lookups={EMPTY_LOOKUPS} addMargin={i > 0} tools={toolUseContext.options.tools} commands={toolUseContext.options.commands} verbose={toolUseContext.options.verbose} inProgressToolUseIDs={new Set()} progressMessagesForMessage={[]} shouldAnimate={false} shouldShowDot={false} style="condensed" isTranscriptMode={false} isStatic={true} />)}
+              {lastMessages.map((msg, i) => <Message key={i} message={msg} lookups={EMPTY_LOOKUPS} addMargin={i > 0} tools={toolUseContext.options.tools} commands={toolUseContext.options.commands} verbose={toolUseContext.options.verbose} inProgressToolUseIDs={new Set()} progressMessagesForMessage={[]} shouldAnimate={false} shouldShowDot={false} style="condensed" isTranscriptMode={false} isStatic={true} />)}
             </Box>
             <Box marginTop={1}>
               <Text dimColor italic>
