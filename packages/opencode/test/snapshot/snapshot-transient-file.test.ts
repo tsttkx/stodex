@@ -71,7 +71,7 @@ for (const transient of ["sqlite", "source", "locked", "repeated"] as const) {
         const large = path.join(tmp.directory, "large.bin")
         const transientPath = path.join(
           tmp.directory,
-          transient === "sqlite" ? ".stodex/local/coordinator.sqlite" : "temporary source.txt",
+          transient === "sqlite" ? "fixtures/user.sqlite" : "temporary source.txt",
         )
         const laterTransient = path.join(tmp.directory, "second temporary source.txt")
         const late = path.join(tmp.directory, "arrived-after-enumeration.txt")
@@ -158,9 +158,7 @@ for (const transient of ["sqlite", "source", "locked", "repeated"] as const) {
           ),
         ).toBe(false)
         if (database)
-          expect(changes).toContainEqual(
-            expect.objectContaining({ file: ".stodex/local/coordinator.sqlite", status: "added" }),
-          )
+          expect(changes).toContainEqual(expect.objectContaining({ file: "fixtures/user.sqlite", status: "added" }))
       }),
     { git: true },
     30_000,

@@ -25,6 +25,20 @@ const limit = 2 * 1024 * 1024
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
 const cfg = ["-c", "core.autocrlf=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
+// Each project (including nested projects) owns this runtime database, not source files.
+const runtimeFiles = ["", "-wal", "-shm", "-journal"].map((suffix) => `.stodex/local/coordinator.sqlite${suffix}`)
+const runtimePathspecs = runtimeFiles.map(
+  (file) => `:(top,glob${process.platform === "win32" ? ",icase" : ""})**/${file}`,
+)
+const sourcePathspecs = [
+  ".",
+  ...runtimeFiles.map((file) => `:(top,glob,exclude${process.platform === "win32" ? ",icase" : ""})**/${file}`),
+]
+function isRuntimeFile(file: string) {
+  const normalized = process.platform === "win32" ? file.replaceAll("\\", "/").toLowerCase() : file
+  return runtimeFiles.some((runtime) => normalized === runtime || normalized.endsWith(`/${runtime}`))
+}
+
 interface GitResult {
   readonly code: ChildProcessSpawner.ExitCode
   readonly text: string
@@ -131,7 +145,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
 
         const drop = Effect.fnUntraced(function* (files: string[]) {
           if (!files.length) return
-          yield* git(
+          return yield* git(
             [
               ...cfg,
               ...args(["rm", "--cached", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"]),
@@ -141,6 +155,16 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               stdin: encodeTopLevelLiteralPathspecs(files),
             },
           )
+        })
+
+        const dropRuntime = Effect.fnUntraced(function* (files: string[]) {
+          const result = yield* drop(files.filter(isRuntimeFile))
+          if (!result || result.code === 0) return true
+          yield* Effect.logError("failed to exclude runtime database from snapshot", {
+            exitCode: result.code,
+            stderr: result.stderr,
+          })
+          return false
         })
 
         const stage = Effect.fnUntraced(function* (files: string[]) {
@@ -256,12 +280,27 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
           yield* sync()
           const [diff, other] = yield* Effect.all(
             [
-              git([...quote, ...args(["diff-files", "--name-only", "-z", "--", "."])], {
+              git([...quote, ...args(["diff-files", "--name-only", "-z", "--", ...sourcePathspecs])], {
                 cwd: state.directory,
               }),
-              git([...quote, ...args(["ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", "."])], {
-                cwd: state.directory,
-              }),
+              git(
+                [
+                  ...quote,
+                  ...args([
+                    "ls-files",
+                    "--full-name",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                    "-t",
+                    "-z",
+                    "--",
+                    ".",
+                    ...runtimePathspecs,
+                  ]),
+                ],
+                { cwd: state.directory },
+              ),
             ],
             { concurrency: 2 },
           )
@@ -272,13 +311,18 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               otherCode: other.code,
               otherStderr: other.stderr,
             })
-            return
+            return false
           }
 
+          // Include unchanged cached runtime files, including source-index seeds and sibling projects.
+          // Tags keep ordinary cached files out of the stat/add candidates and the untracked size limit.
+          const entries = other.text.split("\0").filter(Boolean)
+          if (!(yield* dropRuntime(entries.filter((item) => !item.startsWith("? ")).map((item) => item.slice(2)))))
+            return false
           const tracked = diff.text.split("\0").filter(Boolean)
-          const untracked = other.text.split("\0").filter(Boolean)
-          const all = Array.from(new Set([...tracked, ...untracked]))
-          if (!all.length) return
+          const untracked = entries.filter((item) => item.startsWith("? ")).map((item) => item.slice(2))
+          const all = Array.from(new Set([...tracked, ...untracked])).filter((item) => !isRuntimeFile(item))
+          if (!all.length) return true
 
           // Resolve source-repo ignore rules against the exact candidate set.
           // --no-index keeps this pattern-based even when a path is already tracked.
@@ -292,7 +336,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
           }
 
           const allow = all.filter((item) => !ignored.has(item))
-          if (!allow.length) return
+          if (!allow.length) return true
 
           const large = new Set(
             (yield* Effect.all(
@@ -315,6 +359,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
           yield* sync(Array.from(block))
           // Stage only the allowed candidate paths so snapshot updates stay scoped.
           yield* stage(allow.filter((item) => !block.has(item)))
+          return true
         })
 
         const cleanup = Effect.fnUntraced(function* () {
@@ -357,7 +402,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                 yield* seed()
                 yield* Effect.logInfo("initialized")
               }
-              yield* add()
+              if (!(yield* add())) return
               const result = yield* git(args(["write-tree"]), { cwd: state.directory })
               const hash = result.text.trim()
               yield* Effect.logInfo("tracking", { hash, cwd: state.directory, git: state.gitdir })
@@ -369,9 +414,12 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
         const patch = Effect.fnUntraced(function* (hash: string) {
           return yield* locked(
             Effect.gen(function* () {
-              yield* add()
+              if (!(yield* add())) return { hash, files: [] }
               const result = yield* git(
-                [...quote, ...args(["diff", "--cached", "--no-ext-diff", "--name-only", hash, "--", "."])],
+                [
+                  ...quote,
+                  ...args(["diff", "--cached", "--no-ext-diff", "--name-only", hash, "--", ...sourcePathspecs]),
+                ],
                 {
                   cwd: state.directory,
                 },
@@ -405,6 +453,22 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               yield* Effect.logInfo("restore", { commit: snapshot })
               const result = yield* git([...core, ...args(["read-tree", snapshot])], { cwd: state.worktree })
               if (result.code === 0) {
+                // Historical trees may contain live databases. Never check them out, even in sibling projects.
+                const cached = yield* git(
+                  [...quote, ...args(["ls-files", "--cached", "-z", "--", ...runtimePathspecs])],
+                  {
+                    cwd: state.worktree,
+                  },
+                )
+                if (cached.code !== 0) {
+                  yield* Effect.logError("failed to inspect snapshot runtime files", {
+                    snapshot,
+                    exitCode: cached.code,
+                    stderr: cached.stderr,
+                  })
+                  return
+                }
+                if (!(yield* dropRuntime(cached.text.split("\0").filter(Boolean)))) return
                 const checkout = yield* git([...core, ...args(["checkout-index", "-a", "-f"])], {
                   cwd: state.worktree,
                 })
@@ -433,11 +497,13 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               for (const item of patches) {
                 for (const file of item.files) {
                   if (seen.has(file)) continue
+                  const rel = path.relative(state.worktree, file)
+                  if (isRuntimeFile(rel)) continue
                   seen.add(file)
                   ops.push({
                     hash: item.hash,
                     file,
-                    rel: path.relative(state.worktree, file).replaceAll("\\", "/"),
+                    rel: rel.replaceAll("\\", "/"),
                   })
                 }
               }
@@ -546,10 +612,13 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
         const diff = Effect.fnUntraced(function* (hash: string) {
           return yield* locked(
             Effect.gen(function* () {
-              yield* add()
-              const result = yield* git([...quote, ...args(["diff", "--cached", "--no-ext-diff", hash, "--", "."])], {
-                cwd: state.worktree,
-              })
+              if (!(yield* add())) return ""
+              const result = yield* git(
+                [...quote, ...args(["diff", "--cached", "--no-ext-diff", hash, "--", ...sourcePathspecs])],
+                {
+                  cwd: state.worktree,
+                },
+              )
               if (result.code !== 0) {
                 yield* Effect.logWarning("failed to get diff", {
                   hash,
@@ -705,7 +774,19 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               const status = new Map<string, "added" | "deleted" | "modified">()
 
               const statuses = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", from, to, "--", "."])],
+                [
+                  ...quote,
+                  ...args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--name-status",
+                    "--no-renames",
+                    from,
+                    to,
+                    "--",
+                    ...sourcePathspecs,
+                  ]),
+                ],
                 { cwd: state.directory },
               )
 
@@ -717,7 +798,10 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               }
 
               const numstat = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", "."])],
+                [
+                  ...quote,
+                  ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", ...sourcePathspecs]),
+                ],
                 {
                   cwd: state.directory,
                 },
