@@ -3,7 +3,6 @@ import { c } from '../../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 import figures from 'figures';
 import React, { useMemo, useState } from 'react';
-import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js';
 import type { ToolUseContext } from 'src/Tool.js';
 import type { DeepImmutable } from 'src/types/utils.js';
 import type { CommandResultDisplay } from '../../types/command.js';
@@ -29,6 +28,7 @@ import { Dialog } from '../design-system/Dialog.js';
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Message } from '../Message.js';
 import { formatReviewStageCounts, RemoteSessionProgress } from './RemoteSessionProgress.js';
+import { remoteToolUseBlocks } from './remoteToolUseBlocks.js';
 type Props = {
   session: DeepImmutable<RemoteAgentTaskState>;
   toolUseContext: ToolUseContext;
@@ -115,13 +115,7 @@ function UltraplanSessionDetail(t0: Omit<Props, 'toolUseContext'>): React.ReactN
   let calls = 0;
   let lastBlock: { name: string; input: unknown } | null = null;
   for (const msg of session.log) {
-    if (msg.type !== "assistant") {
-      continue;
-    }
-    for (const block of msg.message.content) {
-      if (block.type !== "tool_use") {
-        continue;
-      }
+    for (const block of remoteToolUseBlocks(msg)) {
       calls++;
       lastBlock = block;
       if (block.name === AGENT_TOOL_NAME || block.name === LEGACY_AGENT_TOOL_NAME) {
@@ -833,7 +827,7 @@ export function RemoteSessionDetailDialog({
   // Ultraplan/review sessions never read this — skip the normalize work for them.
   const lastMessages = useMemo(() => {
     if (session.isUltraplan || session.isRemoteReview) return [];
-    return normalizeMessages(toInternalMessages(session.log as SDKMessage[])).filter(_ => _.type !== 'progress').slice(-3);
+    return normalizeMessages(toInternalMessages(session.log)).filter(_ => _.type !== 'progress').slice(-3);
   }, [session]);
   if (session.isUltraplan) {
     return <UltraplanSessionDetail session={session} onDone={onDone} onBack={onBack} onKill={onKill} />;

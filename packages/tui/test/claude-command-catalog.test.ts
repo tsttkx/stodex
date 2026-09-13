@@ -21,6 +21,40 @@ const staticMetadata = (command: StodexCommand) => ({
 })
 
 describe("Claude command catalog source consistency", () => {
+  test("keeps the Stodex Workflow panel and saved workflows in their existing command boundary", () => {
+    const commands = createClaudeCommandCatalog([
+      { name: "workflow", description: "Open Static and Dynamic Workflows", run },
+      { name: "audit-project", description: "Review project changes", source: "workflow", run },
+      { name: "workflows", run },
+      { name: "pipeline", run },
+      { name: "remote-setup", run },
+      { name: "peers", run },
+      { name: "buddy", run },
+    ])
+
+    expect(commands.map((command) => command.name)).toEqual(["workflow", "audit-project"])
+    expect(commands[0]).toMatchObject({
+      type: "local-jsx",
+      description: "Open Static and Dynamic Workflows",
+    })
+    expect(commands[1]).toMatchObject({ type: "prompt", kind: "workflow", description: "Review project changes" })
+  })
+
+  test("the legacy registry retains supported command metadata and the conversation fork alias", async () => {
+    const { builtInCommandNames, clearCommandMemoizationCaches, findCommand } = await import("../src-claude/commands.js")
+    const names = builtInCommandNames()
+    expect(names.has("branch")).toBe(true)
+    expect(names.has("fork")).toBe(true)
+    expect(names.has("tasks")).toBe(true)
+    expect(names.has("skills")).toBe(true)
+    expect(findCommand("fork", [branch])).toBe(branch)
+    for (const name of ["workflows", "pipeline", "remote-setup", "web", "peers", "buddy"]) {
+      expect(names.has(name)).toBe(false)
+    }
+    expect(() => clearCommandMemoizationCaches()).not.toThrow()
+    expect(builtInCommandNames()).toEqual(names)
+  })
+
   test("copies exact Claude source metadata for static commands", () => {
     const commands = createClaudeCommandCatalog([
       { name: "clear", run },

@@ -9,9 +9,9 @@
 
 import * as fs from 'fs/promises'
 import * as path from 'path'
+import type { Dirent } from 'fs'
 import { logForDebugging } from '../debug.js'
 import type { EnvironmentKind } from '../teleport/environments.js'
-import type { TurnStartTime } from './types.js'
 
 /** Shared debug logger for file persistence modules */
 export function logDebug(message: string): void {
@@ -60,11 +60,11 @@ function getEntryParentPath(entry: object, fallback: string): string {
  * @param outputsDir - The directory to scan for modified files
  */
 export async function findModifiedFiles(
-  turnStartTime: TurnStartTime,
+  turnStartTime: number,
   outputsDir: string,
 ): Promise<string[]> {
   // Use recursive flag to get all entries in one call
-  let entries: Awaited<ReturnType<typeof fs.readdir>>
+  let entries: Dirent[]
   try {
     entries = await fs.readdir(outputsDir, {
       withFileTypes: true,

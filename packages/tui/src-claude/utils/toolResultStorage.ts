@@ -620,7 +620,9 @@ function collectCandidatesByMessage(
   // In both, normalizeMessagesForAPI merges the X fragments into one wire
   // assistant, and their following tool_results merge into one wire user
   // message — so the budget must see them as one group too.
-  const seenAsstIds = new Set<string>()
+  // Synthetic assistant messages may omit the provider ID. Keep that identity
+  // distinct from an empty string while grouping repeated anonymous fragments.
+  const seenAsstIds = new Set<string | undefined>()
   for (const message of messages) {
     if (message.type === 'user') {
       current.push(...collectCandidatesFromMessage(message))

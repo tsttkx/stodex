@@ -15,7 +15,7 @@ export type TurnFileDiff = {
 export type TurnDiff = {
   turnIndex: number
   userPromptPreview: string
-  timestamp: string
+  timestamp?: string
   files: Map<string, TurnFileDiff>
   stats: {
     filesChanged: number

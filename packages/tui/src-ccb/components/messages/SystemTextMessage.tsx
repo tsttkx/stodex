@@ -34,6 +34,9 @@ import { isBackgroundTask, type TaskState } from '../../tasks/types.js';
 import { getPillLabel } from '../../tasks/pillLabel.js';
 import { useSelectedMessageBg } from '../messageActions.js';
 
+// Keep the display threshold local so rendering does not load the tool executor.
+const HOOK_TIMING_DISPLAY_THRESHOLD_MS = 500;
+
 type Props = {
   message: SystemMessage;
   addMargin: boolean;

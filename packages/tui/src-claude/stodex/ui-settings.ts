@@ -1,13 +1,15 @@
-import React from 'react'
+import React from "react"
 
 export type ReadonlySettings = {
   prefersReducedMotion: boolean
   syntaxHighlightingDisabled: boolean
+  spinnerTipsEnabled: boolean
 }
 
 const SettingsContext = React.createContext<ReadonlySettings>({
   prefersReducedMotion: false,
   syntaxHighlightingDisabled: false,
+  spinnerTipsEnabled: true,
 })
 
 export function UiSettingsProvider({
@@ -22,8 +24,8 @@ export function UiSettingsProvider({
     {
       value: {
         prefersReducedMotion: value?.prefersReducedMotion ?? false,
-        syntaxHighlightingDisabled:
-          value?.syntaxHighlightingDisabled ?? false,
+        syntaxHighlightingDisabled: value?.syntaxHighlightingDisabled ?? false,
+        spinnerTipsEnabled: value?.spinnerTipsEnabled ?? true,
       },
     },
     children,

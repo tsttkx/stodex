@@ -5,6 +5,7 @@ import {
   isSessionPersistenceDisabled,
 } from 'src/bootstrap/state.js'
 import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js'
+import { isRecord } from '../../src-ink/public/util/record.js'
 import type { CanUseToolFn } from '../types/permissions.js'
 import { runTools } from '../services/tools/toolOrchestration.js'
 import { findToolByName, type Tool, type Tools } from '../Tool.js'
@@ -16,7 +17,7 @@ import {
   FILE_UNCHANGED_STUB,
 } from '../tools/FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
-import type { Message } from '../types/message.js'
+import type { AssistantMessage, Message, UserMessage } from '../types/message.js'
 import type { OrphanedPermission } from '../types/textInputTypes.js'
 import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
@@ -119,9 +120,16 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
       return
     case 'progress':
       if (
+        !isRecord(message.data) ||
+        typeof message.parentToolUseID !== 'string'
+      ) {
+        break
+      }
+      if (
         message.data.type === 'agent_progress' ||
         message.data.type === 'skill_progress'
       ) {
+        if (!isAgentProgressMessage(message.data.message)) break
         for (const _ of normalizeMessages([message.data.message])) {
           switch (_.type) {
             case 'assistant':
@@ -158,6 +166,16 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
         message.data.type === 'bash_progress' ||
         message.data.type === 'powershell_progress'
       ) {
+        if (
+          typeof message.toolUseID !== 'string' ||
+          (message.data.elapsedTimeSeconds !== undefined &&
+            (typeof message.data.elapsedTimeSeconds !== 'number' ||
+              !Number.isFinite(message.data.elapsedTimeSeconds))) ||
+          (message.data.taskId !== undefined &&
+            typeof message.data.taskId !== 'string')
+        ) {
+          break
+        }
         // Filter bash progress to send only one per minute
         // Only emit for Claude Code Remote for now
         if (
@@ -219,6 +237,41 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
     default:
     // yield nothing
   }
+}
+
+function isAgentProgressMessage(
+  message: unknown,
+): message is AssistantMessage | UserMessage {
+  if (
+    !isRecord(message) ||
+    (message.type !== 'assistant' && message.type !== 'user') ||
+    typeof message.uuid !== 'string' ||
+    !isRecord(message.message)
+  ) {
+    return false
+  }
+  // Progress transports provider content unchanged. Check the envelope and
+  // the fields normalizeMessages reads before forwarding the nested message.
+  if (
+    (message.timestamp !== undefined && typeof message.timestamp !== 'string') ||
+    (message.imagePasteIds !== undefined &&
+      (!Array.isArray(message.imagePasteIds) ||
+        !message.imagePasteIds.every((id: unknown) => typeof id === 'number'))) ||
+    (message.mcpMeta !== undefined && !isRecord(message.mcpMeta))
+  ) {
+    return false
+  }
+  const content = message.message.content
+  if (message.type === 'user' && typeof content === 'string') return true
+  return (
+    Array.isArray(content) &&
+    content.every(
+      (block: unknown) =>
+        isRecord(block) &&
+        typeof block.type === 'string' &&
+        (block.type !== 'text' || typeof block.text === 'string'),
+    )
+  )
 }
 
 export async function* handleOrphanedPermission(

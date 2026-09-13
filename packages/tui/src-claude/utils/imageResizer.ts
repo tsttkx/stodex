@@ -657,7 +657,7 @@ async function tryProgressiveResizing(
       (context.metadata.height || 2000) * scalingFactor,
     )
 
-    let resizedImage = sharp(context.imageBuffer).resize(newWidth, newHeight, {
+    let resizedImage: SharpInstance = sharp(context.imageBuffer).resize(newWidth, newHeight, {
       fit: 'inside',
       withoutEnlargement: true,
     })

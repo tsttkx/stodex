@@ -1,5 +1,10 @@
 import { feature } from 'bun:bundle'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
+import type {
+  CachedMCState,
+  CacheEditsBlock,
+  PinnedCacheEdits,
+} from '../../../src-ccb/services/compact/cachedMicrocompact.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { FILE_EDIT_TOOL_NAME } from '../../tools/FileEditTool/constants.js'
@@ -53,22 +58,24 @@ const COMPACTABLE_TOOLS = new Set<string>([
 
 // Lazy-initialized cached MC module and state to avoid importing in external builds.
 // The imports and state live inside feature() checks for dead code elimination.
-let cachedMCModule: typeof import('./cachedMicrocompact.js') | null = null
-let cachedMCState: import('./cachedMicrocompact.js').CachedMCState | null = null
-let pendingCacheEdits:
-  | import('./cachedMicrocompact.js').CacheEditsBlock
+let cachedMCModule:
+  | typeof import('../../../src-ccb/services/compact/cachedMicrocompact.js')
   | null = null
+let cachedMCState: CachedMCState | null = null
+let pendingCacheEdits: CacheEditsBlock | null = null
 
 async function getCachedMCModule(): Promise<
-  typeof import('./cachedMicrocompact.js')
+  typeof import('../../../src-ccb/services/compact/cachedMicrocompact.js')
 > {
   if (!cachedMCModule) {
-    cachedMCModule = await import('./cachedMicrocompact.js')
+    cachedMCModule = await import(
+      '../../../src-ccb/services/compact/cachedMicrocompact.js'
+    )
   }
   return cachedMCModule
 }
 
-function ensureCachedMCState(): import('./cachedMicrocompact.js').CachedMCState {
+function ensureCachedMCState(): CachedMCState {
   if (!cachedMCState && cachedMCModule) {
     cachedMCState = cachedMCModule.createCachedMCState()
   }
@@ -85,9 +92,7 @@ function ensureCachedMCState(): import('./cachedMicrocompact.js').CachedMCState 
  * Returns null if there are no new pending edits.
  * Clears the pending state (caller must pin them after insertion).
  */
-export function consumePendingCacheEdits():
-  | import('./cachedMicrocompact.js').CacheEditsBlock
-  | null {
+export function consumePendingCacheEdits(): CacheEditsBlock | null {
   const edits = pendingCacheEdits
   pendingCacheEdits = null
   return edits
@@ -97,7 +102,7 @@ export function consumePendingCacheEdits():
  * Get all previously-pinned cache edits that must be re-sent at their
  * original positions for cache hits.
  */
-export function getPinnedCacheEdits(): import('./cachedMicrocompact.js').PinnedCacheEdits[] {
+export function getPinnedCacheEdits(): PinnedCacheEdits[] {
   if (!cachedMCState) {
     return []
   }
@@ -110,7 +115,7 @@ export function getPinnedCacheEdits(): import('./cachedMicrocompact.js').PinnedC
  */
 export function pinCacheEdits(
   userMessageIndex: number,
-  block: import('./cachedMicrocompact.js').CacheEditsBlock,
+  block: CacheEditsBlock,
 ): void {
   if (cachedMCState) {
     cachedMCState.pinnedEdits.push({ userMessageIndex, block })
@@ -432,7 +437,7 @@ export function evaluateTimeBasedTrigger(
     return null
   }
   const lastAssistant = messages.findLast(m => m.type === 'assistant')
-  if (!lastAssistant) {
+  if (!lastAssistant?.timestamp) {
     return null
   }
   const gapMinutes =

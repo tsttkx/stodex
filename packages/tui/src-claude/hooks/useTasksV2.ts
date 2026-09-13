@@ -218,7 +218,9 @@ const NOOP_SNAPSHOT = (): undefined => undefined
 export function useTasksV2(): Task[] | undefined {
   const teamContext = useAppState(s => s.teamContext)
 
-  const enabled = isTodoV2Enabled() && (!teamContext || isTeamLead(teamContext))
+  const enabled = isTodoV2Enabled() && (!teamContext || (
+    typeof teamContext.leadAgentId === 'string' && isTeamLead({ leadAgentId: teamContext.leadAgentId })
+  ))
 
   const store = enabled ? getStore() : null
 

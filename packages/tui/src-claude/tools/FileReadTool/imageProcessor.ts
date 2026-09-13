@@ -1,22 +1,8 @@
 import type { Buffer } from 'buffer'
+import type { Sharp } from 'sharp'
 import { isInBundledMode } from '../../utils/bundledMode.js'
 
-export type SharpInstance = {
-  metadata(): Promise<{ width: number; height: number; format: string }>
-  resize(
-    width: number,
-    height: number,
-    options?: { fit?: string; withoutEnlargement?: boolean },
-  ): SharpInstance
-  jpeg(options?: { quality?: number }): SharpInstance
-  png(options?: {
-    compressionLevel?: number
-    palette?: boolean
-    colors?: number
-  }): SharpInstance
-  webp(options?: { quality?: number }): SharpInstance
-  toBuffer(): Promise<Buffer>
-}
+export type SharpInstance = Pick<Sharp, 'metadata' | 'resize' | 'jpeg' | 'png' | 'webp' | 'toBuffer'>
 
 export type SharpFunction = (input: Buffer) => SharpInstance
 
@@ -57,10 +43,7 @@ export async function getImageProcessor(): Promise<SharpFunction> {
   }
 
   // Use sharp for non-bundled builds or as fallback.
-  // Single structural cast: our SharpFunction is a subset of sharp's actual type surface.
-  const imported = (await import(
-    'sharp'
-  )) as unknown as MaybeDefault<SharpFunction>
+  const imported = await import('sharp')
   const sharp = unwrapDefault(imported)
   imageProcessorModule = { default: sharp }
   return sharp
@@ -76,9 +59,7 @@ export async function getImageCreator(): Promise<SharpCreator> {
     return imageCreatorModule.default
   }
 
-  const imported = (await import(
-    'sharp'
-  )) as unknown as MaybeDefault<SharpCreator>
+  const imported = await import('sharp')
   const sharp = unwrapDefault(imported)
   imageCreatorModule = { default: sharp }
   return sharp

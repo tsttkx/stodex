@@ -354,7 +354,7 @@ export async function* runToolUse(
       tool = fallbackTool
     }
   }
-  const messageId = assistantMessage.message.id
+  const messageId = assistantMessage.message.id ?? assistantMessage.uuid
   const requestId = assistantMessage.requestId
   const mcpServerType = getMcpServerType(
     toolName,
@@ -548,7 +548,10 @@ function streamedCheckPermissionsAndCallTool(
       })
       stream.enqueue({
         message: createProgressMessage({
-          toolUseID: progress.toolUseID,
+          toolUseID:
+            typeof progress.toolUseID === 'string'
+              ? progress.toolUseID
+              : toolUseID,
           parentToolUseID: toolUseID,
           data: progress.data,
         }),
@@ -802,7 +805,7 @@ async function checkPermissionsAndCallTool(
     tool,
     processedInput,
     toolUseID,
-    assistantMessage.message.id,
+    messageId,
     requestId,
     mcpServerType,
     mcpServerBaseUrl,
@@ -817,9 +820,9 @@ async function checkPermissionsAndCallTool(
           if (
             att &&
             'command' in att &&
-            att.command !== undefined &&
+            typeof att.command === 'string' &&
             'durationMs' in att &&
-            att.durationMs !== undefined
+            typeof att.durationMs === 'number'
           ) {
             preToolHookInfos.push({
               command: att.command,
@@ -1484,7 +1487,7 @@ async function checkPermissionsAndCallTool(
       toolUseContext,
       tool,
       toolUseID,
-      assistantMessage.message.id,
+      messageId,
       processedInput,
       toolOutput,
       requestId,
@@ -1501,9 +1504,9 @@ async function checkPermissionsAndCallTool(
           const att = hookResult.message.attachment
           if (
             'command' in att &&
-            att.command !== undefined &&
+            typeof att.command === 'string' &&
             'durationMs' in att &&
-            att.durationMs !== undefined
+            typeof att.durationMs === 'number'
           ) {
             postToolHookInfos.push({
               command: att.command,
@@ -1517,9 +1520,9 @@ async function checkPermissionsAndCallTool(
           const att = hookResult.message.attachment
           if (
             'command' in att &&
-            att.command !== undefined &&
+            typeof att.command === 'string' &&
             'durationMs' in att &&
-            att.durationMs !== undefined
+            typeof att.durationMs === 'number'
           ) {
             postToolHookInfos.push({
               command: att.command,

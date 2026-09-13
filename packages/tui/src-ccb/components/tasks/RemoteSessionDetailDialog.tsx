@@ -1,6 +1,5 @@
 import figures from 'figures';
 import React, { useMemo, useState } from 'react';
-import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js';
 import type { ToolUseContext } from 'src/Tool.js';
 import type { DeepImmutable } from 'src/types/utils.js';
 import type { CommandResultDisplay } from '../../types/command.js';
@@ -15,15 +14,16 @@ import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '@claude-code-best/builtin-tools/too
 import { openBrowser } from '../../utils/browser.js';
 import { errorMessage } from '../../utils/errors.js';
 import { formatDuration, truncateToWidth } from '../../utils/format.js';
-import { toInternalMessages } from '../../utils/messages/mappers.js';
-import { EMPTY_LOOKUPS, normalizeMessages } from '../../utils/messages.js';
+// The host supplies native tools and commands; keep message conversion and rendering on that same boundary.
+import { toInternalMessages } from '../../../src-claude/utils/messages/mappers.js';
+import { EMPTY_LOOKUPS, normalizeMessages } from '../../../src-claude/utils/uiMessages.js';
 import { plural } from '../../utils/stringUtils.js';
 import { teleportResumeCodeSession } from '../../utils/teleport.js';
 import { Select } from '../CustomSelect/select.js';
 import { Byline, Dialog, KeyboardShortcutHint } from '@anthropic/ink';
-import { Message } from '../Message.js';
+import { Message } from '../../../src-claude/components/Message.js';
 import { formatReviewStageCounts, RemoteSessionProgress } from './RemoteSessionProgress.js';
-import { AssistantMessage } from 'src/types/message.js';
+import { remoteToolUseBlocks } from '../../../src-claude/components/tasks/remoteToolUseBlocks.js';
 
 type Props = {
   session: DeepImmutable<RemoteAgentTaskState>;
@@ -96,10 +96,7 @@ function UltraplanSessionDetail({ session, onDone, onBack, onKill }: Omit<Props,
     let calls = 0;
     let lastBlock: { name: string; input: unknown } | null = null;
     for (const msg of session.log) {
-      if (msg.type !== 'assistant') continue;
-      const content = (msg.message as { content?: unknown[] })?.content ?? [];
-      for (const block of content as Array<{ type: string; name: string; input: unknown }>) {
-        if (block.type !== 'tool_use') continue;
+      for (const block of remoteToolUseBlocks(msg)) {
         calls++;
         lastBlock = block;
         if (block.name === AGENT_TOOL_NAME || block.name === LEGACY_AGENT_TOOL_NAME) {
@@ -393,7 +390,7 @@ export function RemoteSessionDetailDialog({ session, toolUseContext, onDone, onB
   // Ultraplan/review sessions never read this — skip the normalize work for them.
   const lastMessages = useMemo(() => {
     if (session.isUltraplan || session.isRemoteReview) return [];
-    return normalizeMessages(toInternalMessages(session.log as SDKMessage[]))
+    return normalizeMessages(toInternalMessages(session.log))
       .filter(_ => _.type !== 'progress')
       .slice(-3);
   }, [session]);
@@ -504,7 +501,7 @@ export function RemoteSessionDetailDialog({ session, toolUseContext, onDone, onB
               {lastMessages.map((msg, i) => (
                 <Message
                   key={i}
-                  message={msg as AssistantMessage}
+                  message={msg}
                   lookups={EMPTY_LOOKUPS}
                   addMargin={i > 0}
                   tools={toolUseContext.options.tools}
