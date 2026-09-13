@@ -13,6 +13,8 @@ import { logForDebugging } from '../../utils/debug.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseFrontmatter } from '../../utils/frontmatterParser.js'
+import { extractQueryFromMessages } from '../searchExtraTools/queryText.js'
+export { extractQueryFromMessages } from '../searchExtraTools/queryText.js'
 
 /**
  * Per-session memoization to avoid re-emitting the same skill discovery /
@@ -50,46 +52,6 @@ const AUTO_LOAD_LIMIT = Number(process.env.SKILL_SEARCH_AUTOLOAD_LIMIT ?? '2')
 const AUTO_LOAD_MAX_CHARS = Number(
   process.env.SKILL_SEARCH_AUTOLOAD_MAX_CHARS ?? '12000',
 )
-
-export function extractQueryFromMessages(
-  input: string | null,
-  messages: Message[],
-): string {
-  const parts: string[] = []
-
-  if (input) parts.push(input)
-
-  // Walk backward. In inter-turn prefetch the most recent 'user' message is
-  // typically a tool_result (no text block), so we must keep walking until we
-  // find a real user utterance with string content or a text block.
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i] as Record<string, unknown>
-    if (msg.type !== 'user') continue
-    const content = msg.content
-    if (typeof content === 'string') {
-      parts.push(content.slice(0, 500))
-      break
-    }
-    if (Array.isArray(content)) {
-      let foundText = false
-      for (const block of content) {
-        const entry = block as Record<string, unknown>
-        // Skip tool_result and other non-text blocks — they carry no discovery
-        // signal and would return undefined here regardless.
-        if (entry.type && entry.type !== 'text') continue
-        const text = entry.text
-        if (typeof text === 'string' && text.trim()) {
-          parts.push(text.slice(0, 500))
-          foundText = true
-          break
-        }
-      }
-      if (foundText) break
-    }
-  }
-
-  return parts.join(' ')
-}
 
 function buildDiscoveryAttachment(
   skills: SkillDiscoveryResult[],

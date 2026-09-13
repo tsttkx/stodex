@@ -183,7 +183,7 @@ export function InProcessTeammateDetailDialog(t0: Props): React.ReactNode {
   }
   let t12;
   if ($[26] !== tokenCount) {
-    t12 = tokenCount !== undefined && tokenCount > 0 && <> · {formatNumber(tokenCount)} tokens</>;
+    t12 = tokenCount !== undefined && <> · {formatNumber(tokenCount)} tokens</>;
     $[26] = tokenCount;
     $[27] = t12;
   } else {

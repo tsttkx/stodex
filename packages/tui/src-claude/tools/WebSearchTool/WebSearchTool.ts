@@ -294,7 +294,7 @@ export const WebSearchTool = buildTool({
     let currentToolUseId = null
     let currentToolUseJson = ''
     let progressCounter = 0
-    const toolUseQueries = new Map() // Map of tool_use_id to query
+    const toolUseQueries = new Map<string, string>()
 
     for await (const event of queryStream) {
       if (event.type === 'assistant') {
@@ -338,8 +338,9 @@ export const WebSearchTool = buildTool({
               const query = jsonParse('"' + queryMatch[1] + '"')
 
               if (
-                !toolUseQueries.has(currentToolUseId) ||
-                toolUseQueries.get(currentToolUseId) !== query
+                typeof query === 'string' &&
+                (!toolUseQueries.has(currentToolUseId) ||
+                  toolUseQueries.get(currentToolUseId) !== query)
               ) {
                 toolUseQueries.set(currentToolUseId, query)
                 progressCounter++

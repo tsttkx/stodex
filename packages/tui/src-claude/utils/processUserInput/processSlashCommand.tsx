@@ -553,7 +553,6 @@ export async function processSlashCommand(
       ...eventData,
       invocation_trigger:
         'user-slash' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      ...(false),
     })
     return {
       messages: [],
@@ -631,7 +630,6 @@ export async function processSlashCommand(
     ...eventData,
     invocation_trigger:
       'user-slash' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    ...(false),
   })
 
   // Check if this is a compact result which handle their own synthetic caveat message ordering

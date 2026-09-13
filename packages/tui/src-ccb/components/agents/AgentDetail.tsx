@@ -8,7 +8,7 @@ import { getMemoryScopeDisplay } from '@claude-code-best/builtin-tools/tools/Age
 import { resolveAgentTools } from '@claude-code-best/builtin-tools/tools/AgentTool/agentToolUtils.js';
 import { type AgentDefinition, isBuiltInAgent } from '@claude-code-best/builtin-tools/tools/AgentTool/loadAgentsDir.js';
 import { getAgentModelDisplay } from '../../utils/model/agent.js';
-import { Markdown } from '../Markdown.js';
+import { Markdown } from '../../../src-claude/components/Markdown.js';
 import { getActualRelativeAgentFilePath } from './agentFileUtils.js';
 
 type Props = {

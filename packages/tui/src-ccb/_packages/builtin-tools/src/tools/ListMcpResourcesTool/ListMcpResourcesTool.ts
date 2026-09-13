@@ -2,8 +2,8 @@ import { z } from 'zod/v4'
 import {
   ensureConnectedClient,
   fetchResourcesForClient,
-} from 'src/services/mcp/client.js'
-import { buildTool, type ToolDef } from 'src/Tool.js'
+} from '../../../../../services/mcp/client.js'
+import { buildTool, type ToolDef } from '../../../../../Tool.js'
 import { errorMessage } from 'src/utils/errors.js'
 import { lazySchema } from 'src/utils/lazySchema.js'
 import { logMCPError } from 'src/utils/log.js'

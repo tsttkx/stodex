@@ -64,11 +64,6 @@ const LEGACY_BRIEF_TOOL_NAME: string | null =
         require('../tools/BriefTool/prompt.js') as typeof import('../tools/BriefTool/prompt.js')
       ).LEGACY_BRIEF_TOOL_NAME
     : null
-const SEND_USER_FILE_TOOL_NAME: string | null = feature('KAIROS')
-  ? (
-      require('../tools/SendUserFileTool/prompt.js') as typeof import('../tools/SendUserFileTool/prompt.js')
-    ).SEND_USER_FILE_TOOL_NAME
-  : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 /**
@@ -177,7 +172,7 @@ export function deserializeMessagesWithInterruptDetection(
       if (
         msg.type === 'user' &&
         msg.permissionMode !== undefined &&
-        !validModes.has(msg.permissionMode)
+        (typeof msg.permissionMode !== 'string' || !validModes.has(msg.permissionMode))
       ) {
         msg.permissionMode = undefined
       }
@@ -363,8 +358,7 @@ function isTerminalToolResult(
       if (b.type === 'tool_use' && b.id === toolUseId) {
         return (
           b.name === BRIEF_TOOL_NAME ||
-          b.name === LEGACY_BRIEF_TOOL_NAME ||
-          b.name === SEND_USER_FILE_TOOL_NAME
+          b.name === LEGACY_BRIEF_TOOL_NAME
         )
       }
     }
@@ -485,31 +479,9 @@ export async function loadConversationForResume(
     let sessionId: UUID | undefined
 
     if (source === undefined) {
-      // --continue: most recent session, skipping live --bg/daemon sessions
-      // that are actively writing their own transcript.
-      const logsPromise = loadMessageLogs()
-      let skip = new Set<string>()
-      if (feature('BG_SESSIONS')) {
-        try {
-          const { listAllLiveSessions } = await import('./udsClient.js')
-          const live = await listAllLiveSessions()
-          skip = new Set(
-            live.flatMap(s =>
-              s.kind && s.kind !== 'interactive' && s.sessionId
-                ? [s.sessionId]
-                : [],
-            ),
-          )
-        } catch {
-          // UDS unavailable — treat all sessions as continuable
-        }
-      }
-      const logs = await logsPromise
-      log =
-        logs.find(l => {
-          const id = getSessionIdFromLog(l)
-          return !id || !skip.has(id)
-        }) ?? null
+      // Stodex resumes daemon-backed sessions through the host session API.
+      // This legacy transcript reader has no separate UDS session registry.
+      log = (await loadMessageLogs())[0] ?? null
     } else if (sourceJsonlFile) {
       // --resume with a .jsonl path (cli/print.ts routes on suffix).
       // Same chain walk as the sid branch below — only the starting

@@ -143,8 +143,8 @@ function _temp4(line_0: string, i: number) {
 function _temp3(line: string) {
   return line.length > 0;
 }
-function _temp2(e) {
-  logForDebugging("QR code generation failed", e);
+function _temp2(e: unknown) {
+  logForDebugging(`QR code generation failed: ${e instanceof Error ? e.message : String(e)}`, { level: "error" });
 }
 function _temp(s: AppState) {
   return s.remoteSessionUrl;

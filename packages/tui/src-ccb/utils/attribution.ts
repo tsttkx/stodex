@@ -157,9 +157,8 @@ export function countUserPromptsInMessages(
  * excluding tool_result blocks, sidechain messages, and terminal output.
  */
 function countUserPromptsFromEntries(entries: ReadonlyArray<Entry>): number {
-  const nonSidechain = entries.filter(
-    entry =>
-      entry.type === 'user' && !('isSidechain' in entry && entry.isSidechain),
+  const nonSidechain = entries.filter(entry => entry.type === 'user').filter(
+    entry => !('isSidechain' in entry && entry.isSidechain),
   )
   return countUserPromptsInMessages(nonSidechain)
 }

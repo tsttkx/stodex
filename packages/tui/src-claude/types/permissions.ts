@@ -117,7 +117,7 @@ export type PermissionUpdate =
   | {
       type: 'setMode'
       destination: PermissionUpdateDestination
-      mode: ExternalPermissionMode
+      mode: Exclude<PermissionMode, 'bubble'>
     }
   | {
       type: 'addDirectories'

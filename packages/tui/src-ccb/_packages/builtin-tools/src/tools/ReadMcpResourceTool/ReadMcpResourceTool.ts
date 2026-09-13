@@ -3,8 +3,8 @@ import {
   ReadResourceResultSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
-import { ensureConnectedClient } from 'src/services/mcp/client.js'
-import { buildTool, type ToolDef } from 'src/Tool.js'
+import { ensureConnectedClient } from '../../../../../services/mcp/client.js'
+import { buildTool, type ToolDef } from '../../../../../Tool.js'
 import { lazySchema } from 'src/utils/lazySchema.js'
 import {
   getBinaryBlobSavedMessage,

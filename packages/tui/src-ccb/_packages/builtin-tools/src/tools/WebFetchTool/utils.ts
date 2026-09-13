@@ -1,5 +1,6 @@
 import axios, { type AxiosResponse } from 'axios'
 import { LRUCache } from 'lru-cache'
+import { decodeWebFetchText } from '../../../../../../src-claude/tools/WebFetchTool/utils.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -84,20 +85,6 @@ function getResponseHeader(
   }
 
   return responseHeaderToString(headers[name.toLowerCase()])
-}
-
-// Lazy singleton — defers the turndown → @mixmark-io/domino import (~1.4MB
-// retained heap) until the first HTML fetch, and reuses one instance across
-// calls (construction builds 15 rule objects; .turndown() is stateless).
-// @types/turndown ships only `export =` (no .d.mts), so TS types the import
-// as the class itself while Bun wraps CJS in { default } — hence the cast.
-type TurndownCtor = typeof import('turndown')
-let turndownServicePromise: Promise<InstanceType<TurndownCtor>> | undefined
-function getTurndownService(): Promise<InstanceType<TurndownCtor>> {
-  return (turndownServicePromise ??= import('turndown').then(m => {
-    const Turndown = (m as unknown as { default: TurndownCtor }).default
-    return new Turndown()
-  }))
 }
 
 // PSR requested limiting the length of URLs to 250 to lower the potential
@@ -383,7 +370,7 @@ export async function getURLMarkdownContent(
 
   const rawBuffer = Buffer.from(response.data)
   // Release the axios-held ArrayBuffer copy; rawBuffer owns the bytes now.
-  // This lets GC reclaim up to MAX_HTTP_CONTENT_LENGTH (10MB) before Turndown
+  // This lets GC reclaim up to MAX_HTTP_CONTENT_LENGTH (10MB) before conversion
   // builds its DOM tree (which can be 3-5x the HTML size).
   ;(response as { data: unknown }).data = null
   const contentType = getResponseHeader(response.headers, 'content-type') ?? ''
@@ -404,36 +391,21 @@ export async function getURLMarkdownContent(
     }
   }
 
-  const bytes = rawBuffer.length
-  const htmlContent = rawBuffer.toString('utf-8')
-
-  let markdownContent: string
-  let contentBytes: number
-  if (contentType.includes('text/html')) {
-    markdownContent = (await getTurndownService()).turndown(htmlContent)
-    contentBytes = Buffer.byteLength(markdownContent)
-  } else {
-    // It's not HTML - just use it raw. The decoded string's UTF-8 byte
-    // length equals rawBuffer.length (modulo U+FFFD replacement on invalid
-    // bytes — negligible for cache eviction accounting), so skip the O(n)
-    // Buffer.byteLength scan.
-    markdownContent = htmlContent
-    contentBytes = bytes
-  }
+  const decoded = await decodeWebFetchText(rawBuffer, contentType)
 
   // Store the fetched content in cache. Note that it's stored under
   // the original URL, not the upgraded or redirected URL.
   const entry: CacheEntry = {
-    bytes,
+    bytes: rawBuffer.length,
     code: response.status,
     codeText: response.statusText,
-    content: markdownContent,
+    content: decoded.content,
     contentType,
     persistedPath,
     persistedSize,
   }
   // lru-cache requires positive integers; clamp to 1 for empty responses.
-  URL_CACHE.set(url, entry, { size: Math.max(1, contentBytes) })
+  URL_CACHE.set(url, entry, { size: Math.max(1, decoded.bytes) })
   return entry
 }
 

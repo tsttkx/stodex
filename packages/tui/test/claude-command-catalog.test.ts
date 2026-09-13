@@ -48,7 +48,7 @@ describe("Claude command catalog source consistency", () => {
     expect(names.has("tasks")).toBe(true)
     expect(names.has("skills")).toBe(true)
     expect(findCommand("fork", [branch])).toBe(branch)
-    for (const name of ["workflows", "pipeline", "remote-setup", "web", "peers", "buddy"]) {
+    for (const name of ["workflows", "pipeline", "remote-setup", "web", "peers", "buddy", "ultrareview"]) {
       expect(names.has(name)).toBe(false)
     }
     expect(() => clearCommandMemoizationCaches()).not.toThrow()

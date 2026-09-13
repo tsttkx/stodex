@@ -1,4 +1,4 @@
-import type { Tools } from '../../Tool.js'
+import type { ToolPermissionContext } from '../../Tool.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
   tokenizeAndStem,
@@ -7,6 +7,19 @@ import {
   cosineSimilarity,
 } from '../skillSearch/localSearch.js'
 import { isDeferredTool } from '@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/prompt.js'
+
+type IndexableTool<T> = {
+  name: string
+  alwaysLoad?: boolean
+  searchHint?: string
+  isMcp?: boolean
+  inputJSONSchema?: object
+  prompt(options: {
+    getToolPermissionContext: () => Promise<ToolPermissionContext>
+    tools: readonly T[]
+    agents: never[]
+  }): Promise<string>
+}
 
 export interface ToolIndexEntry {
   name: string
@@ -77,7 +90,9 @@ export function parseToolName(name: string): {
   }
 }
 
-export async function buildToolIndex(tools: Tools): Promise<ToolIndexEntry[]> {
+export async function buildToolIndex<T extends IndexableTool<T>>(
+  tools: readonly T[],
+): Promise<ToolIndexEntry[]> {
   const deferredTools = tools.filter(t => isDeferredTool(t))
 
   const entries: ToolIndexEntry[] = []
@@ -211,7 +226,9 @@ export function searchTools(
 let cachedIndex: ToolIndexEntry[] | null = null
 let cachedToolNames: string | null = null
 
-export async function getToolIndex(tools: Tools): Promise<ToolIndexEntry[]> {
+export async function getToolIndex<T extends IndexableTool<T>>(
+  tools: readonly T[],
+): Promise<ToolIndexEntry[]> {
   const currentKey = tools
     .map(t => t.name)
     .sort()

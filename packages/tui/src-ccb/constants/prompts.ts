@@ -335,7 +335,7 @@ function getDiscoverSkillsGuidance(): string | null {
  */
 function getSessionSpecificGuidanceSection(
   enabledTools: Set<string>,
-  skillToolCommands: Command[],
+  skillToolCommands: readonly unknown[],
 ): string | null {
   const hasAskUserQuestionTool = enabledTools.has(ASK_USER_QUESTION_TOOL_NAME)
   const hasSkills =

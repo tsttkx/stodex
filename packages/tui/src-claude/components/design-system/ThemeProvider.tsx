@@ -1,7 +1,5 @@
 import { c } from '../../../../ink/src/core/compiler-runtime.js';
-import { feature } from 'bun:bundle';
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import useStdin from '../../ink/hooks/use-stdin.js';
+import React, { createContext, useContext, useMemo, useState } from 'react';
 import { getGlobalConfig, saveGlobalConfig } from '../../utils/config.js';
 import { getSystemThemeName, type SystemTheme } from '../../utils/systemTheme.js';
 import type { ThemeName, ThemeSetting } from '../../utils/theme.js';
@@ -48,45 +46,19 @@ export function ThemeProvider({
   const [themeSetting, setThemeSetting] = useState(initialState ?? defaultInitialTheme);
   const [previewTheme, setPreviewTheme] = useState<ThemeSetting | null>(null);
 
-  // Track terminal theme for 'auto' resolution. Seeds from $COLORFGBG (or
-  // 'dark' if unset); the OSC 11 watcher corrects it on first poll.
+  // This build resolves 'auto' from the cached terminal background when
+  // selected. Live OSC theme watching is not part of the native host.
   const [systemTheme, setSystemTheme] = useState<SystemTheme>(() => (initialState ?? themeSetting) === 'auto' ? getSystemThemeName() : 'dark');
 
   // The setting currently in effect (preview wins while picker is open)
   const activeSetting = previewTheme ?? themeSetting;
-  const {
-    internal_querier
-  } = useStdin();
-
-  // Watch for live terminal theme changes while 'auto' is active.
-  // Positive feature() pattern so the watcher import is dead-code-eliminated
-  // in external builds.
-  useEffect(() => {
-    if (feature('AUTO_THEME')) {
-      if (activeSetting !== 'auto' || !internal_querier) return;
-      let cleanup: (() => void) | undefined;
-      let cancelled = false;
-      void import('../../utils/systemThemeWatcher.js').then(({
-        watchSystemTheme
-      }) => {
-        if (cancelled) return;
-        cleanup = watchSystemTheme(internal_querier, setSystemTheme);
-      });
-      return () => {
-        cancelled = true;
-        cleanup?.();
-      };
-    }
-  }, [activeSetting, internal_querier]);
   const currentTheme: ThemeName = activeSetting === 'auto' ? systemTheme : activeSetting;
   const value = useMemo<ThemeContextValue>(() => ({
     themeSetting,
     setThemeSetting: (newSetting: ThemeSetting) => {
       setThemeSetting(newSetting);
       setPreviewTheme(null);
-      // Switching to 'auto' restarts the watcher (activeSetting dep), whose
-      // first poll fires immediately. Seed from the cache so the OSC
-      // round-trip doesn't flash the wrong palette.
+      // Re-read the terminal cache each time 'auto' is selected.
       if (newSetting === 'auto') {
         setSystemTheme(getSystemThemeName());
       }

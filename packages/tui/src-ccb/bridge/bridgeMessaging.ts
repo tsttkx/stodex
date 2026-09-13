@@ -150,6 +150,7 @@ const RUNNING_STATE_META_TAGS = new Set([
 ])
 
 function extractUserMessageText(message: Message): string {
+  if (message.type !== 'user' && message.type !== 'assistant') return ''
   const content = message.message?.content
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''

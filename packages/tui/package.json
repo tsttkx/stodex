@@ -10,7 +10,10 @@
     "typecheck": "tsgo --noEmit"
   },
   "exports": {
-    ".": "./src-ink/index.tsx",
+    ".": {
+      "types": "./src-ink/public/entrypoint.d.ts",
+      "default": "./src-ink/index.tsx"
+    },
     "./config": "./src-ink/config.ts",
     "./context/sdk": "./src-ink/types.ts",
     "./terminal-win32": "./src-ink/public/terminal-win32.ts",
@@ -36,6 +39,7 @@
     "diff": "catalog:",
     "effect": "catalog:",
     "emoji-regex": "^10.6.0",
+    "fflate": "0.8.2",
     "get-east-asian-width": "^1.5.0",
     "highlight.js": "11.11.1",
     "figures": "^6.1.0",

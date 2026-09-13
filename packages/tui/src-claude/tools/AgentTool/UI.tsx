@@ -330,11 +330,11 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
     content,
     prompt
   } = data;
-  const result = [totalToolUseCount === 1 ? '1 tool use' : `${totalToolUseCount} tool uses`, formatNumber(totalTokens) + ' tokens', formatDuration(totalDurationMs)];
+  const result = [totalToolUseCount === 1 ? '1 tool use' : `${totalToolUseCount} tool uses`, ...(totalTokens !== undefined ? [formatNumber(totalTokens) + ' tokens'] : []), formatDuration(totalDurationMs)];
   const completionMessage = `Done (${result.join(' · ')})`;
   const finalAssistantMessage = createAssistantMessage({
     content: completionMessage,
-    usage: {
+    usage: usage && {
       ...usage,
       inference_geo: null,
       iterations: null,

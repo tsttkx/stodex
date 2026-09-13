@@ -24,10 +24,10 @@ export const inputSchema = lazySchema(() =>
 
 const usageSchema = z
   .object({
-    input_tokens: z.number().default(0),
-    output_tokens: z.number().default(0),
-    cache_creation_input_tokens: z.number().default(0),
-    cache_read_input_tokens: z.number().default(0),
+    input_tokens: z.number().nonnegative(),
+    output_tokens: z.number().nonnegative(),
+    cache_creation_input_tokens: z.number().nonnegative().nullish(),
+    cache_read_input_tokens: z.number().nonnegative().nullish(),
   })
   .passthrough()
 
@@ -39,13 +39,8 @@ export const outputSchema = lazySchema(() =>
         agentId: z.string().default('agent'),
         totalDurationMs: z.number().default(0),
         totalToolUseCount: z.number().default(0),
-        totalTokens: z.number().default(0),
-        usage: usageSchema.default({
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        }),
+        totalTokens: z.number().nonnegative().optional(),
+        usage: usageSchema.optional(),
         content: z.array(z.object({ type: z.string(), text: z.string() })).default([]),
         prompt: z.string().default(''),
       })

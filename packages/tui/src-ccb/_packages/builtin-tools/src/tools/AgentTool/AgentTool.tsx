@@ -15,14 +15,8 @@ import {
 } from 'src/services/analytics/index.js';
 import { clearDumpState } from 'src/services/api/dumpPrompts.js';
 import { isLocalAgentTask } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
-import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
-import {
-  checkRemoteAgentEligibility,
-  formatPreconditionError,
-  getRemoteTaskSessionUrl,
-  registerRemoteAgentTask,
-  type BackgroundRemoteSessionPrecondition,
-} from 'src/tasks/RemoteAgentTask/RemoteAgentTask.js';
+import { completeAgentTask, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask, getProgressUpdate, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
+import { isShellProgressMessage } from '../../../../../../src-claude/tools/AgentTool/agentToolUtils.js';
 import { assembleToolPool } from 'src/tools.js';
 import { filterParentToolsForFork } from 'src/utils/agentToolFilter.js';
 import { asAgentId } from 'src/types/ids.js';
@@ -47,7 +41,6 @@ import { asSystemPrompt } from 'src/utils/systemPromptType.js';
 import { getTaskOutputPath } from 'src/utils/task/diskOutput.js';
 import { getParentSessionId, isTeammate } from 'src/utils/teammate.js';
 import { isInProcessTeammate } from 'src/utils/teammateContext.js';
-import { teleportToRemote } from 'src/utils/teleport.js';
 import { getAssistantMessageContentLength } from 'src/utils/tokens.js';
 import { createAgentId } from 'src/utils/uuid.js';
 import { createAgentWorktree, hasWorktreeChanges, removeAgentWorktree } from 'src/utils/worktree.js';
@@ -62,6 +55,7 @@ import {
   emitTaskProgress,
   extractPartialResult,
   finalizeAgentTool,
+  getAgentNotificationUsage,
   getLastToolUseName,
   runAsyncAgentLifecycle,
 } from './agentToolUtils.js';
@@ -548,51 +542,8 @@ export const AgentTool = buildTool({
     // Resolve effective isolation mode (explicit param overrides agent def)
     const effectiveIsolation = isolation ?? selectedAgent.isolation;
 
-    // Remote isolation: delegate to CCR. Gated ant-only — the guard enables
-    // dead code elimination of the entire block for external builds.
-    if (process.env.USER_TYPE === 'ant' && effectiveIsolation === 'remote') {
-      const eligibility = await checkRemoteAgentEligibility();
-      if (!eligibility.eligible) {
-        const reasons = (eligibility as { eligible: false; errors: BackgroundRemoteSessionPrecondition[] }).errors
-          .map(formatPreconditionError)
-          .join('\n');
-        throw new Error(`Cannot launch remote agent:\n${reasons}`);
-      }
-
-      let bundleFailHint: string | undefined;
-      const session = await teleportToRemote({
-        initialMessage: prompt,
-        description,
-        signal: toolUseContext.abortController.signal,
-        onBundleFail: msg => {
-          bundleFailHint = msg;
-        },
-      });
-      if (!session) {
-        throw new Error(bundleFailHint ?? 'Failed to create remote session');
-      }
-
-      const { taskId, sessionId } = registerRemoteAgentTask({
-        remoteTaskType: 'remote-agent',
-        session: { id: session.id, title: session.title || description },
-        command: prompt,
-        context: toolUseContext,
-        toolUseId: toolUseContext.toolUseId,
-      });
-
-      logEvent('tengu_agent_tool_remote_launched', {
-        agent_type: selectedAgent.agentType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      });
-
-      const remoteResult: RemoteLaunchedOutput = {
-        status: 'remote_launched',
-        taskId,
-        sessionUrl: getRemoteTaskSessionUrl(sessionId),
-        description,
-        prompt,
-        outputFile: getTaskOutputPath(taskId),
-      };
-      return { data: remoteResult } as unknown as { data: Output };
+    if (effectiveIsolation === 'remote') {
+      throw new Error('Remote agents are disabled in Stodex');
     }
     // System prompt + prompt messages: branch on fork path.
     //
@@ -1093,7 +1044,7 @@ export const AgentTool = buildTool({
 
                         // Track progress for backgrounded agents
                         updateProgressFromMessage(tracker, msg, resolveActivity2, toolUseContext.options.tools);
-                        updateAsyncAgentProgress(backgroundedTaskId, getProgressUpdate(tracker), rootSetAppState);
+                        updateAgentProgress(backgroundedTaskId, getProgressUpdate(tracker), rootSetAppState);
 
                         const lastToolName = getLastToolUseName(msg);
                         if (lastToolName) {
@@ -1113,7 +1064,7 @@ export const AgentTool = buildTool({
                       // unblocks immediately. classifyHandoffIfNeeded and
                       // cleanupWorktreeIfNeeded can hang — they must not gate
                       // the status transition (gh-20236).
-                      completeAsyncAgent(agentResult, rootSetAppState);
+                      completeAgentTask(agentResult, rootSetAppState);
 
                       // Extract text from agent result content for the notification
                       let finalMessage = extractTextContent(agentResult.content, '\n');
@@ -1142,11 +1093,10 @@ export const AgentTool = buildTool({
                         status: 'completed',
                         setAppState: rootSetAppState,
                         finalMessage,
-                        usage: {
-                          totalTokens: getTokenCountFromTracker(tracker),
+                        usage: getAgentNotificationUsage(agentMessages, tracker, {
                           toolUses: agentResult.totalToolUseCount,
                           durationMs: agentResult.totalDurationMs,
-                        },
+                        }),
                         toolUseId: toolUseContext.toolUseId,
                         ...worktreeResult,
                       });
@@ -1179,7 +1129,7 @@ export const AgentTool = buildTool({
                         return;
                       }
                       const errMsg = errorMessage(error);
-                      failAsyncAgent(backgroundedTaskId, errMsg, rootSetAppState);
+                      failAgentTask(backgroundedTaskId, errMsg, rootSetAppState);
                       const worktreeResult = await cleanupWorktreeIfNeeded();
                       enqueueAgentNotification({
                         taskId: backgroundedTaskId,
@@ -1245,7 +1195,7 @@ export const AgentTool = buildTool({
                   // enabled, so updateAgentSummary reads correct token/tool counts
                   // instead of zeros.
                   if (getSdkAgentProgressSummariesEnabled()) {
-                    updateAsyncAgentProgress(foregroundTaskId, getProgressUpdate(syncTracker), rootSetAppState);
+                    updateAgentProgress(foregroundTaskId, getProgressUpdate(syncTracker), rootSetAppState);
                   }
                 }
               }
@@ -1253,13 +1203,11 @@ export const AgentTool = buildTool({
               // Forward bash_progress events from sub-agent to parent so the SDK
               // receives tool_progress events just as it does for the main agent.
               if (
-                message.type === 'progress' &&
-                ((message.data as { type: string })?.type === 'bash_progress' ||
-                  (message.data as { type: string })?.type === 'powershell_progress') &&
+                isShellProgressMessage(message) &&
                 onProgress
               ) {
                 onProgress({
-                  toolUseID: message.toolUseID as string,
+                  toolUseID: message.toolUseID,
                   data: message.data,
                 });
               }
@@ -1566,8 +1514,7 @@ The agent is now running and will receive instructions via mailbox.`,
           {
             type: 'text',
             text: `agentId: ${data.agentId} (use SendMessage with to: '${data.agentId}' to continue this agent)${worktreeInfoText}
-<usage>total_tokens: ${data.totalTokens}
-tool_uses: ${data.totalToolUseCount}
+<usage>${data.totalTokens !== undefined ? `total_tokens: ${data.totalTokens}\n` : ''}tool_uses: ${data.totalToolUseCount}
 duration_ms: ${data.totalDurationMs}</usage>`,
           },
         ],

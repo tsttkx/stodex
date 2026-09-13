@@ -1,7 +1,7 @@
 import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
-import React, { type ReactNode } from 'react';
-import { Box } from '../../../../ink.js';
+import React, { type ReactNode, useState } from 'react';
+import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
 import type { AgentColorName } from '../../../../tools/AgentTool/agentColorManager.js';
 import { ConfigurableShortcutHint } from '../../../ConfigurableShortcutHint.js';
@@ -12,7 +12,7 @@ import { WizardDialogLayout } from '../../../wizard/WizardDialogLayout.js';
 import { ColorPicker } from '../../ColorPicker.js';
 import type { AgentWizardData } from '../types.js';
 export function ColorStep(): ReactNode {
-  const $ = c(14) as unknown[] & {
+  const $ = c(15) as unknown[] & {
   9: (color: AgentColorName | undefined) => void;
   0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
   10: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
@@ -24,6 +24,7 @@ export function ColorStep(): ReactNode {
     updateWizardData,
     wizardData
   } = useWizard<AgentWizardData>();
+  const [error, setError] = useState<string | null>(null);
   let t0;
   if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
@@ -37,18 +38,24 @@ export function ColorStep(): ReactNode {
   let t1;
   if ($[1] !== goNext || $[2] !== updateWizardData || $[3] !== wizardData.agentType || $[4] !== wizardData.location || $[5] !== wizardData.selectedModel || $[6] !== wizardData.selectedTools || $[7] !== wizardData.systemPrompt || $[8] !== wizardData.whenToUse) {
     t1 = (color: AgentColorName | undefined) => {
+      const systemPrompt = wizardData.systemPrompt;
+      if (!systemPrompt?.trim()) {
+        setError("System prompt is required");
+        return;
+      }
+      setError(null);
       updateWizardData({
         selectedColor: color,
         finalAgent: {
           agentType: wizardData.agentType!,
           whenToUse: wizardData.whenToUse!,
-          getSystemPrompt: () => wizardData.systemPrompt,
+          getSystemPrompt: () => systemPrompt,
           tools: wizardData.selectedTools,
           ...(wizardData.selectedModel ? {
             model: wizardData.selectedModel
           } : {}),
           ...(color ? {
-            color: color as AgentColorName
+            color
           } : {}),
           source: wizardData.location!
         }
@@ -77,11 +84,12 @@ export function ColorStep(): ReactNode {
   }
   const t3 = wizardData.agentType || "agent";
   let t4;
-  if ($[11] !== handleConfirm || $[12] !== t3) {
-    t4 = <WizardDialogLayout subtitle="Choose background color" footerText={t2}><Box><ColorPicker agentName={t3} currentColor="automatic" onConfirm={handleConfirm} /></Box></WizardDialogLayout>;
+  if ($[11] !== handleConfirm || $[12] !== t3 || $[14] !== error) {
+    t4 = <WizardDialogLayout subtitle="Choose background color" footerText={t2}><Box flexDirection="column"><ColorPicker agentName={t3} currentColor="automatic" onConfirm={handleConfirm} />{error && <Text color="error">{error}</Text>}</Box></WizardDialogLayout>;
     $[11] = handleConfirm;
     $[12] = t3;
     $[13] = t4;
+    $[14] = error;
   } else {
     t4 = $[13];
   }

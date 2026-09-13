@@ -145,13 +145,13 @@ export function createCacheWarningMessage(info: CacheHitRateInfo): Message {
 
   return {
     type: 'system',
-    subtype: 'cache_warning',
+    subtype: 'informational',
     level: 'warning' as const,
     content,
     timestamp: new Date().toISOString(),
     uuid: randomUUID(),
     isMeta: false,
-  } as Message
+  }
 }
 
 /**

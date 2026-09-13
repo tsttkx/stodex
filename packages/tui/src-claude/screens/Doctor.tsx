@@ -40,12 +40,6 @@ import {
 } from '../utils/doctorDiagnostic.js'
 import { validateBoundedIntEnvVar } from '../utils/envValidation.js'
 import { pathExists } from '../utils/file.js'
-import {
-  cleanupStaleLocks,
-  getAllLockInfo,
-  isPidBasedLockingEnabled,
-  type LockInfo,
-} from '../utils/nativeInstaller/pidLock.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import {
   BASH_MAX_OUTPUT_DEFAULT,
@@ -55,7 +49,6 @@ import {
   TASK_MAX_OUTPUT_DEFAULT,
   TASK_MAX_OUTPUT_UPPER_LIMIT,
 } from '../utils/task/outputFormatting.js'
-import { getXDGStateHome } from '../utils/xdg.js'
 
 type Props = {
   onDone: (
@@ -74,13 +67,6 @@ type AgentInfo = {
   userDirExists: boolean
   projectDirExists: boolean
   failedFiles?: Array<{ path: string; error: string }>
-}
-
-type VersionLockInfo = {
-  enabled: boolean
-  locks: LockInfo[]
-  locksDir: string
-  staleLocksCleaned: number
 }
 
 function DistTagsDisplay({
@@ -115,8 +101,6 @@ export function Doctor({ onDone }: Props): React.ReactNode {
   const [agentInfo, setAgentInfo] = useState<AgentInfo | null>(null)
   const [contextWarnings, setContextWarnings] =
     useState<ContextWarnings | null>(null)
-  const [versionLockInfo, setVersionLockInfo] =
-    useState<VersionLockInfo | null>(null)
   const validationErrors = useSettingsErrors()
 
   // Create promise once for dist-tags fetch (depends on diagnostic)
@@ -206,25 +190,6 @@ export function Doctor({ onDone }: Props): React.ReactNode {
       )
       setContextWarnings(warnings)
 
-      // Fetch version lock info if PID-based locking is enabled
-      if (isPidBasedLockingEnabled()) {
-        const locksDir = join(getXDGStateHome(), 'claude', 'locks')
-        const staleLocksCleaned = cleanupStaleLocks(locksDir)
-        const locks = getAllLockInfo(locksDir)
-        setVersionLockInfo({
-          enabled: true,
-          locks,
-          locksDir,
-          staleLocksCleaned,
-        })
-      } else {
-        setVersionLockInfo({
-          enabled: false,
-          locks: [],
-          locksDir: '',
-          staleLocksCleaned: 0,
-        })
-      }
     })()
   }, [toolPermissionContext, tools, agentDefinitions])
 
@@ -362,32 +327,6 @@ export function Doctor({ onDone }: Props): React.ReactNode {
               </Text>
             </Text>
           ))}
-        </Box>
-      )}
-
-      {/* Version Locks (PID-based locking) */}
-      {versionLockInfo?.enabled && (
-        <Box flexDirection="column">
-          <Text bold>Version Locks</Text>
-          {versionLockInfo.staleLocksCleaned > 0 && (
-            <Text dimColor>
-              └ Cleaned {versionLockInfo.staleLocksCleaned} stale lock(s)
-            </Text>
-          )}
-          {versionLockInfo.locks.length === 0 ? (
-            <Text dimColor>└ No active version locks</Text>
-          ) : (
-            versionLockInfo.locks.map((lock, i) => (
-              <Text key={i}>
-                └ {lock.version}: PID {lock.pid}{' '}
-                {lock.isProcessRunning ? (
-                  <Text>(running)</Text>
-                ) : (
-                  <Text color="warning">(stale)</Text>
-                )}
-              </Text>
-            ))
-          )}
         </Box>
       )}
 

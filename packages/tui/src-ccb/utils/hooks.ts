@@ -3748,16 +3748,8 @@ export async function executeStopFailureHooks(
   const sessionId = getSessionId()
   if (!hasHookForEvent('StopFailure', appState, sessionId)) return
 
-  const rawContent = lastMessage.message?.content
   const lastAssistantText =
-    (Array.isArray(rawContent)
-      ? extractTextContent(
-          rawContent as readonly { readonly type: string }[],
-          '\n',
-        ).trim()
-      : typeof rawContent === 'string'
-        ? rawContent.trim()
-        : '') || undefined
+    extractTextContent(lastMessage.message.content, '\n').trim() || undefined
 
   // Some createAssistantAPIErrorMessage call sites omit `error` (e.g.
   // image-size at errors.ts:431). Default to 'unknown' so matcher filtering
@@ -3813,16 +3805,9 @@ export async function* executeStopHooks(
   const lastAssistantMessage = messages
     ? getLastAssistantMessage(messages)
     : undefined
-  const lastAssistantContent = lastAssistantMessage?.message?.content
   const lastAssistantText = lastAssistantMessage
-    ? (Array.isArray(lastAssistantContent)
-        ? extractTextContent(
-            lastAssistantContent as readonly { readonly type: string }[],
-            '\n',
-          ).trim()
-        : typeof lastAssistantContent === 'string'
-          ? lastAssistantContent.trim()
-          : '') || undefined
+    ? extractTextContent(lastAssistantMessage.message.content, '\n').trim() ||
+      undefined
     : undefined
 
   const hookInput: StopHookInput | SubagentStopHookInput = subagentId

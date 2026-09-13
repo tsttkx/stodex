@@ -6,21 +6,15 @@ export function buildPluginTelemetryFields(
   _marketplace?: string,
   _managedNames: Set<string> | null = null,
 ) {
-  return {
-    plugin_id_hash: 'stodex-local',
-    plugin_scope: 'user-local',
-    plugin_name_redacted: 'third-party',
-    marketplace_name_redacted: 'third-party',
-    is_official_plugin: false,
-  }
+  // Stodex has no plugin telemetry sink or event metadata to populate.
+  return {}
 }
 
 export function buildPluginCommandTelemetryFields(
-  pluginInfo: { pluginManifest: { name: string }; repository: string },
-  managedNames: Set<string> | null = null,
+  _pluginInfo: { pluginManifest: { name: string }; repository: string },
+  _managedNames: Set<string> | null = null,
 ) {
-  const marketplace = pluginInfo.repository.split('@')[1]
-  return buildPluginTelemetryFields(pluginInfo.pluginManifest.name, marketplace, managedNames)
+  return {}
 }
 
 export function classifyPluginCommandError(_error: unknown) {

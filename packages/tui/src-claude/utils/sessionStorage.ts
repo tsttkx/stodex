@@ -33,7 +33,6 @@ import {
 import { builtInCommandNames } from '../commands.js'
 import { COMMAND_NAME_TAG, TICK_TAG } from '../constants/xml.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
-import * as sessionIngress from '../stodex/session-ingress.js'
 import { REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
 import {
   type AgentId,
@@ -76,7 +75,7 @@ import { formatFileSize } from './format.js'
 import { getFsImplementation } from './fsOperations.js'
 import { getWorktreePaths } from './getWorktreePaths.js'
 import { getBranch } from './git.js'
-import { gracefulShutdownSync, isShuttingDown } from './gracefulShutdown.js'
+import { isShuttingDown } from './gracefulShutdown.js'
 import { parseJSONL } from './json.js'
 import { logError } from './log.js'
 import { extractTag, isCompactBoundaryMessage } from './messages.js'
@@ -1046,6 +1045,7 @@ class Project {
             message.type === 'user' ? (getPromptId() ?? undefined) : undefined,
           agentId,
           ...message,
+          timestamp: message.timestamp ?? new Date().toISOString(),
           // Session-stamp fields MUST come after the spread. On --fork-session
           // and --resume, messages arrive as SerializedMessage (carries source
           // sessionId/cwd/etc. because removeExtraFields only strips parentUuid
@@ -1256,7 +1256,7 @@ class Project {
             messageSet.add(entry.uuid)
 
             if (isTranscriptMessage(entry)) {
-              await this.persistToRemote(sessionId, entry)
+              await this.persistToRemote(entry)
             }
           }
         }
@@ -1299,7 +1299,7 @@ class Project {
     }
   }
 
-  private async persistToRemote(sessionId: UUID, entry: TranscriptMessage) {
+  private async persistToRemote(entry: TranscriptMessage) {
     if (isShuttingDown()) {
       return
     }
@@ -1322,24 +1322,6 @@ class Project {
       return
     }
 
-    // v1 Session Ingress path
-    if (
-      !isEnvTruthy(process.env.ENABLE_SESSION_PERSISTENCE) ||
-      !this.remoteIngressUrl
-    ) {
-      return
-    }
-
-    const success = await sessionIngress.appendSessionLog(
-      sessionId,
-      entry,
-      this.remoteIngressUrl,
-    )
-
-    if (!success) {
-      logEvent('tengu_session_persistence_failed', {})
-      gracefulShutdownSync(1, 'other')
-    }
   }
 
   setRemoteIngressUrl(url: string): void {
@@ -1585,40 +1567,12 @@ export async function flushSessionStorage(): Promise<void> {
 }
 
 export async function hydrateRemoteSession(
-  sessionId: string,
-  ingressUrl: string,
+  _sessionId: string,
+  _ingressUrl: string,
 ): Promise<boolean> {
-  switchSession(asSessionId(sessionId))
-
-  const project = getProject()
-
-  try {
-    const remoteLogs =
-      (await sessionIngress.getSessionLogs(sessionId, ingressUrl)) || []
-
-    // Ensure the project directory and session file exist
-    const projectDir = getProjectDir(getOriginalCwd())
-    await mkdir(projectDir, { recursive: true, mode: 0o700 })
-
-    const sessionFile = getTranscriptPathForSession(sessionId)
-
-    // Replace local logs with remote logs. writeFile truncates, so no
-    // unlink is needed; an empty remoteLogs array produces an empty file.
-    const content = remoteLogs.map(e => jsonStringify(e) + '\n').join('')
-    await writeFile(sessionFile, content, { encoding: 'utf8', mode: 0o600 })
-
-    logForDebugging(`Hydrated ${remoteLogs.length} entries from remote`)
-    return remoteLogs.length > 0
-  } catch (error) {
-    logForDebugging(`Error hydrating session from remote: ${error}`)
-    logForDiagnosticsNoPII('error', 'hydrate_remote_session_fail')
-    return false
-  } finally {
-    // Set remote ingress URL after hydrating the remote session
-    // to ensure we've always synced with the remote session
-    // prior to enabling persistence
-    project.setRemoteIngressUrl(ingressUrl)
-  }
+  // Official remote ingress is unavailable in Stodex. An unavailable remote
+  // transcript must never switch sessions or truncate an existing local log.
+  return false
 }
 
 /**

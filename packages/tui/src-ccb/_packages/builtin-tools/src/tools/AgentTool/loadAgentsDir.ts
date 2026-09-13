@@ -138,7 +138,13 @@ export type BuiltInAgentDefinition = BaseAgentDefinition & {
   baseDir: 'built-in'
   callback?: () => void
   getSystemPrompt: (params: {
-    toolUseContext: Pick<ToolUseContext, 'options'>
+    toolUseContext: {
+      options: {
+        commands: readonly { type: string; name: string; description: string; source?: string }[]
+        agentDefinitions: { activeAgents: readonly { agentType: string; source: string; whenToUse: string }[] }
+        mcpClients: readonly { name: string }[]
+      }
+    }
   }) => string
 }
 

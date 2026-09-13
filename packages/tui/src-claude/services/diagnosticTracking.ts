@@ -32,6 +32,25 @@ export class DiagnosticTrackingService {
     }[severity] || figures.bullet
   }
 
+  static formatDiagnosticsSummary(files: DiagnosticFile[]): string {
+    const truncationMarker = '…[truncated]'
+    const result = files
+      .map(file => {
+        const filename = file.uri.split('/').pop() || file.uri
+        const diagnostics = file.diagnostics
+          .map(d => {
+            const severitySymbol = DiagnosticTrackingService.getSeveritySymbol(d.severity)
+            return `  ${severitySymbol} [Line ${d.range.start.line + 1}:${d.range.start.character + 1}] ${d.message}${d.code ? ` [${d.code}]` : ''}${d.source ? ` (${d.source})` : ''}`
+          })
+          .join('\n')
+        return `${filename}:\n${diagnostics}`
+      })
+      .join('\n\n')
+    return result.length > 4000
+      ? result.slice(0, 4000 - truncationMarker.length) + truncationMarker
+      : result
+  }
+
   initialize(): void {}
   async shutdown(): Promise<void> {}
   reset(): void {}

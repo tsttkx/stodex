@@ -60,7 +60,10 @@ function VerboseToolUse({
   // Same REPL-primitive fallback as getSearchExtraToolsOrReadInfo — REPL mode strips
   // these from the execution tools list, but virtual messages still need them
   // to render in verbose mode.
-  const tool = findToolByName(tools, content.name) ?? findToolByName(getReplPrimitiveTools(), content.name);
+  const registeredTool = findToolByName(tools, content.name);
+  const primitiveTools = registeredTool ? [] : getReplPrimitiveTools();
+  const primitiveTool = findToolByName(primitiveTools, content.name);
+  const tool = registeredTool ?? primitiveTool;
   if (!tool) return null;
 
   const isResolved = lookups.resolvedToolUseIDs.has(content.id);
@@ -89,9 +92,13 @@ function VerboseToolUse({
       </Box>
       {isResolved && !isError && toolResult !== undefined && (
         <Box>
-          {tool.renderToolResultMessage?.(toolResult, [], {
+          {registeredTool ? registeredTool.renderToolResultMessage?.(toolResult, [], {
             verbose: true,
             tools,
+            theme,
+          }) : primitiveTool?.renderToolResultMessage?.(toolResult, [], {
+            verbose: true,
+            tools: primitiveTools,
             theme,
           })}
         </Box>

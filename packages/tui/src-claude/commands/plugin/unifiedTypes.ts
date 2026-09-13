@@ -42,7 +42,7 @@ export type UnifiedInstalledItem =
       id: string // 与错误 source 对齐的 id
       name: string // 展示用名称
       marketplace: string // 推断或 unknown
-      scope: UnifiedInstalledScope // 推断的安装作用域
+      scope: PersistablePluginScope // 安装/设置作用域；下架条目在独立分组
       errorCount: number
       errors: PluginError[]
     }

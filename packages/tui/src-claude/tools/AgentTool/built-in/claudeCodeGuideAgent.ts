@@ -136,11 +136,11 @@ export const CLAUDE_CODE_GUIDE_AGENT: BuiltInAgentDefinition = {
     // 2. Custom agents from .claude/agents/
     const customAgents =
       toolUseContext.options.agentDefinitions.activeAgents.filter(
-        (a: AgentDefinition) => a.source !== 'built-in',
+        a => a.source !== 'built-in',
       )
     if (customAgents.length > 0) {
       const agentList = customAgents
-        .map((a: AgentDefinition) => `- ${a.agentType}: ${a.whenToUse}`)
+        .map(a => `- ${a.agentType}: ${a.whenToUse}`)
         .join('\n')
       contextSections.push(
         `**Available custom agents configured:**\n${agentList}`,

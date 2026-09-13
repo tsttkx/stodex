@@ -38,7 +38,7 @@ import pr_comments from './commands/pr_comments/index.js'
 import releaseNotes from './commands/release-notes/index.js'
 import rename from './commands/rename/index.js'
 import resume from './commands/resume/index.js'
-import review, { ultrareview } from './commands/review.js'
+import review from './commands/review.js'
 import session from './commands/session/index.js'
 const share = unsupportedCommand('share')
 import skills from './commands/skills/index.js'
@@ -147,10 +147,8 @@ import model from './commands/model/index.js'
 import tag from './commands/tag/index.js'
 import outputStyle from './commands/output-style/index.js'
 const remoteEnv = unsupportedCommand('remote-env')
-import upgrade from './commands/upgrade/index.js'
 const extraUsage = unsupportedPromptCommand('extra-usage')
 const extraUsageNonInteractive = unsupportedPromptCommand('extra-usage')
-import rateLimitOptions from './commands/rate-limit-options/index.js'
 import statusline from './commands/statusline.js'
 import effort from './commands/effort/index.js'
 import stats from './commands/stats/index.js'
@@ -275,14 +273,11 @@ const COMMANDS = memoize((): Command[] => [
   theme,
   feedback,
   review,
-  ultrareview,
   rewind,
   securityReview,
   terminalSetup,
-  upgrade,
   extraUsage,
   extraUsageNonInteractive,
-  rateLimitOptions,
   usage,
   usageReport,
   vim,

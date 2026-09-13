@@ -19,13 +19,15 @@ export type {
 export * from './coreTypes.generated.js'
 
 import type { z } from 'zod/v4'
-import type { HookInputSchema, PermissionResultSchema, PermissionUpdateSchema } from './coreSchemas.js'
+import type { HookInputSchema, HookJSONOutputSchema, PermissionResultSchema, PermissionUpdateSchema, SyncHookJSONOutputSchema } from './coreSchemas.js'
 
 // Use the existing validators at the TUI boundary: the copied generated
 // permission placeholders do not describe the updates emitted by hooks.
 export type PermissionUpdate = z.infer<ReturnType<typeof PermissionUpdateSchema>>
 export type PermissionResult = z.infer<ReturnType<typeof PermissionResultSchema>>
 export type HookInput = z.infer<ReturnType<typeof HookInputSchema>>
+export type SyncHookJSONOutput = z.infer<ReturnType<typeof SyncHookJSONOutputSchema>>
+export type HookJSONOutput = z.infer<ReturnType<typeof HookJSONOutputSchema>>
 export type PreToolUseHookInput = Extract<HookInput, { hook_event_name: 'PreToolUse' }>
 export type PostToolUseHookInput = Extract<HookInput, { hook_event_name: 'PostToolUse' }>
 export type PostToolUseFailureHookInput = Extract<HookInput, { hook_event_name: 'PostToolUseFailure' }>

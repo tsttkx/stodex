@@ -1,20 +1,20 @@
 import reject from 'lodash-es/reject.js'
 import { z } from 'zod/v4'
-import { performMCPOAuthFlow } from 'src/services/mcp/auth.js'
+import { performMCPOAuthFlow } from '../../../../../services/mcp/auth.js'
 import {
   clearMcpAuthCache,
   reconnectMcpServerImpl,
-} from 'src/services/mcp/client.js'
+} from '../../../../../services/mcp/client.js'
 import {
   buildMcpToolName,
   getMcpPrefix,
-} from 'src/services/mcp/mcpStringUtils.js'
+} from '../../../../../services/mcp/mcpStringUtils.js'
 import type {
   McpHTTPServerConfig,
   McpSSEServerConfig,
   ScopedMcpServerConfig,
-} from 'src/services/mcp/types.js'
-import type { Tool } from 'src/Tool.js'
+} from '../../../../../services/mcp/types.js'
+import type { Tool } from '../../../../../Tool.js'
 import { errorMessage } from 'src/utils/errors.js'
 import { lazySchema } from 'src/utils/lazySchema.js'
 import { logMCPDebug, logMCPError } from 'src/utils/log.js'

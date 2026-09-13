@@ -10,10 +10,8 @@ import {
   createShutdownRequestMessage,
   writeToMailbox,
 } from '../../../utils/teammateMailbox.js'
-import { startInProcessTeammate } from '../inProcessRunner.js'
 import {
   killInProcessTeammate,
-  spawnInProcessTeammate,
 } from '../spawnInProcess.js'
 import type {
   TeammateExecutor,
@@ -53,106 +51,23 @@ export class InProcessBackend implements TeammateExecutor {
   }
 
   /**
-   * In-process backend is always available (no external dependencies).
+   * This copied executor is not connected to the Stodex host runtime.
    */
   async isAvailable(): Promise<boolean> {
-    return true
+    return false
   }
 
   /**
-   * Spawns an in-process teammate.
-   *
-   * Uses spawnInProcessTeammate() to:
-   * 1. Create TeammateContext via createTeammateContext()
-   * 2. Create independent AbortController (not linked to parent)
-   * 3. Register teammate in AppState.tasks
-   * 4. Start agent execution via startInProcessTeammate()
-   * 5. Return spawn result with agentId, taskId, abortController
+   * Reject before registering a task or allocating an execution context.
    */
   async spawn(config: TeammateSpawnConfig): Promise<TeammateSpawnResult> {
-    if (!this.context) {
-      logForDebugging(
-        `[InProcessBackend] spawn() called without context for ${config.name}`,
-      )
-      return {
-        success: false,
-        agentId: `${config.name}@${config.teamName}`,
-        error:
-          'InProcessBackend not initialized. Call setContext() before spawn().',
-      }
-    }
-
-    logForDebugging(`[InProcessBackend] spawn() called for ${config.name}`)
-
-    const result = await spawnInProcessTeammate(
-      {
-        name: config.name,
-        teamName: config.teamName,
-        prompt: config.prompt,
-        color: config.color,
-        planModeRequired: config.planModeRequired ?? false,
-        model: config.model,
-      },
-      this.context,
-    )
-
-    // If spawn succeeded, start the agent execution loop
-    if (
-      result.success &&
-      result.taskId &&
-      result.teammateContext &&
-      result.abortController
-    ) {
-      // Start the agent loop in the background (fire-and-forget)
-      // The prompt is passed through the task state and config
-      startInProcessTeammate({
-        identity: {
-          agentId: result.agentId,
-          agentName: config.name,
-          teamName: config.teamName,
-          color: config.color,
-          planModeRequired: config.planModeRequired ?? false,
-          parentSessionId: result.teammateContext.parentSessionId,
-        },
-        taskId: result.taskId,
-        prompt: config.prompt,
-        description: config.description,
-        agentDefinition: config.agentDefinition,
-        teammateContext: result.teammateContext,
-        // Strip messages: the teammate never reads toolUseContext.messages
-        // (runAgent overrides it via createSubagentContext). Passing the
-        // parent's conversation would pin it for the teammate's lifetime.
-        toolUseContext: { ...this.context, messages: [] },
-        abortController: result.abortController,
-        model: config.model,
-        systemPrompt: config.systemPrompt,
-        systemPromptMode: config.systemPromptMode,
-        allowedTools: config.permissions,
-        allowPermissionPrompts: config.allowPermissionPrompts,
-        invokingRequestId: config.invokingRequestId,
-      })
-
-      logForDebugging(
-        `[InProcessBackend] Started agent execution for ${result.agentId}`,
-      )
-    }
-
     return {
-      success: result.success,
-      agentId: result.agentId,
-      taskId: result.taskId,
-      abortController: result.abortController,
-      backendType: this.type,
-      color: config.color,
-      error: result.error,
+      success: false,
+      agentId: `${config.name}@${config.teamName}`,
+      error: 'The copied teammate backend is unavailable in Stodex; use the Stodex host teammate runtime',
     }
   }
 
-  /**
-   * Sends a message to an in-process teammate.
-   *
-   * All teammates use file-based mailboxes for simplicity.
-   */
   async sendMessage(agentId: string, message: TeammateMessage): Promise<void> {
     logForDebugging(
       `[InProcessBackend] sendMessage() to ${agentId}: ${message.text.substring(0, 50)}...`,

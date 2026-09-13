@@ -12,10 +12,10 @@ import {
 } from '@claude-code-best/builtin-tools/tools/AgentTool/agentColorManager.js';
 import {
   type AgentDefinition,
-  getActiveAgentsFromList,
   isCustomAgent,
   isPluginAgent,
 } from '@claude-code-best/builtin-tools/tools/AgentTool/loadAgentsDir.js';
+import { getActiveAgentsFromList } from '../../../src-claude/tools/AgentTool/loadAgentsDir.js';
 import { editFileInEditor } from '../../utils/promptEditor.js';
 import { getActualAgentFilePath, updateAgentFile } from './agentFileUtils.js';
 import { ColorPicker } from './ColorPicker.js';

@@ -449,20 +449,16 @@ export function createCliExecutor(opts: {
       // Ensure the result has fields expected by toolCalls.ts (hidden, displayId).
       // macOS native returns these from Swift; our cross-platform ComputerUseAPI
       // returns {base64, width, height} — fill in the missing fields.
-      const baseResult = raw as Partial<ResolvePrepareCaptureResult> & {
-        width?: number
-        height?: number
-      }
       return {
         ...raw,
-        displayWidth: baseResult.displayWidth ?? baseResult.width,
-        displayHeight: baseResult.displayHeight ?? baseResult.height,
-        originX: baseResult.originX ?? 0,
-        originY: baseResult.originY ?? 0,
-        hidden: baseResult.hidden ?? [],
+        displayWidth: raw.displayWidth ?? raw.width,
+        displayHeight: raw.displayHeight ?? raw.height,
+        originX: raw.originX ?? 0,
+        originY: raw.originY ?? 0,
+        hidden: raw.hidden ?? [],
         displayId:
-          baseResult.displayId ?? opts.preferredDisplayId ?? d.displayId,
-      } as ResolvePrepareCaptureResult
+          raw.displayId ?? opts.preferredDisplayId ?? d.displayId,
+      }
     },
 
     /**

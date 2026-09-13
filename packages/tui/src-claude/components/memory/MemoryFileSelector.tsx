@@ -4,7 +4,7 @@ import { c } from '../../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
-import { mkdir } from 'fs/promises';
+import { mkdir, stat } from 'fs/promises';
 import { join } from 'path';
 import React from 'react';
 import { use, useEffect, useState } from 'react';
@@ -14,8 +14,7 @@ import { Box, Text } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import { getAutoMemPath, isAutoMemoryEnabled } from '../../memdir/paths.js';
 import { logEvent } from '../../services/analytics/index.js';
-import { isAutoDreamEnabled } from '../../services/autoDream/config.js';
-import { readLastConsolidatedAt } from '../../services/autoDream/consolidationLock.js';
+import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js';
 import { useAppState } from '../../state/AppState.js';
 import { getAgentMemoryDir } from '../../tools/AgentTool/agentMemory.js';
 import { openPath } from '../../utils/browser.js';
@@ -24,7 +23,7 @@ import { getClaudeConfigHomeDir } from '../../utils/envUtils.js';
 import { getDisplayPath } from '../../utils/file.js';
 import { formatRelativeTimeAgo } from '../../utils/format.js';
 import { projectIsInGitRepo } from '../../utils/memory/versions.js';
-import { updateSettingsForSource } from '../../utils/settings/settings.js';
+import { getInitialSettings, updateSettingsForSource } from '../../utils/settings/settings.js';
 import { Select } from '../CustomSelect/index.js';
 import { ListItem } from '../design-system/ListItem.js';
 
@@ -155,7 +154,7 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
       t1 = $[0];
     }
     folderOptions.push(t1);
-    if (feature("TEAMMEM") && teamMemPaths.isTeamMemoryEnabled()) {
+    if (feature("TEAMMEM") && teamMemPaths && teamMemPaths.isTeamMemoryEnabled()) {
       let t2;
       if ($[1] === MEMO_CACHE_SENTINEL) {
         t2 = {
@@ -191,7 +190,13 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
   }
   const initialPath = t1;
   const [autoMemoryOn, setAutoMemoryOn] = useState(isAutoMemoryEnabled);
-  const [autoDreamOn, setAutoDreamOn] = useState(isAutoDreamEnabled);
+  const [autoDreamOn, setAutoDreamOn] = useState(() => {
+    const setting = getInitialSettings().autoDreamEnabled;
+    if (setting !== undefined) return setting;
+    return getFeatureValue_CACHED_MAY_BE_STALE<{ enabled?: unknown } | null>(
+      'tengu_onyx_plover', null,
+    )?.enabled === true;
+  });
   const [showDreamRow] = useState(isAutoMemoryEnabled);
   const isDreamRunning = useAppState(_temp6);
   const [lastDreamAt, setLastDreamAt] = useState<number | null>(null);
@@ -201,7 +206,11 @@ export function MemoryFileSelector(t0: Props): React.ReactNode {
       if (!showDreamRow) {
         return;
       }
-      readLastConsolidatedAt().then(setLastDreamAt);
+      // The selector only needs display metadata, not the consolidation runner.
+      void stat(join(getAutoMemPath(), '.consolidate-lock')).then(
+        result => setLastDreamAt(result.mtimeMs),
+        () => setLastDreamAt(0),
+      );
     };
     $[4] = showDreamRow;
     $[5] = t2;

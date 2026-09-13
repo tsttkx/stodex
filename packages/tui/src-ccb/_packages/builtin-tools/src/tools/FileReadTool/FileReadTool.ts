@@ -26,6 +26,13 @@ import {
   discoverSkillDirsForPaths,
 } from 'src/skills/loadSkillsDir.js'
 import type { ToolUseContext } from 'src/Tool.js'
+
+type FileReadContext = Pick<ToolUseContext,
+  'fileReadingLimits' | 'dynamicSkillDirTriggers' | 'nestedMemoryAttachmentTriggers' | 'abortController'> & {
+    readFileState: Pick<ToolUseContext['readFileState'], 'get'> & {
+      set: (...args: Parameters<ToolUseContext['readFileState']['set']>) => void
+    }
+  }
 import { buildTool, type ToolDef } from 'src/Tool.js'
 import { getCwd } from 'src/utils/cwd.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from 'src/utils/envUtils.js'
@@ -413,7 +420,9 @@ export const FileReadTool = buildTool({
     return ''
   },
   renderToolUseErrorMessage,
-  async validateInput({ file_path, pages }, toolUseContext: ToolUseContext) {
+  async validateInput({ file_path, pages }, toolUseContext: {
+    getAppState: () => Pick<ReturnType<ToolUseContext['getAppState']>, 'toolPermissionContext'>
+  }) {
     // Validate pages parameter (pure string parsing, no I/O)
     if (pages !== undefined) {
       const parsed = parsePDFPageRange(pages)
@@ -510,7 +519,7 @@ export const FileReadTool = buildTool({
   },
   async call(
     { file_path, offset = 1, limit = undefined, pages },
-    context,
+    context: FileReadContext,
     _canUseTool?,
     parentMessage?,
   ) {
@@ -820,8 +829,8 @@ async function callInner(
   pages: string | undefined,
   maxSizeBytes: number,
   maxTokens: number,
-  readFileState: ToolUseContext['readFileState'],
-  context: ToolUseContext,
+  readFileState: FileReadContext['readFileState'],
+  context: FileReadContext,
   messageId: string | undefined,
 ): Promise<{
   data: Output

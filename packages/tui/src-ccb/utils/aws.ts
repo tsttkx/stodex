@@ -1,5 +1,3 @@
-import { logForDebugging } from './debug.js'
-
 /** AWS short-term credentials format. */
 export type AwsCredentials = {
   AccessKeyId: string
@@ -46,29 +44,10 @@ export function isValidAwsStsOutput(obj: unknown): obj is AwsStsOutput {
   )
 }
 
-/** Throws if STS caller identity cannot be retrieved. */
+/** Stodex does not ship an AWS authentication client. */
 export async function checkStsCallerIdentity(): Promise<void> {
-  const { STSClient, GetCallerIdentityCommand } = await import(
-    '@aws-sdk/client-sts'
-  )
-  await new STSClient().send(new GetCallerIdentityCommand({}))
+  throw new Error('Claude AWS API services are disabled in Stodex')
 }
 
-/**
- * Clear AWS credential provider cache by forcing a refresh
- * This ensures that any changes to ~/.aws/credentials are picked up immediately
- */
-export async function clearAwsIniCache(): Promise<void> {
-  try {
-    logForDebugging('Clearing AWS credential provider cache')
-    const { fromIni } = await import('@aws-sdk/credential-providers')
-    const iniProvider = fromIni({ ignoreCache: true })
-    await iniProvider() // This updates the global file cache
-    logForDebugging('AWS credential provider cache refreshed')
-  } catch (_error) {
-    // Ignore errors - we're just clearing the cache
-    logForDebugging(
-      'Failed to clear AWS credential cache (this is expected if no credentials are configured)',
-    )
-  }
-}
+/** No AWS provider cache exists in this product. */
+export async function clearAwsIniCache(): Promise<void> {}

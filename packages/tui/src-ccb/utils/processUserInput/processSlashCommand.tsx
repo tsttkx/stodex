@@ -2,8 +2,8 @@ import { feature } from 'bun:bundle';
 import type { ContentBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources';
 import { randomUUID } from 'crypto';
 import { setPromptId } from 'src/bootstrap/state.js';
+import { builtInCommandNames } from 'src/commands.js';
 import {
-  builtInCommandNames,
   type Command,
   type CommandBase,
   findCommand,
@@ -11,18 +11,11 @@ import {
   getCommandName,
   hasCommand,
   type PromptCommand,
-} from 'src/commands.js';
+} from '../../commands.js';
 import { NO_CONTENT_MESSAGE } from 'src/constants/messages.js';
-import type { SetToolJSXFn, ToolUseContext } from 'src/Tool.js';
-import type {
-  AssistantMessage,
-  AttachmentMessage,
-  Message,
-  NormalizedUserMessage,
-  ProgressMessage,
-  UserMessage,
-} from 'src/types/message.js';
-import type { QueuedCommand } from 'src/types/textInputTypes.js';
+import type { SetToolJSXFn, ToolUseContext } from '../../Tool.js';
+import type { AttachmentMessage } from 'src/types/message.js';
+import type { QueuedCommand } from '../../types/textInputTypes.js';
 import { addInvokedSkill, getSessionId } from '../../bootstrap/state.js';
 import { COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG } from '../../constants/xml.js';
 import type { CanUseToolFn } from '../../types/permissions.js';
@@ -31,27 +24,19 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
   logEvent,
 } from '../../services/analytics/index.js';
-import { getDumpPromptsPath } from '../../services/api/dumpPrompts.js';
 import { buildPostCompactMessages } from '../../services/compact/compact.js';
 import { resetMicrocompactState } from '../../services/compact/microCompact.js';
-import type { Progress as AgentProgress } from '@claude-code-best/builtin-tools/tools/AgentTool/AgentTool.js';
-import { runAgent } from '@claude-code-best/builtin-tools/tools/AgentTool/runAgent.js';
-import { renderToolUseProgressMessage } from '@claude-code-best/builtin-tools/tools/AgentTool/UI.js';
 import type { CommandResultDisplay } from 'src/types/command.js';
-import { createAbortController } from '../abortController.js';
 import { getAgentContext } from '../agentContext.js';
 import { createAttachmentMessage, getAttachmentMessages } from '../attachments.js';
-import { logForDebugging } from '../debug.js';
 import { isEnvTruthy } from '../envUtils.js';
 import { AbortError, MalformedCommandError } from '../errors.js';
-import { getDisplayPath } from '../file.js';
-import { extractResultText, prepareForkedCommandContext } from '../forkedAgent.js';
 import { getFsImplementation } from '../fsOperations.js';
 import { isFullscreenEnvEnabled } from '../fullscreen.js';
 import { toArray } from '../generators.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { logError } from '../log.js';
-import { enqueue, enqueuePendingNotification } from '../messageQueueManager.js';
+import { enqueuePendingNotification } from '../messageQueueManager.js';
 import {
   createCommandInputMessage,
   createSyntheticUserCaveatMessage,
@@ -61,363 +46,22 @@ import {
   formatCommandInputTags,
   isCompactBoundaryMessage,
   isSystemLocalCommandMessage,
-  normalizeMessages,
   prepareUserContent,
 } from '../messages.js';
-import type { ModelAlias } from '../model/aliases.js';
 import { parseToolListFromCLI } from '../permissions/permissionSetup.js';
 import { hasPermissionsToUseTool } from '../permissions/permissions.js';
 import { isOfficialMarketplaceName, parsePluginIdentifier } from '../plugins/pluginIdentifier.js';
 import { isRestrictedToPluginOnly, isSourceAdminTrusted } from '../settings/pluginOnlyPolicy.js';
 import { parseSlashCommand } from '../slashCommandParsing.js';
-import { sleep } from '../sleep.js';
 import { recordSkillUsage } from '../suggestions/skillUsageTracking.js';
 import { logOTelEvent, redactIfDisabled } from '../telemetry/events.js';
 import { buildPluginCommandTelemetryFields } from '../telemetry/pluginTelemetry.js';
-import { getAssistantMessageContentLength } from '../tokens.js';
-import { createAgentId } from '../uuid.js';
-import { finalizeAutonomyRunCompleted, finalizeAutonomyRunFailed } from '../autonomyRuns.js';
-import { getWorkload } from '../workloadContext.js';
 import type { ProcessUserInputBaseResult, ProcessUserInputContext } from './processUserInput.js';
 
 type SlashCommandResult = ProcessUserInputBaseResult & {
   command: Command;
 };
 
-// Poll interval and deadline for MCP settle before launching a background
-// forked subagent. MCP servers typically connect within 1-3s of startup;
-// 10s headroom covers slow SSE handshakes.
-const MCP_SETTLE_POLL_MS = 200;
-const MCP_SETTLE_TIMEOUT_MS = 10_000;
-
-function isTestRuntime(): boolean {
-  return process.env.NODE_ENV === 'test';
-}
-
-function assertBackgroundForkedSlashCommandTestOverrideAllowed(): void {
-  if (!isTestRuntime()) {
-    throw new Error(
-      'ToolUseContext.options.allowBackgroundForkedSlashCommands is test-only and cannot be enabled outside NODE_ENV=test.',
-    );
-  }
-}
-
-/**
- * Executes a slash command with context: fork in a sub-agent.
- */
-async function executeForkedSlashCommand(
-  command: CommandBase & PromptCommand,
-  args: string,
-  context: ProcessUserInputContext,
-  precedingInputBlocks: ContentBlockParam[],
-  setToolJSX: SetToolJSXFn,
-  canUseTool: CanUseToolFn,
-  autonomy?: QueuedCommand['autonomy'],
-): Promise<SlashCommandResult> {
-  const agentId = createAgentId();
-
-  const pluginMarketplace = command.pluginInfo
-    ? parsePluginIdentifier(command.pluginInfo.repository).marketplace
-    : undefined;
-  logEvent('tengu_slash_command_forked', {
-    command_name: command.name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    invocation_trigger: 'user-slash' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    ...(command.pluginInfo && {
-      _PROTO_plugin_name: command.pluginInfo.pluginManifest.name as AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
-      ...(pluginMarketplace && {
-        _PROTO_marketplace_name: pluginMarketplace as AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
-      }),
-      ...buildPluginCommandTelemetryFields(command.pluginInfo),
-    }),
-  });
-
-  const { skillContent, modifiedGetAppState, baseAgent, promptMessages } = await prepareForkedCommandContext(
-    command,
-    args,
-    context,
-  );
-
-  // Merge skill's effort into the agent definition so runAgent applies it
-  const agentDefinition = command.effort !== undefined ? { ...baseAgent, effort: command.effort } : baseAgent;
-
-  logForDebugging(`Executing forked slash command /${command.name} with agent ${agentDefinition.agentType}`);
-
-  // Assistant mode: fire-and-forget. Launch subagent in background, return
-  // immediately, re-enqueue the result as an isMeta prompt when done.
-  // Without this, N scheduled tasks on startup = N serial (subagent + main
-  // agent turn) cycles blocking user input. With this, N subagents run in
-  // parallel and results trickle into the queue as they finish.
-  //
-  // Gated on kairosEnabled (not CLAUDE_CODE_BRIEF) because the closed loop
-  // depends on assistant-mode invariants: scheduled_tasks.json exists,
-  // the main agent knows to pipe results through SendUserMessage, and
-  // isMeta prompts are hidden. Outside assistant mode, context:fork commands
-  // are user-invoked skills (/commit etc.) that should run synchronously
-  // with the progress UI.
-  const appState = await context.getAppState();
-  const allowBackgroundForkedSlashCommands = context.options.allowBackgroundForkedSlashCommands === true;
-  if (allowBackgroundForkedSlashCommands) {
-    assertBackgroundForkedSlashCommandTestOverrideAllowed();
-  }
-  let canRunBackgroundForkedSlashCommand = false;
-  if (appState.kairosEnabled) {
-    if (feature('KAIROS')) {
-      canRunBackgroundForkedSlashCommand = true;
-    } else if (allowBackgroundForkedSlashCommands) {
-      canRunBackgroundForkedSlashCommand = true;
-    }
-  }
-  if (canRunBackgroundForkedSlashCommand) {
-    // Standalone abortController — background subagents survive main-thread
-    // ESC (same policy as AgentTool's async path). They're cron-driven; if
-    // killed mid-run they just re-fire on the next schedule.
-    const bgAbortController = createAbortController();
-    const commandName = getCommandName(command);
-
-    // Workload: handlePromptSubmit wraps the entire turn in runWithWorkload
-    // (AsyncLocalStorage). ALS context is captured when this `void` fires
-    // and survives every await inside — isolated from the parent's
-    // continuation. The detached closure's runAgent calls see the cron tag
-    // automatically. We still capture the value here ONLY for the
-    // re-enqueued result prompt below: that second turn runs in a fresh
-    // handlePromptSubmit → fresh runWithWorkload boundary (which always
-    // establishes a new context, even for `undefined`) → so it needs its
-    // own QueuedCommand.workload tag to preserve attribution.
-    const spawnTimeWorkload = getWorkload();
-
-    // Re-enter the queue as a hidden prompt. isMeta: hides from queue
-    // preview + placeholder + transcript. skipSlashCommands: prevents
-    // re-parsing if the result text happens to start with '/'. When
-    // drained, this triggers a main-agent turn that sees the result and
-    // decides whether to SendUserMessage. Propagate workload so that
-    // second turn is also tagged.
-    const enqueueResult = (value: string): void =>
-      enqueuePendingNotification({
-        value,
-        mode: 'prompt',
-        priority: 'later',
-        isMeta: true,
-        skipSlashCommands: true,
-        workload: spawnTimeWorkload,
-      });
-    const finalizeDeferredAutonomyRunCompleted = async (): Promise<void> => {
-      if (!autonomy?.runId) {
-        return;
-      }
-      const nextCommands = await finalizeAutonomyRunCompleted({
-        runId: autonomy.runId,
-        rootDir: autonomy.rootDir,
-        priority: 'later',
-        workload: spawnTimeWorkload,
-      });
-      for (const nextCommand of nextCommands) {
-        enqueue(nextCommand);
-      }
-    };
-    const finalizeDeferredAutonomyRunFailed = async (error: unknown): Promise<void> => {
-      if (!autonomy?.runId) {
-        return;
-      }
-      await finalizeAutonomyRunFailed({
-        runId: autonomy.runId,
-        rootDir: autonomy.rootDir,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    };
-
-    void (async () => {
-      // Wait for MCP servers to settle. Scheduled tasks fire at startup and
-      // all N drain within ~1ms (since we return immediately), capturing
-      // context.options.tools before MCP connects. The sync path
-      // accidentally avoided this — tasks serialized, so task N's drain
-      // happened after task N-1's 30s run, by which time MCP was up.
-      // Poll until no 'pending' clients remain, then refresh.
-      const deadline = Date.now() + MCP_SETTLE_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        const s = context.getAppState();
-        if (!s.mcp.clients.some(c => c.type === 'pending')) break;
-        await sleep(MCP_SETTLE_POLL_MS);
-      }
-      const freshTools = context.options.refreshTools?.() ?? context.options.tools;
-
-      const agentMessages: Message[] = [];
-      for await (const message of runAgent({
-        agentDefinition,
-        promptMessages,
-        toolUseContext: {
-          ...context,
-          getAppState: modifiedGetAppState,
-          abortController: bgAbortController,
-        },
-        canUseTool,
-        isAsync: true,
-        querySource: 'agent:custom',
-        model: command.model as ModelAlias | undefined,
-        availableTools: freshTools,
-        override: { agentId },
-      })) {
-        agentMessages.push(message);
-      }
-      const resultText = extractResultText(agentMessages, 'Command completed');
-      logForDebugging(`Background forked command /${commandName} completed (agent ${agentId})`);
-      // Enqueue the worker's result before finalizing the autonomy run so the
-      // <scheduled-task-result> notification is observed before any follow-up
-      // autonomy commands the finalizer enqueues at the same priority. Without
-      // this ordering, both land at `priority: 'later'` and the next autonomy
-      // step can run before the main thread sees this worker's output.
-      enqueueResult(`<scheduled-task-result command="/${commandName}">\n${resultText}\n</scheduled-task-result>`);
-      // The slash command itself succeeded; an error from the finalize call
-      // must not surface as a contradictory <scheduled-task-result status="failed">
-      // via the outer catch below. Log it locally and stop.
-      try {
-        await finalizeDeferredAutonomyRunCompleted();
-      } catch (finalizeError) {
-        logError(finalizeError);
-      }
-    })().catch(async err => {
-      logError(err);
-      enqueueResult(
-        `<scheduled-task-result command="/${commandName}" status="failed">\n${err instanceof Error ? err.message : String(err)}\n</scheduled-task-result>`,
-      );
-      await finalizeDeferredAutonomyRunFailed(err);
-    });
-
-    // Nothing to render, nothing to query — the background runner re-enters
-    // the queue on its own schedule.
-    return {
-      messages: [],
-      shouldQuery: false,
-      command,
-      deferAutonomyCompletion: Boolean(autonomy?.runId),
-    };
-  }
-
-  // Collect messages from the forked agent
-  const agentMessages: Message[] = [];
-
-  // Build progress messages for the agent progress UI
-  const progressMessages: ProgressMessage<AgentProgress>[] = [];
-  const parentToolUseID = `forked-command-${command.name}`;
-  let toolUseCounter = 0;
-
-  // Helper to create a progress message from an agent message
-  const createProgressMessage = (message: AssistantMessage | NormalizedUserMessage): ProgressMessage<AgentProgress> => {
-    toolUseCounter++;
-    return {
-      type: 'progress',
-      data: {
-        message,
-        type: 'agent_progress',
-        prompt: skillContent,
-        agentId,
-      },
-      parentToolUseID,
-      toolUseID: `${parentToolUseID}-${toolUseCounter}`,
-      timestamp: new Date().toISOString(),
-      uuid: randomUUID(),
-    };
-  };
-
-  // Helper to update progress display using agent progress UI
-  const updateProgress = (): void => {
-    setToolJSX({
-      jsx: renderToolUseProgressMessage(progressMessages, {
-        tools: context.options.tools,
-        verbose: false,
-      }),
-      shouldHidePromptInput: false,
-      shouldContinueAnimation: true,
-      showSpinner: true,
-    });
-  };
-
-  // Show initial "Initializing…" state
-  updateProgress();
-
-  // Run the sub-agent
-  try {
-    for await (const message of runAgent({
-      agentDefinition,
-      promptMessages,
-      toolUseContext: {
-        ...context,
-        getAppState: modifiedGetAppState,
-      },
-      canUseTool,
-      isAsync: false,
-      querySource: 'agent:custom',
-      model: command.model as ModelAlias | undefined,
-      availableTools: context.options.tools,
-    })) {
-      agentMessages.push(message);
-      const normalizedNew = normalizeMessages([message]);
-
-      // Add progress message for assistant messages (which contain tool uses)
-      if (message.type === 'assistant') {
-        // Increment token count in spinner for assistant messages
-        const contentLength = getAssistantMessageContentLength(message as AssistantMessage);
-        if (contentLength > 0) {
-          context.setResponseLength(len => len + contentLength);
-        }
-
-        const normalizedMsg = normalizedNew[0];
-        if (normalizedMsg && normalizedMsg.type === 'assistant') {
-          progressMessages.push(createProgressMessage(message as AssistantMessage));
-          updateProgress();
-        }
-      }
-
-      // Add progress message for user messages (which contain tool results)
-      if (message.type === 'user') {
-        const normalizedMsg = normalizedNew[0];
-        if (normalizedMsg && normalizedMsg.type === 'user') {
-          progressMessages.push(createProgressMessage(normalizedMsg as AssistantMessage));
-          updateProgress();
-        }
-      }
-    }
-  } finally {
-    // Clear the progress display
-    setToolJSX(null);
-  }
-
-  let resultText = extractResultText(agentMessages, 'Command completed');
-
-  logForDebugging(`Forked slash command /${command.name} completed with agent ${agentId}`);
-
-  // Prepend debug log for ant users so it appears inside the command output
-  if (process.env.USER_TYPE === 'ant') {
-    resultText = `[ANT-ONLY] API calls: ${getDisplayPath(getDumpPromptsPath(agentId))}\n${resultText}`;
-  }
-
-  // Return the result as a user message (simulates the agent's output)
-  const messages: UserMessage[] = [
-    createUserMessage({
-      content: prepareUserContent({
-        inputString: `/${getCommandName(command)} ${args}`.trim(),
-        precedingInputBlocks,
-      }),
-    }),
-    createUserMessage({
-      content: `<local-command-stdout>\n${resultText}\n</local-command-stdout>`,
-    }),
-  ];
-
-  return {
-    messages,
-    shouldQuery: false,
-    command,
-    resultText,
-  };
-}
-
-/**
- * Determines if a string looks like a valid command name.
- * Valid command names only contain letters, numbers, colons, hyphens, and underscores.
- *
- * @param commandName - The potential command name to check
- * @returns true if it looks like a command name, false if it contains non-command characters
- */
 export function looksLikeCommand(commandName: string): boolean {
   // Command names should only contain [a-zA-Z0-9:_-]
   // If it contains other characters, it's probably a file path or other input
@@ -907,7 +551,7 @@ async function getMessagesForSlashCommand(
             // (UUIDs never repeat, so they're never looked up).
             resetMicrocompactState();
             return {
-              messages: buildPostCompactMessages(compactionResultWithSlashMessages) as AssistantMessage[],
+              messages: buildPostCompactMessages(compactionResultWithSlashMessages),
               shouldQuery: false,
               command,
             };
@@ -939,15 +583,9 @@ async function getMessagesForSlashCommand(
         try {
           // Check if command should run as forked sub-agent
           if (command.context === 'fork') {
-            return await executeForkedSlashCommand(
-              command,
-              args,
-              context,
-              precedingInputBlocks,
-              setToolJSX,
-              canUseTool ?? hasPermissionsToUseTool,
-              autonomy,
-            );
+            // The native query shim used by the copied runner does not execute
+            // model turns. Report the missing host integration before any work.
+            throw new Error('Forked skills are unavailable in this command entrypoint; no subagent was started.');
           }
 
           return await getMessagesForPromptSlashCommand(

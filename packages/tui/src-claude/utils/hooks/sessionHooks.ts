@@ -65,8 +65,8 @@ export type SessionHooksState = Map<string, SessionStore>
  * Add a command or prompt hook to the session.
  * Session hooks are temporary, in-memory only, and cleared when session ends.
  */
-export function addSessionHook(
-  setAppState: (updater: (prev: AppState) => AppState) => void,
+export function addSessionHook<T extends { sessionHooks: SessionHooksState }>(
+  setAppState: (updater: (prev: T) => T) => void,
   sessionId: string,
   event: HookEvent,
   matcher: string,
@@ -164,8 +164,8 @@ export function removeFunctionHook(
 /**
  * Internal helper to add a hook to session state
  */
-function addHookToSession(
-  setAppState: (updater: (prev: AppState) => AppState) => void,
+function addHookToSession<T extends { sessionHooks: SessionHooksState }>(
+  setAppState: (updater: (prev: T) => T) => void,
   sessionId: string,
   event: HookEvent,
   matcher: string,
@@ -222,8 +222,8 @@ function addHookToSession(
  * @param event The hook event
  * @param hook The hook command to remove
  */
-export function removeSessionHook(
-  setAppState: (updater: (prev: AppState) => AppState) => void,
+export function removeSessionHook<T extends { sessionHooks: SessionHooksState }>(
+  setAppState: (updater: (prev: T) => T) => void,
   sessionId: string,
   event: HookEvent,
   hook: HookCommand,

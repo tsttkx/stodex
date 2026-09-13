@@ -141,6 +141,101 @@ test("compact explains when there is no conversation to compact", async () => {
   }
 }, 15_000)
 
+test("the rename command validates input, reports failures and persists the host session title", async () => {
+  const current = session("rename-local-command", "Original session title")
+  const fallback = agentsFetch()
+  const updates: unknown[] = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "PATCH") {
+        const body: unknown = await value.json()
+        if (typeof body !== "object" || body === null || !("title" in body)) return Response.json(current)
+        updates.push(body)
+        if (updates.length === 1) throw new Error("Title update unavailable")
+        return Response.json({ ...current, title: "Reviewed source" })
+      }
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      return fallback(value)
+    },
+  })
+  const command = (value: string) => {
+    for (const character of value) harness.stdin.write(character)
+    harness.stdin.write("\r")
+  }
+  try {
+    await waitFor(() => harness.appState()?.sessionID === current.id)
+    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
+    command("/rename")
+    await waitForFrame(harness, frame => frame.includes("Usage:/rename<name>"))
+    expect(updates).toHaveLength(0)
+    command("/rename Reviewed source")
+    await waitForFrame(harness, frame => frame.includes("Failedtorenamesession:") && frame.includes("Titleupdateunavailable"))
+    expect(harness.appState()?.sessions.find(item => item.id === current.id)?.title).toBe(current.title)
+    command("/rename Reviewed source")
+    await waitForFrame(harness, frame => frame.includes("Sessionrenamedto:Reviewedsource"))
+    expect(updates).toEqual([{ title: "Reviewed source" }, { title: "Reviewed source" }])
+    expect(harness.appState()?.sessions.find(item => item.id === current.id)?.title).toBe("Reviewed source")
+    expect(harness.appState()?.sessionID).toBe(current.id)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20_000)
+
+test("the reload-plugins command reports failure then refreshes host commands, skills and agents after retry", async () => {
+  const fallback = agentsFetch()
+  const requests: string[] = []
+  let attempts = 0
+  const harness = renderTestApp({
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      requests.push(pathname)
+      if (pathname === "/config/reload-plugins" && value.method === "POST") {
+        attempts++
+        if (attempts === 1) throw new Error("Plugin refresh unavailable")
+        return new Response(null, { status: 204 })
+      }
+      if (attempts === 2 && pathname === "/agent") return Response.json([agent("plugin-reviewer", "subagent", false)])
+      if (pathname === "/command") return Response.json(attempts === 2 ? [{ name: "plugin-check", template: "Review changes", hints: [] }] : [])
+      if (pathname === "/api/skill") return Response.json({
+        location: {}, data: attempts === 2 ? [{ name: "plugin-skill", description: "Review source", location: "plugin/skill.md", content: "Review source" }] : [],
+      })
+      return fallback(value)
+    },
+  })
+  const command = () => {
+    for (const character of "/reload-plugins") harness.stdin.write(character)
+    harness.stdin.write("\r")
+  }
+  try {
+    await waitFor(() => Boolean(harness.appState()?.agents.length) && requests.includes("/command") && requests.includes("/api/skill"))
+    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
+    const initialAgents = harness.appState()?.agents
+    command()
+    await waitForFrame(harness, frame => frame.includes("Failedtoreloadplugins:") && frame.includes("Pluginrefreshunavailable"))
+    expect(attempts).toBe(1)
+    expect(harness.appState()?.agents).toBe(initialAgents)
+    command()
+    await waitForFrame(harness, frame => frame.includes("Reloadedconfiguredpluginsandrefreshedcommands,skills,andagents"))
+    expect(attempts).toBe(2)
+    expect(harness.appState()?.agents.map(item => item.name)).toEqual(["plugin-reviewer"])
+    expect(harness.appState()?.commands.map(item => item.name)).toEqual(["plugin-check"])
+    expect(harness.appState()?.skills.map(item => item.name)).toEqual(["plugin-skill"])
+    const reload = requests.lastIndexOf("/config/reload-plugins")
+    for (const pathname of ["/agent", "/command", "/api/skill"]) expect(requests.lastIndexOf(pathname)).toBeGreaterThan(reload)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20_000)
+
 test("the slash picker exposes Claude canonical commands and Stodex-backed command names", async () => {
   const fallback = agentsFetch()
   const current = session("command-catalog", "Command catalog")

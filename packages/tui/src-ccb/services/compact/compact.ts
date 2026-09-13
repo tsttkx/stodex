@@ -1,6 +1,5 @@
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
-import uniqBy from 'lodash-es/uniqBy.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const sessionTranscriptModule = feature('KAIROS')
@@ -12,14 +11,13 @@ import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../types/permissions.js'
-import type { Tool, ToolUseContext } from '../../Tool.js'
+import type { ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
-import { FileReadTool } from '@claude-code-best/builtin-tools/tools/FileReadTool/FileReadTool.js'
 import {
   FILE_READ_TOOL_NAME,
   FILE_UNCHANGED_STUB,
 } from '@claude-code-best/builtin-tools/tools/FileReadTool/prompt.js'
-import { SearchExtraToolsTool } from '@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/SearchExtraToolsTool.js'
+import { selectCompactTools } from '../../utils/toolSelection.js'
 import type { AgentId } from '../../types/ids.js'
 import type {
   AssistantMessage,
@@ -1316,20 +1314,11 @@ async function streamCompactSummary({
       // defer_loading: true and don't count against context - the API filters them out
       // of system_prompt_tools before token counting (see api/token_count_api/counting.py:188
       // and api/public_api/messages/handler.py:324).
-      // Filter MCP tools from context.options.tools (not appState.mcp.tools) so we
-      // get the permission-filtered set from useMergedTools — same source used for
+      // Select every tool from context.options.tools so Read and SearchExtraTools
+      // also respect the permission-filtered set from useMergedTools — the source for
       // isSearchExtraToolsEnabled above and normalizeMessagesForAPI below.
       // Deduplicate by name to avoid API errors when MCP tools share names with built-in tools.
-      const tools: Tool[] = useSearchExtraTools
-        ? uniqBy(
-            [
-              FileReadTool,
-              SearchExtraToolsTool,
-              ...context.options.tools.filter(t => t.isMcp),
-            ],
-            'name',
-          )
-        : [FileReadTool]
+      const tools = selectCompactTools(context.options.tools, useSearchExtraTools)
 
       const streamingGen = queryModelWithStreaming({
         messages: normalizeMessagesForAPI(

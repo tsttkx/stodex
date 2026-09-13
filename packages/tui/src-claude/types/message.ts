@@ -11,6 +11,9 @@ import type { BetaRawMessageStreamEvent, BetaUsage } from '@anthropic-ai/sdk/res
 import type { APIError } from '@anthropic-ai/sdk'
 import type { GoalCompletion } from '../../src-ink/goal-completion.js'
 import type { Attachment } from './attachment.js'
+import type { HookProgress } from './hooks.js'
+import type { ConnectorTextBlock } from './connectorText.js'
+import type { AdvisorBlock } from '../utils/advisor.js'
 import type { CommitKind, BranchAction, PrAction } from './gitOperation.js'
 export type { CommitKind, BranchAction, PrAction } from './gitOperation.js'
 
@@ -23,8 +26,8 @@ export type MessageType =
   | 'grouped_tool_use'
   | 'collapsed_read_search'
 
-export type ContentItem = ContentBlockParam | ContentBlock
-export type MessageContent = string | ContentBlockParam[] | ContentBlock[]
+export type ContentItem = ContentBlockParam | ContentBlock | ConnectorTextBlock | AdvisorBlock
+export type MessageContent = string | ContentItem[]
 export type TypedMessageContent = ContentItem[]
 
 type MessageBase = {
@@ -227,7 +230,7 @@ export type GroupedToolUseMessage = MessageBase & {
 }
 
 export type CollapsibleMessage = AssistantMessage | NormalizedUserMessage | GroupedToolUseMessage
-export type HookResultMessage = Message
+export type HookResultMessage = AttachmentMessage | ProgressMessage<HookProgress>
 
 
 export type CollapsedReadSearchGroup = {

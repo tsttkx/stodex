@@ -122,27 +122,7 @@ import { VirtualMessageList } from './VirtualMessageList.js';
  * if the model forgets to call Brief, the user sees nothing for that turn.
  * That's on the model to get right; the filter does not second-guess it.
  */
-export function filterForBriefTool<
-  T extends {
-    type: string;
-    subtype?: string;
-    isMeta?: boolean;
-    isApiErrorMessage?: boolean;
-    message?: {
-      content: Array<{
-        type: string;
-        name?: string;
-        tool_use_id?: string;
-      }>;
-    };
-    attachment?: {
-      type: string;
-      isMeta?: boolean;
-      origin?: unknown;
-      commandMode?: string;
-    };
-  },
->(messages: T[], briefToolNames: string[]): T[] {
+export function filterForBriefTool<T extends NormalizedMessage>(messages: T[], briefToolNames: string[]): T[] {
   const nameSet = new Set(briefToolNames);
   // tool_use always precedes its tool_result in the array, so we can collect
   // IDs and match against them in a single pass.
@@ -154,7 +134,7 @@ export function filterForBriefTool<
     // hook timing) that defeats the point of brief mode. Still visible in
     // transcript mode (ctrl+o) which bypasses this filter.
     if (msg.type === 'system') return msg.subtype !== 'api_metrics';
-    const block = msg.message?.content[0];
+    const block = msg.type === 'user' || msg.type === 'assistant' ? msg.message.content[0] : undefined;
     if (msg.type === 'assistant') {
       // API error messages (auth failures, rate limits, etc.) must stay visible
       if (msg.isApiErrorMessage) return true;
@@ -198,13 +178,7 @@ export function filterForBriefTool<
  * Per-turn: only drops text in turns that actually called Brief. If the
  * model forgets, text still shows — otherwise the user would see nothing.
  */
-export function dropTextInBriefTurns<
-  T extends {
-    type: string;
-    isMeta?: boolean;
-    message?: { content: Array<{ type: string; name?: string }> };
-  },
->(messages: T[], briefToolNames: string[]): T[] {
+export function dropTextInBriefTurns<T extends NormalizedMessage>(messages: T[], briefToolNames: string[]): T[] {
   const nameSet = new Set(briefToolNames);
   // First pass: find which turns (bounded by non-meta user messages) contain
   // a Brief tool_use. Tag each assistant text block with its turn index.
@@ -213,7 +187,7 @@ export function dropTextInBriefTurns<
   let turn = 0;
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
-    const block = msg.message?.content[0];
+    const block = msg.type === 'user' || msg.type === 'assistant' ? msg.message.content[0] : undefined;
     if (msg.type === 'user' && block?.type !== 'tool_result' && !msg.isMeta) {
       turn++;
       continue;
@@ -572,10 +546,10 @@ const MessagesImpl = ({
     const briefFiltered =
       briefToolNames.length > 0 && !isTranscriptMode
         ? isBriefOnly
-          ? filterForBriefTool(messagesToShowNotTruncated as Parameters<typeof filterForBriefTool>[0], briefToolNames)
+          ? filterForBriefTool(messagesToShowNotTruncated, briefToolNames)
           : dropTextToolNames.length > 0
             ? dropTextInBriefTurns(
-                messagesToShowNotTruncated as Parameters<typeof dropTextInBriefTurns>[0],
+                messagesToShowNotTruncated,
                 dropTextToolNames,
               )
             : messagesToShowNotTruncated
@@ -587,7 +561,7 @@ const MessagesImpl = ({
 
     const hasTruncatedMessages = shouldTruncate && briefFiltered.length > MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
 
-    const { messages: groupedMessages } = applyGrouping(messagesToShow as MessageType[], tools, verbose);
+    const { messages: groupedMessages } = applyGrouping(messagesToShow, tools, verbose);
 
     const collapsed = collapseBackgroundBashNotifications(
       collapseHookSummaries(collapseTeammateShutdowns(collapseReadSearchGroups(groupedMessages, tools))),

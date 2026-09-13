@@ -1,5 +1,5 @@
 import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeConfigCallbacks, ThemeProvider } from "@anthropic/ink"
-import type { KeybindingBlock, KeybindingWarning } from "@anthropic/ink"
+import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
 import React, { useState } from "react"
 import { TuiApp } from "./app"
@@ -19,7 +19,7 @@ import { getStodexConfigDirectory } from "./stodex-paths"
 
 export type { TuiInput } from "./types"
 
-export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+export const run: typeof import("./public/entrypoint").run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   yield* Effect.tryPromise({
     try: async () => {
       const configDirectory = getStodexConfigDirectory(input.configDirectory)
@@ -93,14 +93,14 @@ function TuiRoot({
   )
 }
 
-export function loadBindings(overrides: Record<string, unknown> = {}) {
+export function loadBindings(overrides: Record<string, unknown> = {}): ReturnType<typeof import("./public/entrypoint").loadBindings> {
   return {
     bindings: parseBindings(resolveBindings(overrides)),
     warnings: [],
   }
 }
 
-export function resolveBindings(overrides: Record<string, unknown>): KeybindingBlock[] {
+export function resolveBindings(overrides: Record<string, unknown>): ReturnType<typeof import("./public/entrypoint").resolveBindings> {
   const blocks = DEFAULT_BINDINGS.map((block) => ({
     context: block.context,
     bindings: { ...block.bindings },

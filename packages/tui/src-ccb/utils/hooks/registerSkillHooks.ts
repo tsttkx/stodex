@@ -1,8 +1,11 @@
 import { HOOK_EVENTS } from 'src/entrypoints/agentSdkTypes.js'
-import type { AppState } from 'src/state/AppState.js'
 import { logForDebugging } from '../debug.js'
 import type { HooksSettings } from '../settings/types.js'
-import { addSessionHook, removeSessionHook } from './sessionHooks.js'
+import {
+  addSessionHook,
+  removeSessionHook,
+  type SessionHooksState,
+} from '../../../src-claude/utils/hooks/sessionHooks.js'
 
 /**
  * Registers hooks from a skill's frontmatter as session hooks.
@@ -17,8 +20,8 @@ import { addSessionHook, removeSessionHook } from './sessionHooks.js'
  * @param skillName - The name of the skill (for logging)
  * @param skillRoot - The base directory of the skill (for CLAUDE_PLUGIN_ROOT env var)
  */
-export function registerSkillHooks(
-  setAppState: (updater: (prev: AppState) => AppState) => void,
+export function registerSkillHooks<T extends { sessionHooks: SessionHooksState }>(
+  setAppState: (updater: (prev: T) => T) => void,
   sessionId: string,
   hooks: HooksSettings,
   skillName: string,

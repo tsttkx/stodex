@@ -1,4 +1,4 @@
-import axios, { type AxiosResponse } from 'axios'
+import axios, { AxiosHeaders, type AxiosResponse } from 'axios'
 import { LRUCache } from 'lru-cache'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -80,20 +80,6 @@ const DOMAIN_CHECK_CACHE = new LRUCache<string, true>({
 export function clearWebFetchCache(): void {
   URL_CACHE.clear()
   DOMAIN_CHECK_CACHE.clear()
-}
-
-// Lazy singleton — defers the turndown → @mixmark-io/domino import (~1.4MB
-// retained heap) until the first HTML fetch, and reuses one instance across
-// calls (construction builds 15 rule objects; .turndown() is stateless).
-// @types/turndown ships only `export =` (no .d.mts), so TS types the import
-// as the class itself while Bun wraps CJS in { default } — hence the cast.
-type TurndownCtor = typeof import('turndown')
-let turndownServicePromise: Promise<InstanceType<TurndownCtor>> | undefined
-function getTurndownService(): Promise<InstanceType<TurndownCtor>> {
-  return (turndownServicePromise ??= import('turndown').then(m => {
-    const Turndown = (m as unknown as { default: TurndownCtor }).default
-    return new Turndown()
-  }))
 }
 
 // PSR requested limiting the length of URLs to 250 to lower the potential
@@ -436,7 +422,7 @@ export async function getURLMarkdownContent(
   // This lets GC reclaim up to MAX_HTTP_CONTENT_LENGTH (10MB) before Turndown
   // builds its DOM tree (which can be 3-5x the HTML size).
   ;(response as { data: unknown }).data = null
-  const contentType = response.headers['content-type'] ?? ''
+  const contentType = getResponseContentType(response.headers)
 
   // Binary content: save raw bytes to disk with a proper extension so Claude
   // can inspect the file later. We still fall through to the utf-8 decode +
@@ -455,21 +441,7 @@ export async function getURLMarkdownContent(
   }
 
   const bytes = rawBuffer.length
-  const htmlContent = rawBuffer.toString('utf-8')
-
-  let markdownContent: string
-  let contentBytes: number
-  if (contentType.includes('text/html')) {
-    markdownContent = (await getTurndownService()).turndown(htmlContent)
-    contentBytes = Buffer.byteLength(markdownContent)
-  } else {
-    // It's not HTML - just use it raw. The decoded string's UTF-8 byte
-    // length equals rawBuffer.length (modulo U+FFFD replacement on invalid
-    // bytes — negligible for cache eviction accounting), so skip the O(n)
-    // Buffer.byteLength scan.
-    markdownContent = htmlContent
-    contentBytes = bytes
-  }
+  const decoded = await decodeWebFetchText(rawBuffer, contentType)
 
   // Store the fetched content in cache. Note that it's stored under
   // the original URL, not the upgraded or redirected URL.
@@ -477,14 +449,34 @@ export async function getURLMarkdownContent(
     bytes,
     code: response.status,
     codeText: response.statusText,
-    content: markdownContent,
+    content: decoded.content,
     contentType,
     persistedPath,
     persistedSize,
   }
   // lru-cache requires positive integers; clamp to 1 for empty responses.
-  URL_CACHE.set(url, entry, { size: Math.max(1, contentBytes) })
+  URL_CACHE.set(url, entry, { size: Math.max(1, decoded.bytes) })
   return entry
+}
+
+export function getResponseContentType(headers: AxiosResponse['headers']): string {
+  const value = headers instanceof AxiosHeaders ? headers.get('content-type') : headers['content-type']
+  if (typeof value === 'string') return value
+  // Content-Type is a singleton header. Accept an adapter's one-item array,
+  // while ignoring unset values and ambiguous multiple content types.
+  if (Array.isArray(value) && value.length === 1 && typeof value[0] === 'string') return value[0]
+  return ''
+}
+
+export async function decodeWebFetchText(rawBuffer: Buffer, contentType: string) {
+  const content = rawBuffer.toString('utf-8')
+  if (contentType.includes('text/html')) {
+    const { convertHTMLToMarkdown } = await import('@opencode-ai/core/tool/webfetch')
+    const markdown = convertHTMLToMarkdown(content)
+    return { content: markdown, bytes: Buffer.byteLength(markdown) }
+  }
+  // Raw responses retain their existing byte accounting without a second scan.
+  return { content, bytes: rawBuffer.length }
 }
 
 export async function applyPromptToMarkdown(

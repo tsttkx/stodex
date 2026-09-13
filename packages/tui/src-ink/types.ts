@@ -1,7 +1,8 @@
 import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import type { TuiConfig } from "./config"
 import type { ThemeSetting } from "@anthropic/ink"
-import type { PermissionMode } from "./permission-mode"
+
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | "dontAsk"
 
 export type EventSource = {
   subscribe: (handler: (event: GlobalEvent) => void, onReconnect?: () => void) => Promise<() => void>

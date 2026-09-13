@@ -1,3 +1,4 @@
+import { isContentItem } from '../../src-claude/utils/messages/mappers.js'
 import { feature } from 'bun:bundle'
 import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type {
@@ -41,9 +42,9 @@ import { isConnectorTextBlock } from '../types/connectorText.js'
 import type {
   AssistantMessage,
   AttachmentMessage,
+  ContentItem,
   Message,
   MessageOrigin,
-  MessageType,
   NormalizedAssistantMessage,
   NormalizedMessage,
   NormalizedUserMessage,
@@ -310,9 +311,7 @@ export const SYNTHETIC_MESSAGES = new Set([
 
 export function isSyntheticMessage(message: Message): boolean {
   return (
-    message.type !== 'progress' &&
-    message.type !== 'attachment' &&
-    message.type !== 'system' &&
+    (message.type === 'user' || message.type === 'assistant') &&
     Array.isArray(message.message?.content) &&
     message.message?.content[0]?.type === 'text' &&
     SYNTHETIC_MESSAGES.has(
@@ -476,7 +475,7 @@ export function createUserMessage({
   permissionMode,
   origin,
 }: {
-  content: string | ContentBlockParam[]
+  content: string | ContentItem[]
   isMeta?: true
   isVisibleInTranscriptOnly?: true
   isVirtual?: true
@@ -691,9 +690,7 @@ export function extractTag(html: string, tagName: string): string | null {
 
 export function isNotEmptyMessage(message: Message): boolean {
   if (
-    message.type === 'progress' ||
-    message.type === 'attachment' ||
-    message.type === 'system'
+    message.type !== 'user' && message.type !== 'assistant'
   ) {
     return true
   }
@@ -2078,7 +2075,7 @@ export function stripCallerFieldFromAssistantMessage(
  * contains tool_reference (SearchExtraTools loaded tools)?
  */
 function contentHasToolReference(
-  content: ReadonlyArray<ContentBlockParam>,
+  content: ReadonlyArray<ContentItem>,
 ): boolean {
   return content.some(
     block =>
@@ -2147,7 +2144,7 @@ function smooshSystemReminderSiblings(
     if (!hasToolResult) return msg
 
     const srText: TextBlockParam[] = []
-    const kept: ContentBlockParam[] = []
+    const kept: ContentItem[] = []
     for (const b of content) {
       if (b.type === 'text' && b.text.startsWith('<system-reminder>')) {
         srText.push(b)
@@ -2720,7 +2717,7 @@ export function mergeAssistantMessages(
       content: [
         ...(Array.isArray(a.message.content) ? a.message.content : []),
         ...(Array.isArray(b.message.content) ? b.message.content : []),
-      ] as ContentBlockParam[] | ContentBlock[],
+      ],
     },
   }
 }
@@ -2984,11 +2981,11 @@ export function normalizeContentFromAPI(
   contentBlocks: BetaMessage['content'],
   tools: Tools,
   agentId?: AgentId,
-): BetaMessage['content'] {
+): ContentItem[] {
   if (!contentBlocks) {
     return []
   }
-  return contentBlocks.map(contentBlock => {
+  const normalized = contentBlocks.map(contentBlock => {
     switch (contentBlock.type) {
       case 'tool_use': {
         if (
@@ -3079,6 +3076,10 @@ export function normalizeContentFromAPI(
       default:
         return contentBlock
     }
+  })
+  return normalized.map(block => {
+    if (!isContentItem(block)) throw new Error(`Unsupported API content block: ${block.type}`)
+    return block
   })
 }
 
@@ -3317,10 +3318,7 @@ export function handleMessageFromStream(
     }
     // Capture complete thinking blocks for real-time display in transcript mode
     if (message.type === 'assistant') {
-      const assistMsg = message as Message
-      const contentArr = Array.isArray(assistMsg.message?.content)
-        ? assistMsg.message.content
-        : []
+      const contentArr = message.message.content
       const thinkingBlock = contentArr.find(
         block => typeof block !== 'string' && block.type === 'thinking',
       )
@@ -4723,7 +4721,7 @@ You have exited auto mode. The user may now want to interact more directly. You 
 }
 
 function createToolResultMessage<Output>(
-  tool: Tool<AnyObject, Output>,
+  tool: Pick<Tool<AnyObject, Output>, 'name' | 'mapToolResultToToolResultBlockParam'>,
   toolUseResult: Output,
 ): UserMessage {
   try {
@@ -5220,7 +5218,7 @@ type ThinkingBlockType =
   | BetaRedactedThinkingBlock
 
 function isThinkingBlock(
-  block: ContentBlockParam | ContentBlock | BetaContentBlock,
+  block: ContentItem | BetaContentBlock,
 ): block is ThinkingBlockType {
   return block.type === 'thinking' || block.type === 'redacted_thinking'
 }
@@ -5565,7 +5563,7 @@ export function createToolUseSummaryMessage(
   precedingToolUseIds: string[],
 ): ToolUseSummaryMessage {
   return {
-    type: 'tool_use_summary' as MessageType,
+    type: 'tool_use_summary',
     summary,
     precedingToolUseIds,
     uuid: randomUUID(),

@@ -25,7 +25,7 @@ import {
 } from '../../services/analytics/index.js'
 import { clearDumpState } from '../../stodex/prompt-dump.js'
 import { isLocalAgentTask } from '../../tasks/LocalAgentTask/guards.js'
-import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import { completeAgentTask, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask, getProgressUpdate, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import {
   checkRemoteAgentEligibility,
   formatPreconditionError,
@@ -77,7 +77,7 @@ import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import { spawnTeammate } from '../shared/spawnMultiAgent.js'
 import { setAgentColor } from './agentColorManager.js'
 import { agentToolResultSchema } from './result.js'
-import { classifyHandoffIfNeeded, emitTaskProgress, extractPartialResult, finalizeAgentTool, getLastToolUseName, runAsyncAgentLifecycle } from './agentToolUtils.js'
+import { classifyHandoffIfNeeded, emitTaskProgress, extractPartialResult, finalizeAgentTool, getAgentNotificationUsage, getLastToolUseName, isShellProgressMessage, runAsyncAgentLifecycle } from './agentToolUtils.js'
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import {
   AGENT_TOOL_NAME,
@@ -108,12 +108,6 @@ import {
   userFacingNameBackgroundColor,
 } from './UI.js'
 
-/* eslint-disable @typescript-eslint/no-require-imports */
-const proactiveModule =
-  feature('PROACTIVE') || feature('KAIROS')
-    ? (require('../../proactive/index.js') as typeof import('../../proactive/index.js'))
-    : null
-/* eslint-enable @typescript-eslint/no-require-imports */
 
 // Progress display constants (for showing background hint)
 const PROGRESS_THRESHOLD_MS = 2000 // Show background hint after 2 seconds
@@ -601,7 +595,6 @@ export const AgentTool = buildTool({
         // Log agent memory loaded event for subagents
         if (selectedAgent.memory) {
           logEvent('tengu_agent_memory_loaded', {
-            ...(false),
             scope:
               selectedAgent.memory as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
             source:
@@ -644,24 +637,11 @@ export const AgentTool = buildTool({
     // <task-notification> interaction model (not just fork spawns — all of them).
     const forceAsync = isForkSubagentEnabled()
 
-    // Assistant mode: force all agents async. Synchronous subagents hold the
-    // main loop's turn open until they complete — the daemon's inputQueue
-    // backs up, and the first overdue cron catch-up on spawn becomes N
-    // serial subagent turns blocking all user input. Same gate as
-    // executeForkedSlashCommand's fire-and-forget path; the
-    // <task-notification> re-entry there is handled by the else branch
-    // below (registerAsyncAgentTask + notifyOnCompletion).
-    const assistantForceAsync = feature('KAIROS')
-      ? appState.kairosEnabled
-      : false
-
     const shouldRunAsync =
       (run_in_background === true ||
         selectedAgent.background === true ||
         isCoordinator ||
-        forceAsync ||
-        assistantForceAsync ||
-        (proactiveModule?.isProactiveActive() ?? false)) &&
+        forceAsync) &&
       !isBackgroundTasksDisabled
     // Assemble the worker's tool pool independently of the parent's.
     // Workers always get their tools from assembleToolPool with their own
@@ -1098,7 +1078,7 @@ export const AgentTool = buildTool({
                           resolveActivity2,
                           toolUseContext.options.tools,
                         )
-                        updateAsyncAgentProgress(
+                        updateAgentProgress(
                           backgroundedTaskId,
                           getProgressUpdate(tracker),
                           rootSetAppState,
@@ -1126,7 +1106,7 @@ export const AgentTool = buildTool({
                       // unblocks immediately. classifyHandoffIfNeeded and
                       // cleanupWorktreeIfNeeded can hang — they must not gate
                       // the status transition (gh-20236).
-                      completeAsyncAgent(agentResult, rootSetAppState)
+                      completeAgentTask(agentResult, rootSetAppState)
 
                       // Extract text from agent result content for the notification
                       let finalMessage = extractTextContent(
@@ -1160,11 +1140,10 @@ export const AgentTool = buildTool({
                         status: 'completed',
                         setAppState: rootSetAppState,
                         finalMessage,
-                        usage: {
-                          totalTokens: getTokenCountFromTracker(tracker),
+                        usage: getAgentNotificationUsage(agentMessages, tracker, {
                           toolUses: agentResult.totalToolUseCount,
                           durationMs: agentResult.totalDurationMs,
-                        },
+                        }),
                         toolUseId: toolUseContext.toolUseId,
                         ...worktreeResult,
                       })
@@ -1199,7 +1178,7 @@ export const AgentTool = buildTool({
                         return
                       }
                       const errMsg = errorMessage(error)
-                      failAsyncAgent(
+                      failAgentTask(
                         backgroundedTaskId,
                         errMsg,
                         rootSetAppState,
@@ -1276,7 +1255,7 @@ export const AgentTool = buildTool({
                   // enabled, so updateAgentSummary reads correct token/tool counts
                   // instead of zeros.
                   if (getSdkAgentProgressSummariesEnabled()) {
-                    updateAsyncAgentProgress(
+                    updateAgentProgress(
                       foregroundTaskId,
                       getProgressUpdate(syncTracker),
                       rootSetAppState,
@@ -1288,9 +1267,7 @@ export const AgentTool = buildTool({
               // Forward bash_progress events from sub-agent to parent so the SDK
               // receives tool_progress events just as it does for the main agent.
               if (
-                message.type === 'progress' &&
-                (message.data.type === 'bash_progress' ||
-                  message.data.type === 'powershell_progress') &&
+                isShellProgressMessage(message) &&
                 onProgress
               ) {
                 onProgress({
@@ -1385,6 +1362,10 @@ export const AgentTool = buildTool({
               // NOT trigger the print.ts XML task_notification parser or the LLM loop.
               if (!wasBackgrounded) {
                 const progress = getProgressUpdate(syncTracker)
+                const usage = getAgentNotificationUsage(agentMessages, syncTracker, {
+                  toolUses: progress.toolUseCount,
+                  durationMs: Date.now() - agentStartTime,
+                })
                 enqueueSdkEvent({
                   type: 'system',
                   subtype: 'task_notification',
@@ -1397,10 +1378,10 @@ export const AgentTool = buildTool({
                       : 'completed',
                   output_file: '',
                   summary: description,
-                  usage: {
-                    total_tokens: progress.tokenCount,
-                    tool_uses: progress.toolUseCount,
-                    duration_ms: Date.now() - agentStartTime,
+                  usage: usage && {
+                    total_tokens: usage.totalTokens,
+                    tool_uses: usage.toolUses,
+                    duration_ms: usage.durationMs,
                   },
                 })
               }
@@ -1629,8 +1610,7 @@ The agent is now running and will receive instructions via mailbox.`,
           {
             type: 'text',
             text: `agentId: ${data.agentId} (use SendMessage with to: '${data.agentId}' to continue this agent)${worktreeInfoText}
-<usage>total_tokens: ${data.totalTokens}
-tool_uses: ${data.totalToolUseCount}
+<usage>${data.totalTokens !== undefined ? `total_tokens: ${data.totalTokens}\n` : ''}tool_uses: ${data.totalToolUseCount}
 duration_ms: ${data.totalDurationMs}</usage>`,
           },
         ],

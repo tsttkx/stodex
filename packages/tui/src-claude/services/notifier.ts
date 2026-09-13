@@ -1,4 +1,5 @@
 import type { TerminalNotification } from '../ink/useTerminalNotification.js'
+import { z } from 'zod/v4'
 import { getGlobalConfig } from '../utils/config.js'
 import { env } from '../utils/env.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
@@ -133,22 +134,17 @@ async function isAppleTerminalBellDisabled(): Promise<boolean> {
       return false
     }
 
-    // Lazy-load plist (~280KB with xmlbuilder+@xmldom) — only hit on
-    // Apple_Terminal with auto-channel, which is a small fraction of users.
-    const plist = await import('plist')
-    const parsed: Record<string, unknown> = plist.parse(defaultsOutput.stdout)
-    const windowSettings = parsed?.['Window Settings'] as
-      | Record<string, unknown>
-      | undefined
-    const profileSettings = windowSettings?.[currentProfile] as
-      | Record<string, unknown>
-      | undefined
-
-    if (!profileSettings) {
-      return false
-    }
-
-    return profileSettings.Bell === false
+    // Use macOS's plist converter, already used for managed settings, without
+    // loading a separate XML parser into the terminal application.
+    const converted = await execFileNoThrow('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], {
+      input: defaultsOutput.stdout,
+      timeout: 5000,
+    })
+    if (converted.code !== 0) return false
+    const parsed = z.object({
+      'Window Settings': z.record(z.string(), z.object({ Bell: z.boolean().optional() })),
+    }).safeParse(JSON.parse(converted.stdout))
+    return parsed.success && parsed.data['Window Settings'][currentProfile]?.Bell === false
   } catch (error) {
     logError(error)
     return false

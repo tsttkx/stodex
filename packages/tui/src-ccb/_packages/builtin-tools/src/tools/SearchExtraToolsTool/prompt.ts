@@ -66,7 +66,7 @@ If ExecuteExtraTool fails, do NOT re-search for the same tool — it will loop. 
  * All other tools (non-core built-in + all MCP tools) are deferred
  * and must be discovered via SearchExtraToolsTool / ExecuteExtraTool.
  */
-export function isDeferredTool(tool: Tool): boolean {
+export function isDeferredTool(tool: Pick<Tool, 'name' | 'alwaysLoad'>): boolean {
   // Explicit opt-out via _meta['anthropic/alwaysLoad']
   if (tool.alwaysLoad === true) return false
 
@@ -82,7 +82,7 @@ export function isDeferredTool(tool: Tool): boolean {
  * message. Search hints (tool.searchHint) are not rendered — the
  * hints A/B (exp_xenhnnmn0smrx4, stopped Mar 21) showed no benefit.
  */
-export function formatDeferredToolLine(tool: Tool): string {
+export function formatDeferredToolLine(tool: Pick<Tool, 'name'>): string {
   return tool.name
 }
 

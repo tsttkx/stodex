@@ -157,6 +157,7 @@ export default class Ink {
   private scheduleRender: (() => void) & { cancel?: () => void }
   // Ignore last render after unmounting a tree to prevent empty output before exit
   private isUnmounted = false
+  private isUnmounting = false
   private isPaused = false
   private readonly container: FiberRoot
   private rootNode: dom.DOMElement
@@ -166,6 +167,7 @@ export default class Ink {
   private charPool: CharPool
   private hyperlinkPool: HyperlinkPool
   private exitPromise?: Promise<void>
+  private exitError?: Error
   private restoreConsole?: () => void
   private restoreStderr?: () => void
   private readonly unsubscribeTTYHandlers?: () => void
@@ -346,7 +348,9 @@ export default class Ink {
       false,
       null,
       'id',
-      noop, // onUncaughtError
+      error => {
+        if (this.isUnmounting) this.recordExitError(error)
+      }, // onUncaughtError
       noop, // onCaughtError
       noop, // onRecoverableError
       noop, // onDefaultTransitionIndicator
@@ -1600,24 +1604,43 @@ export default class Ink {
   }
 
   unmount(error?: Error | number | null): void {
+    if (this.isUnmounting) {
+      if (error instanceof Error) this.recordExitError(error)
+      return
+    }
     if (this.isUnmounted) {
       return
     }
+    this.isUnmounting = true
+    this.exitError = error instanceof Error ? error : undefined
 
-    this.onRender()
-    this.unsubscribeExit()
+    // A broken output stream or cleanup callback must not leave the tree
+    // mounted or strand exit waiters. Preserve the original render error.
+    const cleanup = (action: () => void): void => {
+      try {
+        action()
+      } catch (cause) {
+        this.recordExitError(cause)
+      }
+    }
+
+    cleanup(this.onRender)
+    this.isUnmounted = true
+    cleanup(this.unsubscribeExit)
 
     if (typeof this.restoreConsole === 'function') {
-      this.restoreConsole()
+      cleanup(this.restoreConsole)
     }
-    this.restoreStderr?.()
+    cleanup(() => this.restoreStderr?.())
 
-    this.unsubscribeTTYHandlers?.()
+    cleanup(() => this.unsubscribeTTYHandlers?.())
 
     // Non-TTY environments don't handle erasing ansi escapes well, so it's better to
     // only render last frame of non-static output
-    const diff = this.log.renderPreviousOutput_DEPRECATED(this.frontFrame)
-    writeDiffToTerminal(this.terminal, optimize(diff))
+    cleanup(() => {
+      const diff = this.log.renderPreviousOutput_DEPRECATED(this.frontFrame)
+      writeDiffToTerminal(this.terminal, optimize(diff))
+    })
 
     // Clean up terminal modes synchronously before process exit.
     // React's componentWillUnmount won't run in time when process.exit() is called,
@@ -1631,58 +1654,69 @@ export default class Ink {
       if (this.altScreenActive) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
-        writeSync(1, EXIT_ALT_SCREEN)
+        cleanup(() => { writeSync(1, EXIT_ALT_SCREEN) })
       }
       // Disable mouse tracking — unconditional because altScreenActive can be
       // stale if AlternateScreen's unmount (which flips the flag) raced a
       // blocked event loop + SIGINT. No-op if tracking was never enabled.
-      writeSync(1, DISABLE_MOUSE_TRACKING)
+      cleanup(() => { writeSync(1, DISABLE_MOUSE_TRACKING) })
       // Drain stdin so in-flight mouse events don't leak to the shell
-      this.drainStdin()
+      cleanup(this.drainStdin)
       // Disable extended key reporting (both kitty and modifyOtherKeys)
-      writeSync(1, DISABLE_MODIFY_OTHER_KEYS)
-      writeSync(1, DISABLE_KITTY_KEYBOARD)
+      cleanup(() => { writeSync(1, DISABLE_MODIFY_OTHER_KEYS) })
+      cleanup(() => { writeSync(1, DISABLE_KITTY_KEYBOARD) })
       // Disable focus events (DECSET 1004)
-      writeSync(1, DFE)
+      cleanup(() => { writeSync(1, DFE) })
       // Disable bracketed paste mode
-      writeSync(1, DBP)
+      cleanup(() => { writeSync(1, DBP) })
       // Show cursor
-      writeSync(1, SHOW_CURSOR)
+      cleanup(() => { writeSync(1, SHOW_CURSOR) })
       // Clear iTerm2 progress bar
-      writeSync(1, CLEAR_ITERM2_PROGRESS)
+      cleanup(() => { writeSync(1, CLEAR_ITERM2_PROGRESS) })
       // Clear tab status (OSC 21337) so a stale dot doesn't linger
       if (supportsTabStatus())
-        writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS))
+        cleanup(() => { writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS)) })
     }
     /* eslint-enable custom-rules/no-sync-fs */
 
-    this.isUnmounted = true
-
     // Cancel any pending throttled renders to prevent accessing freed Yoga nodes
-    this.scheduleRender.cancel?.()
+    cleanup(() => this.scheduleRender.cancel?.())
     if (this.drainTimer !== null) {
       clearTimeout(this.drainTimer)
       this.drainTimer = null
     }
 
-    reconciler.updateContainerSync(null, this.container, null, noop)
-    reconciler.flushSyncWork()
+    cleanup(() => reconciler.updateContainerSync(null, this.container, null, noop))
+    cleanup(() => reconciler.flushSyncWork())
     instances.delete(this.options.stdout)
 
     // Free the root yoga node, then clear its reference. Children are already
     // freed by the reconciler's removeChildFromContainer; using .free() (not
     // .freeRecursive()) avoids double-freeing them.
-    this.rootNode.yogaNode?.free()
+    cleanup(() => this.rootNode.yogaNode?.free())
     this.rootNode.yogaNode = undefined
 
-    if (error instanceof Error) {
-      this.rejectExitPromise(error)
+    this.isUnmounting = false
+    if (this.exitError) {
+      this.rejectExitPromise(this.exitError)
     } else {
       this.resolveExitPromise()
     }
   }
 
+  private recordExitError(cause: unknown): void {
+    this.exitError ??= cause instanceof Error
+      ? cause
+      : new Error('Ink cleanup failed', { cause })
+  }
+
   async waitUntilExit(): Promise<void> {
+    // Rendering may exit before the caller receives the Instance (including
+    // errors during React's first commit). A late waiter must still settle.
+    if (this.isUnmounted && !this.isUnmounting && !this.exitPromise) {
+      if (this.exitError) throw this.exitError
+      return
+    }
     this.exitPromise ||= new Promise((resolve, reject) => {
       this.resolveExitPromise = resolve
       this.rejectExitPromise = reject

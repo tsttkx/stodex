@@ -62,13 +62,7 @@ import { processTextPrompt } from './processTextPrompt.js'
 export type ProcessUserInputContext = ToolUseContext & LocalJSXCommandContext
 
 export type ProcessUserInputBaseResult = {
-  messages: (
-    | UserMessage
-    | AssistantMessage
-    | AttachmentMessage
-    | SystemMessage
-    | ProgressMessage
-  )[]
+  messages: Message[]
   shouldQuery: boolean
   allowedTools?: string[]
   model?: string

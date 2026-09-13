@@ -1,7 +1,7 @@
 import { c } from '../../../../../../ink/src/core/compiler-runtime.js';
 const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
-import React, { type ReactNode } from 'react';
-import { Box } from '../../../../ink.js';
+import React, { type ReactNode, useState } from 'react';
+import { Box, Text } from '../../../../ink.js';
 import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
 import { isAutoMemoryEnabled } from '../../../../memdir/paths.js';
 import type { AgentMemoryScope } from '../../../../tools/AgentTool/types.js'
@@ -18,7 +18,7 @@ type MemoryOption = {
   value: AgentMemoryScope | 'none';
 };
 export function MemoryStep(): ReactNode {
-  const $ = c(13) as unknown[] & {
+  const $ = c(14) as unknown[] & {
   7: (value: MemoryOption["value"]) => void;
   0: ({ context: string; }) | typeof MEMO_CACHE_SENTINEL;
   2: MemoryOption[];
@@ -31,6 +31,7 @@ export function MemoryStep(): ReactNode {
     updateWizardData,
     wizardData
   } = useWizard<AgentWizardData>();
+  const [error, setError] = useState<string | null>(null);
   let t0;
   if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = {
@@ -78,15 +79,25 @@ export function MemoryStep(): ReactNode {
   let t2;
   if ($[3] !== goNext || $[4] !== updateWizardData || $[5] !== wizardData.finalAgent || $[6] !== wizardData.systemPrompt) {
     t2 = (value: MemoryOption["value"]) => {
-      const memory = value === "none" ? undefined : value as AgentMemoryScope;
-      const agentType = wizardData.finalAgent?.agentType;
+      const systemPrompt = wizardData.systemPrompt;
+      if (!systemPrompt?.trim()) {
+        setError("System prompt is required");
+        return;
+      }
+      if (!wizardData.finalAgent) {
+        setError("Agent definition is required");
+        return;
+      }
+      setError(null);
+      const memory = value === "none" ? undefined : value;
+      const agentType = wizardData.finalAgent.agentType;
       updateWizardData({
         selectedMemory: memory,
-        finalAgent: wizardData.finalAgent ? {
+        finalAgent: {
           ...wizardData.finalAgent,
           memory,
-          getSystemPrompt: isAutoMemoryEnabled() && memory && agentType ? () => wizardData.systemPrompt + "\n\n" + loadAgentMemoryPrompt(agentType, memory) : () => wizardData.systemPrompt
-        } : undefined
+          getSystemPrompt: isAutoMemoryEnabled() && memory && agentType ? () => systemPrompt + "\n\n" + loadAgentMemoryPrompt(agentType, memory) : () => systemPrompt
+        }
       });
       goNext();
     };
@@ -107,12 +118,13 @@ export function MemoryStep(): ReactNode {
     t3 = $[8];
   }
   let t4;
-  if ($[9] !== goBack || $[10] !== handleSelect || $[11] !== memoryOptions) {
-    t4 = <WizardDialogLayout subtitle="Configure agent memory" footerText={t3}><Box><Select key="memory-select" options={memoryOptions} onChange={handleSelect} onCancel={goBack} /></Box></WizardDialogLayout>;
+  if ($[9] !== goBack || $[10] !== handleSelect || $[11] !== memoryOptions || $[13] !== error) {
+    t4 = <WizardDialogLayout subtitle="Configure agent memory" footerText={t3}><Box flexDirection="column"><Select key="memory-select" options={memoryOptions} onChange={handleSelect} onCancel={goBack} />{error && <Text color="error">{error}</Text>}</Box></WizardDialogLayout>;
     $[9] = goBack;
     $[10] = handleSelect;
     $[11] = memoryOptions;
     $[12] = t4;
+    $[13] = error;
   } else {
     t4 = $[12];
   }

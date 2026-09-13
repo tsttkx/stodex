@@ -33,7 +33,9 @@ export function isSnipMarkerMessage(message: Message): boolean {
  * tokensFreed; it does not need to be exact.
  */
 function estimateMessageTokens(message: Message): number {
-  const content = message.message?.content
+  const content = message.type === 'user' || message.type === 'assistant'
+    ? message.message.content
+    : undefined
   let chars = 0
   if (typeof content === 'string') {
     chars = content.length

@@ -12,7 +12,7 @@ import type {
   PermissionUpdateDestination,
 } from '../../types/permissions.js'
 import { lazySchema } from '../lazySchema.js'
-import { externalPermissionModeSchema } from './PermissionMode.js'
+import { permissionModeSchema } from './PermissionMode.js'
 import {
   permissionBehaviorSchema,
   permissionRuleValueSchema,
@@ -61,7 +61,8 @@ export const permissionUpdateSchema = lazySchema(() =>
     }),
     z.object({
       type: z.literal('setMode'),
-      mode: externalPermissionModeSchema(),
+      // Stodex exposes auto without Claude's TRANSCRIPT_CLASSIFIER feature.
+      mode: permissionModeSchema().or(z.literal('auto')),
       destination: permissionUpdateDestinationSchema(),
     }),
     z.object({

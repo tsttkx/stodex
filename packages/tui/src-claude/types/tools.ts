@@ -38,7 +38,7 @@ export type MCPProgress = {
   progressMessage?: string
 }
 
-export type WebSearchProgress = SearchProgress
+export type WebSearchProgress = Pick<SearchProgress, keyof SearchProgress>
 
 export type REPLToolProgress = ToolProgressData
 export type TaskOutputProgress = ToolProgressData

@@ -1,9 +1,9 @@
 import type { AgentToolResult } from './result.js'
 export type { AgentToolResult } from './result.js'
-import { agentToolResultSchema } from './result.js'
-export { agentToolResultSchema } from './result.js'
+import { parseAgentUsage } from './result.js'
+export { agentToolResultSchema, parseAgentUsage } from './result.js'
 import { feature } from 'bun:bundle'
-import { z } from 'zod/v4'
+import { isRecord } from '../../../src-ink/public/util/record.js'
 import { clearInvokedSkillsForAgent } from '../../bootstrap/state.js'
 import {
   ALL_AGENT_DISALLOWED_TOOLS,
@@ -29,7 +29,8 @@ import { isLocalAgentTask } from '../../tasks/LocalAgentTask/guards.js'
 import type { ProgressTracker } from '../../tasks/LocalAgentTask/guards.js'
 import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { asAgentId } from '../../types/ids.js'
-import type { Message as MessageType } from '../../types/message.js'
+import type { Message, ProgressMessage } from '../../types/message.js'
+import type { ShellProgress } from '../../types/tools.js'
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isInProtectedNamespace } from '../../utils/envUtils.js'
@@ -48,7 +49,8 @@ import {
 } from '../../utils/permissions/yoloClassifier.js'
 import { emitTaskProgress as emitTaskProgressEvent } from '../../utils/task/sdkProgress.js'
 import { isInProcessTeammate } from '../../utils/teammateContext.js'
-import { getTokenCountFromUsage } from '../../utils/tokens.js'
+import { getTokenCountFromUsage, getTokenUsage } from '../../utils/tokenUsage.js'
+import { isSyntheticMessage, SYNTHETIC_MODEL } from '../../utils/uiMessages.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../ExitPlanModeTool/constants.js'
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from './constants.js'
 import type { AgentDefinition } from './types.js'
@@ -217,7 +219,7 @@ export function resolveAgentTools(
   }
 }
 
-export function countToolUses(messages: MessageType[]): number {
+export function countToolUses(messages: Message[]): number {
   let count = 0
   for (const m of messages) {
     if (m.type === 'assistant') {
@@ -232,7 +234,7 @@ export function countToolUses(messages: MessageType[]): number {
 }
 
 export function finalizeAgentTool(
-  agentMessages: MessageType[],
+  agentMessages: Message[],
   agentId: string,
   metadata: {
     prompt: string
@@ -274,7 +276,9 @@ export function finalizeAgentTool(
     }
   }
 
-  const totalTokens = getTokenCountFromUsage(lastAssistantMessage.message.usage)
+  const responseUsage = getTokenUsage(lastAssistantMessage)
+  const tokenCount = responseUsage && getTokenCountFromUsage(responseUsage)
+  const totalTokens = tokenCount !== undefined && Number.isFinite(tokenCount) ? tokenCount : undefined
   const totalToolUseCount = countToolUses(agentMessages)
 
   logEvent('tengu_agent_tool_completed', {
@@ -310,15 +314,41 @@ export function finalizeAgentTool(
     totalDurationMs: Date.now() - startTime,
     totalTokens,
     totalToolUseCount,
-    usage: lastAssistantMessage.message.usage,
+    usage: lastAssistantMessage.message.model === SYNTHETIC_MODEL || isSyntheticMessage(lastAssistantMessage)
+      ? undefined
+      : parseAgentUsage(lastAssistantMessage.message.usage),
   }
+}
+
+export function getAgentNotificationUsage(
+  messages: Message[],
+  tracker: ProgressTracker,
+  metrics: { toolUses: number; durationMs: number },
+) {
+  if (!messages.some(message => getTokenUsage(message) !== undefined)) return undefined
+  const totalTokens = getTokenCountFromTracker(tracker)
+  if (!Number.isFinite(totalTokens) || totalTokens < 0) return undefined
+  return { totalTokens, ...metrics }
+}
+
+export function isShellProgressMessage(
+  message: Message,
+): message is ProgressMessage<ShellProgress> & { toolUseID: string } {
+  if (message.type !== 'progress' || typeof message.toolUseID !== 'string' || !isRecord(message.data)) return false
+  const data = message.data
+  return (data.type === 'bash_progress' || data.type === 'powershell_progress') &&
+    typeof data.output === 'string' && typeof data.fullOutput === 'string' &&
+    (data.taskId === undefined || typeof data.taskId === 'string') &&
+    [data.elapsedTimeSeconds, data.totalLines, data.totalBytes, data.timeoutMs].every(value =>
+      value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0),
+    )
 }
 
 /**
  * Returns the name of the last tool_use block in an assistant message,
  * or undefined if the message is not an assistant message with tool_use.
  */
-export function getLastToolUseName(message: MessageType): string | undefined {
+export function getLastToolUseName(message: Message): string | undefined {
   if (message.type !== 'assistant') return undefined
   const block = message.message.content.findLast(b => b.type === 'tool_use')
   return block?.type === 'tool_use' ? block.name : undefined
@@ -352,7 +382,7 @@ export async function classifyHandoffIfNeeded({
   subagentType,
   totalToolUseCount,
 }: {
-  agentMessages: MessageType[]
+  agentMessages: Message[]
   tools: Tools
   toolPermissionContext: AppState['toolPermissionContext']
   abortSignal: AbortSignal
@@ -444,7 +474,7 @@ export async function classifyHandoffIfNeeded({
  * Returns undefined if no text content is found.
  */
 export function extractPartialResult(
-  messages: MessageType[],
+  messages: Message[],
 ): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
@@ -479,7 +509,7 @@ export async function runAsyncAgentLifecycle({
   abortController: AbortController
   makeStream: (
     onCacheSafeParams: ((p: CacheSafeParams) => void) | undefined,
-  ) => AsyncGenerator<MessageType, void>
+  ) => AsyncGenerator<Message, void>
   metadata: Parameters<typeof finalizeAgentTool>[2]
   description: string
   toolUseContext: ToolUseContext
@@ -492,7 +522,7 @@ export async function runAsyncAgentLifecycle({
   }>
 }): Promise<void> {
   let stopSummarization: (() => void) | undefined
-  const agentMessages: MessageType[] = []
+  const agentMessages: Message[] = []
   try {
     const tracker = createProgressTracker()
     const resolveActivity = createActivityDescriptionResolver(
@@ -585,11 +615,10 @@ export async function runAsyncAgentLifecycle({
       status: 'completed',
       setAppState: rootSetAppState,
       finalMessage,
-      usage: {
-        totalTokens: getTokenCountFromTracker(tracker),
+      usage: getAgentNotificationUsage(agentMessages, tracker, {
         toolUses: agentResult.totalToolUseCount,
         durationMs: agentResult.totalDurationMs,
-      },
+      }),
       toolUseId: toolUseContext.toolUseId,
       ...worktreeResult,
     })

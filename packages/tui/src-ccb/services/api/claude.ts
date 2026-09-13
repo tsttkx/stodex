@@ -1,18 +1,15 @@
 import type {
   BetaContentBlock,
   BetaContentBlockParam,
-  BetaImageBlockParam,
   BetaJSONOutputFormat,
   BetaMessage,
   BetaMessageDeltaUsage,
   BetaMessageStreamParams,
   BetaOutputConfig,
   BetaRawMessageStreamEvent,
-  BetaRequestDocumentBlock,
   BetaStopReason,
   BetaToolChoiceAuto,
   BetaToolChoiceTool,
-  BetaToolResultBlockParam,
   BetaToolUnion,
   BetaUsage,
   BetaMessageParam as MessageParam,
@@ -24,7 +21,7 @@ import { existsSync, unlinkSync } from 'node:fs'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
-} from 'src/utils/model/providers.js'
+} from '../../utils/model/providers.js'
 import {
   getAttributionHeader,
   getCLISyspromptPrefix,
@@ -45,8 +42,8 @@ import {
 } from '../../types/connectorText.js'
 import type {
   AssistantMessage,
+  ContentItem,
   Message,
-  MessageContent,
   StreamEvent,
   SystemAPIErrorMessage,
   UserMessage,
@@ -189,7 +186,7 @@ import {
 import {
   isDeferredToolsDeltaEnabled,
   isSearchExtraToolsEnabled,
-} from 'src/utils/searchExtraTools.js'
+} from '../../utils/searchExtraTools.js'
 import { API_MAX_MEDIA_PER_REQUEST } from '../../constants/apiLimits.js'
 import { ADVISOR_BETA_HEADER } from '../../constants/betas.js'
 import {
@@ -211,11 +208,11 @@ import {
   stopSessionActivity,
 } from '../../utils/sessionActivity.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
+import type { LLMRequestNewContext } from '../../utils/telemetry/sessionTracing.js'
 import {
   isBetaTracingEnabled,
-  type LLMRequestNewContext,
   startLLMRequestSpan,
-} from '../../utils/telemetry/sessionTracing.js'
+} from '../../../src-claude/utils/telemetry/sessionTracing.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -584,14 +581,18 @@ export function userMessageToMessageParam(
   enablePromptCaching: boolean,
   querySource?: QuerySource,
 ): MessageParam {
+  const content = message.message.content
+  if (content === undefined) {
+    throw new Error('Cannot send a user message without content')
+  }
   if (addCache) {
-    if (typeof message.message!.content === 'string') {
+    if (typeof content === 'string') {
       return {
         role: 'user',
         content: [
           {
             type: 'text',
-            text: message.message!.content,
+            text: content,
             ...(enablePromptCaching && {
               cache_control: getCacheControl({ querySource }),
             }),
@@ -601,9 +602,9 @@ export function userMessageToMessageParam(
     } else {
       return {
         role: 'user',
-        content: message.message!.content!.map((_, i) => ({
-          ..._,
-          ...(i === message.message!.content!.length - 1
+        content: content.map((block, i) => ({
+          ...requireSDKContentBlock(block),
+          ...(i === content.length - 1
             ? enablePromptCaching
               ? { cache_control: getCacheControl({ querySource }) }
               : {}
@@ -617,10 +618,7 @@ export function userMessageToMessageParam(
   // to addCacheBreakpoints share the same array and each splices in duplicate cache_edits.
   return {
     role: 'user',
-    content: (Array.isArray(message.message!.content)
-      ? [...message.message!.content]
-      : message.message!
-          .content) as import('@anthropic-ai/sdk/resources/beta/messages/messages.js').BetaContentBlockParam[],
+    content: Array.isArray(content) ? content.map(requireSDKContentBlock) : content,
   }
 }
 
@@ -630,14 +628,18 @@ export function assistantMessageToMessageParam(
   enablePromptCaching: boolean,
   querySource?: QuerySource,
 ): MessageParam {
+  const content = message.message.content
+  if (content === undefined) {
+    throw new Error('Cannot send an assistant message without content')
+  }
   if (addCache) {
-    if (typeof message.message!.content === 'string') {
+    if (typeof content === 'string') {
       return {
         role: 'assistant',
         content: [
           {
             type: 'text',
-            text: message.message!.content,
+            text: content,
             ...(enablePromptCaching && {
               cache_control: getCacheControl({ querySource }),
             }),
@@ -647,11 +649,13 @@ export function assistantMessageToMessageParam(
     } else {
       return {
         role: 'assistant',
-        content: message.message!.content!.map((_, i) => {
-          const contentBlock = stripGeminiProviderMetadata(_)
+        content: content.map((block, i) => {
+          const contentBlock = requireSDKContentBlock(
+            stripGeminiProviderMetadata(block),
+          )
           return {
             ...contentBlock,
-            ...(i === message.message!.content!.length - 1 &&
+            ...(i === content.length - 1 &&
             contentBlock.type !== 'thinking' &&
             contentBlock.type !== 'redacted_thinking' &&
             (feature('CONNECTOR_TEXT')
@@ -669,28 +673,36 @@ export function assistantMessageToMessageParam(
   return {
     role: 'assistant',
     content:
-      typeof message.message!.content === 'string'
-        ? message.message!.content
-        : (message.message!.content!.map(
-            stripGeminiProviderMetadata,
-          ) as BetaContentBlockParam[]),
+      typeof content === 'string'
+        ? content
+        : content.map(block =>
+            requireSDKContentBlock(stripGeminiProviderMetadata(block)),
+          ),
   }
 }
 
-function stripGeminiProviderMetadata<T extends BetaContentBlockParam | string>(
-  contentBlock: T,
-): T {
-  if (
-    typeof contentBlock === 'string' ||
-    !('_geminiThoughtSignature' in (contentBlock as object))
-  ) {
+function stripGeminiProviderMetadata(contentBlock: ContentItem): ContentItem {
+  if (!('_geminiThoughtSignature' in contentBlock)) {
     return contentBlock
   }
 
-  const obj = contentBlock as unknown as Record<string, unknown>
   const { _geminiThoughtSignature: _unusedGeminiThoughtSignature, ...rest } =
-    obj
-  return rest as unknown as T
+    contentBlock
+  return rest
+}
+
+function requireSDKContentBlock(block: ContentItem): BetaContentBlockParam {
+  // The transcript contract preserves provider extensions that this legacy
+  // SDK cannot send. Reject the request instead of modifying saved history.
+  if (block.type === 'connector_text' || block.type === 'advisor_tool_result') {
+    throw new Error(`Unsupported content block for this SDK: ${block.type}`)
+  }
+  if (block.type === 'server_tool_use' && block.name === 'advisor') {
+    throw new Error(
+      'Unsupported content block for this SDK: server_tool_use (advisor)',
+    )
+  }
+  return block
 }
 
 export type Options = {
@@ -958,15 +970,13 @@ function getPreviousRequestIdFromMessages(
   return undefined
 }
 
-function isMedia(
-  block: BetaContentBlockParam,
-): block is BetaImageBlockParam | BetaRequestDocumentBlock {
+function isMedia(block: { type: string }): boolean {
   return block.type === 'image' || block.type === 'document'
 }
 
 function isToolResult(
-  block: BetaContentBlockParam,
-): block is BetaToolResultBlockParam {
+  block: ContentItem,
+): block is Extract<ContentItem, { type: 'tool_result' }> {
   return block.type === 'tool_result'
 }
 
@@ -985,7 +995,7 @@ export function stripExcessMediaItems(
       if (isMedia(block)) toRemove++
       if (isToolResult(block) && Array.isArray(block.content)) {
         for (const nested of block.content) {
-          if (isMedia(nested as BetaContentBlockParam)) toRemove++
+          if (isMedia(nested)) toRemove++
         }
       }
     }
@@ -1008,7 +1018,7 @@ export function stripExcessMediaItems(
         )
           return block
         const filtered = block.content.filter(n => {
-          if (toRemove > 0 && isMedia(n as BetaContentBlockParam)) {
+          if (toRemove > 0 && isMedia(n)) {
             toRemove--
             return false
           }
@@ -1207,33 +1217,9 @@ async function* queryModel(
   // tool search via SearchExtraToolsTool + ExecuteExtraTool for all providers.
   // No longer relies on API-side tool_reference or defer_loading features.
 
-  // Determine if cached microcompact is enabled for this model.
-  // Computed once here (in async context) and captured by paramsFromContext.
-  // The beta header is also captured here to avoid a top-level import of the
-  // ant-only CACHE_EDITING_BETA_HEADER constant.
-  let cachedMCEnabled = false
-  let cacheEditingBetaHeader = ''
-  if (feature('CACHED_MICROCOMPACT')) {
-    const {
-      isCachedMicrocompactEnabled,
-      isModelSupportedForCacheEditing,
-      getCachedMCConfig,
-    } = await import('../compact/cachedMicrocompact.js')
-    const betas = await import('src/constants/betas.js')
-    cacheEditingBetaHeader = betas.CACHE_EDITING_BETA_HEADER
-    const featureEnabled = isCachedMicrocompactEnabled()
-    const modelSupported = isModelSupportedForCacheEditing(options.model)
-    // cachedMC requires a non-empty beta header; the CACHE_EDITING_BETA_HEADER
-    // constant is '' in this fork (upstream hasn't published the real value).
-    // Without it, cache_reference and cache_edits in the request body cause
-    // API 400: "tool_result.cache_reference: Extra inputs are not permitted".
-    const headerAvailable = !!cacheEditingBetaHeader
-    cachedMCEnabled = featureEnabled && modelSupported && headerAvailable
-    const config = getCachedMCConfig()
-    logForDebugging(
-      `Cached MC gate: enabled=${featureEnabled} modelSupported=${modelSupported} headerAvailable=${headerAvailable} model=${options.model} supportedModels=${jsonStringify((config as Record<string, unknown>).supportedModels)}`,
-    )
-  }
+  // This build does not ship the provider's private cache-editing capability.
+  const cachedMCEnabled = false
+  const cacheEditingBetaHeader = ''
 
   const useGlobalCacheFeature = shouldUseGlobalCacheScope()
   // MCP tools are per-user → dynamic tool section → can't globally cache.
@@ -2175,8 +2161,10 @@ async function* queryModel(
                 })
                 throw new Error('Content block is not a connector_text block')
               }
-              ;(contentBlock as { connector_text: string }).connector_text +=
-                delta.connector_text
+              if (typeof delta.connector_text !== 'string') {
+                throw new Error('Connector text delta must contain connector_text')
+              }
+              contentBlock.connector_text += delta.connector_text
             } else {
               switch (delta.type) {
                 case 'citations_delta':
@@ -2255,8 +2243,7 @@ async function* queryModel(
                     })
                     throw new Error('Content block is not a thinking block')
                   }
-                  ;(contentBlock as { thinking: string }).thinking +=
-                    delta.thinking
+                  contentBlock.thinking += delta.thinking
                   break
               }
             }
@@ -2302,7 +2289,7 @@ async function* queryModel(
                   [contentBlock] as BetaContentBlock[],
                   tools,
                   options.agentId,
-                ) as MessageContent,
+                ),
               },
               requestId: streamRequestId ?? undefined,
               type: 'assistant',
@@ -2700,7 +2687,7 @@ async function* queryModel(
             result.content,
             tools,
             options.agentId,
-          ) as MessageContent,
+          ),
         },
         requestId: streamRequestId ?? undefined,
         type: 'assistant',
@@ -2800,7 +2787,7 @@ async function* queryModel(
               result.content,
               tools,
               options.agentId,
-            ) as MessageContent,
+            ),
           },
           requestId: streamRequestId ?? undefined,
           type: 'assistant',

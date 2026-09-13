@@ -1,5 +1,6 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { toolMatchesName, type Tool, type Tools } from './Tool.js'
+import { selectToolsByName } from './utils/toolSelection.js'
 import { AgentTool } from '@claude-code-best/builtin-tools/tools/AgentTool/AgentTool.js'
 import { SkillTool } from '@claude-code-best/builtin-tools/tools/SkillTool/SkillTool.js'
 import { BashTool } from '@claude-code-best/builtin-tools/tools/BashTool/BashTool.js'
@@ -308,16 +309,19 @@ export const getTools = (permissionContext: ToolPermissionContext): Tools => {
     // return REPL instead of the raw primitives. Matches the non-bare path
     // below which also hides REPL_ONLY_TOOLS when REPL is enabled.
     if (isReplModeEnabled() && REPLTool) {
-      const replSimple: Tool[] = [REPLTool]
+      const replSimple: string[] = [REPLTool.name]
       if (
         feature('COORDINATOR_MODE') &&
         coordinatorModeModule?.isCoordinatorMode()
       ) {
-        replSimple.push(TaskStopTool, getSendMessageTool())
+        replSimple.push(TaskStopTool.name, getSendMessageTool().name)
       }
-      return filterToolsByDenyRules(replSimple, permissionContext)
+      return filterToolsByDenyRules(
+        selectToolsByName(getAllBaseTools(), replSimple),
+        permissionContext,
+      )
     }
-    const simpleTools: Tool[] = [BashTool, FileReadTool, FileEditTool]
+    const simpleTools = [BashTool.name, FileReadTool.name, FileEditTool.name]
     // When coordinator mode is also active, include AgentTool and TaskStopTool
     // so the coordinator gets Task+TaskStop (via useMergedTools filtering) and
     // workers get Bash/Read/Edit (via filterToolsForAgent filtering).
@@ -325,9 +329,12 @@ export const getTools = (permissionContext: ToolPermissionContext): Tools => {
       feature('COORDINATOR_MODE') &&
       coordinatorModeModule?.isCoordinatorMode()
     ) {
-      simpleTools.push(AgentTool, TaskStopTool, getSendMessageTool())
+      simpleTools.push(AgentTool.name, TaskStopTool.name, getSendMessageTool().name)
     }
-    return filterToolsByDenyRules(simpleTools, permissionContext)
+    return filterToolsByDenyRules(
+      selectToolsByName(getAllBaseTools(), simpleTools),
+      permissionContext,
+    )
   }
 
   // Get all base tools and filter out special tools that get added conditionally

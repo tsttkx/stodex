@@ -1,44 +1,8 @@
-import memoize from 'lodash-es/memoize.js'
-import { refreshAndGetAwsCredentials } from '../auth.js'
-import { getAWSRegion, isEnvTruthy } from '../envUtils.js'
-import { logError } from '../log.js'
-import { getAWSClientProxyConfig } from '../proxy.js'
-
-export const getBedrockInferenceProfiles = memoize(async function (): Promise<
-  string[]
-> {
-  const [client, { ListInferenceProfilesCommand }] = await Promise.all([
-    createBedrockClient(),
-    import('@aws-sdk/client-bedrock'),
-  ])
-  const allProfiles = []
-  let nextToken: string | undefined
-
-  try {
-    do {
-      const command = new ListInferenceProfilesCommand({
-        ...(nextToken && { nextToken }),
-        typeEquals: 'SYSTEM_DEFINED',
-      })
-      const response = await client.send(command)
-
-      if (response.inferenceProfileSummaries) {
-        allProfiles.push(...response.inferenceProfileSummaries)
-      }
-
-      nextToken = response.nextToken
-    } while (nextToken)
-
-    // Filter for Anthropic models (SYSTEM_DEFINED filtering handled in query)
-    return allProfiles
-      .filter(profile => profile.inferenceProfileId?.includes('anthropic'))
-      .map(profile => profile.inferenceProfileId)
-      .filter(Boolean) as string[]
-  } catch (error) {
-    logError(error as Error)
-    throw error
-  }
-})
+// Stodex resolves provider clients in Core. The copied Claude service must not
+// load AWS SDKs or credentials; modelStrings handles this error with local IDs.
+export async function getBedrockInferenceProfiles(): Promise<string[]> {
+  throw new Error('Claude Bedrock API services are disabled in Stodex')
+}
 
 export function findFirstMatch(
   profiles: string[],
@@ -47,133 +11,16 @@ export function findFirstMatch(
   return profiles.find(p => p.includes(substring)) ?? null
 }
 
-async function createBedrockClient() {
-  const { BedrockClient } = await import('@aws-sdk/client-bedrock')
-  // Match the Anthropic Bedrock SDK's region behavior exactly:
-  // - Reads AWS_REGION or AWS_DEFAULT_REGION env vars (not AWS config files)
-  // - Falls back to 'us-east-1' if neither is set
-  // This ensures we query profiles from the same region the client will use
-  const region = getAWSRegion()
-
-  const skipAuth = isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)
-
-  const clientConfig: ConstructorParameters<typeof BedrockClient>[0] = {
-    region,
-    ...(process.env.ANTHROPIC_BEDROCK_BASE_URL && {
-      endpoint: process.env.ANTHROPIC_BEDROCK_BASE_URL,
-    }),
-    ...(await getAWSClientProxyConfig()),
-    ...(skipAuth && {
-      requestHandler: new (
-        await import('@smithy/node-http-handler')
-      ).NodeHttpHandler(),
-      httpAuthSchemes: [
-        {
-          schemeId: 'smithy.api#noAuth',
-          identityProvider: () => async () => ({}),
-          signer: new (await import('@smithy/core')).NoAuthSigner(),
-        },
-      ],
-      httpAuthSchemeProvider: () => [{ schemeId: 'smithy.api#noAuth' }],
-    }),
-  }
-
-  if (!skipAuth && !process.env.AWS_BEARER_TOKEN_BEDROCK) {
-    // Only refresh credentials if not using API key authentication
-    const cachedCredentials = await refreshAndGetAwsCredentials()
-    if (cachedCredentials) {
-      clientConfig.credentials = {
-        accessKeyId: cachedCredentials.accessKeyId,
-        secretAccessKey: cachedCredentials.secretAccessKey,
-        sessionToken: cachedCredentials.sessionToken,
-      }
-    }
-  }
-
-  return new BedrockClient(clientConfig)
+export async function createBedrockRuntimeClient(): Promise<never> {
+  throw new Error('Claude Bedrock API services are disabled in Stodex')
 }
 
-export async function createBedrockRuntimeClient() {
-  const { BedrockRuntimeClient } = await import(
-    '@aws-sdk/client-bedrock-runtime'
-  )
-  const region = getAWSRegion()
-  const skipAuth = isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)
-
-  const clientConfig: ConstructorParameters<typeof BedrockRuntimeClient>[0] = {
-    region,
-    ...(process.env.ANTHROPIC_BEDROCK_BASE_URL && {
-      endpoint: process.env.ANTHROPIC_BEDROCK_BASE_URL,
-    }),
-    ...(await getAWSClientProxyConfig()),
-    ...(skipAuth && {
-      // BedrockRuntimeClient defaults to HTTP/2 without fallback
-      // proxy servers may not support this, so we explicitly force HTTP/1.1
-      requestHandler: new (
-        await import('@smithy/node-http-handler')
-      ).NodeHttpHandler(),
-      httpAuthSchemes: [
-        {
-          schemeId: 'smithy.api#noAuth',
-          identityProvider: () => async () => ({}),
-          signer: new (await import('@smithy/core')).NoAuthSigner(),
-        },
-      ],
-      httpAuthSchemeProvider: () => [{ schemeId: 'smithy.api#noAuth' }],
-    }),
-  }
-
-  if (!skipAuth && !process.env.AWS_BEARER_TOKEN_BEDROCK) {
-    // Only refresh credentials if not using API key authentication
-    const cachedCredentials = await refreshAndGetAwsCredentials()
-    if (cachedCredentials) {
-      clientConfig.credentials = {
-        accessKeyId: cachedCredentials.accessKeyId,
-        secretAccessKey: cachedCredentials.secretAccessKey,
-        sessionToken: cachedCredentials.sessionToken,
-      }
-    }
-  }
-
-  return new BedrockRuntimeClient(clientConfig)
+export async function getInferenceProfileBackingModel(
+  _profileId: string,
+): Promise<null> {
+  // A profile's backing model is unknown without its provider API response.
+  return null
 }
-
-export const getInferenceProfileBackingModel = memoize(async function (
-  profileId: string,
-): Promise<string | null> {
-  try {
-    const [client, { GetInferenceProfileCommand }] = await Promise.all([
-      createBedrockClient(),
-      import('@aws-sdk/client-bedrock'),
-    ])
-    const command = new GetInferenceProfileCommand({
-      inferenceProfileIdentifier: profileId,
-    })
-    const response = await client.send(command)
-
-    if (!response.models || response.models.length === 0) {
-      return null
-    }
-
-    // Use the first model as the primary backing model for cost calculation
-    // In practice, application inference profiles typically load balance between
-    // similar models with the same cost structure
-    const primaryModel = response.models[0]
-    if (!primaryModel?.modelArn) {
-      return null
-    }
-
-    // Extract model name from ARN
-    // ARN format: arn:aws:bedrock:region:account:foundation-model/model-name
-    const lastSlashIndex = primaryModel.modelArn.lastIndexOf('/')
-    return lastSlashIndex >= 0
-      ? primaryModel.modelArn.substring(lastSlashIndex + 1)
-      : primaryModel.modelArn
-  } catch (error) {
-    logError(error as Error)
-    return null
-  }
-})
 
 /**
  * Check if a model ID is a foundation model (e.g., "anthropic.claude-sonnet-4-5-20250929-v1:0")

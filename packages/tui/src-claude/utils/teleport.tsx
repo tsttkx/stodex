@@ -456,14 +456,18 @@ export type RepoValidationResult = {
 export async function validateSessionRepository(
   sessionData: SessionResource,
 ): Promise<RepoValidationResult> {
+  const context = z.object({
+    sources: z.array(z.object({ type: z.string(), url: z.string().optional() })),
+  }).safeParse(sessionData.session_context)
+  if (!context.success) {
+    return { status: 'error', errorMessage: 'Invalid session repository metadata' }
+  }
   const currentParsed = await detectCurrentRepositoryWithHost()
   const currentRepo = currentParsed
     ? `${currentParsed.owner}/${currentParsed.name}`
     : null
 
-  const gitSource = sessionData.session_context.sources.find(
-    (source): source is GitSource => source.type === 'git_repository',
-  )
+  const gitSource = context.data.sources.find(source => source.type === 'git_repository')
 
   if (!gitSource?.url) {
     // Session has no repo requirement

@@ -1,19 +1,12 @@
-import type {
-  ReferralCampaign,
-  ReferralEligibilityResponse,
-  ReferralRedemptionsResponse,
-  ReferrerRewardInfo,
-} from '../oauth/types.js'
-
 export async function fetchReferralEligibility(
-  _campaign: ReferralCampaign = 'claude_code_guest_pass',
-): Promise<ReferralEligibilityResponse> {
+  _campaign = 'claude_code_guest_pass',
+): Promise<never> {
   throw new Error('Claude referral services are unavailable in Stodex')
 }
 
 export async function fetchReferralRedemptions(
   _campaign = 'claude_code_guest_pass',
-): Promise<ReferralRedemptionsResponse> {
+): Promise<never> {
   throw new Error('Claude referral services are unavailable in Stodex')
 }
 
@@ -25,7 +18,7 @@ export function checkCachedPassesEligibility(): {
   return { eligible: false, needsRefresh: false, hasCache: false }
 }
 
-export function formatCreditAmount(reward: ReferrerRewardInfo): string {
+export function formatCreditAmount(reward: { amount_minor_units: number; currency: string }): string {
   const symbols: Record<string, string> = {
     USD: '$',
     EUR: '€',
@@ -40,7 +33,7 @@ export function formatCreditAmount(reward: ReferrerRewardInfo): string {
   return `${symbols[reward.currency] ?? `${reward.currency} `}${amount % 1 === 0 ? amount : amount.toFixed(2)}`
 }
 
-export function getCachedReferrerReward(): ReferrerRewardInfo | null {
+export function getCachedReferrerReward(): null {
   return null
 }
 
@@ -48,11 +41,11 @@ export function getCachedRemainingPasses(): number | null {
   return null
 }
 
-export async function fetchAndStorePassesEligibility(): Promise<ReferralEligibilityResponse | null> {
+export async function fetchAndStorePassesEligibility(): Promise<null> {
   return null
 }
 
-export async function getCachedOrFetchPassesEligibility(): Promise<ReferralEligibilityResponse | null> {
+export async function getCachedOrFetchPassesEligibility(): Promise<null> {
   return null
 }
 

@@ -141,7 +141,7 @@ export function AsyncAgentDetailDialog(t0: Props): React.ReactNode {
   }
   let t10;
   if ($[16] !== tokenCount) {
-    t10 = tokenCount !== undefined && tokenCount > 0 && <> · {formatNumber(tokenCount)} tokens</>;
+    t10 = tokenCount !== undefined && <> · {formatNumber(tokenCount)} tokens</>;
     $[16] = tokenCount;
     $[17] = t10;
   } else {

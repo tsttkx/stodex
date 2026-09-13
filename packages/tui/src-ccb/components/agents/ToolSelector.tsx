@@ -1,8 +1,8 @@
 import figures from 'figures';
 import React, { useCallback, useMemo, useState } from 'react';
 import { mcpInfoFromString } from 'src/services/mcp/mcpStringUtils.js';
-import { isMcpTool } from 'src/services/mcp/utils.js';
-import type { Tool, Tools } from 'src/Tool.js';
+import { isMcpTool } from '../../services/mcp/utils.js';
+import type { Tool } from 'src/Tool.js';
 import { filterToolsForAgent } from '@claude-code-best/builtin-tools/tools/AgentTool/agentToolUtils.js';
 import { AGENT_TOOL_NAME } from '@claude-code-best/builtin-tools/tools/AgentTool/constants.js';
 import { BashTool } from '@claude-code-best/builtin-tools/tools/BashTool/BashTool.js';
@@ -27,8 +27,10 @@ import { count } from '../../utils/array.js';
 import { plural } from '../../utils/stringUtils.js';
 import { Divider } from '@anthropic/ink';
 
+type SelectableTool = Pick<Tool, 'name' | 'aliases' | 'isMcp'>;
+
 type Props = {
-  tools: Tools;
+  tools: readonly SelectableTool[];
   initialTools: string[] | undefined;
   onComplete: (selectedTools: string[] | undefined) => void;
   onCancel?: () => void;
@@ -89,11 +91,11 @@ function getToolBuckets(): ToolBuckets {
 }
 
 // Helper to get MCP server buckets dynamically
-function getMcpServerBuckets(tools: Tools): Array<{
+function getMcpServerBuckets(tools: readonly SelectableTool[]): Array<{
   serverName: string;
-  tools: Tools;
+  tools: SelectableTool[];
 }> {
-  const serverMap = new Map<string, Tool[]>();
+  const serverMap = new Map<string, SelectableTool[]>();
 
   tools.forEach(tool => {
     if (isMcpTool(tool)) {
@@ -166,12 +168,12 @@ export function ToolSelector({ tools, initialTools, onComplete, onCancel }: Prop
   // Group tools by bucket
   const toolsByBucket = useMemo(() => {
     const toolBuckets = getToolBuckets();
-    const buckets = {
-      readOnly: [] as Tool[],
-      edit: [] as Tool[],
-      execution: [] as Tool[],
-      mcp: [] as Tool[],
-      other: [] as Tool[],
+    const buckets: Record<'readOnly' | 'edit' | 'execution' | 'mcp' | 'other', SelectableTool[]> = {
+      readOnly: [],
+      edit: [],
+      execution: [],
+      mcp: [],
+      other: [],
     };
 
     customAgentTools.forEach(tool => {
@@ -193,7 +195,7 @@ export function ToolSelector({ tools, initialTools, onComplete, onCancel }: Prop
     return buckets;
   }, [customAgentTools]);
 
-  const createBucketToggleAction = (bucketTools: Tool[]) => {
+  const createBucketToggleAction = (bucketTools: SelectableTool[]) => {
     const selected = count(bucketTools, t => selectedSet.has(t.name));
     const needsSelection = selected < bucketTools.length;
 

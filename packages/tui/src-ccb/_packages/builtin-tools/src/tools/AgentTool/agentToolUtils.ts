@@ -1,5 +1,8 @@
 import { feature } from 'bun:bundle'
-import { z } from 'zod/v4'
+import { parseAgentUsage, type AgentToolResult } from '../../../../../../src-claude/tools/AgentTool/result.js'
+export { agentToolResultSchema, type AgentToolResult } from '../../../../../../src-claude/tools/AgentTool/result.js'
+import { getAgentNotificationUsage } from '../../../../../../src-claude/tools/AgentTool/agentToolUtils.js'
+export { getAgentNotificationUsage } from '../../../../../../src-claude/tools/AgentTool/agentToolUtils.js'
 import { clearInvokedSkillsForAgent } from 'src/bootstrap/state.js'
 import {
   ALL_AGENT_DISALLOWED_TOOLS,
@@ -23,7 +26,7 @@ import type {
 import { toolMatchesName } from 'src/Tool.js'
 import { isLocalAgentTask } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
 import type { ProgressTracker } from '../../../../../../src-claude/tasks/LocalAgentTask/guards.js'
-import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, killAsyncAgent, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
+import { completeAgentTask, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask, getProgressUpdate, killAsyncAgent, updateAgentProgress, updateProgressFromMessage } from 'src/tasks/LocalAgentTask/LocalAgentTask.js'
 import { asAgentId } from 'src/types/ids.js'
 import type { Message as MessageType, ContentItem } from 'src/types/message.js'
 import { isAgentSwarmsEnabled } from 'src/utils/agentSwarmsEnabled.js'
@@ -31,7 +34,6 @@ import { logForDebugging } from 'src/utils/debug.js'
 import { isInProtectedNamespace } from 'src/utils/envUtils.js'
 import { AbortError, errorMessage } from 'src/utils/errors.js'
 import type { CacheSafeParams } from 'src/utils/forkedAgent.js'
-import { lazySchema } from 'src/utils/lazySchema.js'
 import {
   extractTextContent,
   getLastAssistantMessage,
@@ -44,29 +46,30 @@ import {
 } from 'src/utils/permissions/yoloClassifier.js'
 import { emitTaskProgress as emitTaskProgressEvent } from 'src/utils/task/sdkProgress.js'
 import { isInProcessTeammate } from 'src/utils/teammateContext.js'
-import { getTokenCountFromUsage } from 'src/utils/tokens.js'
+import { getTokenCountFromUsage, getTokenUsage } from 'src/utils/tokenUsage.js'
+import { isSyntheticMessage, SYNTHETIC_MODEL } from 'src/utils/uiMessages.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../ExitPlanModeTool/constants.js'
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from './constants.js'
 import type { AgentDefinition } from './loadAgentsDir.js'
-export type ResolvedAgentTools = {
+export type ResolvedAgentTools<T = Tool> = {
   hasWildcard: boolean
   validTools: string[]
   invalidTools: string[]
-  resolvedTools: Tools
+  resolvedTools: T[]
   allowedAgentTypes?: string[]
 }
 
-export function filterToolsForAgent({
+export function filterToolsForAgent<T extends { name: string; aliases?: string[] }>({
   tools,
   isBuiltIn,
   isAsync = false,
   permissionMode,
 }: {
-  tools: Tools
+  tools: readonly T[]
   isBuiltIn: boolean
   isAsync?: boolean
   permissionMode?: PermissionMode
-}): Tools {
+}): T[] {
   return tools.filter(tool => {
     // Allow MCP tools for all agents
     if (tool.name.startsWith('mcp__')) {
@@ -108,15 +111,15 @@ export function filterToolsForAgent({
  * Resolves and validates agent tools against available tools
  * Handles wildcard expansion and validation in one place
  */
-export function resolveAgentTools(
+export function resolveAgentTools<T extends { name: string; aliases?: string[] }>(
   agentDefinition: Pick<
     AgentDefinition,
     'tools' | 'disallowedTools' | 'source' | 'permissionMode'
   >,
-  availableTools: Tools,
+  availableTools: readonly T[],
   isAsync = false,
   isMainThread = false,
-): ResolvedAgentTools {
+): ResolvedAgentTools<T> {
   const {
     tools: agentTools,
     disallowedTools,
@@ -161,15 +164,15 @@ export function resolveAgentTools(
     }
   }
 
-  const availableToolMap = new Map<string, Tool>()
+  const availableToolMap = new Map<string, T>()
   for (const tool of allowedAvailableTools) {
     availableToolMap.set(tool.name, tool)
   }
 
   const validTools: string[] = []
   const invalidTools: string[] = []
-  const resolved: Tool[] = []
-  const resolvedToolsSet = new Set<Tool>()
+  const resolved: T[] = []
+  const resolvedToolsSet = new Set<T>()
   let allowedAgentTypes: string[] | undefined
 
   for (const toolSpec of agentTools) {
@@ -212,41 +215,6 @@ export function resolveAgentTools(
     allowedAgentTypes,
   }
 }
-
-export const agentToolResultSchema = lazySchema(() =>
-  z.object({
-    agentId: z.string(),
-    // Optional: older persisted sessions won't have this (resume replays
-    // results verbatim without re-validation). Used to gate the sync
-    // result trailer — one-shot built-ins skip the SendMessage hint.
-    agentType: z.string().optional(),
-    content: z.array(z.object({ type: z.literal('text'), text: z.string() })),
-    totalToolUseCount: z.number(),
-    totalDurationMs: z.number(),
-    totalTokens: z.number(),
-    usage: z.object({
-      input_tokens: z.number(),
-      output_tokens: z.number(),
-      cache_creation_input_tokens: z.number().nullable(),
-      cache_read_input_tokens: z.number().nullable(),
-      server_tool_use: z
-        .object({
-          web_search_requests: z.number(),
-          web_fetch_requests: z.number(),
-        })
-        .nullable(),
-      service_tier: z.enum(['standard', 'priority', 'batch']).nullable(),
-      cache_creation: z
-        .object({
-          ephemeral_1h_input_tokens: z.number(),
-          ephemeral_5m_input_tokens: z.number(),
-        })
-        .nullable(),
-    }),
-  }),
-)
-
-export type AgentToolResult = z.input<ReturnType<typeof agentToolResultSchema>>
 
 export function countToolUses(messages: MessageType[]): number {
   let count = 0
@@ -308,11 +276,9 @@ export function finalizeAgentTool(
     }
   }
 
-  const totalTokens = getTokenCountFromUsage(
-    lastAssistantMessage.message?.usage as Parameters<
-      typeof getTokenCountFromUsage
-    >[0],
-  )
+  const responseUsage = getTokenUsage(lastAssistantMessage)
+  const tokenCount = responseUsage && getTokenCountFromUsage(responseUsage)
+  const totalTokens = tokenCount !== undefined && Number.isFinite(tokenCount) ? tokenCount : undefined
   const totalToolUseCount = countToolUses(agentMessages)
 
   logEvent('tengu_agent_tool_completed', {
@@ -348,7 +314,9 @@ export function finalizeAgentTool(
     totalDurationMs: Date.now() - startTime,
     totalTokens,
     totalToolUseCount,
-    usage: lastAssistantMessage.message?.usage as AgentToolResult['usage'],
+    usage: lastAssistantMessage.message.model === SYNTHETIC_MODEL || isSyntheticMessage(lastAssistantMessage)
+      ? undefined
+      : parseAgentUsage(lastAssistantMessage.message.usage),
   }
 }
 
@@ -575,7 +543,7 @@ export async function runAsyncAgentLifecycle({
         resolveActivity,
         toolUseContext.options.tools,
       )
-      updateAsyncAgentProgress(
+      updateAgentProgress(
         taskId,
         getProgressUpdate(tracker),
         rootSetAppState,
@@ -601,7 +569,7 @@ export async function runAsyncAgentLifecycle({
     // immediately. classifyHandoffIfNeeded (API call) and getWorktreeResult
     // (git exec) are notification embellishments that can hang — they must
     // not gate the status transition (gh-20236).
-    completeAsyncAgent(agentResult, rootSetAppState)
+    completeAgentTask(agentResult, rootSetAppState)
 
     let finalMessage = extractTextContent(agentResult.content, '\n')
 
@@ -628,11 +596,10 @@ export async function runAsyncAgentLifecycle({
       status: 'completed',
       setAppState: rootSetAppState,
       finalMessage,
-      usage: {
-        totalTokens: getTokenCountFromTracker(tracker),
+      usage: getAgentNotificationUsage(agentMessages, tracker, {
         toolUses: agentResult.totalToolUseCount,
         durationMs: agentResult.totalDurationMs,
-      },
+      }),
       toolUseId: toolUseContext.toolUseId,
       ...worktreeResult,
     })
@@ -669,7 +636,7 @@ export async function runAsyncAgentLifecycle({
       return
     }
     const msg = errorMessage(error)
-    failAsyncAgent(taskId, msg, rootSetAppState)
+    failAgentTask(taskId, msg, rootSetAppState)
     const worktreeResult = await getWorktreeResult()
     enqueueAgentNotification({
       taskId,

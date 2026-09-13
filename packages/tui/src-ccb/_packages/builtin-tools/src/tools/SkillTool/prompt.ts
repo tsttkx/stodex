@@ -1,5 +1,7 @@
 import { memoize } from 'lodash-es'
 import type { Command } from 'src/types/command.js'
+
+type SkillListing = Pick<Command, 'name' | 'description' | 'whenToUse' | 'userFacingName'> & { type: string; source?: string }
 import {
   getCommandName,
   getSkillToolCommands,
@@ -41,7 +43,7 @@ export function getCharBudget(contextWindowTokens?: number): number {
   return DEFAULT_CHAR_BUDGET
 }
 
-function getCommandDescription(cmd: Command): string {
+function getCommandDescription(cmd: SkillListing): string {
   const desc = cmd.whenToUse
     ? `${cmd.description} - ${cmd.whenToUse}`
     : cmd.description
@@ -50,7 +52,7 @@ function getCommandDescription(cmd: Command): string {
     : desc
 }
 
-function formatCommandDescription(cmd: Command): string {
+function formatCommandDescription(cmd: SkillListing): string {
   // Debug: log if userFacingName differs from cmd.name for plugin skills
   const displayName = getCommandName(cmd)
   if (
@@ -69,7 +71,7 @@ function formatCommandDescription(cmd: Command): string {
 const MIN_DESC_LENGTH = 20
 
 export function formatCommandsWithinBudget(
-  commands: Command[],
+  commands: readonly SkillListing[],
   contextWindowTokens?: number,
 ): string {
   if (commands.length === 0) return ''
@@ -92,7 +94,7 @@ export function formatCommandsWithinBudget(
 
   // Partition into bundled (never truncated) and rest
   const bundledIndices = new Set<number>()
-  const restCommands: Command[] = []
+  const restCommands: SkillListing[] = []
   for (let i = 0; i < commands.length; i++) {
     const cmd = commands[i]!
     if (cmd.type === 'prompt' && cmd.source === 'bundled') {

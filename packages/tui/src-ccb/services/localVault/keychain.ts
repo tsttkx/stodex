@@ -15,13 +15,13 @@ export class KeychainUnavailableError extends Error {
 const SERVICE_NAME = 'claude-code-local-vault'
 
 type KeyringEntry = {
-  getPassword: () => string | null
+  getPassword: () => unknown
   setPassword: (password: string) => void
-  deletePassword: () => boolean
+  deletePassword: () => unknown
 }
 
 type KeyringModule = {
-  Entry: new (service: string, account: string) => KeyringEntry
+  Entry: new (service: string, account: string) => unknown
 }
 
 let _mod: KeyringModule | null | 'not-tried' = 'not-tried'
@@ -33,11 +33,12 @@ async function loadModule(): Promise<KeyringModule> {
     return _mod
   }
   try {
-    // Dynamic import so the rest of the codebase compiles even without the module.
-    const m = (await import('@napi-rs/keyring')) as unknown as KeyringModule
-    if (!m || typeof m.Entry !== 'function') {
+    // Optional installation: validate its contract before accessing credentials.
+    const moduleName = '@napi-rs/keyring'
+    const m: unknown = await import(moduleName)
+    if (!isKeyringModule(m)) {
       _mod = null
-      throw new KeychainUnavailableError('module does not export Entry')
+      throw new KeychainUnavailableError('module does not export a compatible Entry')
     }
     _mod = m
     return m
@@ -48,6 +49,28 @@ async function loadModule(): Promise<KeyringModule> {
       err instanceof Error ? err.message : String(err),
     )
   }
+}
+
+function isKeyringModule(value: unknown): value is KeyringModule {
+  if (!value || typeof value !== 'object' || !('Entry' in value) || typeof value.Entry !== 'function') return false
+  const prototype: unknown = value.Entry.prototype
+  return !!prototype && typeof prototype === 'object'
+}
+
+async function loadEntry(account: string): Promise<KeyringEntry> {
+  const mod = await loadModule()
+  const entry = new mod.Entry(SERVICE_NAME, account)
+  if (!isKeyringEntry(entry)) {
+    throw new KeychainUnavailableError('Entry does not provide compatible credential methods')
+  }
+  return entry
+}
+
+function isKeyringEntry(value: unknown): value is KeyringEntry {
+  return !!value && typeof value === 'object' &&
+    'getPassword' in value && typeof value.getPassword === 'function' &&
+    'setPassword' in value && typeof value.setPassword === 'function' &&
+    'deletePassword' in value && typeof value.deletePassword === 'function'
 }
 
 /**
@@ -62,21 +85,22 @@ export function _resetKeychainModuleCache(): void {
 
 export const tryKeychain = {
   async set(account: string, value: string): Promise<void> {
-    const mod = await loadModule()
-    const entry = new mod.Entry(SERVICE_NAME, account)
+    const entry = await loadEntry(account)
     entry.setPassword(value)
   },
 
   async get(account: string): Promise<string | null> {
-    const mod = await loadModule()
-    const entry = new mod.Entry(SERVICE_NAME, account)
-    return entry.getPassword()
+    const entry = await loadEntry(account)
+    const value = entry.getPassword()
+    if (value === null || typeof value === 'string') return value
+    throw new KeychainUnavailableError('getPassword returned an invalid value')
   },
 
   async delete(account: string): Promise<boolean> {
-    const mod = await loadModule()
-    const entry = new mod.Entry(SERVICE_NAME, account)
-    return entry.deletePassword()
+    const entry = await loadEntry(account)
+    const deleted = entry.deletePassword()
+    if (typeof deleted === 'boolean') return deleted
+    throw new KeychainUnavailableError('deletePassword returned an invalid value')
   },
 
   /**
@@ -93,9 +117,11 @@ export const tryKeychain = {
    * an exclusive file lock for cross-process safety.
    */
   async list(): Promise<string[]> {
-    const mod = await loadModule()
-    const indexEntry = new mod.Entry(SERVICE_NAME, '__index__')
+    const indexEntry = await loadEntry('__index__')
     const raw = indexEntry.getPassword()
+    if (raw !== null && typeof raw !== 'string') {
+      throw new KeychainUnavailableError('getPassword returned an invalid index')
+    }
     if (!raw) return []
     let parsed: unknown
     try {
@@ -115,8 +141,7 @@ export const tryKeychain = {
   },
 
   async _addToIndex(account: string): Promise<void> {
-    const mod = await loadModule()
-    const indexEntry = new mod.Entry(SERVICE_NAME, '__index__')
+    const indexEntry = await loadEntry('__index__')
     const existing = await this.list()
     if (!existing.includes(account)) {
       indexEntry.setPassword(JSON.stringify([...existing, account]))
@@ -124,8 +149,7 @@ export const tryKeychain = {
   },
 
   async _removeFromIndex(account: string): Promise<void> {
-    const mod = await loadModule()
-    const indexEntry = new mod.Entry(SERVICE_NAME, '__index__')
+    const indexEntry = await loadEntry('__index__')
     const existing = await this.list()
     const updated = existing.filter(k => k !== account)
     indexEntry.setPassword(JSON.stringify(updated))

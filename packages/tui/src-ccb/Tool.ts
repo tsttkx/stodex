@@ -365,7 +365,7 @@ export function toolMatchesName(
 /**
  * Finds a tool by name or alias from a list of tools.
  */
-export function findToolByName(tools: Tools, name: string): Tool | undefined {
+export function findToolByName<T extends { name: string; aliases?: string[] }>(tools: readonly T[], name: string): T | undefined {
   return tools.find(t => toolMatchesName(t, name))
 }
 
