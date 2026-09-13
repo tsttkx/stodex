@@ -12,6 +12,7 @@ import {
   provideInstance,
   testInstanceStoreLayer,
   TestInstance,
+  tmpdir,
   tmpdirScoped,
 } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -21,6 +22,22 @@ const it = testEffect(
 )
 // Windows forbids both * and : in directory names.
 const nonWindowsIt = process.platform === "win32" ? it.live.skip : it.live
+
+// Windows file symlinks require a host privilege; probe it without changing OS settings.
+const fileSymlinks = await (async () => {
+  await using tmp = await tmpdir()
+  await Bun.write(path.join(tmp.path, "target.txt"), "symlink capability probe")
+  return await fs.symlink(path.join(tmp.path, "target.txt"), path.join(tmp.path, "link.txt"), "file").then(
+    () => true,
+    (error: unknown) => {
+      if (process.platform === "win32" && error instanceof Error && "code" in error && error.code === "EPERM") {
+        return false
+      }
+      throw error
+    },
+  )
+})()
+const symlinkIt = fileSymlinks ? it.instance : it.instance.skip
 
 // Git always outputs /-separated paths internally. Snapshot.patch() joins them
 // with path.join (which produces \ on Windows) then normalizes back to /.
@@ -188,7 +205,7 @@ it.instance(
   { git: true },
 )
 
-it.instance(
+symlinkIt(
   "symlink handling",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {
@@ -381,7 +398,7 @@ it.instance(
   { git: true },
 )
 
-it.instance(
+symlinkIt(
   "nested symlinks",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {

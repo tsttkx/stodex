@@ -145,17 +145,37 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
 
         const stage = Effect.fnUntraced(function* (files: string[]) {
           if (!files.length) return
-          const result = yield* git(
-            [...cfg, ...args(["add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"])],
-            {
+          const addPaths = (paths: string[]) =>
+            git([...cfg, ...args(["add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"])], {
               cwd: state.worktree,
-              stdin: encodeTopLevelLiteralPathspecs(files),
-            },
-          )
+              stdin: encodeTopLevelLiteralPathspecs(paths),
+            })
+          const result = yield* addPaths(files)
           if (result.code === 0) return
+
+          const failure = yield* Effect.gen(function* () {
+            if (!/fatal: pathspec [\s\S]* did not match any files/.test(result.stderr)) return result
+            // An untracked file (such as a SQLite WAL/SHM) can disappear after enumeration.
+            // Git's cached list retains tracked deletions and also handles dangling symlinks.
+            const current = yield* git(
+              [
+                ...quote,
+                ...args(["ls-files", "--full-name", "--cached", "--others", "--exclude-standard", "-z", "--", "."]),
+              ],
+              { cwd: state.directory },
+            )
+            if (current.code !== 0) return result
+            const present = new Set(current.text.split("\0").filter(Boolean))
+            const remaining = files.filter((file) => present.has(file))
+            // Intersect with the original allowed set; never admit new or excluded paths.
+            if (remaining.length === files.length) return result
+            if (!remaining.length) return undefined
+            return yield* addPaths(remaining)
+          })
+          if (!failure || failure.code === 0) return
           yield* Effect.logWarning("failed to add snapshot files", {
-            exitCode: result.code,
-            stderr: result.stderr,
+            exitCode: failure.code,
+            stderr: failure.stderr,
           })
         })
 
