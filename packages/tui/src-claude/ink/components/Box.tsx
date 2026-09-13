@@ -1,11 +1,8 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
 import '../global.d.ts';
 import React, { type PropsWithChildren, type Ref } from 'react';
 import type { Except } from 'type-fest';
-import type { DOMElement } from '../dom.js';
-import type { ClickEvent } from '../events/click-event.js';
-import type { FocusEvent } from '../events/focus-event.js';
-import type { KeyboardEvent } from '../events/keyboard-event.js';
+import type { DOMElement, ClickEvent, FocusEvent, KeyboardEvent } from '@anthropic/ink';
 import type { Styles } from '../styles.js';
 import * as warn from '../warn.js';
 export type Props = Except<Styles, 'textWrap'> & {
@@ -49,7 +46,28 @@ export type Props = Except<Styles, 'textWrap'> & {
  * `<Box>` is an essential Ink component to build your layout. It's like `<div style="display: flex">` in the browser.
  */
 function Box(t0: PropsWithChildren<Props>): React.ReactNode {
-  const $ = _c(42);
+  const $ = c(42) as unknown[] & {
+    1: Props['autoFocus'];
+    2: React.ReactNode;
+    3: Styles['flexDirection'];
+    4: Styles['flexGrow'];
+    5: Styles['flexShrink'];
+    6: Styles['flexWrap'];
+    7: Props['onBlur'];
+    8: Props['onBlurCapture'];
+    9: Props['onClick'];
+    10: Props['onFocus'];
+    11: Props['onFocusCapture'];
+    12: Props['onKeyDown'];
+    13: Props['onKeyDownCapture'];
+    14: Props['onMouseEnter'];
+    15: Props['onMouseLeave'];
+    16: Props['ref'];
+    17: Except<Styles, 'textWrap'>;
+    18: Props['tabIndex'];
+    26: Except<Styles, 'textWrap'>;
+    41: React.JSX.Element;
+  };
   let autoFocus;
   let children;
   let flexDirection;

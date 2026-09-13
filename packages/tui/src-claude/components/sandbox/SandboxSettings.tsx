@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { Box, color, Link, Text, useTheme } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
@@ -20,7 +21,22 @@ type Props = {
 };
 type SandboxMode = 'auto-allow' | 'regular' | 'disabled';
 export function SandboxSettings(t0: Props): React.ReactNode {
-  const $ = _c(34);
+  const $ = c(34) as unknown[] & {
+    0: ReturnType<typeof getSettings_DEPRECATED> | typeof MEMO_CACHE_SENTINEL;
+    2: string;
+    4: { label: string; value: string };
+    6: { label: string; value: string };
+    8: { label: string; value: string };
+    12: Array<{ label: string; value: string }>;
+    14: (value: string) => Promise<void>;
+    16: { 'confirm:no': () => void };
+    17: { context: string } | typeof MEMO_CACHE_SENTINEL;
+    22: React.JSX.Element;
+    24: React.JSX.Element;
+    25: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    31: React.JSX.Element[];
+    33: React.JSX.Element;
+  };
   const {
     onComplete,
     depCheck
@@ -30,7 +46,7 @@ export function SandboxSettings(t0: Props): React.ReactNode {
   const currentAutoAllow = SandboxManager.isAutoAllowBashIfSandboxedEnabled();
   const hasWarnings = depCheck.warnings.length > 0;
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = getSettings_DEPRECATED();
     $[0] = t1;
   } else {
@@ -157,7 +173,7 @@ export function SandboxSettings(t0: Props): React.ReactNode {
     t11 = $[16];
   }
   let t12;
-  if ($[17] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[17] === MEMO_CACHE_SENTINEL) {
     t12 = {
       context: "Settings"
     };
@@ -188,7 +204,7 @@ export function SandboxSettings(t0: Props): React.ReactNode {
   }
   const overridesTab = t14;
   let t15;
-  if ($[25] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[25] === MEMO_CACHE_SENTINEL) {
     t15 = <Tab key="config" title="Config"><SandboxConfigTab /></Tab>;
     $[25] = t15;
   } else {
@@ -225,7 +241,15 @@ function SandboxModeTab(t0: {
   onSelect: (value: string) => void
   onComplete: Props['onComplete']
 }): React.ReactNode {
-  const $ = _c(16);
+  const $ = c(16) as unknown[] & {
+    1: false | React.JSX.Element;
+    2: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    4: () => void;
+    10: React.JSX.Element;
+    11: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    12: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    15: React.JSX.Element;
+  };
   const {
     showSocketWarning,
     options,
@@ -245,7 +269,7 @@ function SandboxModeTab(t0: {
     t1 = $[1];
   }
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = <Box marginBottom={1}><Text bold={true}>Configure Mode:</Text></Box>;
     $[2] = t2;
   } else {
@@ -274,14 +298,14 @@ function SandboxModeTab(t0: {
     t4 = $[10];
   }
   let t5;
-  if ($[11] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[11] === MEMO_CACHE_SENTINEL) {
     t5 = <Text dimColor={true}><Text bold={true} dimColor={true}>Auto-allow mode:</Text>{" "}Commands will try to run in the sandbox automatically, and attempts to run outside of the sandbox fallback to regular permissions. Explicit ask/deny rules are always respected.</Text>;
     $[11] = t5;
   } else {
     t5 = $[11];
   }
   let t6;
-  if ($[12] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[12] === MEMO_CACHE_SENTINEL) {
     t6 = <Box flexDirection="column" marginTop={1} gap={1}>{t5}<Text dimColor={true}>Learn more:{" "}<Link url="https://code.claude.com/docs/en/sandboxing">code.claude.com/docs/en/sandboxing</Link></Text></Box>;
     $[12] = t6;
   } else {

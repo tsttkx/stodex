@@ -503,7 +503,7 @@ export function PermissionDecisionDebugInfo(t0: Props): React.ReactNode {
   }
   return t9;
 }
-function _temp5(u_1, i) {
+function _temp5(u_1: UnreachableRule, i: number) {
   return <Box key={i} flexDirection="column" marginLeft={2}><Text color="warning">{permissionRuleValueToString(u_1.rule.ruleValue)}</Text><Text dimColor={true}>{"  "}{u_1.reason}</Text><Text dimColor={true}>{"  "}Fix: {u_1.fix}</Text></Box>;
 }
 function _temp4(s: AppState) {

@@ -175,6 +175,7 @@ export type PermissionAllowDecision<
   Input extends { [key: string]: unknown } = { [key: string]: unknown },
 > = {
   behavior: 'allow'
+  message?: never
   updatedInput?: Input
   userModified?: boolean
   decisionReason?: PermissionDecisionReason
