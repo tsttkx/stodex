@@ -63,10 +63,22 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
   const cycles = yield* Queue.unbounded<void>()
   const ticks: number[] = []
   const failures: Error[] = []
+  const failuresByExecution = new Map<string, Error[]>()
+  const preparationFailures: Error[] = []
   const dispatched: CoordinatorDispatchAction[] = []
   const run = () => runCoordinatorTick(execution, {}, background, coordinatorReactorLeaseOwner(execution.id))
   const layer = LayerNode.compile(CoordinatorReactor.node, [
-    [BackgroundJob.node, Layer.succeed(BackgroundJob.Service, background)],
+    [
+      BackgroundJob.node,
+      Layer.succeed(BackgroundJob.Service, {
+        ...background,
+        list: () =>
+          Effect.suspend(() => {
+            const failure = preparationFailures.shift()
+            return failure ? Effect.die(failure) : background.list()
+          }),
+      }),
+    ],
     [
       InstanceStore.node,
       Layer.mock(InstanceStore.Service, {
@@ -84,7 +96,7 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
         run: (execution, input = {}) =>
           Effect.gen(function* () {
             ticks.push(Date.now())
-            const failure = failures.shift()
+            const failure = failuresByExecution.get(execution.id)?.shift() ?? failures.shift()
             if (failure) return yield* Effect.die(failure)
             return yield* runCoordinatorTick(execution, input, background, coordinatorReactorLeaseOwner(execution.id))
           }),
@@ -150,6 +162,8 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
     background,
     ticks,
     failures,
+    failuresByExecution,
+    preparationFailures,
     dispatched,
     run,
     start: Effect.gen(function* () {
@@ -292,6 +306,58 @@ describe("coordinator reactor deadline recovery", () => {
       const settled = test.ticks.length
       yield* test.advance(60_000)
       expect(test.ticks).toHaveLength(settled)
+    }),
+  )
+
+  it.effect("retries startup after preparation fails before a tick without a durable wake", () =>
+    Effect.gen(function* () {
+      const test = yield* fixture()
+      claimCoordinatorWakes(test.execution.project_directory, "setup").forEach((wake) =>
+        completeCoordinatorWake(wake, "setup"),
+      )
+      test.preparationFailures.push(new Error("temporary job registry failure"))
+      yield* test.start
+      expect(test.ticks).toHaveLength(0)
+      expect(test.dispatched).toHaveLength(0)
+      expect(claimCoordinatorWakes(test.execution.project_directory, "observer")).toHaveLength(0)
+      yield* test.advance(5_000)
+      // The successful tick can emit a follow-up wake when it issues the action.
+      expect(test.ticks.length).toBeGreaterThan(0)
+      expect(test.dispatched).toHaveLength(1)
+      expect(listCoordinatorJobs(test.execution)).toHaveLength(1)
+      yield* test.advance(5_000)
+      const settled = test.ticks.length
+      yield* test.advance(60_000)
+      expect(test.ticks).toHaveLength(settled)
+      expect(test.dispatched).toHaveLength(1)
+    }),
+  )
+
+  it.effect("keeps another execution recovering when one execution's maintenance tick fails", () =>
+    Effect.gen(function* () {
+      const test = yield* fixture()
+      yield* test.advance(1)
+      const failing = createCoordinatorExecution({
+        project_directory: test.execution.project_directory,
+        session_id: "failing-recovery",
+        mode: "new",
+      })
+      writeTaskGraph(failing, test.graph)
+      claimCoordinatorWakes(test.execution.project_directory, "setup").forEach((wake) =>
+        completeCoordinatorWake(wake, "setup"),
+      )
+      test.failuresByExecution.set(failing.id, [new Error("persistent tick failure"), new Error("persistent tick failure")])
+      yield* test.start
+      expect(listCoordinatorJobs(test.execution)).toHaveLength(1)
+      expect(listCoordinatorJobs(failing)).toHaveLength(0)
+      expect(test.dispatched).toHaveLength(1)
+      yield* test.advance(5_000)
+      expect(listCoordinatorJobs(test.execution)).toHaveLength(1)
+      expect(listCoordinatorJobs(failing)).toHaveLength(0)
+      expect(test.dispatched).toHaveLength(1)
+      yield* test.advance(5_000)
+      expect(listCoordinatorJobs(failing)).toHaveLength(1)
+      expect(test.dispatched).toHaveLength(2)
     }),
   )
 

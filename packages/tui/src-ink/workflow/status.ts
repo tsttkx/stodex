@@ -35,6 +35,16 @@ export function staticWorkflowStatus(
   return "stopped"
 }
 
+export function staticWorkflowAgentStatus(status: string | undefined, sessionRunning = false): WorkflowStatus {
+  // A durable terminal result wins over delayed session busy/retry events.
+  if (!status) return sessionRunning ? "running" : "completed"
+  if (["completed", "done"].includes(status)) return "completed"
+  if (["failed", "blocked", "error", "orphaned"].includes(status)) return "failed"
+  if (["cancelled", "superseded"].includes(status)) return "stopped"
+  if (["paused", "pending", "pending_review", "waiting"].includes(status)) return "paused"
+  return "running"
+}
+
 export const STATUS_DOT: Record<DynamicWorkflowRun["status"], string> = {
   running: "●",
   completed: "✓",

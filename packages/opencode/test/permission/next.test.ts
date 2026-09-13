@@ -1,7 +1,8 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { test, expect } from "bun:test"
 import os from "os"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { EventV2 } from "@opencode-ai/core/event"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Permission } from "../../src/permission"
@@ -991,6 +992,49 @@ it.instance(
       })
     }),
   { git: true },
+)
+
+it.instance("interrupting permission withdraws only its request and never saves approval", () =>
+  Effect.gen(function* () {
+    const permission = yield* Permission.Service
+    const events = yield* EventV2Bridge.Service
+    const replies: EventV2.Data<typeof Permission.Event.Replied>[] = []
+    const unsubscribe = yield* events.listen((event) => Effect.sync(() => {
+      if (event.type === Permission.Event.Replied.type)
+        replies.push(Schema.decodeUnknownSync(Permission.Event.Replied.data)(event.data))
+    }))
+    yield* Effect.addFinalizer(() => unsubscribe)
+    const input = {
+      sessionID: SessionID.make("ses_interrupted_permission"),
+      permission: "bash",
+      patterns: ["verify-output"],
+      always: ["verify-output"],
+      metadata: {},
+      ruleset: [],
+    }
+    const id = PermissionV1.ID.ascending()
+    const otherID = PermissionV1.ID.ascending()
+    const fiber = yield* permission.ask({ ...input, id }).pipe(Effect.forkScoped)
+    const other = yield* permission.ask({ ...input, id: otherID }).pipe(Effect.forkScoped)
+    yield* waitForPending(2)
+    yield* Fiber.interrupt(fiber)
+    const exit = yield* Fiber.await(fiber)
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect((yield* permission.list()).map((request) => request.id)).toEqual([otherID])
+    expect(replies).toEqual([{ sessionID: input.sessionID, requestID: id, reply: "reject" }])
+    expect(yield* permission.reply({ requestID: id, reply: "always" }).pipe(Effect.flip))
+      .toBeInstanceOf(PermissionV1.NotFoundError)
+    expect(yield* permission.check(input)).toBe("ask")
+    yield* permission.reply({ requestID: otherID, reply: "once" })
+    yield* Fiber.join(other)
+    yield* Fiber.interrupt(other)
+    expect(replies).toEqual([
+      { sessionID: input.sessionID, requestID: id, reply: "reject" },
+      { sessionID: input.sessionID, requestID: otherID, reply: "once" },
+    ])
+    expect(yield* permission.list()).toEqual([])
+    expect(yield* permission.check(input)).toBe("ask")
+  }),
 )
 
 it.live("permission requests stay isolated by directory", () =>

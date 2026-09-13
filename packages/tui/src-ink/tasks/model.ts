@@ -1,7 +1,7 @@
 import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle } from "../state"
 import { toolPresentation } from "../tool-message"
-import { staticWorkflowStatus } from "../workflow/status"
+import { staticWorkflowAgentStatus, staticWorkflowStatus } from "../workflow/status"
 import { workflowContextTokens } from "../workflow/usage"
 import { sessionWorkflowRuns } from "../workflow/session"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
@@ -432,21 +432,26 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
       run.execution.status,
       run.execution.graphRevision,
       run.jobs.some(
-        (job) => ["claimed", "running"].includes(job.status) || isSessionRunning(state.status[job.id]),
+        (job) => staticWorkflowAgentStatus(job.status, isSessionRunning(state.status[job.id])) === "running",
       ) ||
         sessions.some(
-          (session) =>
-            isSessionRunning(state.status[session.id]) ||
-            (isRecord(session.metadata?.staticWorkflow) && session.metadata.staticWorkflow.status === "running"),
+          (session) => {
+            const metadata = session.metadata?.staticWorkflow
+            return staticWorkflowAgentStatus(
+              isRecord(metadata) && typeof metadata.status === "string" ? metadata.status : undefined,
+              isSessionRunning(state.status[session.id]),
+            ) === "running"
+          },
         ),
     )
     const completed =
       run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
       sessions.filter((session) => {
-        if (isSessionRunning(state.status[session.id])) return false
         const metadata = session.metadata?.staticWorkflow
-        if (!isRecord(metadata) || typeof metadata.status !== "string") return true
-        return ["completed", "done"].includes(metadata.status)
+        return staticWorkflowAgentStatus(
+          isRecord(metadata) && typeof metadata.status === "string" ? metadata.status : undefined,
+          isSessionRunning(state.status[session.id]),
+        ) === "completed"
       }).length
     const agentCount = run.jobs.length + sessions.length
     return [

@@ -34,7 +34,7 @@ describe("coordinator Main notifier integration", () => {
     ),
   )
 
-  for (const status of ["completed", "failed", "blocked"] as const)
+  for (const status of ["completed", "failed", "blocked", "paused", "cancelled"] as const)
     for (const legacyFirst of [false, true])
       it.instance(
         `${legacyFirst ? "backfills legacy" : "persists"} ${status} without admitting or starting a Main turn`,

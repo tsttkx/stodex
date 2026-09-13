@@ -980,6 +980,62 @@ test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in th
   } finally { harness.cleanup() }
 }, 15000)
 
+test.each(["static", "dynamic"] as const)("%s terminal Agents stay finished when cached session activity arrives late", async (kind) => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const children = ["Completed", "Failed", "Stopped"].map((label, index) => ({
+    ...fixture.root, id: `First run-child-${index + 1}`, parentID: fixture.root.id, title: label, agent: "general",
+    ...(kind === "dynamic" ? { metadata: { dynamicWorkflow: { workflowID: fixture.run.runId, agentID: index + 1 } } } : {}),
+  }))
+  fixture.run.agents = children.map((child, index) => ({
+    id: index + 1, label: child.title, phase: "Review", sessionId: child.id,
+    status: "done", resultKind: index === 0 ? "ok" : index === 1 ? "dead" : "stopped",
+  }))
+  fixture.run.agentCount = 3
+  fixture.run.declaredPhases = ["Review"]
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname === "/session") return Response.json([fixture.root, ...children])
+    if (url.pathname === "/session/status") return Response.json(Object.fromEntries(children.map((child) => [child.id, { type: "busy" }])))
+    if (kind === "static" && url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
+    if (kind === "static" && url.pathname === "/experimental/coordinator/state") return Response.json({
+      execution: { id: "terminal-agents", label: "First run", status: "active", graphRevision: 1, createdAt: 1 },
+      tasks: children.map((child, index) => ({ id: `task-${index}`, title: child.title, phase: 1, phaseName: "Review" })),
+      jobs: children.map((child, index) => ({ id: child.id, taskID: `task-${index}`, role: "worker", status: ["completed", "error", "cancelled"][index], createdAt: 1, startedAt: 2, finishedAt: 3 })),
+    })
+    return read(request, init)
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 110, 28)
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    expect(harness.frame()).toContain("✓ Completed")
+    expect(harness.frame()).toContain("3/3 agents")
+    await press(harness, "\x1b[C")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+    expect(harness.frame()).not.toContain("Running")
+    expect(harness.frame()).not.toContain("Still running")
+    children.forEach((child) => fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "session.status", properties: { sessionID: child.id, status: { type: "retry", attempt: 2, message: "Late retry", next: Date.now() + 60_000 } },
+    } }))
+    await press(harness, "\x1b[B")
+    await waitFor(harness, (text) => text.includes("Failed"))
+    expect(harness.frame()).not.toContain("Running")
+    expect(harness.frame()).not.toContain("Late retry")
+    await press(harness, "\x1b[B")
+    expect(harness.frame()).toContain("Stopped")
+    expect(harness.frame()).not.toContain("Running")
+    expect(harness.frame()).toContain("3/3 agents")
+  } finally { harness.cleanup() }
+}, 30000)
+
 test("Static Workflow keeps retries and restores counters without loading every child transcript", async () => {
   const fixture = appFixture()
   const read = fixture.input.fetch!

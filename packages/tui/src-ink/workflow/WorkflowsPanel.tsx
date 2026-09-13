@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { toolPresentation } from "../tool-message"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle } from "../state"
 import { useAppActions, useAppState } from "../state"
-import { staticWorkflowStatus } from "./status"
+import { staticWorkflowAgentStatus, staticWorkflowStatus } from "./status"
 import { useWorkflowUsage, workflowContextTokens } from "./usage"
 import { sessionWorkflowRuns } from "./session"
 import { workflowAgentActivity } from "./activity"
@@ -558,10 +558,7 @@ function staticWorkflowAgents(
   const jobAgents = coordinator.jobs.map((job) => {
     const task = coordinator.tasks.find((candidate) => candidate.id === job.taskID)
     const metrics = sessionMetrics(job.id, messages)
-    const status =
-      isSessionRunning(sessionStatus[job.id]) || ["claimed", "running"].includes(job.status)
-        ? "running"
-        : agentStatus(job.status)
+    const status = staticWorkflowAgentStatus(job.status, isSessionRunning(sessionStatus[job.id]))
     return {
       id: job.id,
       taskID: job.taskID,
@@ -600,11 +597,7 @@ function staticSessionAgent(
 ): WorkflowAgent {
   const metrics = sessionMetrics(session.id, messages)
   const metadata = staticWorkflowMetadata(session)
-  const status = isSessionRunning(sessionStatus[session.id])
-    ? "running"
-    : metadata?.status
-      ? agentStatus(metadata.status)
-      : "completed"
+  const status = staticWorkflowAgentStatus(metadata?.status, isSessionRunning(sessionStatus[session.id]))
   return {
     id: session.id,
     label: metadata?.role || sessionLabel(session.title) || "Static Workflow Agent",
@@ -639,7 +632,7 @@ function dynamicWorkflowAgents(
       available.findLast((session) => !used.has(session.id) && sessionLabel(session.title) === label)
     const session = matched
     if (session) used.add(session.id)
-    return dynamicAgent(agent, session, messages, sessionStatus)
+    return dynamicAgent(agent, session, messages)
   })
   return [
     ...progress,
@@ -661,12 +654,11 @@ function dynamicAgent(
   agent: DynamicWorkflowAgent,
   session: AppState["sessions"][number] | undefined,
   messages: AppState["messages"],
-  sessionStatus: AppState["status"],
 ): WorkflowAgent {
   const sessionID = session?.id ?? agent.sessionId
   const metrics = sessionID ? sessionMetrics(sessionID, messages) : undefined
   const status =
-    agent.status === "running" || (session && isSessionRunning(sessionStatus[session.id]))
+    agent.status === "running"
       ? "running"
       : agent.resultKind === "ok"
         ? "completed"
@@ -773,14 +765,6 @@ function dynamicStatus(status: DynamicWorkflowRun["status"]): WorkflowStatus {
   if (status === "completed") return "completed"
   if (status === "failed") return "failed"
   if (status === "killed") return "stopped"
-  return "running"
-}
-
-function agentStatus(status: string): WorkflowStatus {
-  if (["completed", "done"].includes(status)) return "completed"
-  if (["failed", "blocked", "error", "orphaned"].includes(status)) return "failed"
-  if (["cancelled", "superseded"].includes(status)) return "stopped"
-  if (["paused", "pending", "pending_review", "waiting"].includes(status)) return "paused"
   return "running"
 }
 

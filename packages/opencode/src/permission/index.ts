@@ -97,12 +97,14 @@ const layer = Layer.effect(
 
       const deferred = yield* Deferred.make<void, PermissionV1.RejectedError | PermissionV1.CorrectedError>()
       pending.set(id, { info, deferred })
-      yield* events.publish(Event.Asked, info)
-      return yield* Effect.ensuring(
-        Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
-        }),
+      return yield* events.publish(Event.Asked, info).pipe(
+        Effect.andThen(Deferred.await(deferred)),
+        Effect.onInterrupt(() => Effect.gen(function* () {
+          if (!pending.delete(id)) return
+          // Withdraw this prompt without applying reply()'s session-wide rejection.
+          yield* events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
+        })),
+        Effect.ensuring(Effect.sync(() => { pending.delete(id) })),
       )
     })
 

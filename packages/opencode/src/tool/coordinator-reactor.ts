@@ -260,8 +260,8 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             const execution = getCoordinatorExecution(project, wake.execution_id)
             if (execution) {
-              recovered.add(execution.id)
               yield* processExecution(execution)
+              recovered.add(execution.id)
               yield* publishUpdated(execution)
             }
             completeCoordinatorWake(wake, ownerID)
@@ -287,8 +287,21 @@ const layer = Layer.effect(
           const runTick =
             firstRecovery ||
             (retryAt === undefined ? coordinatorExecutionNeedsReconciliation(execution, now) : retryAt <= now)
-          recovered.add(execution.id)
-          return processExecution(execution, runTick).pipe(Effect.andThen(publishUpdated(execution)))
+          return processExecution(execution, runTick).pipe(
+            Effect.andThen(() => {
+              // Preparation can fail before tick's retry handler. Keep startup recovery
+              // pending until processing succeeds, including when no durable wake exists.
+              recovered.add(execution.id)
+              return publishUpdated(execution)
+            }),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("coordinator execution maintenance failed", {
+                cause,
+                project,
+                execution: execution.id,
+              }),
+            ),
+          )
         },
         { concurrency: "unbounded", discard: true },
       )

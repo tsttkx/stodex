@@ -3,7 +3,8 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { EventV2 } from "@opencode-ai/core/event"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { SessionStore } from "@opencode-ai/core/session/store"
@@ -51,6 +52,7 @@ import {
   confirmCoordinatorDispatch,
   coordinatorReactorLeaseOwner,
   createCoordinatorExecution,
+  finalizeCoordinatorControl,
   finishCoordinatorJob,
   getCoordinatorExecution,
   issueTaskDispatch,
@@ -95,7 +97,7 @@ import { Permission } from "@/permission"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
-import { testEffect } from "../lib/effect"
+import { pollWithTimeout, testEffect } from "../lib/effect"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
@@ -4156,6 +4158,118 @@ describe("tool.task", () => {
       expect(rework.prompt).toContain("运行输出")
     }),
   )
+
+  for (const action of ["pause", "cancel_execution", "cancel_task", "retry_task"] as const)
+    background.instance(`${action} withdraws a Static worker permission without reviving its old dispatch`, () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const registry = yield* ToolRegistry.Service
+        const sessions = yield* Session.Service
+        const permission = yield* Permission.Service
+        const events = yield* EventV2Bridge.Service
+        const { chat, assistant } = yield* seed(`Permission ${action}`)
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+        })
+        writeTaskGraph(execution, { tasks: [{ id: "t-001", type: "lesson", title: "Permission", outputs: [] }] })
+        const replies: EventV2.Data<typeof Permission.Event.Replied>[] = []
+        const unsubscribe = yield* events.listen((event) => Effect.sync(() => {
+          if (event.type === Permission.Event.Replied.type)
+            replies.push(Schema.decodeUnknownSync(Permission.Event.Replied.data)(event.data))
+        }))
+        yield* Effect.addFinalizer(() => unsubscribe)
+        const continued: SessionID[] = []
+        const cancelled: SessionID[] = []
+        const dependencies = {
+          registry,
+          sessions,
+          subagentModel: () => Effect.succeed(undefined),
+          prompts: {
+            ...stubOps(),
+            cancel: (sessionID) => Effect.sync(() => { cancelled.push(sessionID) }),
+            prompt: (input) => Effect.gen(function* () {
+              yield* permission.ask({
+                sessionID: input.sessionID,
+                permission: "bash",
+                patterns: ["verify-output"],
+                always: ["verify-output"],
+                ruleset: [],
+                metadata: {},
+              }).pipe(Effect.orDie)
+              continued.push(input.sessionID)
+              return reply(input, "approved worker")
+            }),
+          } satisfies TaskPromptOps,
+        }
+        yield* runCoordinatorTick(execution, {}, jobs, "permission-control")
+        const original = listCoordinatorDispatchActions(execution)[0]!
+        yield* dispatchCoordinatorAction(dependencies, execution, original)
+        const job = listCoordinatorJobs(execution)[0]!
+        const request = yield* pollWithTimeout(
+          permission.list().pipe(Effect.map((requests) => requests.find((item) => item.sessionID === job.id))),
+          "worker never asked for permission",
+        )
+        const controlTool = yield* CoordinatorControlTool
+        const control = yield* controlTool.init()
+        yield* control.execute({ action, task_id: "t-001" }, {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "main",
+          abort: new AbortController().signal,
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }).pipe(Effect.timeout("3 seconds"))
+        expect((yield* jobs.wait({ id: job.id, timeout: 1_000 })).info?.status).toBe("cancelled")
+        expect(listCoordinatorJobs(execution)[0]?.status).toBe("cancelled")
+        expect(yield* permission.list()).toEqual([])
+        expect(cancelled).toEqual([SessionID.make(job.id)])
+        expect(continued).toEqual([])
+        expect(replies).toEqual([{ sessionID: request.sessionID, requestID: request.id, reply: "reject" }])
+        expect(yield* permission.reply({ requestID: request.id, reply: "always" }).pipe(Effect.flip))
+          .toBeInstanceOf(PermissionV1.NotFoundError)
+        expect(claimCoordinatorDispatch(test.directory, original.dispatch_key, "worker", "late-job").ok).toBe(false)
+
+        yield* runCoordinatorTick(execution, {}, jobs, "permission-control")
+        yield* runCoordinatorTick(execution, {}, jobs, "permission-control")
+        if (action === "pause" || action === "cancel_execution")
+          expect(finalizeCoordinatorControl(execution)).toMatchObject({ transitioned: true })
+        const state = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(state.dispatch_recovery_count).toBe(0)
+        expect(state.retry_count).toBe(action === "retry_task" ? 1 : 0)
+        if (action === "cancel_execution") {
+          expect(getCoordinatorExecution(test.directory, execution.id)?.status).toBe("cancelled")
+          expect(resumeCoordinatorExecution(execution).ok).toBe(false)
+        }
+        if (action === "cancel_task") expect(state.state.kind).toBe("cancelled")
+        if (action !== "retry_task") expect(listCoordinatorDispatchActions(execution)).toEqual([])
+        if (action === "pause") {
+          expect(getCoordinatorExecution(test.directory, execution.id)?.status).toBe("paused")
+          expect(resumeCoordinatorExecution(execution, { allow_unchanged: true, reason: "resume after inspection" }).ok).toBe(true)
+          yield* runCoordinatorTick(execution, {}, jobs, "permission-control")
+        }
+        if (action === "pause" || action === "retry_task") {
+          const replacements = listCoordinatorDispatchActions(execution)
+          expect(replacements).toHaveLength(1)
+          expect(replacements[0]?.dispatch_key).not.toBe(original.dispatch_key)
+          yield* dispatchCoordinatorAction(dependencies, execution, replacements[0]!)
+          const replacement = yield* pollWithTimeout(
+            permission.list().pipe(Effect.map((requests) => requests[0])),
+            "replacement worker incorrectly inherited approval",
+          )
+          expect(replacement.id).not.toBe(request.id)
+          expect(replacement.sessionID).not.toBe(request.sessionID)
+          expect(yield* permission.reply({ requestID: request.id, reply: "always" }).pipe(Effect.flip))
+            .toBeInstanceOf(PermissionV1.NotFoundError)
+          expect(yield* permission.list()).toEqual([replacement])
+          expect(continued).toEqual([])
+          yield* jobs.cancel(replacement.sessionID)
+        }
+      }),
+    )
 
   background.instance("externally cancelled worker job re-dispatches without burning the retry budget", () =>
     Effect.gen(function* () {

@@ -124,6 +124,42 @@ function waitForRequest(input: Partial<PermissionV2.AssertInput> = {}) {
 }
 
 describe("PermissionV2", () => {
+  it.effect("interrupting an assertion withdraws only its request and never saves approval", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const events = yield* EventV2.Service
+      const replies: EventV2.Data<typeof PermissionV2.Event.Replied>[] = []
+      const unsubscribe = yield* events.listen((event) => Effect.sync(() => {
+        if (event.type === PermissionV2.Event.Replied.type)
+          replies.push(Schema.decodeUnknownSync(PermissionV2.Event.Replied.data)(event.data))
+      }))
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const waiting = yield* waitForRequest({ save: ["src/*"] })
+      const other = assertion({ id: PermissionV2.ID.create(), resources: ["src/other.ts"] })
+      expect(yield* waiting.service.ask(other)).toMatchObject({ effect: "ask" })
+      yield* Fiber.interrupt(waiting.fiber)
+      const exit = yield* Fiber.await(waiting.fiber)
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+      expect((yield* waiting.service.list()).map((request) => request.id)).toEqual([other.id])
+      expect(replies).toEqual([{
+        sessionID: waiting.request.sessionID,
+        requestID: waiting.request.id,
+        reply: "reject",
+      }])
+      expect(yield* waiting.service.reply({ requestID: waiting.request.id, reply: "always" }).pipe(Effect.flip))
+        .toBeInstanceOf(PermissionV2.NotFoundError)
+      expect(yield* waiting.service.get(other.id)).toBeDefined()
+      yield* waiting.service.reply({ requestID: other.id, reply: "once" })
+      const replacement = yield* waitForRequest({ id: PermissionV2.ID.create() })
+      yield* replacement.service.reply({ requestID: replacement.request.id, reply: "once" })
+      yield* Fiber.join(replacement.fiber)
+      yield* Fiber.interrupt(replacement.fiber)
+      expect(replies).toHaveLength(3)
+      expect(replies.at(-1)).toMatchObject({ requestID: replacement.request.id, reply: "once" })
+      expect(yield* replacement.service.list()).toEqual([])
+    }),
+  )
+
   for (const action of ["bash", "external_directory", "workflow.start"] as const) {
     it.effect(`auto mode reuses remembered ${action} approvals without expanding their scope`, () => Effect.gen(function* () {
       yield* setupAuto([{ action: "*", resource: "*", effect: "ask" }])

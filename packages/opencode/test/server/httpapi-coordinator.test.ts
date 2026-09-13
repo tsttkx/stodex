@@ -1,14 +1,18 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, setSystemTime, test } from "bun:test"
 import { Schema } from "effect"
 import {
   cancelCoordinatorExecution,
   createCoordinatorExecution,
   claimCoordinatorDispatch,
+  confirmCoordinatorDispatch,
+  listCoordinatorJobs,
+  orphanStaleCoordinatorJobs,
   readTaskGraph,
   readTaskRuntime,
   writeTaskRuntime,
   issueTaskDispatch,
   registerCoordinatorJob,
+  startCoordinatorJob,
   finishCoordinatorJob,
   validateTaskGraph,
   writeTaskGraph,
@@ -19,6 +23,64 @@ import { CoordinatorState } from "../../src/server/routes/instance/httpapi/group
 import { tmpdir } from "../fixture/fixture"
 
 describe("coordinator HTTP snapshot", () => {
+  test.each(["orphaned", "error"] as const)(
+    "keeps a protected live job running until its durable %s transition",
+    async (terminal) => {
+      const now = Date.now()
+      setSystemTime(now)
+      try {
+        await using directory = await tmpdir()
+        const execution = createCoordinatorExecution({
+          project_directory: directory.path,
+          session_id: "live-job-snapshot",
+          mode: "ensure",
+        })
+        const taskGraph = graph("task", "Live job")
+        writeTaskGraph(execution, taskGraph)
+        const runtime = readTaskRuntime(execution, taskGraph)
+        const key = issueTaskDispatch(execution.id, "task", runtime.tasks.task!, "worker")
+        writeTaskRuntime(execution, runtime)
+        expect(claimCoordinatorDispatch(directory.path, key, "worker", "live-job").ok).toBe(true)
+        const ownership = registerCoordinatorJob({
+          execution, id: "live-job", dispatch_key: key, task_id: "task", role: "worker",
+        })
+        expect(confirmCoordinatorDispatch(directory.path, key, "live-job")).toBe(true)
+        startCoordinatorJob(execution, "live-job", ownership.owner_epoch)
+        const unchangedRuntime = readTaskRuntime(execution, taskGraph)
+
+        setSystemTime(now + 120_001)
+        // The diagnostic projection can expire while Reactor still owns the live job.
+        expect(listCoordinatorJobs(execution)[0]?.status).toBe("error")
+        expect(orphanStaleCoordinatorJobs(execution, new Set(["live-job"]))).toBe(0)
+        const live = readCoordinatorSnapshot(directory.path, "live-job-snapshot")
+        expect(live.jobs[0]).toMatchObject({ id: "live-job", status: "running", startedAt: now })
+        expect(live.jobs[0]?.finishedAt).toBeUndefined()
+        expect(live.jobs[0]?.error).toBeUndefined()
+        expect(live.executions[0]?.jobs).toEqual(live.jobs)
+        setSystemTime(now + 180_001)
+        expect(readCoordinatorSnapshot(directory.path, "live-job-snapshot").jobs).toEqual(live.jobs)
+        expect(readTaskRuntime(execution, taskGraph)).toEqual(unchangedRuntime)
+
+        const finishedAt = Date.now()
+        if (terminal === "orphaned") expect(orphanStaleCoordinatorJobs(execution, new Set())).toBe(1)
+        if (terminal === "error")
+          expect(finishCoordinatorJob(execution, "live-job", "error", "Provider unavailable", ownership.owner_epoch)).toBe(true)
+        const finished = readCoordinatorSnapshot(directory.path, "live-job-snapshot")
+        expect(finished.jobs[0]).toMatchObject({
+          id: "live-job", status: terminal, finishedAt,
+          error: terminal === "orphaned" ? "Coordinator job owner lease expired" : "Provider unavailable",
+        })
+        expect(finished.executions[0]?.jobs).toEqual(finished.jobs)
+        expect(Schema.decodeUnknownSync(CoordinatorState)(finished)).toEqual(finished)
+        setSystemTime(finishedAt + 600_000)
+        expect(readCoordinatorSnapshot(directory.path, "live-job-snapshot").jobs).toEqual(finished.jobs)
+        expect(readTaskRuntime(execution, taskGraph)).toEqual(unchangedRuntime)
+      } finally {
+        setSystemTime()
+      }
+    },
+  )
+
   test("reports scheduler waits from durable state and preserves job failures and timestamps", async () => {
     await using directory = await tmpdir()
     const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "waits", mode: "ensure" })

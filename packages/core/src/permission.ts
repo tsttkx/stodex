@@ -547,6 +547,15 @@ const layer = Layer.effect(
           }
           const item = yield* create(value, input.agent, input.denyAliases)
           return yield* restore(Deferred.await(item.deferred)).pipe(
+            EffectRuntime.onInterrupt(() => EffectRuntime.gen(function* () {
+              if (!pending.delete(item.request.id)) return
+              // Withdrawal only closes this prompt; reply() would reject sibling requests too.
+              yield* events.publish(
+                Event.Replied,
+                { sessionID: item.request.sessionID, requestID: item.request.id, reply: "reject" },
+                { location },
+              )
+            })),
             EffectRuntime.ensuring(
               EffectRuntime.sync(() => {
                 pending.delete(item.request.id)

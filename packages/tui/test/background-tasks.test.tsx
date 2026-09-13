@@ -769,6 +769,28 @@ test("Static Workflow task counts real Agents instead of planned tasks and marks
   expect(output).not.toContain("27agents")
 })
 
+test.each(["job", "session"] as const)("Static planning respects terminal %s state over stale activity", (source) => {
+  const now = Date.now()
+  const child = session("planning-child", "Plan", "root", now, {
+    staticWorkflow: { executionID: "static-planning", role: "architect", status: "completed" },
+  })
+  const state = taskState(now, [], [child])
+  state.coordinator = {
+    execution: { id: "static-planning", status: "paused", label: "Review", graphRevision: 0, createdAt: now },
+    tasks: [], executions: [],
+    jobs: source === "job" ? [{ id: child.id, role: "architect", status: "completed", createdAt: now }] : [],
+  }
+  for (const activity of [{ type: "busy" }, { type: "retry", attempt: 2, message: "Late retry", next: now + 60_000 }] as const) {
+    state.status[child.id] = activity
+    expect(buildTaskViewModel(state, now).workflows[0]).toMatchObject({
+      status: "paused", summary: "1/1 agents", agentCount: 1,
+    })
+  }
+  if (source === "job") state.coordinator.jobs[0]!.status = "running"
+  if (source === "session") child.metadata = { staticWorkflow: { executionID: "static-planning", role: "architect", status: "running" } }
+  expect(buildTaskViewModel(state, now).workflows[0]).toMatchObject({ status: "running", summary: "0/1 agents" })
+})
+
 test("completed agent rows retain for 30 seconds, stay while viewed, and can be dismissed", () => {
   const now = Date.now()
   const recent = taskState(

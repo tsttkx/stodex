@@ -105,7 +105,9 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
     const graph = readTaskGraph(execution)
     const runtime = graph ? readTaskRuntime(execution, graph) : null
     const actions = listCoordinatorDispatchActions(execution)
-    const jobs = listCoordinatorJobs(execution)
+    // UI terminal states must be durable: heartbeat expiry alone can describe a
+    // job still protected by Reactor's active registry. Reactor persists orphaning.
+    const jobs = listCoordinatorJobs(execution, Infinity)
     const tasks = (graph?.tasks ?? []).flatMap((task) => {
       const taskRuntime = runtime?.tasks[task.id]
       if (!taskRuntime) return []
