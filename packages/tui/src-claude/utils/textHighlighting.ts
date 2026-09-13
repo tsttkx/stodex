@@ -61,16 +61,14 @@ export function segmentTextByHighlights(
 
 class HighlightSegmenter {
   private readonly tokens: Token[]
-  // Two position systems: "visible" (what the user sees, excluding ANSI codes)
-  // and "string" (raw positions including ANSI codes for substring extraction)
+  // Highlight ranges use UTF-16 offsets in the visible text, excluding ANSI.
   private visiblePos = 0
-  private stringPos = 0
   private tokenIdx = 0
   private charIdx = 0 // offset within current text token (for partial consumption)
   private codes: AnsiCode[] = []
 
-  constructor(private readonly text: string) {
-    this.tokens = tokenize(text)
+  constructor(text: string) {
+    this.tokens = tokenize(text).filter(token => token.type !== 'control')
   }
 
   segment(highlights: TextHighlight[]): TextSegment[] {
@@ -108,11 +106,10 @@ class HighlightSegmenter {
       const token = this.tokens[this.tokenIdx]!
       if (token.type !== 'ansi') break
       this.codes.push(token)
-      this.stringPos += token.code.length
       this.tokenIdx++
     }
 
-    const stringStart = this.stringPos
+    let text = ''
     const codesStart = [...this.codes]
 
     // Advance through tokens until we reach target
@@ -124,14 +121,16 @@ class HighlightSegmenter {
 
       if (token.type === 'ansi') {
         this.codes.push(token)
-        this.stringPos += token.code.length
+        text += token.code
         this.tokenIdx++
-      } else {
+      } else if (token.type === 'char') {
         const charsNeeded = targetVisiblePos - this.visiblePos
         const charsAvailable = token.value.length - this.charIdx
         const charsToTake = Math.min(charsNeeded, charsAvailable)
 
-        this.stringPos += charsToTake
+        // Compound SGR codes tokenize into longer individual codes, so raw
+        // source offsets cannot be reconstructed by summing token lengths.
+        text += token.value.slice(this.charIdx, this.charIdx + charsToTake)
         this.visiblePos += charsToTake
         this.charIdx += charsToTake
 
@@ -143,7 +142,7 @@ class HighlightSegmenter {
     }
 
     // Empty segment (can occur when only trailing ANSI codes remain)
-    if (this.stringPos === stringStart) {
+    if (!text) {
       return null
     }
 
@@ -155,7 +154,7 @@ class HighlightSegmenter {
     const suffix = ansiCodesToString(undoAnsiCodes(suffixCodes))
 
     return {
-      text: prefix + this.text.substring(stringStart, this.stringPos) + suffix,
+      text: prefix + text + suffix,
       start: visibleStart,
     }
   }

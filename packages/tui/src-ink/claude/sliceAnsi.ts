@@ -1,6 +1,5 @@
 import {
   type AnsiCode,
-  type Char,
   ansiCodesToString,
   reduceAnsiCodes,
   tokenize,
@@ -38,19 +37,15 @@ export default function sliceAnsi(
   let include = false
 
   for (const token of tokens) {
+    // OSC titles and notifications are controls, not styled text.
+    if (token.type === 'control') continue
     // Advance by display width, not code units. Combining marks (Devanagari
     // matras, virama, diacritics) are width 0 — counting them via .length
     // advanced position past `end` early and truncated the slice. Callers
     // pass start/end in display cells (via stringWidth), so position must
     // track the same units.
     const width =
-      token.type === 'ansi'
-        ? 0
-        : token.type === 'char'
-          ? token.fullWidth
-            ? 2
-            : stringWidth(token.value)
-          : 0
+      token.type === 'ansi' ? 0 : token.fullWidth ? 2 : stringWidth(token.value)
 
     // Break AFTER trailing zero-width marks — a combining mark attaches to
     // the preceding base char, so "भा" (भ + ा, 1 display cell) sliced at
@@ -84,7 +79,7 @@ export default function sliceAnsi(
       }
 
       if (include) {
-        result += (token as Char).value
+        result += token.value
       }
 
       position += width
@@ -92,6 +87,7 @@ export default function sliceAnsi(
   }
 
   // Only undo start codes that are still active
+  if (!include) return ''
   const activeStartCodes = filterStartCodes(reduceAnsiCodes(activeCodes))
   result += ansiCodesToString(undoAnsiCodes(activeStartCodes))
   return result
