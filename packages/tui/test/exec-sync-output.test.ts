@@ -1,17 +1,23 @@
 import { expect, test } from 'bun:test'
+import { fileURLToPath } from 'node:url'
 import { execSyncWithDefaults_DEPRECATED } from '../src-claude/utils/execFileNoThrowPortable'
-import { runWithCwdOverride } from '../src-claude/utils/cwd'
 
-test('sync command output is trimmed when captured and absent when discarded', () => {
-  // Other rendering tests can leave the host runtime pointing at a closed fixture.
-  // Exercise a real command in this test's own async working-directory context.
-  runWithCwdOverride(import.meta.dir, () => {
-    expect(execSyncWithDefaults_DEPRECATED('echo Stodex-output', { timeout: 5000 })).toBe('Stodex-output')
-    expect(execSyncWithDefaults_DEPRECATED('echo Stodex-output', {
-      timeout: 5000,
-      stdio: ['ignore', 'ignore', 'ignore'],
-    })).toBeNull()
+test('sync command output is trimmed when captured and absent when discarded', async () => {
+  // Long-running render tests can make Bun's Windows spawnSync report a 5s
+  // timeout in under 100ms. Keep the real shell check in its own process.
+  const child = Bun.spawn([process.execPath, fileURLToPath(new URL('./fixtures/exec-sync-output.ts', import.meta.url))], {
+    cwd: import.meta.dir,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
   })
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' })
+  expect(JSON.parse(stdout)).toEqual({ captured: 'Stodex-output', discarded: null })
 })
 
 test('both sync command signatures reject an already aborted signal before execution', () => {
