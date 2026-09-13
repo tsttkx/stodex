@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 import React, { useCallback, useRef, useState } from 'react';
 import { Select } from '../../components/CustomSelect/select.js';
 import { Dialog } from '../../components/design-system/Dialog.js';
@@ -8,14 +9,22 @@ type Props = {
   onCancel: () => void;
 };
 export function UltrareviewOverageDialog(t0: Props): React.ReactNode {
-  const $ = _c(15);
+  const $ = c(15) as unknown[] & {
+    0: AbortController | typeof MEMO_CACHE_SENTINEL;
+    3: (value: string) => void;
+    5: () => void;
+    6: Array<{ label: string; value: string }> | typeof MEMO_CACHE_SENTINEL;
+    7: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    11: React.JSX.Element;
+    14: React.JSX.Element;
+  };
   const {
     onProceed,
     onCancel
   } = t0;
   const [isLaunching, setIsLaunching] = useState(false);
   let t1;
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = new AbortController();
     $[0] = t1;
   } else {
@@ -24,7 +33,7 @@ export function UltrareviewOverageDialog(t0: Props): React.ReactNode {
   const abortControllerRef = useRef(t1);
   let t2;
   if ($[1] !== onCancel || $[2] !== onProceed) {
-    t2 = value => {
+    t2 = (value: string) => {
       if (value === "proceed") {
         setIsLaunching(true);
         onProceed(abortControllerRef.current.signal).catch(() => setIsLaunching(false));
@@ -52,7 +61,7 @@ export function UltrareviewOverageDialog(t0: Props): React.ReactNode {
   }
   const handleCancel = t3;
   let t4;
-  if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[6] === MEMO_CACHE_SENTINEL) {
     t4 = [{
       label: "Proceed with Extra Usage billing",
       value: "proceed"
@@ -66,7 +75,7 @@ export function UltrareviewOverageDialog(t0: Props): React.ReactNode {
   }
   const options = t4;
   let t5;
-  if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[7] === MEMO_CACHE_SENTINEL) {
     t5 = <Text>Your free ultrareviews for this organization are used. Further reviews bill as Extra Usage (pay-per-use).</Text>;
     $[7] = t5;
   } else {

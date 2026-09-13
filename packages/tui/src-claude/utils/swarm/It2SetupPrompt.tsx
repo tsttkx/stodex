@@ -1,4 +1,5 @@
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 import React, { useCallback, useEffect, useState } from 'react';
 import { type OptionWithDescription, Select } from '../../components/CustomSelect/index.js';
 import { Pane } from '../../components/design-system/Pane.js';
@@ -14,7 +15,15 @@ type Props = {
   tmuxAvailable: boolean;
 };
 export function It2SetupPrompt(t0: Props): React.ReactNode {
-  const $ = _c(44);
+  const $ = c(44) as unknown[] & {
+    0: (() => void) | typeof MEMO_CACHE_SENTINEL;
+    1: []; 3: () => void; 5: { context: string; isActive: boolean };
+    8: Parameters<typeof useInput>[0]; 10: () => Promise<void>; 12: () => void;
+    20: typeof Box; 21: typeof Pane; 22: number; 23: number;
+    24: React.JSX.Element; 25: React.ReactNode; 26: 'permission'; 27: 'column';
+    28: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    31: React.ReactNode; 39: React.JSX.Element; 43: React.JSX.Element;
+  };
   const {
     onDone,
     tmuxAvailable
@@ -25,7 +34,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
   const exitState = useExitOnCtrlCDWithKeybindings();
   let t1;
   let t2: [];
-  if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[0] === MEMO_CACHE_SENTINEL) {
     t1 = () => {
       detectPythonPackageManager().then((pm: PythonPackageManager | null) => {
         setPackageManager(pm);
@@ -63,7 +72,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
     t5 = $[5];
   }
   useKeybinding("confirm:no", handleCancel, t5);
-  let t6;
+  let t6: Parameters<typeof useInput>[0];
   if ($[6] !== onDone || $[7] !== step) {
     t6 = (_input, key) => {
       if (step === "api-instructions" && key.return) {
@@ -128,8 +137,8 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
   let t11;
   let t12;
   let t13;
-  let t14;
-  let t9;
+  let t14: 'permission';
+  let t9: 'column';
   if ($[13] !== error || $[14] !== handleInstall || $[15] !== handleUseTmux || $[16] !== onDone || $[17] !== packageManager || $[18] !== step || $[19] !== tmuxAvailable) {
     const renderContent = () => {
       switch (step) {
@@ -307,7 +316,7 @@ export function It2SetupPrompt(t0: Props): React.ReactNode {
     t9 = "column";
     t10 = 1;
     t11 = 1;
-    if ($[28] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[28] === MEMO_CACHE_SENTINEL) {
       t12 = <Text bold={true} color="permission">iTerm2 Split Pane Setup</Text>;
       $[28] = t12;
     } else {

@@ -1,9 +1,10 @@
 import type { DreamTurn } from '../../tasks/DreamTask/guards.js'
-import { c as _c } from "react/compiler-runtime";
+import { c } from '../../../../ink/src/core/compiler-runtime.js';
+const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 import React from 'react';
 import type { DeepImmutable } from 'src/types/utils.js';
 import { useElapsedTime } from '../../hooks/useElapsedTime.js';
-import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
+import type { KeyboardEvent } from '@anthropic/ink';
 import { Box, Text } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
 import type { DreamTaskState } from '../../tasks/DreamTask/guards.js'
@@ -21,7 +22,21 @@ type Props = {
 // How many recent turns to render. Earlier turns collapse to a count.
 const VISIBLE_TURNS = 6;
 export function DreamDetailDialog(t0: Props): React.ReactNode {
-  const $ = _c(70);
+  const $ = c(70) as unknown[] & {
+    1: { 'confirm:yes': () => void };
+    2: { context: string } | typeof MEMO_CACHE_SENTINEL;
+    7: (event: KeyboardEvent) => void;
+    17: typeof Box; 18: typeof Dialog; 19: typeof Box;
+    20: () => void; 21: 'background';
+    22: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+    23: 'column'; 24: number; 25: boolean; 26: (event: KeyboardEvent) => void;
+    27: 'column'; 28: number; 29: React.JSX.Element; 30: React.JSX.Element;
+    31: string; 32: React.JSX.Element; 34: string; 36: React.ReactNode;
+    41: React.JSX.Element;
+    45: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+    46: React.JSX.Element | typeof MEMO_CACHE_SENTINEL;
+    48: React.JSX.Element; 54: React.JSX.Element; 62: React.JSX.Element; 69: React.JSX.Element;
+  };
   const {
     task,
     onDone,
@@ -40,7 +55,7 @@ export function DreamDetailDialog(t0: Props): React.ReactNode {
     t1 = $[1];
   }
   let t2;
-  if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
+  if ($[2] === MEMO_CACHE_SENTINEL) {
     t2 = {
       context: "Confirmation"
     };
@@ -51,7 +66,7 @@ export function DreamDetailDialog(t0: Props): React.ReactNode {
   useKeybindings(t1, t2);
   let t3;
   if ($[3] !== onBack || $[4] !== onDone || $[5] !== onKill || $[6] !== task.status) {
-    t3 = e => {
+    t3 = (e: KeyboardEvent) => {
       if (e.key === " ") {
         e.preventDefault();
         onDone();
@@ -80,13 +95,13 @@ export function DreamDetailDialog(t0: Props): React.ReactNode {
   let T1;
   let T2;
   let t10;
-  let t11;
-  let t12;
-  let t13;
+  let t11: 'background';
+  let t12: NonNullable<React.ComponentProps<typeof Dialog>['inputGuide']>;
+  let t13: 'column';
   let t14;
   let t15;
   let t16;
-  let t4;
+  let t4: 'column';
   let t5;
   let t6;
   let t7;
@@ -145,7 +160,7 @@ export function DreamDetailDialog(t0: Props): React.ReactNode {
     t4 = "column";
     t5 = 1;
     let t20;
-    if ($[46] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[46] === MEMO_CACHE_SENTINEL) {
       t20 = <Text bold={true}>Status:</Text>;
       $[46] = t20;
     } else {
