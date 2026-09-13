@@ -72,7 +72,7 @@ import type { z } from 'zod/v4';
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js';
 import type { WorkerBadgeProps } from './WorkerBadge.js';
 
-function permissionComponentForTool(tool: Tool): React.ComponentType<PermissionRequestProps> {
+function permissionComponentForTool(tool: object): React.ComponentType<PermissionRequestProps> {
   switch (tool) {
     case FileEditTool:
       return FileEditPermissionRequest;
@@ -161,7 +161,10 @@ export type ToolUseConfirm<Input extends AnyObject = AnyObject> = {
   recheckPermission(): Promise<void>;
 };
 
-function getNotificationMessage(toolUseConfirm: ToolUseConfirm): string {
+function getNotificationMessage(toolUseConfirm: {
+  tool: Pick<Tool, 'userFacingName'>;
+  input: ToolUseConfirm['input'];
+}): string {
   const toolName = toolUseConfirm.tool.userFacingName(toolUseConfirm.input as never);
 
   if (toolUseConfirm.tool === ExitPlanModeV2Tool) {

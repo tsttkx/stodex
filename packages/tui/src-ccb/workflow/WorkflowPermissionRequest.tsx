@@ -6,10 +6,17 @@ import { shouldShowAlwaysAllowOptions } from 'src/utils/permissions/permissionsL
 import { logUnaryEvent } from 'src/utils/unaryLogging.js';
 import { PermissionDialog } from 'src/components/permissions/PermissionDialog.js';
 import { PermissionPrompt, type PermissionPromptOption } from 'src/components/permissions/PermissionPrompt.js';
-import type { PermissionRequestProps } from 'src/components/permissions/PermissionRequest.js';
+import type { PermissionRequestProps, ToolUseConfirm } from 'src/components/permissions/types.js';
 import { PermissionRuleExplanation } from 'src/components/permissions/PermissionRuleExplanation.js';
 
 type OptionValue = 'yes' | 'yes-dont-ask-again' | 'no';
+
+type Props = Pick<PermissionRequestProps, 'onDone' | 'onReject' | 'workerBadge'> & {
+  toolUseConfirm: Pick<ToolUseConfirm, 'input' | 'onAllow' | 'onReject' | 'permissionResult'> & {
+    tool: Pick<ToolUseConfirm['tool'], 'name'>;
+    assistantMessage: { message: { id?: string } };
+  };
+};
 
 /**
  * Permission request UI for the WorkflowTool. Asks the user to confirm
@@ -21,7 +28,7 @@ export function WorkflowPermissionRequest({
   onDone,
   onReject,
   workerBadge,
-}: PermissionRequestProps): React.ReactNode {
+}: Props): React.ReactNode {
   const [themeName] = useTheme();
   const theme = getTheme(themeName);
 
