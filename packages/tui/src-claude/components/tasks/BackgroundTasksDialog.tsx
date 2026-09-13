@@ -103,6 +103,7 @@ type ListItem = {
   type: 'leader';
   label: string;
   status: 'running';
+  task?: never;
 };
 
 // WORKFLOW_SCRIPTS is ant-only (build_flags.yaml). Static imports would leak
@@ -184,7 +185,7 @@ export function BackgroundTasksDialog({
     // Filter to only show running/pending background tasks, matching the status bar count
     const backgroundTasks = Object.values(typedTasks ?? {}).filter(isBackgroundTask);
     const allItems_0 = backgroundTasks.map(toListItem);
-    const sorted = allItems_0.sort((a: ListItem, b: ListItem) => {
+    const sorted = allItems_0.sort((a, b) => {
       const aStatus = a.status;
       const bStatus = b.status;
       if (aStatus === 'running' && bStatus !== 'running') return -1;
@@ -492,7 +493,7 @@ export function BackgroundTasksDialog({
       </Dialog>
     </Box>;
 }
-function toListItem(task: BackgroundTaskState): ListItem {
+function toListItem(task: BackgroundTaskState): Exclude<ListItem, { type: 'leader' }> {
   switch (task.type) {
     case 'local_bash':
       return {
@@ -636,7 +637,7 @@ function TeammateTaskGroups(t0: {
   if ($[0] !== currentSelectionId || $[1] !== teammateTasks) {
     const leaderItems = teammateTasks.filter(_temp);
     const teammateItems = teammateTasks.filter(_temp2);
-    const teams = new Map();
+    const teams = new Map<string, typeof teammateItems>();
     for (const item of teammateItems) {
       const teamName = item.task.identity.teamName;
       const group = teams.get(teamName);
