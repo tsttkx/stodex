@@ -92,7 +92,7 @@ export interface Interface {
   readonly resolve: (session: SessionSchema.Info, agent?: AgentV2.Selection) => Effect.Effect<Model, Error>
   readonly resolveHook: (session: SessionSchema.Info, configured?: string) => Effect.Effect<Model, Error>
   readonly baseInstructions: (model: Model) => ReadonlyArray<string>
-  readonly cost: (model: Model, tokens: UsageTokens) => Effect.Effect<number>
+  readonly cost: (model: Model, tokens: UsageTokens) => Effect.Effect<number | undefined>
 }
 
 export type UsageTokens = {
@@ -109,7 +109,7 @@ export const layerWith = (
   resolve: Interface["resolve"],
   resolveHook: Interface["resolveHook"] = (session) => resolve(session),
   baseInstructions: Interface["baseInstructions"] = (model) => BaseInstructions.select(model.id),
-  cost: Interface["cost"] = () => Effect.succeed(0),
+  cost: Interface["cost"] = () => Effect.succeed(undefined),
 ) => Layer.succeed(Service, Service.of({ resolve, resolveHook, baseInstructions, cost }))
 
 export function usageCost(model: ModelV2.Info, tokens: UsageTokens) {
@@ -118,7 +118,7 @@ export function usageCost(model: ModelV2.Info, tokens: UsageTokens) {
     model.cost
       .filter((item) => item.tier?.type === "context" && contextTokens > item.tier.size)
       .sort((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0] ?? model.cost.find((item) => !item.tier)
-  if (!pricing) return 0
+  if (!pricing) return undefined
   return (
     (tokens.input * pricing.input +
       (tokens.output + tokens.reasoning) * pricing.output +
@@ -512,7 +512,7 @@ export const locationLayer = Layer.effect(
       baseInstructions: (model) => BaseInstructions.select(model.id),
       cost: Effect.fn("SessionRunnerModel.cost")(function* (model, tokens) {
         const info = yield* catalog.model.get(ProviderV2.ID.make(model.provider), ModelV2.ID.make(model.id))
-        return info ? usageCost(info, tokens) : 0
+        return info ? usageCost(info, tokens) : undefined
       }),
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, agent) {
         const reference = session.model ?? agent?.info?.model

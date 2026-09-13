@@ -1073,6 +1073,8 @@ export type GlobalEvent = {
           assistantMessageID: string
           finish: string
           cost: number
+          usageKnown?: boolean
+          costKnown?: boolean
           tokens: {
             input: number
             output: number
@@ -4095,6 +4097,8 @@ export type SyncEventSessionNextStepEnded = {
       assistantMessageID: string
       finish: string
       cost: number
+      usageKnown?: boolean
+      costKnown?: boolean
       tokens: {
         input: number
         output: number
@@ -4874,6 +4878,8 @@ export type SessionMessageAssistant = {
   }
   finish?: string
   cost?: number
+  usageKnown?: boolean
+  costKnown?: boolean
   tokens?: {
     input: number
     output: number
@@ -5292,6 +5298,8 @@ export type SessionNextStepEnded = {
     assistantMessageID: string
     finish: string
     cost: number
+    usageKnown?: boolean
+    costKnown?: boolean
     tokens: {
       input: number
       output: number
@@ -7590,6 +7598,8 @@ export type EventSessionNextStepEnded = {
     assistantMessageID: string
     finish: string
     cost: number
+    usageKnown?: boolean
+    costKnown?: boolean
     tokens: {
       input: number
       output: number

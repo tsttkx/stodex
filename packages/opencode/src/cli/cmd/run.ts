@@ -12,6 +12,7 @@ import { EOL } from "os"
 import { Filesystem } from "@/util/filesystem"
 import { createOpencodeClient, type OpencodeClient, type PermissionConfig, type ToolPart } from "@opencode-ai/sdk/v2"
 import { FormatError, FormatUnknownError } from "../error"
+import { claudeRunResult, createRunUsage } from "../run-result"
 import { loadClaudeMcpConfig } from "../claude-mcp-config"
 import {
   CLAUDE_ADD_DIRS,
@@ -330,34 +331,8 @@ function formatRunError(error: unknown) {
   return FormatError(error) ?? FormatUnknownError(error)
 }
 
-function writeClaudeResult(input: {
-  sessionID: string
-  text: string
-  turns: number
-  durationMs: number
-  model?: string
-  error?: string
-  subtype?: "error_max_turns" | "error_max_budget_usd"
-}) {
-  const isError = input.error !== undefined
-  process.stdout.write(
-    JSON.stringify({
-      type: "result",
-      subtype: input.subtype ?? (isError ? "error_during_execution" : "success"),
-      duration_ms: input.durationMs,
-      duration_api_ms: input.durationMs,
-      is_error: isError,
-      num_turns: input.turns,
-      ...(isError ? { errors: [input.error] } : { result: input.text }),
-      stop_reason: null,
-      total_cost_usd: 0,
-      usage: claudeUsage(),
-      modelUsage: input.model ? { [input.model]: claudeModelUsage() } : {},
-      permission_denials: [],
-      uuid: crypto.randomUUID(),
-      session_id: input.sessionID,
-    }) + EOL,
-  )
+function writeClaudeResult(input: Parameters<typeof claudeRunResult>[0]) {
+  process.stdout.write(JSON.stringify(claudeRunResult(input)) + EOL)
 }
 
 function writeClaudeStreamMessage(message: Record<string, unknown>) {
@@ -382,19 +357,6 @@ function claudeUsage(input?: {
     inference_geo: "",
     iterations: [],
     speed: "standard",
-  }
-}
-
-function claudeModelUsage() {
-  return {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadInputTokens: 0,
-    cacheCreationInputTokens: 0,
-    webSearchRequests: 0,
-    costUSD: 0,
-    contextWindow: 0,
-    maxOutputTokens: 0,
   }
 }
 
@@ -1467,6 +1429,8 @@ export const RunCommand = effectCmd({
           }
         }
 
+        const runUsage = createRunUsage(sessionID)
+        const runStartedAt = Date.now()
         // Consume one subscribed event stream for the active session and mirror it
         // to stdout/UI. `client` is passed explicitly because attach mode may
         // rebind the SDK to the session's directory after the subscription is
@@ -1480,9 +1444,7 @@ export const RunCommand = effectCmd({
           const v2Tools = new Map<string, { messageID: string; tool: string; input: Record<string, unknown> }>()
           let error: string | undefined
           const textParts: string[] = []
-          let turns = 0
           let toolCalls = 0
-          const startedAt = Date.now()
           let assistantModel = model?.modelID ?? "unknown"
 
           if (outputFormat === "stream-json") {
@@ -1508,6 +1470,7 @@ export const RunCommand = effectCmd({
 
           try {
             for await (const event of events.stream) {
+              runUsage.observe(event)
               if (
                 event.type === "session.next.hook.started" ||
                 event.type === "session.next.hook.progress" ||
@@ -1803,7 +1766,6 @@ export const RunCommand = effectCmd({
               }
 
               if (event.type === "session.next.step.ended" && event.properties.sessionID === sessionID) {
-                turns++
                 v2StepEnd.add(event.properties.assistantMessageID)
                 signalV2Step()
                 emit("step_finish", {
@@ -1912,7 +1874,6 @@ export const RunCommand = effectCmd({
 
                 if (part.type === "step-finish") {
                   if (v2StepEnd.has(part.messageID)) continue
-                  turns++
                   // Claude's print mode treats an unknown provider stream finish
                   // as the terminal boundary for this invocation. The session
                   // runner may still schedule a continuation internally, but
@@ -2117,10 +2078,10 @@ export const RunCommand = effectCmd({
           return {
             error,
             text: textParts.filter(Boolean).join("\n"),
-            turns,
+            turns: runUsage.turns(),
             toolCalls,
             model: assistantModel,
-            durationMs: Date.now() - startedAt,
+            durationMs: Date.now() - runStartedAt,
           }
         }
         // Validate agent if specified
@@ -2135,7 +2096,7 @@ export const RunCommand = effectCmd({
                 sessionID: outputSessionID,
                 text: "",
                 turns: 0,
-                durationMs: 0,
+                durationMs: Date.now() - runStartedAt,
                 model: model?.modelID,
                 error,
               })
@@ -2157,7 +2118,7 @@ export const RunCommand = effectCmd({
                 sessionID: outputSessionID,
                 text: "",
                 turns: 0,
-                durationMs: 0,
+                durationMs: Date.now() - runStartedAt,
                 model: model.modelID,
                 error,
               })
@@ -2193,10 +2154,10 @@ export const RunCommand = effectCmd({
             return {
               error: formatRunError(e),
               text: "",
-              turns: 0,
+              turns: runUsage.turns(),
               toolCalls: 0,
               model: model?.modelID,
-              durationMs: 0,
+              durationMs: Date.now() - runStartedAt,
             }
           })
           const permissionEvents = await client.v2.event.subscribe({ signal: permissionEventController.signal })
@@ -2263,6 +2224,7 @@ export const RunCommand = effectCmd({
                 model: summary.model,
                 error: summary.error,
                 subtype: limit?.subtype,
+                accounting: runUsage.summary(summary.error !== undefined && !limit),
               })
             }
             await client.v2.session.wait({ sessionID })
@@ -2285,7 +2247,7 @@ export const RunCommand = effectCmd({
                   sessionID: outputSessionID,
                   text: "",
                   turns: 0,
-                  durationMs: 0,
+                  durationMs: Date.now() - runStartedAt,
                   model: model?.modelID,
                   error: formatRunError(result.error),
                 })
@@ -2319,7 +2281,7 @@ export const RunCommand = effectCmd({
                 sessionID: outputSessionID,
                 text: "",
                 turns: 0,
-                durationMs: 0,
+                durationMs: Date.now() - runStartedAt,
                 model: model?.modelID,
                 error: formatRunError(result.error),
               })

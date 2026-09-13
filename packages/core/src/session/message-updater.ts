@@ -229,6 +229,8 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           draft.time.completed = event.data.timestamp
           draft.finish = event.data.finish
           draft.cost = event.data.cost
+          draft.usageKnown = event.data.usageKnown
+          draft.costKnown = event.data.costKnown
           draft.tokens = event.data.tokens
           draft.structured = event.data.structured
           if (event.data.snapshot || event.data.files)

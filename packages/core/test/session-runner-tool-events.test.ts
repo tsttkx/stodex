@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { LLMEvent } from "@opencode-ai/llm"
+import { LLMEvent, Usage } from "@opencode-ai/llm"
 import { EventV2 } from "@opencode-ai/core/event"
 import { SessionEvent } from "@opencode-ai/core/session/event"
 import { SessionMessage } from "@opencode-ai/core/session/message"
@@ -133,4 +133,85 @@ test("step finish records settlement without publishing step ended", async () =>
 
   expect(published.some((event) => event.type === "session.next.step.ended.2")).toBe(false)
   expect(publisher.stepSettlement()).toMatchObject({ finish: "stop" })
+})
+
+test("settlement availability is optional for old events and preserves explicit false on the wire", () => {
+  const legacy = {
+    sessionID,
+    timestamp: 200,
+    assistantMessageID: "msg_usage_old",
+    finish: "stop",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  }
+  const encode = Schema.encodeSync(SessionEvent.Step.Ended.data)
+  const decode = Schema.decodeUnknownSync(SessionEvent.Step.Ended.data)
+  expect(encode({ ...decode(legacy), usageKnown: undefined, costKnown: undefined })).toEqual(legacy)
+  expect(encode(decode({ ...legacy, usageKnown: true, costKnown: false }))).toMatchObject({
+    usageKnown: true,
+    costKnown: false,
+  })
+})
+
+test("provider settlement distinguishes missing, malformed and explicit zero usage", async () => {
+  for (const input of [
+    { usage: undefined, known: false },
+    { usage: new Usage({}), known: false },
+    { usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4 }), known: false },
+    { usage: new Usage({ inputTokens: 0, nonCachedInputTokens: 0, outputTokens: 0 }), known: true },
+    {
+      usage: new Usage({
+        inputTokens: 10,
+        nonCachedInputTokens: 5,
+        cacheReadInputTokens: 3,
+        cacheWriteInputTokens: 2,
+        outputTokens: 7,
+        reasoningTokens: 2,
+      }),
+      known: true,
+    },
+    { usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4, outputTokens: -1 }), known: false },
+    { usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4, outputTokens: Infinity }), known: false },
+    {
+      usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4, outputTokens: 2, cacheReadInputTokens: -1 }),
+      known: false,
+    },
+    {
+      usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4, outputTokens: 2, reasoningTokens: 3 }),
+      known: false,
+    },
+    {
+      usage: new Usage({ inputTokens: 4, nonCachedInputTokens: 4, outputTokens: 2, cacheWriteInputTokens: 1 }),
+      known: false,
+    },
+  ]) {
+    const { publisher } = capture()
+    await Effect.runPromise(publisher.publish(LLMEvent.stepFinish({ index: 0, reason: "stop", usage: input.usage })))
+    expect(publisher.stepSettlement()?.usageKnown).toBe(input.known)
+  }
+})
+
+test("provider settlement retains cache and reasoning counters without claiming API timing", async () => {
+  const { publisher } = capture()
+  await Effect.runPromise(
+    publisher.publish(
+      LLMEvent.stepFinish({
+        index: 0,
+        reason: "stop",
+        usage: new Usage({
+          inputTokens: 10,
+          nonCachedInputTokens: 5,
+          cacheReadInputTokens: 3,
+          cacheWriteInputTokens: 2,
+          outputTokens: 7,
+          reasoningTokens: 2,
+        }),
+      }),
+    ),
+  )
+  expect(publisher.stepSettlement()).toEqual({
+    finish: "stop",
+    usageKnown: true,
+    tokens: { input: 5, output: 5, reasoning: 2, cache: { read: 3, write: 2 } },
+  })
 })

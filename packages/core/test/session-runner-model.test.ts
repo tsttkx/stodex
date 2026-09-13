@@ -1,4 +1,4 @@
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { LLM } from "@opencode-ai/llm"
 import type { AnthropicMessagesBody } from "@opencode-ai/llm/protocols/anthropic-messages"
 import type { OpenAIResponsesBody } from "@opencode-ai/llm/protocols/openai-responses"
@@ -60,6 +60,25 @@ const originalThinkingEnv = {
   CLAUDE_CODE_EFFORT_LEVEL: process.env.CLAUDE_CODE_EFFORT_LEVEL,
   MAX_THINKING_TOKENS: process.env.MAX_THINKING_TOKENS,
 }
+
+test("usage cost distinguishes unavailable pricing from explicit zero and preserves context tiers", () => {
+  const info = model({ type: "native", settings: {} })
+  const tokens = { input: 10, output: 4, reasoning: 2, cache: { read: 5, write: 3 } }
+  expect(SessionRunnerModel.usageCost(info, tokens)).toBeUndefined()
+  expect(
+    SessionRunnerModel.usageCost({ ...info, cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }] }, tokens),
+  ).toBe(0)
+  const pricing = {
+    ...info,
+    cost: [
+      { input: 2, output: 4, cache: { read: 1, write: 3 } },
+      { tier: { type: "context" as const, size: 17 }, input: 4, output: 8, cache: { read: 2, write: 6 } },
+    ],
+  }
+  expect(SessionRunnerModel.usageCost(pricing, tokens)).toBe(0.000116)
+  expect(SessionRunnerModel.usageCost(pricing, { ...tokens, input: 9 })).toBe(0.000056)
+  expect(SessionRunnerModel.usageCost({ ...info, cost: [pricing.cost[1]!] }, { ...tokens, input: 9 })).toBeUndefined()
+})
 
 const resolverLayer = AppNodeBuilder.build(
   LayerNode.group([

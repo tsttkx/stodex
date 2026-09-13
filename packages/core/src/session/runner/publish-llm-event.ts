@@ -27,6 +27,24 @@ const tokens = (usage: Usage | undefined) => {
   }
 }
 
+const usageKnown = (usage: Usage | undefined) => {
+  if (!usage) return false
+  const valid = (value: number | undefined): value is number =>
+    value !== undefined && Number.isFinite(value) && value >= 0
+  if (!valid(usage.inputTokens) || !valid(usage.outputTokens) || !valid(usage.nonCachedInputTokens)) return false
+  if (
+    ![usage.cacheReadInputTokens, usage.cacheWriteInputTokens, usage.reasoningTokens].every(
+      (value) => value === undefined || valid(value),
+    )
+  )
+    return false
+  return (
+    usage.inputTokens ===
+      usage.nonCachedInputTokens + (usage.cacheReadInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0) &&
+    (usage.reasoningTokens ?? 0) <= usage.outputTokens
+  )
+}
+
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : { value }
 
@@ -69,7 +87,9 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
   let assistantActive = false
   let assistantFailed = false
   let providerFailed = false
-  let stepSettlement: { readonly finish: string; readonly tokens: ReturnType<typeof tokens> } | undefined
+  let stepSettlement:
+    | { readonly finish: string; readonly tokens: ReturnType<typeof tokens>; readonly usageKnown: boolean }
+    | undefined
 
   const startAssistant = Effect.fnUntraced(function* () {
     if (assistantMessageID !== undefined) return assistantMessageID
@@ -397,7 +417,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
         yield* flush()
         assistantActive = false
         if (stepSettlement) return yield* Effect.die("Duplicate step finish")
-        stepSettlement = { finish: event.reason, tokens: tokens(event.usage) }
+        stepSettlement = { finish: event.reason, tokens: tokens(event.usage), usageKnown: usageKnown(event.usage) }
         return
       case "finish":
         return

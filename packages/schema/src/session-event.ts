@@ -272,6 +272,9 @@ export namespace Step {
       assistantMessageID: SessionMessage.ID,
       finish: Schema.String,
       cost: Schema.Finite,
+      // Older events and providers without usage cannot distinguish missing values from zero.
+      usageKnown: Schema.Boolean.pipe(optional),
+      costKnown: Schema.Boolean.pipe(optional),
       tokens: Schema.Struct({
         input: Schema.Finite,
         output: Schema.Finite,

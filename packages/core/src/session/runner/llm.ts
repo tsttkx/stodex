@@ -2223,13 +2223,16 @@ const layer = Layer.effect(
                     .files({ from: startSnapshot, to: endSnapshot })
                     .pipe(Effect.catch(() => Effect.succeed(undefined)))
                 : undefined
+            const cost = yield* models.cost(model, stepSettlement.tokens)
             yield* withPublication(
               events.publish(SessionEvent.Step.Ended, {
                 sessionID: session.id,
                 timestamp: yield* DateTime.now,
                 assistantMessageID: yield* publisher.startAssistant(),
                 finish: stepSettlement.finish,
-                cost: yield* models.cost(model, stepSettlement.tokens),
+                cost: cost ?? 0,
+                usageKnown: stepSettlement.usageKnown,
+                costKnown: stepSettlement.usageKnown && cost !== undefined && Number.isFinite(cost) && cost >= 0,
                 tokens: stepSettlement.tokens,
                 structured: structuredState.provided ? structuredState.output : undefined,
                 snapshot: endSnapshot,

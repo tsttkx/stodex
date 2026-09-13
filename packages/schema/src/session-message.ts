@@ -196,6 +196,8 @@ export const Assistant = Schema.Struct({
   }).pipe(optional),
   finish: Schema.String.pipe(optional),
   cost: Schema.Finite.pipe(optional),
+  usageKnown: Schema.Boolean.pipe(optional),
+  costKnown: Schema.Boolean.pipe(optional),
   tokens: Schema.Struct({
     input: Schema.Finite,
     output: Schema.Finite,

@@ -11,7 +11,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { Effect } from "effect"
 import path from "node:path"
-import { reply } from "../../lib/llm-server"
+import { httpError, raw, reply } from "../../lib/llm-server"
 import { cliIt } from "../../lib/cli-process"
 import { testProviderConfig } from "../../lib/test-provider"
 
@@ -66,6 +66,153 @@ function permissionPromptServer(results: ReadonlyArray<Record<string, unknown>>)
 }
 
 describe("opencode run (non-interactive subprocess)", () => {
+  cliIt.live(
+    "final JSON accounts for actual multi-turn usage, cache, reasoning and configured cost",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const config = testProviderConfig(llm.url)
+        const priced = JSON.stringify({
+          ...config,
+          provider: {
+            test: {
+              ...config.provider.test,
+              models: {
+                "test-model": {
+                  ...config.provider.test.models["test-model"],
+                  cost: { input: 2, output: 4, cache_read: 1, cache_write: 3 },
+                },
+              },
+            },
+          },
+        })
+        yield* fs.writeFileString(path.join(home, "stodex.json"), priced)
+        const first = reply()
+          .tool("bash", { command: "echo accounting", description: "Produce local test output" })
+          .item()
+        const second = reply().text("ACCOUNTED").stop().item()
+        if (first.type !== "sse" || second.type !== "sse") throw new Error("Expected SSE replies")
+        yield* llm.push(
+          raw({
+            head: first.head,
+            tail: [
+              ...first.tail,
+              {
+                choices: [],
+                usage: {
+                  prompt_tokens: 100,
+                  completion_tokens: 30,
+                  prompt_tokens_details: { cached_tokens: 25 },
+                  completion_tokens_details: { reasoning_tokens: 5 },
+                },
+              },
+            ],
+          }),
+        )
+        yield* llm.push(
+          raw({
+            head: second.head,
+            tail: [
+              ...second.tail,
+              {
+                choices: [],
+                usage: {
+                  prompt_tokens: 20,
+                  completion_tokens: 7,
+                  prompt_tokens_details: { cached_tokens: 4 },
+                  completion_tokens_details: { reasoning_tokens: 2 },
+                },
+              },
+            ],
+          }),
+        )
+        const result = yield* opencode.spawn(
+          [
+            "run",
+            "accounting",
+            "--name=Usage accounting",
+            "--model=test/test-model",
+            "--output-format=json",
+            "--dangerously-skip-permissions",
+          ],
+          {
+            env: { OPENCODE_CONFIG_CONTENT: priced, STODEX_DISABLE_AUTO_MEMORY: "1" },
+            timeoutMs: 45_000,
+          },
+        )
+        opencode.expectExit(result, 0)
+        expect(yield* llm.inputs).toHaveLength(2)
+        const final = opencode.parseJsonEvents(result.stdout).at(-1)
+        expect(final).toMatchObject({
+          type: "result",
+          subtype: "success",
+          result: "ACCOUNTED",
+          num_turns: 2,
+          usage: { input_tokens: 91, output_tokens: 37, cache_read_input_tokens: 29, cache_creation_input_tokens: 0 },
+          modelUsage: {
+            "test-model": { inputTokens: 91, outputTokens: 37, cacheReadInputTokens: 29, cacheCreationInputTokens: 0 },
+          },
+        })
+        expect(final).toHaveProperty("modelUsage.test-model.costUSD", 0.000359)
+        expect(final).not.toHaveProperty("total_cost_usd")
+        expect(final?.duration_ms).toBeGreaterThan(0)
+        expect(final?.duration_ms).toBeLessThanOrEqual(result.durationMs)
+        expect(final).not.toHaveProperty("duration_api_ms")
+      }),
+    60_000,
+  )
+
+  for (const known of [false, true])
+    cliIt.live(
+      `final JSON preserves ${known ? "explicit zero" : "unknown"} provider usage`,
+      ({ llm, opencode }) =>
+        Effect.gen(function* () {
+          yield* llm.text("DONE", known ? { usage: { input: 0, output: 0 } } : undefined)
+          const result = yield* opencode.run("usage availability", {
+            extraArgs: ["--name=Usage availability", "--output-format=json"],
+            env: { STODEX_DISABLE_AUTO_MEMORY: "1" },
+          })
+          opencode.expectExit(result, 0)
+          expect(yield* llm.inputs).toHaveLength(1)
+          const final = opencode.parseJsonEvents(result.stdout).at(-1)
+          expect(final).toMatchObject({ type: "result", subtype: "success" })
+          expect(final).not.toHaveProperty("duration_api_ms")
+          if (known) {
+            expect(final).toHaveProperty("usage.input_tokens", 0)
+            expect(final).toHaveProperty("usage.output_tokens", 0)
+            expect(final).toHaveProperty("modelUsage.test-model.costUSD", 0)
+            expect(final).not.toHaveProperty("total_cost_usd")
+            return
+          }
+          expect(final).not.toHaveProperty("usage")
+          expect(final).not.toHaveProperty("total_cost_usd")
+          expect(final).not.toHaveProperty("modelUsage")
+        }),
+      45_000,
+    )
+
+  cliIt.live(
+    "final JSON error does not claim unknown usage or API time as zero",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.push(
+          httpError(400, { error: { message: "accounting provider failure", type: "invalid_request_error" } }),
+        )
+        const result = yield* opencode.run("error accounting", {
+          extraArgs: ["--name=Usage failure", "--output-format=stream-json", "--verbose"],
+          env: { STODEX_DISABLE_AUTO_MEMORY: "1" },
+        })
+        expect(result.exitCode).not.toBe(0)
+        const final = opencode.parseJsonEvents(result.stdout).at(-1)
+        expect(final).toMatchObject({ type: "result", is_error: true, subtype: "error_during_execution" })
+        expect(final?.duration_ms).toBeGreaterThan(0)
+        expect(final).not.toHaveProperty("usage")
+        expect(final).not.toHaveProperty("total_cost_usd")
+        expect(final).not.toHaveProperty("duration_api_ms")
+      }),
+    45_000,
+  )
+
   for (const command of [undefined, "init"]) cliIt.live(
     `settles V2 tool approval for ${command ? "slash command" : "ordinary prompt"}`,
     ({ llm, opencode }) => Effect.gen(function* () {

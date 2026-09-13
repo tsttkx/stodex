@@ -2048,6 +2048,8 @@ export type SessionsContextOutput = {
         readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
         readonly finish?: string
         readonly cost?: number
+        readonly usageKnown?: boolean
+        readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
           readonly output: number
@@ -2477,6 +2479,8 @@ export type SessionsHistoryOutput = {
           readonly assistantMessageID: string
           readonly finish: string
           readonly cost: number
+          readonly usageKnown?: boolean
+          readonly costKnown?: boolean
           readonly tokens: {
             readonly input: number
             readonly output: number
@@ -3052,6 +3056,8 @@ export type SessionsEventsOutput =
         readonly assistantMessageID: string
         readonly finish: string
         readonly cost: number
+        readonly usageKnown?: boolean
+        readonly costKnown?: boolean
         readonly tokens: {
           readonly input: number
           readonly output: number
@@ -3524,6 +3530,8 @@ export type SessionsMessageOutput = {
         readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
         readonly finish?: string
         readonly cost?: number
+        readonly usageKnown?: boolean
+        readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
           readonly output: number
@@ -3743,6 +3751,8 @@ export type MessagesListOutput = {
         readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
         readonly finish?: string
         readonly cost?: number
+        readonly usageKnown?: boolean
+        readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
           readonly output: number
