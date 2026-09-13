@@ -1,74 +1,14 @@
-import { c as _c } from "react/compiler-runtime";
-import { feature } from 'bun:bundle';
-import * as React from 'react';
+import { c } from '../../../ink/src/core/compiler-runtime.js';
+import React from 'react';
 import { Box, Text } from '../ink.js';
 import type { ContextData } from '../utils/analyzeContext.js';
 import { generateContextSuggestions } from '../utils/contextSuggestions.js';
 import { getDisplayPath } from '../utils/file.js';
 import { formatTokens } from '../utils/format.js';
 import { getSourceDisplayName, type SettingSource } from '../utils/settings/constants.js';
-import { plural } from '../utils/stringUtils.js';
 import { ContextSuggestions } from './ContextSuggestions.js';
+const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
 const RESERVED_CATEGORY_NAME = 'Autocompact buffer';
-
-/**
- * One-liner for the legend header showing what context-collapse has done.
- * Returns null when nothing's summarized/staged so we don't add visual
- * noise in the common case. This is the one place a user can see that
- * their context was rewritten — the <collapsed> placeholders are isMeta
- * and don't appear in the conversation view.
- */
-function CollapseStatus(): React.ReactNode {
-  const $ = _c(2);
-  if (feature("CONTEXT_COLLAPSE")) {
-    let t0;
-    let t1;
-    if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
-      t1 = Symbol.for("react.early_return_sentinel");
-      bb0: {
-        const {
-          getStats,
-          isContextCollapseEnabled
-        } = require("../services/contextCollapse/index.js") as typeof import('../services/contextCollapse/index.js');
-        if (!isContextCollapseEnabled()) {
-          t1 = null;
-          break bb0;
-        }
-        const s = getStats();
-        const {
-          health: h
-        } = s;
-        const parts: string[] = [];
-        if (s.collapsedSpans > 0) {
-          parts.push(`${s.collapsedSpans} ${plural(s.collapsedSpans, "span")} summarized (${s.collapsedMessages} msgs)`);
-        }
-        if (s.stagedSpans > 0) {
-          parts.push(`${s.stagedSpans} staged`);
-        }
-        const summary = parts.length > 0 ? parts.join(", ") : h.totalSpawns > 0 ? `${h.totalSpawns} ${plural(h.totalSpawns, "spawn")}, nothing staged yet` : "waiting for first trigger";
-        let line2: React.ReactNode = null;
-        if (h.totalErrors > 0) {
-          line2 = <Text color="warning">Collapse errors: {h.totalErrors}/{h.totalSpawns} spawns failed{h.lastError ? ` (last: ${h.lastError.slice(0, 60)})` : ""}</Text>;
-        } else {
-          if (h.emptySpawnWarningEmitted) {
-            line2 = <Text color="warning">Collapse idle: {h.totalEmptySpawns} consecutive empty runs</Text>;
-          }
-        }
-        t0 = <><Text dimColor={true}>Context strategy: collapse ({summary})</Text>{line2}</>;
-      }
-      $[0] = t0;
-      $[1] = t1;
-    } else {
-      t0 = $[0];
-      t1 = $[1];
-    }
-    if (t1 !== Symbol.for("react.early_return_sentinel")) {
-      return t1;
-    }
-    return t0;
-  }
-  return null;
-}
 
 // Order for displaying source groups: Project > User > Managed > Plugin > Built-in
 const SOURCE_DISPLAY_ORDER = ['Project', 'User', 'Managed', 'Plugin', 'Built-in'];
@@ -103,7 +43,20 @@ interface Props {
   data: ContextData;
 }
 export function ContextVisualization(t0: Props): React.ReactNode {
-  const $ = _c(87);
+  const $ = c(87) as unknown[] & {
+    9: typeof Box; 10: typeof Box; 11: 'column'; 12: number;
+    13: React.ReactNode; 14: React.ReactNode; 15: 'column'; 16: number;
+    17: React.ReactNode; 18: React.ReactNode; 20: boolean;
+    21: React.ReactNode | typeof MEMO_CACHE_SENTINEL; 23: React.JSX.Element[]; 25: React.JSX.Element;
+    27: string; 29: string; 34: React.JSX.Element;
+    35: null | typeof MEMO_CACHE_SENTINEL; 36: React.JSX.Element; 37: React.JSX.Element;
+    39: (category: ContextData['categories'][number], index: number) => React.JSX.Element;
+    42: React.ReactNode; 47: React.JSX.Element; 50: React.JSX.Element;
+    53: React.ReactNode; 55: boolean | undefined; 57: React.ReactNode;
+    59: React.ReactNode; 61: React.ReactNode; 63: boolean | undefined;
+    74: React.JSX.Element; 76: ReturnType<typeof generateContextSuggestions>;
+    78: React.JSX.Element; 86: React.JSX.Element;
+  };
   const {
     data
   } = t0;
@@ -125,11 +78,11 @@ export function ContextVisualization(t0: Props): React.ReactNode {
   } = data;
   let T0;
   let T1;
-  let t2;
+  let t2: 'column';
   let t3;
   let t4;
   let t5;
-  let t6;
+  let t6: 'column';
   let t7;
   let t8;
   let t9;
@@ -150,7 +103,7 @@ export function ContextVisualization(t0: Props): React.ReactNode {
     T1 = Box;
     t6 = "column";
     t7 = 1;
-    if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
+    if ($[21] === MEMO_CACHE_SENTINEL) {
       t8 = <Text bold={true}>Context Usage</Text>;
       $[21] = t8;
     } else {
@@ -202,8 +155,8 @@ export function ContextVisualization(t0: Props): React.ReactNode {
     let t16;
     let t17;
     let t18;
-    if ($[35] === Symbol.for("react.memo_cache_sentinel")) {
-      t16 = <CollapseStatus />;
+    if ($[35] === MEMO_CACHE_SENTINEL) {
+      t16 = null;
       t17 = <Text> </Text>;
       t18 = <Text dimColor={true} italic={true}>Estimated usage by category</Text>;
       $[35] = t16;
@@ -216,7 +169,7 @@ export function ContextVisualization(t0: Props): React.ReactNode {
     }
     let t19;
     if ($[38] !== rawMaxTokens) {
-      t19 = (cat_2, index) => {
+      t19 = (cat_2: ContextData['categories'][number], index: number) => {
         const tokenDisplay = formatTokens(cat_2.tokens);
         const percentDisplay = cat_2.isDeferred ? "N/A" : `${(cat_2.tokens / rawMaxTokens * 100).toFixed(1)}%`;
         const isReserved = cat_2.name === RESERVED_CATEGORY_NAME;
@@ -304,7 +257,7 @@ export function ContextVisualization(t0: Props): React.ReactNode {
   }
   let t10;
   if ($[54] !== systemPromptSections) {
-    t10 = systemPromptSections && systemPromptSections.length > 0 && false && <Box flexDirection="column" marginTop={1}><Text bold={true}>[ANT-ONLY] System prompt sections</Text>{systemPromptSections.map(_temp20)}</Box>;
+    t10 = systemPromptSections && false;
     $[54] = systemPromptSections;
     $[55] = t10;
   } else {
@@ -336,7 +289,7 @@ export function ContextVisualization(t0: Props): React.ReactNode {
   }
   let t14;
   if ($[62] !== messageBreakdown) {
-    t14 = messageBreakdown && false && <Box flexDirection="column" marginTop={1}><Text bold={true}>[ANT-ONLY] Message breakdown</Text><Box flexDirection="column" marginLeft={1}><Box><Text>Tool calls: </Text><Text dimColor={true}>{formatTokens(messageBreakdown.toolCallTokens)} tokens</Text></Box><Box><Text>Tool results: </Text><Text dimColor={true}>{formatTokens(messageBreakdown.toolResultTokens)} tokens</Text></Box><Box><Text>Attachments: </Text><Text dimColor={true}>{formatTokens(messageBreakdown.attachmentTokens)} tokens</Text></Box><Box><Text>Assistant messages (non-tool): </Text><Text dimColor={true}>{formatTokens(messageBreakdown.assistantMessageTokens)} tokens</Text></Box><Box><Text>User messages (non-tool-result): </Text><Text dimColor={true}>{formatTokens(messageBreakdown.userMessageTokens)} tokens</Text></Box></Box>{messageBreakdown.toolCallsByType.length > 0 && <Box flexDirection="column" marginTop={1}><Text bold={true}>[ANT-ONLY] Top tools</Text>{messageBreakdown.toolCallsByType.slice(0, 5).map(_temp26)}</Box>}{messageBreakdown.attachmentsByType.length > 0 && <Box flexDirection="column" marginTop={1}><Text bold={true}>[ANT-ONLY] Top attachments</Text>{messageBreakdown.attachmentsByType.slice(0, 5).map(_temp27)}</Box>}</Box>;
+    t14 = messageBreakdown && false;
     $[62] = messageBreakdown;
     $[63] = t14;
   } else {
