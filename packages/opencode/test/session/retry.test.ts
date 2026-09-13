@@ -4,7 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { NamedError } from "@opencode-ai/core/util/error"
 import { APICallError } from "ai"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Effect, Schedule, Schema } from "effect"
+import { Cause, Clock, Duration, Effect, Schedule, Schema } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { SessionRetry } from "../../src/session/retry"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -37,6 +37,44 @@ describe("session.retry.delay", () => {
     const error = apiError()
     const delays = Array.from({ length: 10 }, (_, index) => SessionRetry.delay(index + 1, error))
     expect(delays).toStrictEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000, 30000])
+  })
+
+  test.each([
+    ["empty", {}],
+    ["unrelated", { "content-type": "application/json" }],
+    ["invalid seconds", { "retry-after": "not-a-number" }],
+    ["invalid milliseconds", { "retry-after-ms": "not-a-number" }],
+    ["expired date", { "retry-after": "Sun, 06 Nov 1994 08:49:37 GMT" }],
+  ] satisfies Array<[string, Record<string, string>]>)("caps fallback backoff with %s headers", (_, headers) => {
+    expect(Array.from({ length: 10 }, (_, index) => SessionRetry.delay(index + 1, apiError(headers)))).toEqual([
+      2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000, 30000,
+    ])
+  })
+
+  test.each(["", " ", "-1", "-3000", "NaN", "Infinity", "-Infinity", "1e309", "12ms", "0xff", "0b10", "9".repeat(400)])(
+    "rejects invalid numeric retry hints: %s",
+    (value) => {
+      expect(SessionRetry.delay(9, apiError({ "retry-after-ms": value }))).toBe(30000)
+      expect(SessionRetry.delay(9, apiError({ "retry-after": value }))).toBe(30000)
+    },
+  )
+
+  test.each([
+    ["0", 0, 0],
+    [" 0 ", 0, 0],
+    ["0.25", 0.25, 250],
+    [".5", 0.5, 500],
+    ["1.0001", 1.0001, 1001],
+    ["900000", 900000, 900000],
+    ["999999999999", 900000, 900000],
+  ] as const)("accepts finite nonnegative numeric retry hints: %s", (value, milliseconds, seconds) => {
+    expect(SessionRetry.delay(9, apiError({ "retry-after-ms": value }))).toBe(milliseconds)
+    expect(SessionRetry.delay(9, apiError({ "retry-after": value }))).toBe(seconds)
+  })
+
+  test("uses valid seconds when the preferred millisecond hint is invalid", () => {
+    expect(SessionRetry.delay(9, apiError({ "retry-after-ms": "Infinity", "retry-after": "45" }))).toBe(45000)
+    expect(SessionRetry.delay(9, apiError({ "retry-after-ms": "0", "retry-after": "45" }))).toBe(0)
   })
 
   test("prefers retry-after-ms when shorter than exponential", () => {
@@ -85,6 +123,72 @@ describe("session.retry.delay", () => {
     const error = apiError({ "retry-after-ms": "999999999999" })
     expect(SessionRetry.delay(1, error)).toBe(SessionRetry.RETRY_MAX_DELAY)
   })
+
+  test("caps a future HTTP date at 15 minutes even after an invalid millisecond hint", () => {
+    const error = apiError({
+      "retry-after-ms": "-1",
+      "retry-after": new Date(Date.now() + 1_000_000).toUTCString(),
+    })
+    expect(SessionRetry.delay(9, error)).toBe(900000)
+  })
+
+  it.effect("policy caps fallback waits and stops after the tenth failure without another retry status", () =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      const statuses: Array<{ attempt: number; next: number }> = []
+      const step = yield* Schedule.toStep(
+        SessionRetry.policy({
+          provider: "test",
+          parse: Schema.decodeUnknownSync(SessionV1.APIError.Schema),
+          set: (info) =>
+            Effect.sync(() => {
+              statuses.push(info)
+            }),
+        }),
+      )
+      const durations = yield* Effect.forEach(Array.from({ length: 9 }), () =>
+        step(now, apiError({ "content-type": "application/json" })).pipe(
+          Effect.map((result) => Duration.toMillis(result[1])),
+        ),
+      )
+      expect(durations).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000])
+      expect(statuses.map((status) => status.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+      expect(statuses.map((status) => status.next - now)).toEqual(durations)
+      const done = yield* Effect.flip(step(now, apiError({})))
+      expect(Cause.isDone(done)).toBe(true)
+      expect(done.value).toBe(10)
+      expect(statuses).toHaveLength(9)
+    }),
+  )
+
+  it.effect("policy reports bounded explicit waits and rejects invalid hints", () =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      const deadlines: number[] = []
+      const step = yield* Schedule.toStep(
+        SessionRetry.policy({
+          provider: "test",
+          parse: Schema.decodeUnknownSync(SessionV1.APIError.Schema),
+          set: (info) =>
+            Effect.sync(() => {
+              deadlines.push(info.next)
+            }),
+        }),
+      )
+      const durations = yield* Effect.forEach(
+        [
+          { "retry-after-ms": "0" },
+          { "retry-after": "45" },
+          { "retry-after-ms": "999999999999" },
+          { "retry-after-ms": "Infinity" },
+          { "retry-after": "-3000" },
+        ] as const,
+        (headers) => step(now, apiError(headers)).pipe(Effect.map((result) => Duration.toMillis(result[1]))),
+      )
+      expect(durations).toEqual([0, 45000, 900000, 16000, 30000])
+      expect(deadlines.map((next) => next - now)).toEqual(durations)
+    }),
+  )
 
   it.instance("policy updates retry status and increments attempts", () =>
     Effect.gen(function* () {

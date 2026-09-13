@@ -19,6 +19,7 @@ import { filterActiveRuns, filterAgentsByPhase, mergePhases } from "./selectors.
 import { agentVisual, PHASE_MARK } from "./status.js"
 import { WorkflowNavigationContext } from "./navigation.js"
 import { useSelectionWindow } from "./useSelectionWindow.js"
+import { agentTiming } from "./timing.js"
 import { SaveWorkflowDialog, type WorkflowSaveAdapter, type WorkflowSaveDraft } from "./SaveWorkflowDialog.js"
 import type { CliHighlight } from "../../utils/cliHighlight.js"
 import { safeParseJSON } from "../../utils/json.js"
@@ -225,7 +226,7 @@ export function WorkflowsPanel({
   const width = Math.max(24, modal?.columns ?? terminal.columns - 4)
   const height = Math.max(8, availableRows ?? modal?.rows ?? terminal.rows - 2)
   const frameWidth = width - 2
-  const bodyRows = Math.max(1, height - 7)
+  const bodyRows = Math.max(1, height - 7 - (run?.waiting ? 1 : 0))
   const sidebarTitle = view === "detail" ? `${phaseName} · ${agents.length} agents` : "Phases"
   const sidebarWidth = Math.min(
     frameWidth - 10,
@@ -326,9 +327,17 @@ export function WorkflowsPanel({
     highlight,
     settings.syntaxHighlightingDisabled,
   ])
+  const timing = agentTiming(agent?.timing, Date.now())
   const contentLines = agent ? [
-    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "ok" ? "Completed" : agent.resultKind === "stopped" ? "Stopped" : "Failed"}${agent.model ? ` · ${agent.model}` : ""}`,
+    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "ok" ? "Completed" : agent.resultKind === "stopped" ? "Stopped" : "Failed"}${agent.role ? ` · ${agent.role}` : ""}${agent.model ? ` · ${agent.model}` : ""}`,
     `${tokens(agent.tokenCount)} tok · ${agent.toolCount ?? 0} tool calls${agent.updatedAt ? ` · idle ${duration((agent.finishedAt ?? Date.now()) - agent.updatedAt)}` : ""}`,
+    ...(agent.currentActivity ? [`Current · ${agent.currentActivity.label}${agent.currentActivity.retryAt !== undefined ? ` · retry in ${duration(Math.max(0, agent.currentActivity.retryAt - Date.now()))}` : ""}`] : []),
+    ...(timing && (timing.startup !== undefined || timing.run !== undefined) ? [
+      [timing.startup === undefined ? undefined : `Startup ${duration(timing.startup)}`,
+        timing.run === undefined ? undefined : `Run ${duration(timing.run)}`,
+        timing.tools ? `Tools active ${duration(timing.tools)}` : undefined,
+      ].filter(Boolean).join(" · "),
+    ] : []),
     "", ...detailLines,
   ] : []
   const detailRows = bodyRows
@@ -600,6 +609,7 @@ export function WorkflowsPanel({
               </Text>
             </Box>
           </Box>
+          {run?.waiting ? <Text dimColor wrap="truncate-end">{run.waiting}</Text> : null}
         </Box>
       </Box>
       <Box marginTop={1} marginX={1} flexDirection="column" flexGrow={1} minHeight={0}>

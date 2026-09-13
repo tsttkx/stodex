@@ -4284,6 +4284,145 @@ describe("tool.task", () => {
     }),
   )
 
+  ;[
+    { name: "removed Chinese workaround", text: "已完成，已移除临时方案。", rework: false },
+    { name: "negated Chinese hardcoding", text: "已完成，未采用先硬编码。", rework: false },
+    { name: "quoted rejected approach", text: "已完成，没有采用“先跑通”的做法。", rework: false },
+    { name: "Chinese passive removal", text: "已完成，临时方案已经被移除了。", rework: false },
+    { name: "Chinese no longer used", text: "已完成，临时方案不再使用。", rework: false },
+    { name: "removed English workaround", text: "Removed the old workaround.\ncompleted", rework: false },
+    { name: "negated English hardcoding", text: "Completed. We did not hardcode first.", rework: false },
+    { name: "English no workaround", text: "Implemented without a temporary solution.\ncompleted", rework: false },
+    { name: "English no longer used", text: "The workaround is no longer used.\ncompleted", rework: false },
+    { name: "English passive removal", text: "The workaround has been removed.\ncompleted", rework: false },
+    { name: "real Chinese downgrade", text: "已完成，采用临时方案。", rework: true },
+    { name: "real English downgrade", text: "Implemented with a workaround.\ncompleted", rework: true },
+    { name: "strong downgrade without completion", text: "当前先硬编码输入。", rework: true },
+    { name: "soft wording without completion", text: "正在分析临时方案的缺陷。", rework: false },
+    { name: "same keyword after negation", text: "已完成，未使用临时方案，但另一个模块仍使用临时方案。", rework: true },
+    { name: "same keyword before removal", text: "已完成，核心逻辑采用临时方案；另一个临时方案已移除。", rework: true },
+    { name: "same strong keyword after negation", text: "未采用先硬编码，但随后还是先硬编码。", rework: true },
+    {
+      name: "English mixed occurrences",
+      text: "Removed the old workaround, but retained another workaround.\ncompleted",
+      rework: true,
+    },
+    { name: "Chinese planned removal", text: "已完成，计划移除临时方案。", rework: true },
+    { name: "Chinese deferred removal", text: "已完成，临时方案后续移除。", rework: true },
+    { name: "Chinese incomplete removal", text: "已完成，尚未移除临时方案。", rework: true },
+    { name: "Chinese future rejection", text: "已完成，以后不使用临时方案。", rework: true },
+    { name: "Chinese double negation", text: "已完成，并非不使用临时方案。", rework: true },
+    { name: "Chinese hypothetical removal", text: "已完成，如果临时方案已经移除，则验证可通过。", rework: true },
+    { name: "English future removal", text: "We will remove the workaround later.\ncompleted", rework: true },
+    {
+      name: "English future perfect removal",
+      text: "We will have removed the workaround tomorrow.\ncompleted",
+      rework: true,
+    },
+    { name: "English incomplete removal", text: "We have not removed the workaround.\ncompleted", rework: true },
+    { name: "English conditional removal", text: "Ready if the workaround has been removed.\ncompleted", rework: true },
+    { name: "uncertain removal", text: "已完成，临时方案已经移除了吗？", rework: true },
+    { name: "question about removal", text: "已完成，是否已移除临时方案？", rework: true },
+    { name: "unfinished TODO", text: "已完成。TODO: implement validation later", rework: true },
+    { name: "later completion marker", text: `已完成。${"说明".repeat(180)}仍使用临时方案，任务完成。`, rework: true },
+  ].forEach((sample) => {
+    background.instance(`fallback gate: ${sample.name}`, () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const jobs = yield* BackgroundJob.Service
+        const { chat } = yield* seed(sample.name)
+        const execution = createCoordinatorExecution({
+          project_directory: test.directory,
+          session_id: chat.id,
+          mode: "ensure",
+          context_protocol: "capsule_v1",
+        })
+        const graph: TaskGraph = { tasks: [{ id: "t-001", type: "document", title: "Check output", outputs: [] }] }
+        writeTaskGraph(execution, graph)
+        yield* runCoordinatorTick(execution, {}, jobs, "fallback-test")
+        const worker = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "worker")!
+        expect(claimCoordinatorDispatch(test.directory, worker.dispatch_key, "worker", "fallback-worker").ok).toBe(true)
+        expect(confirmCoordinatorDispatch(test.directory, worker.dispatch_key, "fallback-worker")).toBe(true)
+        const evidence = path.join(execution.directory, "artifacts", "t-001", "evidence")
+        yield* Effect.promise(() => Bun.write(path.join(evidence, "evidence.md"), "已按任务要求逐项核对。"))
+        yield* jobs.start({
+          id: "fallback-worker",
+          type: "task",
+          metadata: {
+            coordinator_execution: execution.id,
+            coordinator_dispatch: worker.dispatch_key,
+            coordinator_task: "t-001",
+            coordinator_role: "worker",
+            coordinator_artifact_revision: "current",
+          },
+          run: Effect.succeed(sample.text),
+        })
+        yield* jobs.wait({ id: "fallback-worker", timeout: 1_000 })
+        yield* runCoordinatorTick(execution, {}, jobs, "fallback-test")
+
+        const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+        expect(runtime.state.kind).toBe(sample.rework ? "worker_issued" : "reviewer_issued")
+        expect(runtime.retry_count).toBe(sample.rework ? 1 : 0)
+        expect(runtime.review_escalated === true).toBe(sample.rework)
+        const next = listCoordinatorDispatchActions(execution).find(
+          (action) => action.dispatch_key !== worker.dispatch_key,
+        )!
+        expect(next.subagent_type).toBe(sample.rework ? "worker" : "reviewer")
+        expect(next.prompt).toContain(
+          sample.rework ? "本次为第 1 次返工，剩余 2 次机会。" : "<!--coordinator-review-mode:light-->",
+        )
+      }),
+    )
+  })
+
+  background.instance("fallback gate stops at the retry budget with accurate final-attempt guidance", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const { chat } = yield* seed("Fallback retry budget")
+      const execution = createCoordinatorExecution({
+        project_directory: test.directory,
+        session_id: chat.id,
+        mode: "ensure",
+      })
+      writeTaskGraph(execution, {
+        tasks: [{ id: "t-001", type: "code", title: "Retry output", outputs: [], constraints: { retry_budget: 2 } }],
+      })
+      yield* runCoordinatorTick(execution, {}, jobs, "fallback-budget-test")
+      yield* Effect.forEach([0, 1, 2], (attempt) =>
+        Effect.gen(function* () {
+          const action = listCoordinatorDispatchActions(execution).find((item) => item.subagent_type === "worker")!
+          const jobID = `fallback-${attempt}`
+          expect(claimCoordinatorDispatch(test.directory, action.dispatch_key, "worker", jobID).ok).toBe(true)
+          expect(confirmCoordinatorDispatch(test.directory, action.dispatch_key, jobID)).toBe(true)
+          yield* jobs.start({
+            id: jobID,
+            type: "task",
+            metadata: {
+              coordinator_execution: execution.id,
+              coordinator_dispatch: action.dispatch_key,
+              coordinator_task: "t-001",
+              coordinator_role: "worker",
+              coordinator_artifact_revision: "current",
+            },
+            run: Effect.succeed("已完成，先硬编码输入。"),
+          })
+          yield* jobs.wait({ id: jobID, timeout: 1_000 })
+          yield* runCoordinatorTick(execution, {}, jobs, "fallback-budget-test")
+          const runtime = readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]!
+          expect(runtime.retry_count).toBe(Math.min(attempt + 1, 2))
+          const next = listCoordinatorDispatchActions(execution).find((item) => item.subagent_type === "worker")
+          if (attempt === 2) {
+            expect(runtime.state).toMatchObject({ kind: "blocked", code: "production_failed" })
+            expect(next).toBeUndefined()
+            return
+          }
+          expect(next?.prompt).toContain(`本次为第 ${attempt + 1} 次返工，剩余 ${1 - attempt} 次机会。`)
+        }),
+      )
+    }),
+  )
+
   background.instance("failed worker rework carries the error text and cross-round failure history", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -4340,6 +4479,7 @@ describe("tool.task", () => {
       expect(rework.prompt).toContain("下载预训练权重") // 错误原文进了返工提示词
       expect(rework.prompt).toContain("已失败的尝试") // 跨轮履历
       expect(rework.prompt).toContain("禁止原样重复") // 强制转向指令
+      expect(rework.prompt).toContain("本次为第 1 次返工，剩余 2 次机会。")
     }),
   )
 

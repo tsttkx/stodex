@@ -7,6 +7,7 @@ import { useAppActions, useAppState } from "../state"
 import { staticWorkflowStatus } from "./status"
 import { useWorkflowUsage, workflowContextTokens } from "./usage"
 import { sessionWorkflowRuns } from "./session"
+import { workflowAgentActivity } from "./activity"
 import type { WorkflowStatus } from "./status"
 import { WorkflowsPanel, type WorkflowPanelAdapter } from "../../src-ccb/workflow/panel/WorkflowsPanel"
 import type { RunProgress } from "../../src-ccb/workflow/progress/store"
@@ -27,6 +28,7 @@ type WorkflowItem = {
   phaseNames?: Record<string, string>
   dynamic?: DynamicWorkflowRun
   description?: string
+  waiting?: string
 }
 
 type WorkflowAgent = {
@@ -44,6 +46,8 @@ type WorkflowAgent = {
   startedAt?: number
   finishedAt?: number
   taskID?: string
+  createdAt?: number
+  error?: string
 }
 
 export function clampSelected(selected: number, length: number) {
@@ -88,6 +92,7 @@ export function WorkflowPanel({
   const sessions = useAppState((state) => state.sessions)
   const messages = useAppState((state) => state.messages)
   const sessionStatus = useAppState((state) => state.status)
+  const liveActivity = useAppState((state) => state.liveActivity)
   const [detailSessionID, setDetailSessionID] = useState<string>()
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string>()
@@ -157,9 +162,9 @@ export function WorkflowPanel({
   const ccbRuns = useMemo(
     () =>
       workflows.map((workflow) =>
-        toCCBRun(workflow, messages, sessionByID, detail, detailSessionID, detailLoading, detailError),
+        toCCBRun(workflow, messages, sessionByID, detail, detailSessionID, detailLoading, detailError, sessionStatus, liveActivity, permissionSessionIDs),
       ),
-    [workflows, messages, sessionByID, detail, detailSessionID, detailLoading, detailError],
+    [workflows, messages, sessionByID, detail, detailSessionID, detailLoading, detailError, sessionStatus, liveActivity, permissionSessionIDs],
   )
   useEffect(() => {
     if (!detailSessionID) return
@@ -318,6 +323,9 @@ function workflowItems(
         kind: "static",
         name: run.execution.label ?? "delivery-pipeline",
         description: run.execution.description,
+        waiting: !actualAgents.some((agent) => agent.status === "running") && ["running", "paused", "permission"].includes(status)
+          ? [...new Set(run.tasks.flatMap((task) => task.waitReason ? [task.waitReason] : []))].join(" · ") || undefined
+          : undefined,
         status,
         agentDone: agents.filter((agent) => agent.status === "completed").length,
         agentTotal: agents.length,
@@ -328,7 +336,10 @@ function workflowItems(
           numberValue(run.execution.createdAt),
         ),
         agents,
-        declaredPhases: [...new Set(agents.flatMap((agent) => (agent.phase ? [agent.phase] : [])))],
+        declaredPhases: [...new Set([
+          ...run.tasks.flatMap((task) => typeof task.phase === "number" ? [String(task.phase)] : []),
+          ...agents.flatMap((agent) => agent.phase ? [agent.phase] : []),
+        ])],
         phaseNames: Object.fromEntries(
           run.tasks.flatMap((task) =>
             typeof task.phase === "number"
@@ -389,6 +400,9 @@ function toCCBRun(
   detailSessionID?: string,
   loading = false,
   error?: string,
+  sessionStatus: AppState["status"] = {},
+  liveActivity: AppState["liveActivity"] = {},
+  permissionSessionIDs: ReadonlySet<string> = new Set(),
 ): RunProgress {
   const status: RunProgress["status"] =
     workflow.status === "paused"
@@ -413,9 +427,12 @@ function toCCBRun(
     ],
     phaseNames: workflow.phaseNames,
     currentPhase: workflow.agents.find((agent) => agent.status === "running")?.phase ?? null,
-    agents: workflow.agents.map((agent, index) => ({
+    agents: workflow.agents.map((agent, index) => {
+      const details = agentDetails(agent, messages, sessions)
+      return {
       id: workflow.kind === "static" ? index : Number.isFinite(Number(agent.id)) ? Number(agent.id) : -(index + 1),
       label: agent.label,
+      role: workflow.kind === "static" ? agent.role : undefined,
       phase: agent.phase,
       status:
         agent.status === "running"
@@ -435,20 +452,34 @@ function toCCBRun(
       toolCount: agent.toolCount,
       model: agent.model,
       sessionId: agent.sessionId,
-      ...agentDetails(agent, messages, sessions),
+      ...details,
+      error: agent.error,
+      ...workflowAgentActivity({
+        running: agent.status === "running" || agent.status === "permission",
+        permission: agent.sessionId !== undefined && permissionSessionIDs.has(agent.sessionId),
+        starting: agent.state === "claimed",
+        status: agent.sessionId ? sessionStatus[agent.sessionId] : undefined,
+        live: agent.sessionId ? liveActivity[agent.sessionId] : undefined,
+        createdAt: agent.createdAt,
+        startedAt: agent.state === "claimed" ? undefined : details.startedAt,
+        finishedAt: details.finishedAt,
+        history: agent.sessionId ? messages[agent.sessionId] ?? [] : [],
+      }),
       ...(agent.sessionId === detailSessionID
         ? {
             ...detail,
             outcome: agent.status === "running" ? undefined : detail.outcome,
             loading,
-            error: error ?? detail.error,
+            error: error ?? detail.error ?? agent.error,
           }
         : {}),
-    })),
+      }
+    }),
     agentCount: workflow.agentTotal,
     startedAt: workflow.startedAt,
     updatedAt: workflow.updatedAt,
     description: workflow.description ?? (workflow.kind === "static" ? "Static Workflow" : "Dynamic Workflow"),
+    waiting: workflow.waiting,
   }
 }
 
@@ -545,6 +576,8 @@ function staticWorkflowAgents(
       sessionId: job.id,
       startedAt: job.startedAt ? numberValue(job.startedAt) : undefined,
       finishedAt: job.finishedAt ? numberValue(job.finishedAt) : undefined,
+      createdAt: typeof job.createdAt === "number" && Number.isFinite(job.createdAt) ? job.createdAt : undefined,
+      error: job.error,
       model: metrics?.model ?? sessions.find((session) => session.id === job.id)?.model?.id,
     }
   })

@@ -5,6 +5,7 @@ export type AgentProgress = {
   /** Unique id stamped by the engine, precisely correlates started/done (fixes the old LIFO race condition). */
   id: number
   label?: string
+  role?: string
   phase?: string
   status: "running" | "paused" | "done"
   resultKind?: string
@@ -26,6 +27,13 @@ export type AgentProgress = {
   outcome?: string
   error?: string
   loading?: boolean
+  currentActivity?: { label: string; since?: number; retryAt?: number }
+  timing?: {
+    createdAt?: number
+    startedAt?: number
+    finishedAt?: number
+    tools: Array<{ start: number; end?: number }>
+  }
 }
 
 export type RunProgress = {
@@ -47,6 +55,7 @@ export type RunProgress = {
   startedAt: number
   /** workflow description (from run_started.meta.description). */
   description?: string
+  waiting?: string
   updatedAt: number
 }
 

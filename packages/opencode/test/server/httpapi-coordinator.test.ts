@@ -3,7 +3,13 @@ import { Schema } from "effect"
 import {
   cancelCoordinatorExecution,
   createCoordinatorExecution,
+  claimCoordinatorDispatch,
   readTaskGraph,
+  readTaskRuntime,
+  writeTaskRuntime,
+  issueTaskDispatch,
+  registerCoordinatorJob,
+  finishCoordinatorJob,
   validateTaskGraph,
   writeTaskGraph,
   type TaskGraph,
@@ -13,6 +19,38 @@ import { CoordinatorState } from "../../src/server/routes/instance/httpapi/group
 import { tmpdir } from "../fixture/fixture"
 
 describe("coordinator HTTP snapshot", () => {
+  test("reports scheduler waits from durable state and preserves job failures and timestamps", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "waits", mode: "ensure" })
+    const graph: TaskGraph = { tasks: [
+      { id: "build", title: "Build", type: "lesson", phase: 1, outputs: ["shared/"] },
+      { id: "dependent", title: "Dependent", type: "lesson", phase: 1, dependencies: ["build"], outputs: [] },
+      { id: "conflict", title: "Conflict", type: "lesson", phase: 1, outputs: ["shared/output.txt"] },
+      { id: "next", title: "Next", type: "lesson", phase: 2, outputs: [] },
+    ] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    issueTaskDispatch(execution.id, "build", runtime.tasks.build!, "worker")
+    writeTaskRuntime(execution, runtime)
+    const snapshot = readCoordinatorSnapshot(directory.path, "waits")
+    expect(snapshot.tasks.map((task) => task.waitReason)).toEqual([
+      "Waiting for worker dispatch", "Waiting for dependencies", "Waiting for shared output files", "Waiting for the previous phase",
+    ])
+    const state = runtime.tasks.build!.state
+    if (state.kind !== "worker_issued") throw new Error("Missing worker dispatch")
+    expect(claimCoordinatorDispatch(directory.path, state.key, "worker", "waits-worker").ok).toBe(true)
+    const ownership = registerCoordinatorJob({ execution, id: "waits-worker", dispatch_key: state.key, task_id: "build", role: "worker" })
+    finishCoordinatorJob(execution, "waits-worker", "error", "Provider unavailable", ownership.owner_epoch)
+    const result = readCoordinatorSnapshot(directory.path, "waits")
+    expect(result.jobs[0]).toMatchObject({ id: "waits-worker", status: "error", error: "Provider unavailable" })
+    expect(typeof result.jobs[0]?.createdAt).toBe("number")
+    expect(typeof result.jobs[0]?.finishedAt).toBe("number")
+    expect(Schema.decodeUnknownSync(CoordinatorState)(result)).toEqual(result)
+    const after = readTaskRuntime(execution, graph).revision
+    readCoordinatorSnapshot(directory.path, "waits")
+    expect(readTaskRuntime(execution, graph).revision).toBe(after)
+  })
+
   test.each([42, true, {}, [], null, undefined, "", "  "].map((name) => ({ name })))(
     "keeps legacy phase name %j readable without changing the stored graph",
     async (sample) => {

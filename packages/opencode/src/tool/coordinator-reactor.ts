@@ -13,6 +13,7 @@ import {
   completeCoordinatorWake,
   CoordinatorLeaseConflictError,
   coordinatorExecutionNeedsMaintenance,
+  coordinatorExecutionNeedsReconciliation,
   finalizeCoordinatorControl,
   getCoordinatorExecution,
   listCoordinatorDispatchActions,
@@ -61,6 +62,7 @@ const layer = Layer.effect(
     const recovered = new Set<string>()
     const reportedDeadLetters = new Set<string>()
     const tickFailures = new Map<string, number>()
+    const deferredTicks = new Map<string, number>()
     const dispatchFailures = new Map<string, DispatchFailure>()
     const notifying = new Set<string>()
     const ownerID = `reactor-${process.pid}-${ulid().toLowerCase()}`
@@ -95,17 +97,28 @@ const layer = Layer.effect(
       yield* drainCoordinatorOutbox(execution, background, ownerID)
       yield* scheduleMainNotifications(execution, background)
       // paused/终态只做 outbox 维护；active 正常调度；pausing/cancelling 走 quiesce tick + 收敛转换
-      if (execution.status === "paused" || execution.status === "cancelled" || execution.status === "completed") return
+      if (execution.status === "paused" || execution.status === "cancelled" || execution.status === "completed") {
+        deferredTicks.delete(execution.id)
+        return
+      }
       if (!runTick && execution.graph_revision === 0) readTaskGraphSnapshot(execution)
 
       if (runTick) {
         // tick 异常绝不静默：落持久事件（coordinator_status 会展示）；连续失败 3 次视为引擎级故障，
         // durable 通知叫醒 Main 向用户报告——静默停摆是最坏的故障形态
         yield* tick.run(execution).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              tickFailures.delete(execution.id)
+              deferredTicks.delete(execution.id)
+            }),
+          ),
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause)
             if (error instanceof CoordinatorLeaseConflictError) {
               tickFailures.delete(execution.id)
+              // This wake may be acknowledged before the other owner's lease expires.
+              deferredTicks.set(execution.id, error.expiresAt)
               return Effect.logDebug("coordinator tick deferred to lease owner", {
                 execution: execution.id,
                 owner: error.ownerID,
@@ -113,6 +126,7 @@ const layer = Layer.effect(
               })
             }
             return Effect.sync(() => {
+              deferredTicks.set(execution.id, Date.now() + 5_000)
               const detail = String(cause).slice(0, 600)
               recordCoordinatorEvent(execution, { type: "tick_error", error: detail })
               const failures = (tickFailures.get(execution.id) ?? 0) + 1
@@ -133,7 +147,6 @@ const layer = Layer.effect(
               }
             }).pipe(Effect.andThen(Effect.failCause(cause)))
           }),
-          Effect.tap(() => Effect.sync(() => tickFailures.delete(execution.id))),
         )
       }
       yield* drainCoordinatorOutbox(execution, background, ownerID)
@@ -268,8 +281,14 @@ const layer = Layer.effect(
         direct,
         (execution) => {
           const firstRecovery = !recovered.has(execution.id)
+          const retryAt = deferredTicks.get(execution.id)
+          // Registration deadlines do not emit events. Inspect only overdue missing jobs;
+          // healthy jobs and durable actions waiting for capacity keep their event-driven path.
+          const runTick =
+            firstRecovery ||
+            (retryAt === undefined ? coordinatorExecutionNeedsReconciliation(execution, now) : retryAt <= now)
           recovered.add(execution.id)
-          return processExecution(execution, firstRecovery).pipe(Effect.andThen(publishUpdated(execution)))
+          return processExecution(execution, runTick).pipe(Effect.andThen(publishUpdated(execution)))
         },
         { concurrency: "unbounded", discard: true },
       )

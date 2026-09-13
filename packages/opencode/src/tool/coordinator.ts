@@ -25,6 +25,7 @@ import {
   coordinatorReactorLeaseOwner,
   coordinatorSessionJob,
   createCoordinatorExecution,
+  DISPATCH_GRACE_MS,
   effectiveTaskWorkdir,
   estimateTaskGraphCost,
   finishCoordinatorJob,
@@ -682,9 +683,6 @@ function workerEvidenceIdentity(task: ScheduledTask, execution: CoordinatorExecu
   return jobEvidenceIdentity(execution, job.dispatch_key, jobID, task.runtime.artifact_spec_hash)
 }
 
-/** 派发在途宽限期：凭据存在但注册表查无 job 且未超期 → 视为 scheduler 正在执行派发，不重发。 */
-const DISPATCH_GRACE_MS = 300_000
-
 type ObservedCoordinatorJob = {
   id: string
   title?: string
@@ -838,28 +836,45 @@ const COMPLETION_MARKERS = [
 const TODO_FALLBACK_PATTERN = /TODO.*(?:以后|later|补|implement|fix|refactor|设计|design)/i
 
 function detectStrongFallback(text: string): string[] {
-  const lower = text.toLowerCase()
-  const found: string[] = []
-  for (const kw of FALLBACK_STRONG_CN) if (text.includes(kw)) found.push(kw)
-  for (const kw of FALLBACK_STRONG_EN) if (lower.includes(kw)) found.push(kw)
-  return found
+  return [...FALLBACK_STRONG_CN, ...FALLBACK_STRONG_EN].filter((kw) => fallbackOccurrences(text, kw).length > 0)
 }
 
 function detectContextualFallback(text: string): string[] {
-  const lower = text.toLowerCase()
-  const hits: string[] = []
-  const hasCompletion = COMPLETION_MARKERS.some((m) => new RegExp(m, "i").test(text))
-  if (!hasCompletion) return []
-  for (const kw of FALLBACK_SOFT_CN) if (text.includes(kw)) hits.push(kw)
-  for (const kw of FALLBACK_SOFT_EN) if (lower.includes(kw)) hits.push(kw)
-  return hits.filter((kw) => {
-    const kwIdx = lower.indexOf(kw)
-    if (kwIdx === -1) return false
-    return COMPLETION_MARKERS.some((m) => {
-      const match = new RegExp(m, "i").exec(text)
-      if (!match) return false
-      return Math.abs(kwIdx - match.index) < 300
-    })
+  const completions = COMPLETION_MARKERS.flatMap((marker) =>
+    [...text.matchAll(new RegExp(marker, "gi"))].map((match) => match.index),
+  )
+  if (completions.length === 0) return []
+  return [...FALLBACK_SOFT_CN, ...FALLBACK_SOFT_EN].filter((kw) =>
+    fallbackOccurrences(text, kw).some((index) => completions.some((completion) => Math.abs(index - completion) < 300)),
+  )
+}
+
+function fallbackOccurrences(text: string, keyword: string): number[] {
+  return [...text.matchAll(new RegExp(keyword, "gi"))].flatMap((match) => {
+    const before =
+      text
+        .slice(Math.max(0, match.index - 300), match.index)
+        .split(/[。！？；\n.!?;，,]|但是|然而|\b(?:but|however)\b/i)
+        .at(-1) ?? ""
+    const after = text.slice(match.index + keyword.length, match.index + keyword.length + 300)
+    // 只排除直接修饰本次关键词的未采用/已整改陈述，不能用一句否定掩盖后面的真实降级。
+    const resolved = before.match(
+      /(?:(?:未(?:曾)?|没有|并未|不曾|不再|不)(?:采用|使用|采取|依赖|引入)|(?:已(?:经)?|现已)(?:彻底|完全)?(?:移除|删除|清除|去掉|替换|淘汰)(?:了)?)(?:任何|所谓的?|这些|这种|该|上述|旧的?|原有的?)?[\s“「『"'`]*$|\b(?:(?:did\s+not|does\s+not|do\s+not|never|no\s+longer|didn't|doesn't|don't)(?:\s+(?:use|adopt|rely\s+on))?|without(?:\s+(?:using|adopting))?|(?:removed|eliminated|replaced|deleted|cleared))(?:\s+(?:the|a|an|any|this|that|old|previous|existing))*[\s“「『"'`]*$/i,
+    )
+    const resolvedAfter = after.match(
+      /^[\s”」』"'`]*(?:(?:已(?:经)?(?:被)?(?:彻底)?(?:移除|删除|清除|去掉|替换|淘汰)|(?:不再|未被)(?:使用|采用))(?:了)?(?=$|[，。；！？\s])|(?:has\s+been|was|is)\s+(?:removed|eliminated|replaced|deleted|cleared)\b|(?:is|was)\s+(?:not|no\s+longer)\s+(?:used|adopted)\b)/i,
+    )
+    if (!resolved && !resolvedAfter) return [match.index]
+    // 尚未整改、将来整改和条件句均不代表本轮已消除降级；仍保留原有门禁。
+    const qualifier = resolved ? before.slice(0, resolved.index) : before
+    if (
+      /未|没有|不|并非|无法|是否|将|计划|准备|打算|希望|要求|如果|等到|等待|预计|可能|待|要|需|以后|后续|未来|今后|稍后|下次|明天|\b(?:not|never|no|without|will|would|could|should|may|might|must|plan(?:ned|ning)?|intend(?:ed|ing)?|hope|if|when|once|tomorrow|next)\b|n't\b/i.test(
+        qualifier,
+      ) ||
+      /^[^。！；\n.!;]*[？?]/.test(after)
+    )
+      return [match.index]
+    return []
   })
 }
 
@@ -1306,7 +1321,7 @@ function buildReworkPrompt(task: ScheduledTask, errorInfo: string): string {
     "1. 逐条修正，不得用「先这样/以后再改/临时方案」等降级措辞蒙混。",
     "2. 重新提供对应验证方式的证据。",
     "3. 直接在项目声明路径上就地覆盖上一次的产物，完整写入本次修正版。",
-    `4. 本次为第 ${task.runtime.retry_count + 1} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - task.runtime.retry_count - 1} 次机会。`,
+    `4. 本次为第 ${task.runtime.retry_count} 次返工，剩余 ${(task.constraints?.retry_budget ?? 3) - task.runtime.retry_count} 次机会。`,
   ].join("\n")
 }
 

@@ -49,6 +49,8 @@ export const CoordinatorTaskSnapshot = Schema.Struct({
   ),
   dispatchRole: Schema.optional(Schema.String),
   dispatchSince: Schema.optional(Schema.Number),
+  /** Current scheduler wait, derived from the persisted graph and dispatch state. */
+  waitReason: Schema.optional(Schema.String),
 }).annotate({ identifier: "CoordinatorTaskSnapshot" })
 
 export const CoordinatorJobSnapshot = Schema.Struct({
@@ -56,8 +58,10 @@ export const CoordinatorJobSnapshot = Schema.Struct({
   taskID: Schema.String,
   role: Schema.String,
   status: Schema.String,
+  createdAt: Schema.optional(Schema.Number),
   startedAt: Schema.optional(Schema.Number),
   finishedAt: Schema.optional(Schema.Number),
+  error: Schema.optional(Schema.String),
 }).annotate({ identifier: "CoordinatorJobSnapshot" })
 
 export const CoordinatorExecutionSnapshot = Schema.Struct({

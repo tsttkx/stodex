@@ -468,6 +468,8 @@ export interface CoordinatorSessionScope {
 const locks = KeyedMutex.makeUnsafe<string>()
 const coordinatorProcessID = `${process.pid}-${ulid().toLowerCase()}`
 const JOB_LEASE_MS = 120_000
+/** A claimed dispatch may still be registering its job; expiry only schedules fenced reconciliation. */
+export const DISPATCH_GRACE_MS = 300_000
 
 export function coordinatorLeaseOwner(sessionID: string) {
   return `${sessionID}@${coordinatorProcessID}`
@@ -1427,6 +1429,27 @@ export function coordinatorExecutionNeedsMaintenance(execution: CoordinatorExecu
   )
 }
 
+export function coordinatorExecutionNeedsReconciliation(execution: CoordinatorExecution, now = Date.now()) {
+  return withDatabase(
+    execution.project_directory,
+    (database) =>
+      database
+        .statement(
+          "SELECT EXISTS(" +
+            "SELECT 1 FROM coordinator_dispatch d JOIN coordinator_execution e ON e.id = d.execution_id " +
+            "WHERE d.execution_id = ? AND e.status = 'active' AND d.control_epoch = e.control_epoch " +
+            "AND d.state IN ('issued', 'claimed', 'started') " +
+            "AND COALESCE(d.started_at, d.claimed_at, d.issued_at) <= ? " +
+            "AND NOT EXISTS (SELECT 1 FROM coordinator_job j WHERE j.execution_id = d.execution_id " +
+            "AND j.dispatch_key = d.key AND (d.job_id IS NULL OR j.id = d.job_id)) " +
+            "AND NOT (d.state = 'issued' AND EXISTS (" +
+            "SELECT 1 FROM coordinator_dispatch_action a WHERE a.dispatch_key = d.key))" +
+            ") AS needed",
+        )
+        .get<{ needed: number }>(execution.id, now - DISPATCH_GRACE_MS)?.needed === 1,
+  )
+}
+
 export function enqueueCoordinatorWake(execution: CoordinatorExecution, reason: string) {
   withDatabase(execution.project_directory, (database) =>
     transaction(database, () => persistWake(database, execution.project_directory, execution.id, reason, Date.now())),
@@ -1997,7 +2020,9 @@ export function listCoordinatorJobs(execution: CoordinatorExecution, staleAfter 
         return {
           ...job,
           status: "error" as const,
-          finished_at: now,
+          // This read-only projection ends at heartbeat expiry. A persisted orphan keeps
+          // the time its owner loss was actually reconciled, rather than this inferred boundary.
+          finished_at: job.heartbeat_at + staleAfter,
           error: "Coordinator job owner heartbeat expired; its dispatch may be recovered",
         }
       }),

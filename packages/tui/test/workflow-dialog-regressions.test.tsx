@@ -433,6 +433,38 @@ test("Workflow shows declared pending stages while its prerequisite agent is sti
   }
 })
 
+test("Workflow retry countdown updates while the agent is quiet and timing stays aligned", async () => {
+  const run = workflow("retry-timing")
+  const now = Date.now()
+  run.kind = "static"
+  run.waiting = "Waiting for an agent slot"
+  run.agents = [{ ...run.agents[0]!, status: "running", resultKind: undefined,
+    currentActivity: { label: "Retry 2: Provider unavailable", retryAt: now + 30_000 },
+    timing: { createdAt: now - 7000, startedAt: now - 5000, tools: [{ start: now - 4000, end: now - 2000 }] },
+  }]
+  const harness = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run] }} />, 100, 24)
+  try {
+    await waitFor(harness, (text) => text.includes("Waiting for an agent slot"))
+    await press(harness, "\x1b[C")
+    await press(harness, "\x1b[C")
+    await waitFor(harness, (text) => text.includes("Retry 2: Provider unavailable"))
+    const initial = harness.frame().match(/retry in (\d+)s/)?.[1]
+    expect(initial).toBeDefined()
+    await waitFor(harness, (text) => {
+      const next = text.match(/retry in (\d+)s/)?.[1]
+      return next !== undefined && next !== initial
+    })
+    expect(harness.frame()).toContain("Startup 2s")
+    expect(harness.frame()).toContain("Tools active 2s")
+    expect(harness.frame()).toContain("↵ expand")
+    expect(harness.frame().split("\n").length).toBeLessThanOrEqual(24)
+    await press(harness, "\r")
+    expect(harness.frame()).toContain("collapse")
+  } finally {
+    harness.cleanup()
+  }
+})
+
 test("Workflow expansion bounds tool previews and preserves long CJK outcomes without blocking input", async () => {
   const run = workflow("Large output")
   run.agents = [
@@ -967,7 +999,7 @@ test("Static Workflow keeps retries and restores counters without loading every 
             graphRevision: 1,
             createdAt: Date.now() - 3000,
           },
-          tasks: [{ id: "t-1", title: "Review", phase: 1 }],
+          tasks: [{ id: "t-1", title: "Review", phase: 1 }, { id: "t-2", title: "Publish", phase: 2, phaseName: "Release", waitReason: "Waiting for the previous phase" }],
           jobs: [1, 2, 3].map((index) => ({
             id: `First run-child-${index}`,
             taskID: "t-1",
@@ -1005,6 +1037,8 @@ test("Static Workflow keeps retries and restores counters without loading every 
     await waitFor(harness, (text) => text.includes("12.5k tok"))
     expect(harness.frame().match(/○ Review/g)).toHaveLength(2)
     expect(harness.frame()).toContain("✓ Review")
+    expect(harness.frame()).toContain("Release")
+    expect(harness.frame()).toContain("Waiting for the previous phase")
     expect(harness.frame()).not.toContain("t-1")
     expect(harness.frame()).not.toContain("worker #")
     expect(requests.filter((path) => /First run-child-.*\/message$/.test(path))).toEqual([])

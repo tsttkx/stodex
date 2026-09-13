@@ -38,35 +38,25 @@ function cap(ms: number) {
 }
 
 export function delay(attempt: number, error?: SessionV1.APIError) {
-  if (error) {
-    const headers = error.data.responseHeaders
-    if (headers) {
-      const retryAfterMs = headers["retry-after-ms"]
-      if (retryAfterMs) {
-        const parsedMs = Number.parseFloat(retryAfterMs)
-        if (!Number.isNaN(parsedMs)) {
-          return cap(parsedMs)
-        }
-      }
+  const numeric = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+  const retryAfterMs = error?.data.responseHeaders?.["retry-after-ms"]?.trim()
+  if (retryAfterMs && numeric.test(retryAfterMs)) {
+    const parsedMs = Number(retryAfterMs)
+    if (Number.isFinite(parsedMs)) return cap(parsedMs)
+  }
 
-      const retryAfter = headers["retry-after"]
-      if (retryAfter) {
-        const parsedSeconds = Number.parseFloat(retryAfter)
-        if (!Number.isNaN(parsedSeconds)) {
-          // convert seconds to milliseconds
-          return cap(Math.ceil(parsedSeconds * 1000))
-        }
-        // Try parsing as HTTP date format
-        const parsed = Date.parse(retryAfter) - Date.now()
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          return cap(Math.ceil(parsed))
-        }
-      }
-
-      return cap(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1))
+  const retryAfter = error?.data.responseHeaders?.["retry-after"]?.trim()
+  if (retryAfter) {
+    const parsedSeconds = numeric.test(retryAfter) ? Number(retryAfter) : NaN
+    if (Number.isFinite(parsedSeconds)) return cap(Math.ceil(parsedSeconds * 1000))
+    // HTTP dates start with a weekday. Avoid Date.parse treating an invalid numeric hint as a year.
+    if (/^[a-z]/i.test(retryAfter)) {
+      const parsed = Date.parse(retryAfter) - Date.now()
+      if (Number.isFinite(parsed) && parsed > 0) return cap(parsed)
     }
   }
 
+  // Unrelated or malformed headers must not remove the normal exponential backoff cap.
   return cap(Math.min(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1), RETRY_MAX_DELAY_NO_HEADERS))
 }
 

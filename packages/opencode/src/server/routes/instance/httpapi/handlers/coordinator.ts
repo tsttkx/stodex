@@ -10,6 +10,7 @@ import {
   COORDINATOR_UNFINISHED_STATUSES,
   getCoordinatorExecution,
   listCoordinatorExecutions,
+  listCoordinatorDispatchActions,
   listCoordinatorJobs,
   pauseCoordinatorExecution,
   readTaskGraph,
@@ -22,6 +23,7 @@ import {
   taskPublicStatus,
   type CoordinatorExecution,
 } from "@/tool/coordinator-state"
+import { outputsOverlap } from "@/tool/coordinator-workspace"
 import { InstanceHttpApi } from "../api"
 import type { CoordinatorState } from "../groups/coordinator"
 import { Command } from "@/command"
@@ -66,12 +68,19 @@ function displayTitle(task: { id: string; title?: string; label?: string; descri
  * coordinator-state 的 withDatabase 会按需建库建目录，没有 coordinator.sqlite 的
  * 项目（绝大多数）必须在触库前短路返回空，否则 TUI 打开任何项目都会撒一个 .stodex。
  */
-export function readCoordinatorSnapshot(directory: string, sessionID?: string, executionID?: string, history?: "include"): Snapshot {
+export function readCoordinatorSnapshot(
+  directory: string,
+  sessionID?: string,
+  executionID?: string,
+  history?: "include",
+): Snapshot {
   if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return EMPTY
   const execution = resolveTarget(directory, sessionID, executionID)
-  const executions = (history === "include" && !executionID
-    ? listCoordinatorExecutions(directory, sessionID)
-    : activeExecutions(directory, sessionID, executionID)).map(readExecutionSnapshot)
+  const executions = (
+    history === "include" && !executionID
+      ? listCoordinatorExecutions(directory, sessionID)
+      : activeExecutions(directory, sessionID, executionID)
+  ).map(readExecutionSnapshot)
   const selected = execution
     ? (executions.find((item) => item.execution.id === execution.id) ?? readExecutionSnapshot(execution))
     : undefined
@@ -95,12 +104,55 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
   try {
     const graph = readTaskGraph(execution)
     const runtime = graph ? readTaskRuntime(execution, graph) : null
+    const actions = listCoordinatorDispatchActions(execution)
+    const jobs = listCoordinatorJobs(execution)
     const tasks = (graph?.tasks ?? []).flatMap((task) => {
       const taskRuntime = runtime?.tasks[task.id]
       if (!taskRuntime) return []
       const dispatch = taskDispatch(taskRuntime)
       const blocked = taskBlockedReason(taskRuntime)
       const phaseName = graph?.phases?.find((phase) => phase.id === task.phase)?.name
+      const waitReason = (() => {
+        if (["completed", "cancelled"].includes(taskRuntime.state.kind)) return
+        if (blocked) return blocked
+        if (dispatch?.state === "started") return
+        if (execution.status === "paused") return "Workflow paused"
+        if (execution.status === "pausing") return "Waiting for running agents to finish"
+        if (execution.status === "cancelling" || execution.status === "cancelled") return "Workflow stopping"
+        if (dispatch) {
+          if (dispatch.state !== "issued") return
+          return actions.some((action) => action.dispatch_key === dispatch.key && action.waiting_capacity)
+            ? "Waiting for an agent slot"
+            : `Waiting for ${dispatch.role} dispatch`
+        }
+        if (taskRuntime.state.kind === "review_ready") return "Waiting for review"
+        if (taskRuntime.state.kind !== "waiting") return
+        if (
+          task.phase !== undefined &&
+          graph?.tasks.some((other) => {
+            if (other.phase === undefined || other.phase >= task.phase!) return false
+            const state = runtime?.tasks[other.id]?.state.kind
+            return state !== "completed" && state !== "cancelled"
+          })
+        )
+          return "Waiting for the previous phase"
+        if (
+          (task.dependencies ?? []).some(
+            (dependency) =>
+              runtime?.tasks[typeof dependency === "string" ? dependency : dependency.task_id]?.state.kind !==
+              "completed",
+          )
+        )
+          return "Waiting for dependencies"
+        const claimedOutputs = (graph?.tasks ?? []).flatMap((other) => {
+          const state = runtime?.tasks[other.id]
+          return state && taskPublicStatus(state) === "running" ? (other.outputs ?? []) : []
+        })
+        if (outputsOverlap(task.outputs ?? [], claimedOutputs).length) return "Waiting for shared output files"
+        if (jobs.filter((job) => ["claimed", "running"].includes(job.status)).length >= execution.max_concurrency)
+          return "Waiting for an agent slot"
+        return "Waiting for worker dispatch"
+      })()
       return [
         {
           id: task.id,
@@ -115,6 +167,7 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
           ...(typeof phaseName === "string" && phaseName.trim() ? { phaseName: phaseName.trim() } : {}),
           dependencies: (task.dependencies ?? []).map((item) => (typeof item === "string" ? item : item.task_id)),
           ...(blocked ? { blockedReason: blocked.slice(0, 2000) } : {}),
+          ...(waitReason ? { waitReason: waitReason.slice(0, 2000) } : {}),
           ...(taskRuntime.state.kind === "blocked" && taskRuntime.state.code
             ? { blockedCode: taskRuntime.state.code }
             : {}),
@@ -127,15 +180,20 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
         },
       ]
     })
-    const jobs = listCoordinatorJobs(execution).map((job) => ({
-      id: job.id,
-      taskID: job.task_id,
-      role: job.role,
-      status: job.status,
-      ...(job.started_at === undefined ? {} : { startedAt: job.started_at }),
-      ...(job.finished_at === undefined ? {} : { finishedAt: job.finished_at }),
-    }))
-    return { execution: executionSnapshot, tasks, jobs }
+    return {
+      execution: executionSnapshot,
+      tasks,
+      jobs: jobs.map((job) => ({
+        id: job.id,
+        taskID: job.task_id,
+        role: job.role,
+        status: job.status,
+        createdAt: job.created_at,
+        ...(job.started_at === undefined ? {} : { startedAt: job.started_at }),
+        ...(job.finished_at === undefined ? {} : { finishedAt: job.finished_at }),
+        ...(job.error ? { error: job.error } : {}),
+      })),
+    }
   } catch {
     return { execution: executionSnapshot, tasks: [], jobs: [] }
   }
@@ -244,7 +302,8 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
         Effect.gen(function* () {
           const directory = (yield* InstanceState.context).directory
           return yield* Effect.try({
-            try: () => readCoordinatorSnapshot(directory, ctx.query.sessionID, ctx.query.executionID, ctx.query.history),
+            try: () =>
+              readCoordinatorSnapshot(directory, ctx.query.sessionID, ctx.query.executionID, ctx.query.history),
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           }).pipe(
             Effect.catch((error) =>

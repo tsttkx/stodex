@@ -2398,6 +2398,7 @@ export type CoordinatorTaskSnapshot = {
     | "invalid_spec"
   dispatchRole?: string
   dispatchSince?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  waitReason?: string
 }
 
 export type CoordinatorJobSnapshot = {
@@ -2405,8 +2406,10 @@ export type CoordinatorJobSnapshot = {
   taskID: string
   role: string
   status: string
+  createdAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   finishedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  error?: string
 }
 
 export type CoordinatorRunSnapshot = {
