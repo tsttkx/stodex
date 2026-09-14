@@ -1009,6 +1009,7 @@ export const Model = Schema.Struct({
   thinking: optional(ModelV2.Info.fields.thinking),
   requestModelId: optional(Schema.String),
   omitMaxOutputTokens: optional(Schema.Boolean),
+  autoCompactTokens: optional(ModelV2.Info.fields.autoCompactTokens),
   cost: ProviderCost,
   limit: ProviderLimit,
   status: ModelStatus,
@@ -1513,6 +1514,8 @@ const layer = Layer.effect(
             ...(item.apiFormat === "openai_responses" ? { setCacheKey: true } : {}),
           }
           model.variants = configuredVariants(ProviderTransform.variants(model), item.effort)
+          model.limit = ConfigModelAPI.limits(item, model.limit)
+          model.autoCompactTokens = item.autoCompactTokens
           provider.models[modelID] = model
           modelAPIProviders[providerID] = provider
           modelAPIProviderIDs.add(providerID)

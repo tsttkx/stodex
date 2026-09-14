@@ -2148,6 +2148,8 @@ export type SessionsContextRequestOutput = {
       readonly modelID: string
       readonly context: number
       readonly output: number
+      readonly input?: number
+      readonly autoCompactTokens?: number
     }
     readonly system: ReadonlyArray<string>
     readonly messages: ReadonlyArray<{
@@ -3828,6 +3830,7 @@ export type ModelsListOutput = {
     readonly compat?: { readonly [x: string]: JsonValue }
     readonly requestModelId?: string
     readonly omitMaxOutputTokens?: boolean
+    readonly autoCompactTokens?: number
     readonly request: {
       readonly headers: { readonly [x: string]: string }
       readonly body: { readonly [x: string]: JsonValue }

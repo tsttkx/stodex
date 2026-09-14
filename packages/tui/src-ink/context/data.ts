@@ -294,7 +294,12 @@ export async function analyzeContext(input: {
   const autoCompactEnabled = input.compaction?.auto !== false
   const autoCompactThreshold =
     contextWindow > 0 && autoCompactEnabled
-      ? contextBudget(contextWindow, input.compaction?.reserved, input.model?.limit.input).threshold
+      ? contextBudget(
+          contextWindow,
+          input.compaction?.reserved,
+          input.request ? input.request.model.input : input.model?.limit.input,
+          input.request ? input.request.model.autoCompactTokens : input.model?.autoCompactTokens,
+        ).threshold
       : undefined
   const reservedTokens = autoCompactThreshold === undefined ? 0 : Math.max(0, contextWindow - autoCompactThreshold)
   if (reservedTokens > 0) {

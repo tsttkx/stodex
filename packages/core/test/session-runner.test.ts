@@ -5985,6 +5985,32 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("switching models applies the configured automatic compaction threshold before the next provider turn", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      currentModel = Model.make({ ...model, route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 160_000 } }) })
+      response = fragmentFixture("text", "before-switch", ["Earlier answer"]).completeEvents
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Earlier question ".repeat(180) }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests.some(request => request.querySource === "compact")).toBe(false)
+
+      currentModel = Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 1_000 } }) })
+      requests.length = 0
+      responses = [
+        fragmentFixture("text", "configured-summary", ["## Objective\n- Preserve the task"]).completeEvents,
+        fragmentFixture("text", "configured-final", ["Continued"]).completeEvents,
+      ]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Recent exact request ".repeat(180) }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests.map(request => request.querySource)).toEqual(["compact", "repl_main_thread"])
+      expect(requests[1]?.model.route.defaults.limits?.autoCompactTokens).toBe(1_000)
+      const store = yield* SessionStore.Service
+      expect((yield* store.context(sessionID))[0]?.type).toBe("compaction")
+    }),
+    15_000,
+  )
+
   it.effect("automatically compacts the full conversation into a completed OMP summary", () =>
     Effect.gen(function* () {
       yield* setup

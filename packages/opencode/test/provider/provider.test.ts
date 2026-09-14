@@ -319,8 +319,10 @@ it.instance(
     expect(rightcodeModel.providerID).toBe(ProviderV2.ID.make("rightcode"))
     expect(codemaoModel.api.npm).toBe("@ai-sdk/openai")
     expect(rightcodeModel.api.npm).toBe("@ai-sdk/openai")
-    expect(codemaoModel.limit.context).toBeGreaterThan(0)
-    expect(rightcodeModel.limit).toEqual(codemaoModel.limit)
+    expect(codemaoModel.limit.context).toBe(200_000)
+    expect(codemaoModel.autoCompactTokens).toBe(160_000)
+    expect(rightcodeModel.limit.context).toBeGreaterThan(0)
+    expect(rightcodeModel.autoCompactTokens).toBeUndefined()
     expect(rightcodeModel.variants).toEqual(codemaoModel.variants)
     const provider = yield* Provider.Service
     const codemaoLanguage = yield* provider.getLanguage(codemaoModel)
@@ -344,6 +346,8 @@ it.instance(
           apiFormat: "openai_responses",
           baseUrl: "https://codemao.test/v1",
           apiKey: "codemao-key",
+          contextWindow: 200_000,
+          autoCompactTokens: 160_000,
         },
         {
           providerName: "RightCode",

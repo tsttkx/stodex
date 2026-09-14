@@ -710,7 +710,11 @@ export const isAtBlockingLimit = (input: BlockingLimitInput) => {
   const output = input.model.defaults?.limits?.output ?? input.model.route.defaults.limits?.output ?? 0
   return (
     estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }) >=
-    autoCompactThreshold(input.model, Math.min(output, MAX_OUTPUT_TOKENS_FOR_SUMMARY) + MANUAL_COMPACT_BUFFER_TOKENS)
+    contextBudget(
+      context,
+      Math.min(output, MAX_OUTPUT_TOKENS_FOR_SUMMARY) + MANUAL_COMPACT_BUFFER_TOKENS,
+      input.model.defaults?.limits?.input ?? input.model.route.defaults.limits?.input,
+    ).threshold
   )
 }
 
@@ -719,6 +723,7 @@ export function autoCompactThreshold(model: Model, reserved?: number) {
     model.defaults?.limits?.context ?? model.route.defaults.limits?.context ?? 0,
     reserved,
     model.defaults?.limits?.input ?? model.route.defaults.limits?.input,
+    model.defaults?.limits?.autoCompactTokens ?? model.route.defaults.limits?.autoCompactTokens,
   ).threshold
 }
 

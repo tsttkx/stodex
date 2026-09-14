@@ -67,6 +67,8 @@ export const Request = Schema.Struct({
     modelID: Schema.String,
     context: NonNegativeInt,
     output: NonNegativeInt,
+    input: NonNegativeInt.pipe(optional),
+    autoCompactTokens: NonNegativeInt.pipe(optional),
   }),
   system: Schema.Array(Schema.String),
   messages: Schema.Array(Message),

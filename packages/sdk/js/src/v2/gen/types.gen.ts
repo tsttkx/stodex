@@ -2293,6 +2293,7 @@ export type Model = {
   thinking?: ModelThinkingConfig
   requestModelId?: string
   omitMaxOutputTokens?: boolean
+  autoCompactTokens?: number
   cost: {
     input: number
     output: number
@@ -4485,6 +4486,8 @@ export type ConfigModelApi = {
   baseUrl: string
   apiKey: string
   effort?: Array<"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">
+  contextWindow?: number
+  autoCompactTokens?: number
 }
 
 export type PolicyEffect = "allow" | "deny"
@@ -5003,6 +5006,8 @@ export type SessionContextRequest = {
     modelID: string
     context: number
     output: number
+    input?: number
+    autoCompactTokens?: number
   }
   system: Array<string>
   messages: Array<SessionContextMessage>
@@ -5749,6 +5754,7 @@ export type ModelV2Info = {
   }
   requestModelId?: string
   omitMaxOutputTokens?: boolean
+  autoCompactTokens?: number
   request: {
     headers: {
       [key: string]: string

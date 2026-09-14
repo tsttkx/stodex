@@ -188,6 +188,8 @@ const contextRequestView = (
       modelID: request.model.id,
       context: request.model.defaults?.limits?.context ?? request.model.route.defaults.limits?.context ?? 0,
       output: request.model.defaults?.limits?.output ?? request.model.route.defaults.limits?.output ?? 0,
+      input: request.model.defaults?.limits?.input ?? request.model.route.defaults.limits?.input,
+      autoCompactTokens: request.model.defaults?.limits?.autoCompactTokens ?? request.model.route.defaults.limits?.autoCompactTokens,
     },
     system: request.system.map((part) => part.text),
     messages: request.messages.map((message) => ({

@@ -212,6 +212,13 @@ export const Plugin = define({
           }
         }
 
+        for (const item of materialized) {
+          catalog.model.update(item.providerID, item.model.id, (model) => {
+            model.limit = ConfigModelAPI.limits(item.config, model.limit)
+            model.autoCompactTokens = item.config.autoCompactTokens
+          })
+        }
+
         // OMP applies explicit overrides after catalog and host policy resolution.
         // Delay variant overlays so a later transport/capability override cannot erase them.
         for (const file of files) {

@@ -287,6 +287,22 @@ describe("SessionRunnerModel", () => {
     }),
   )
 
+  for (const pkg of ["@ai-sdk/openai", "@ai-sdk/openai-compatible", "@ai-sdk/anthropic"]) {
+    it.effect(`preserves local context settings without leaking them through ${pkg}`, () =>
+      Effect.gen(function* () {
+        const resolved = yield* SessionRunnerModel.fromCatalogModel(ModelV2.Info.make({
+          ...model({ type: "aisdk", package: pkg, url: "https://relay.example/v1" }),
+          limit: { context: 200_000, input: 180_000, output: 20_000 },
+          autoCompactTokens: 160_000,
+        }))
+        expect(resolved.route.defaults.limits).toMatchObject({ context: 200_000, input: 180_000, autoCompactTokens: 160_000 })
+        const prepared = yield* LLMClient.prepare(LLM.request({ model: resolved, prompt: "Hello" }))
+        expect(prepared.body).not.toHaveProperty("contextWindow")
+        expect(prepared.body).not.toHaveProperty("autoCompactTokens")
+      }),
+    )
+  }
+
   it.effect("sends configured Responses thinking and encrypted replay options in the provider body", () =>
     Effect.gen(function* () {
       const resolved = yield* SessionRunnerModel.fromCatalogModel(

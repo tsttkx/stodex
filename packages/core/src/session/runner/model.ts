@@ -159,6 +159,7 @@ const withDefaults = (model: ModelV2.Info, route: AnyRoute) => {
       context: model.limit.context > 0 ? model.limit.context : undefined,
       input: model.limit.input,
       output: model.limit.output > 0 ? model.limit.output : undefined,
+      autoCompactTokens: model.autoCompactTokens,
     },
   })
 }

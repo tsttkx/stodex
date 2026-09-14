@@ -198,6 +198,8 @@ export class ModelLimits extends Schema.Class<ModelLimits>("LLM.ModelLimits")({
   context: Schema.optional(Schema.Number),
   input: Schema.optional(Schema.Number),
   output: Schema.optional(Schema.Number),
+  // Host-side context admission threshold; never lowered into provider bodies.
+  autoCompactTokens: Schema.optional(Schema.Number),
 }) {}
 
 export namespace ModelLimits {

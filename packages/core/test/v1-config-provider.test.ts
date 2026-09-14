@@ -3,6 +3,24 @@ import { Schema } from "effect"
 import { ConfigModelAPI } from "@opencode-ai/core/config/model-api"
 import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
 
+test("model context settings validate token counts and preserve defaults", () => {
+  const entry = { providerName: "Relay", catalogProvider: "openai", model: "test", apiFormat: "openai_chat", baseUrl: "https://relay.test/v1", apiKey: "secret" }
+  const decode = Schema.decodeUnknownSync(ConfigModelAPI.Info)
+  const defaults = { context: 500_000, input: 180_000, output: 32_000 }
+  expect(ConfigModelAPI.limits(decode(entry), defaults)).toEqual(defaults)
+  const configured = decode({ ...entry, contextWindow: 200_000, autoCompactTokens: 160_000 })
+  expect(ConfigModelAPI.limits(configured, defaults)).toEqual({ ...defaults, context: 200_000 })
+  expect(ConfigMigrateV1.migrate({ models: [configured] }).models?.[0]).toEqual(configured)
+  for (const field of ["contextWindow", "autoCompactTokens"]) {
+    for (const value of [0, -1, 1.5, Infinity, "160000"]) {
+      expect(() => decode({ ...entry, [field]: value })).toThrow()
+    }
+  }
+  expect(() => ConfigModelAPI.limits(decode({ ...entry, contextWindow: 200_000, autoCompactTokens: 170_001 }), defaults)).toThrow("at most 170000")
+  expect(() => ConfigModelAPI.limits(decode({ ...entry, autoCompactTokens: 180_001 }), defaults)).toThrow("at most 180000")
+  expect(() => ConfigModelAPI.limits(decode({ ...entry, autoCompactTokens: 1 }), { context: 0, output: 0 })).toThrow("at most 0")
+})
+
 test("disabled V1 variants are configuration metadata, never provider JSON", () => {
   const migrated = ConfigMigrateV1.migrate({ provider: {
     custom: { npm: "@ai-sdk/openai", models: { model: { variants: {

@@ -1,7 +1,7 @@
 export * as Model from "./model"
 
 import { Schema } from "effect"
-import { optional } from "./schema"
+import { optional, PositiveInt } from "./schema"
 import { Provider } from "./provider"
 import { statics } from "./schema"
 import { ModelThinking } from "./model-thinking"
@@ -70,6 +70,7 @@ export const Info = Schema.Struct({
   compat: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
   requestModelId: Schema.String.pipe(optional),
   omitMaxOutputTokens: Schema.Boolean.pipe(optional),
+  autoCompactTokens: PositiveInt.pipe(optional),
   request: Schema.Struct({
     ...Provider.Request.fields,
     variant: Schema.String.pipe(optional),

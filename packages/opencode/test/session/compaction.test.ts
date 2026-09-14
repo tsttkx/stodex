@@ -33,6 +33,16 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { isOverflow } from "../../src/session/overflow"
+
+test("configured compaction threshold uses current context and respects global auto off", () => {
+  const model = { ...createModel({ context: 200_000, output: 32_000 }), autoCompactTokens: 160_000 }
+  for (const count of [159_999, 160_000, 160_001]) {
+    const tokens = { input: count - 10_000, output: 0, reasoning: 0, cache: { read: 10_000, write: 0 } }
+    expect(isOverflow({ cfg: {}, model, tokens })).toBe(count >= 160_000)
+    expect(isOverflow({ cfg: { compaction: { auto: false } }, model, tokens })).toBe(false)
+  }
+})
 
 const summary = Layer.succeed(
   SessionSummary.Service,

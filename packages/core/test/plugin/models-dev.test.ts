@@ -391,6 +391,8 @@ describe("ModelsDevPlugin", () => {
                     baseUrl: "https://codemao.test/v1",
                     apiKey: "codemao-key",
                     effort: ["max", "low"],
+                    contextWindow: 200_000,
+                    autoCompactTokens: 160_000,
                   },
                   {
                     providerName: "RightCode",
@@ -416,7 +418,8 @@ describe("ModelsDevPlugin", () => {
         providerID: "codemao",
         name: "GPT-5.6 Sol",
         api: { package: "@ai-sdk/openai-compatible", url: "https://codemao.test/v1" },
-        limit: { context: 1_000_000, output: 128_000 },
+        limit: { context: 200_000, output: 128_000 },
+        autoCompactTokens: 160_000,
       })
       expect(rightcode).toMatchObject({
         providerID: "rightcode",
@@ -425,6 +428,9 @@ describe("ModelsDevPlugin", () => {
         limit: { context: 1_000_000, output: 128_000 },
       })
       expect(codemao?.request.body.apiKey).toBe("codemao-key")
+      expect(codemao?.request.body).not.toHaveProperty("contextWindow")
+      expect(codemao?.request.body).not.toHaveProperty("autoCompactTokens")
+      expect(rightcode?.autoCompactTokens).toBeUndefined()
       expect(rightcode?.request.body.apiKey).toBe("rightcode-key")
       expect(rightcode?.request.body).toMatchObject({
         store: false,

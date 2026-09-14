@@ -38,4 +38,16 @@ Stodex retains compaction progress events, hooks, transcript links, restoration 
 
 This ports the model-policy, effort/request and compaction implementation. It does not replace Stodex's CLI, interactive UI, session store, provider authentication or workflow engines with OMP's application. Additional OMP transports and native family tokenizers are not enabled. Summary strict counting currently uses the lazy o200k JS fallback; provider feedback handles counting mismatches.
 
-OMP helper support for percentage/fixed-token thresholds does not add new public Stodex settings. Existing auto/buffer/keep settings are adapted to those helpers.
+Each `models[]` entry may set two optional positive integer token counts:
+
+```jsonc
+{
+  // Other model API fields remain as configured.
+  "contextWindow": 200000,
+  "autoCompactTokens": 160000
+}
+```
+
+`contextWindow` overrides the catalog context window. `autoCompactTokens` triggers automatic compaction at the current full request context size; it is not cumulative session usage or the target summary size. It takes precedence over the global reserve setting. Omitted fields retain existing catalog and compaction defaults. Global `compaction.auto: false` still disables automatic compaction and retains manual-compaction headroom.
+
+The threshold must not exceed the effective input cap or OMP's safe default threshold for the configured window. For a 200,000-token window without a smaller input cap, the maximum is 170,000. Invalid values produce a model-specific configuration error. These local settings never enter provider request JSON. Model switches resolve the new model's limits on the next request; `/context` describes the limits captured for the actual request being inspected.

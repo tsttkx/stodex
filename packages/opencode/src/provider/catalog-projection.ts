@@ -37,6 +37,7 @@ export function projectCatalogModel(model: Model.Info, previous?: Provider.Model
     thinking: model.thinking && structuredClone({ ...model.thinking, efforts: [...model.thinking.efforts] }),
     requestModelId: model.requestModelId,
     omitMaxOutputTokens: model.omitMaxOutputTokens,
+    autoCompactTokens: model.autoCompactTokens,
     limit: { ...model.limit },
     cost: {
       input: model.cost[0]?.input ?? 0,

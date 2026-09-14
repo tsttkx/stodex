@@ -13,6 +13,25 @@ import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
 import { adaptSessionMessages } from "../src-ink/state"
 
+test("context UI uses the model's configured compaction threshold and request snapshot", async () => {
+  const input = {
+    messages: [assistantMessage("session", 50_000, 0)],
+    model: { ...model(200_000), autoCompactTokens: 160_000 },
+    modelName: "Configured model", agents: [], memoryFiles: [], skills: [], tools: [],
+    compaction: { auto: true, reserved: 60_000 },
+  }
+  const configured = await analyzeContext(input)
+  expect(configured.autoCompactThreshold).toBe(160_000)
+  expect(configured.percentage).toBe(25)
+  expect(configured.categories.find((item) => item.name === "Autocompact buffer")?.tokens).toBe(40_000)
+  const snapshot = await analyzeContext({ ...input, request: {
+    model: { providerID: "old", modelID: "old", context: 100_000, input: 80_000, output: 10_000, autoCompactTokens: 70_000 },
+    system: [], messages: [], tools: [], availableTools: [],
+  } })
+  expect(snapshot.autoCompactThreshold).toBe(70_000)
+  expect((await analyzeContext({ ...input, compaction: { auto: false } })).categories.some((item) => item.name === "Autocompact buffer")).toBe(false)
+})
+
 test("Grok context uses OMP headroom rather than reserving its entire output limit", async () => {
   const data = await analyzeContext({
     messages: [userMessage("session", "hello")],

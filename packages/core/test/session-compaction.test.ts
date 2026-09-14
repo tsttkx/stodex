@@ -48,6 +48,15 @@ test("compaction prompt preserves detailed work state and relevant files", () =>
   expect(prompt).toContain("<analysis> block followed by a <summary> block")
 })
 
+test("per-model compaction thresholds override the reserve and follow the selected model", () => {
+  const first = Model.make({ id: "first", provider: "test", route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 160_000 } }) })
+  const second = Model.make({ id: "second", provider: "test", route: OpenAIChat.route.with({ limits: { context: 100_000, autoCompactTokens: 70_000 } }) })
+  expect(SessionCompaction.autoCompactThreshold(first, 50_000)).toBe(160_000)
+  expect(SessionCompaction.autoCompactThreshold(second)).toBe(70_000)
+  const manual = Model.make({ ...blockingModel, defaults: { limits: { context: 10_000, autoCompactTokens: 1 } } })
+  expect(SessionCompaction.isAtBlockingLimit({ auto: false, model: manual, request: LLM.request({ model: manual, prompt: "hello" }) })).toBe(false)
+})
+
 test("compact hook instructions follow Claude's user-first merge order", () => {
   expect(SessionCompaction.mergeHookInstructions("user instructions", "hook instructions")).toBe(
     "user instructions\n\nhook instructions",

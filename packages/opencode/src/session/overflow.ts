@@ -4,12 +4,15 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import type { MessageV2 } from "./message-v2"
+import { contextBudget } from "@opencode-ai/schema/context-budget"
 
 const COMPACTION_BUFFER = 20_000
 
 export function usable(input: { cfg: ConfigV1.Info; model: Provider.Model; outputTokenMax?: number }) {
   const context = input.model.limit.context
   if (context === 0) return 0
+  if (input.model.autoCompactTokens !== undefined)
+    return contextBudget(context, input.cfg.compaction?.reserved, input.model.limit.input, input.model.autoCompactTokens).threshold
 
   const reserved =
     input.cfg.compaction?.reserved ??
