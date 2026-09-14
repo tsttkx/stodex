@@ -1,15 +1,28 @@
 type Definition = {
-  [method: string]: (input: any) => any
+  [method: string]: (input: any, signal?: AbortSignal) => any
 }
 
 export function listen(rpc: Definition) {
+  const active = new Map<number, AbortController>()
   onmessage = (evt) => {
     const parsed = JSON.parse(evt.data)
+    if (parsed.type === "rpc.cancel") {
+      active.get(parsed.id)?.abort()
+      active.delete(parsed.id)
+      return
+    }
     if (parsed.type !== "rpc.request") return
+    const controller = new AbortController()
+    active.set(parsed.id, controller)
     Promise.resolve()
-      .then(() => rpc[parsed.method](parsed.input))
-      .then((result) => postMessage(JSON.stringify({ type: "rpc.result", result, id: parsed.id })))
-      .catch((error) => postMessage(JSON.stringify({ type: "rpc.error", error: serializeError(error), id: parsed.id })))
+      .then(() => rpc[parsed.method](parsed.input, controller.signal))
+      .then((result) => {
+        if (!controller.signal.aborted) postMessage(JSON.stringify({ type: "rpc.result", result, id: parsed.id }))
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) postMessage(JSON.stringify({ type: "rpc.error", error: serializeError(error), id: parsed.id }))
+      })
+      .finally(() => active.delete(parsed.id))
   }
 }
 
@@ -84,14 +97,35 @@ export function client<T extends Definition>(target: {
     }
   }
   return {
-    call<Method extends keyof T>(method: Method, input: Parameters<T[Method]>[0]): Promise<ReturnType<T[Method]>> {
+    call<Method extends keyof T>(method: Method, input: Parameters<T[Method]>[0], signal?: AbortSignal): Promise<ReturnType<T[Method]>> {
+      if (signal?.aborted) return Promise.reject(signal.reason)
       const requestId = id++
       return new Promise((resolve, reject) => {
-        pending.set(requestId, { resolve, reject })
+        const abort = () => {
+          pending.delete(requestId)
+          reject(signal?.reason)
+          try {
+            target.postMessage(JSON.stringify({ type: "rpc.cancel", id: requestId }))
+          } catch {
+            // A closed worker already cannot retain or execute this request.
+          }
+        }
+        signal?.addEventListener("abort", abort, { once: true })
+        pending.set(requestId, {
+          resolve: (result) => {
+            signal?.removeEventListener("abort", abort)
+            resolve(result)
+          },
+          reject: (error) => {
+            signal?.removeEventListener("abort", abort)
+            reject(error)
+          },
+        })
         try {
           target.postMessage(JSON.stringify({ type: "rpc.request", method, input, id: requestId }))
         } catch (error) {
           pending.delete(requestId)
+          signal?.removeEventListener("abort", abort)
           reject(error)
         }
       })

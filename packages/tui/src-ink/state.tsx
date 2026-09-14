@@ -400,6 +400,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const taskListRequests = useRef(new Map<string, object>())
   const taskListVersions = useRef(new Map<string, number>())
   const sessionMessageLoads = useRef(new Map<string, Promise<void>>())
+  const sessionMessageControllers = useRef(new Map<string, AbortController>())
   const sessionMessageRefreshPending = useRef(new Set<string>())
   const sessionMessageRefreshTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const statusReconciliationScheduler = useRef<(sessionID: string) => void>(() => {})
@@ -590,9 +591,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return pending
       }
       if (supersede) sessionMessageRefreshPending.current.delete(target)
-      const request = loadSessionMessageHistory(client, input, target)
+      sessionMessageControllers.current.get(target)?.abort()
+      const controller = new AbortController()
+      sessionMessageControllers.current.set(target, controller)
+      const request = loadSessionMessageHistory(client, input, target, input.directory, controller.signal)
         .then((items) => {
-          if (sessionMessageLoads.current.get(target) !== request) return
+          if (controller.signal.aborted || sessionMessageLoads.current.get(target) !== request) return
           loadedSessionMessages.current.add(target)
           const session = store.getState().sessions.find((item) => item.id === target)
           const remote = mergeSessionHistory(items, session)
@@ -640,9 +644,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             }
           })
         })
+        .catch((error) => {
+          if (!controller.signal.aborted) throw error
+        })
         .finally(() => {
           if (sessionMessageLoads.current.get(target) !== request) return
           sessionMessageLoads.current.delete(target)
+          sessionMessageControllers.current.delete(target)
           if (!sessionMessageRefreshPending.current.delete(target)) return
           if (sessionMessageRefreshTimers.current.has(target)) return
           const timer = setTimeout(() => {
@@ -2271,6 +2279,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     return () => {
       controller.abort()
       unsubscribe?.()
+      for (const pending of sessionMessageControllers.current.values()) pending.abort()
+      sessionMessageControllers.current.clear()
       for (const timer of sessionMessageRefreshTimers.current.values()) clearTimeout(timer)
       sessionMessageRefreshTimers.current.clear()
       sessionMessageRefreshPending.current.clear()
@@ -2479,6 +2489,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     async (sessionID: string) => {
       const compactRequest = compactRequests.current.get(sessionID)
       if (compactRequest) compactRequest.cancelled = true
+      // Viewing history is advisory. Release outstanding reads before sending
+      // the interrupt so retries cannot keep obsolete requests alive.
+      for (const [target, controller] of sessionMessageControllers.current) {
+        if (target !== sessionID && !store.getState().sessions.some((session) => session.id === target && session.parentID === sessionID)) continue
+        sessionMessageRefreshPending.current.delete(target)
+        controller.abort()
+      }
       const result = await client.v2.session.interrupt({ sessionID }).catch(() => undefined)
       // SDK HTTP failures resolve with `error`; they do not reject by default.
       // A successful native interrupt is 204 and legitimately has no data.
@@ -2956,11 +2973,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 }
 
-async function loadLegacySessionMessages(input: TuiInput, sessionID: string, directory = input.directory) {
+async function loadLegacySessionMessages(input: TuiInput, sessionID: string, directory = input.directory, signal?: AbortSignal) {
   const fetcher = input.fetch ?? fetch
   const url = new URL(`/session/${encodeURIComponent(sessionID)}/message`, input.url)
   if (directory) url.searchParams.set("directory", directory)
-  const response = await fetcher(new Request(url, { headers: input.headers }))
+  const response = await fetcher(new Request(url, { headers: input.headers, signal }))
   if (!response.ok) return []
   const value: unknown = await response.json()
   if (!Array.isArray(value)) return []
@@ -2972,25 +2989,26 @@ async function loadSessionMessageHistory(
   input: TuiInput,
   sessionID: string,
   directory = input.directory,
+  signal?: AbortSignal,
 ) {
   const projected: SessionMessage[] = []
   let cursor: string | undefined
   do {
     const result = await client.v2.session
-      .messages({ sessionID, limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }, { throwOnError: true })
+      .messages({ sessionID, limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }, { throwOnError: true, signal })
       .catch((error) => {
         if (isSessionNotFoundError(error, sessionID)) return undefined
         throw error
       })
     if (!result || Array.isArray(result.data)) {
-      return { projected: [], legacy: await loadLegacySessionMessages(input, sessionID, directory) }
+      return { projected: [], legacy: await loadLegacySessionMessages(input, sessionID, directory, signal) }
     }
     projected.push(...(result.data?.data ?? []))
     cursor = result.data?.cursor?.next
   } while (cursor)
   // Local commands and notifications may be projected before an older chat
   // has any V2 conversation rows. Both stores can therefore contain history.
-  return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory) }
+  return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory, signal) }
 }
 
 export function mergeSessionHistory(

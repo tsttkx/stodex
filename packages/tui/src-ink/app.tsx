@@ -205,6 +205,10 @@ function TuiAppView({
     () => [...shells.filter((task) => task.status === "running"), ...taskView.dialogTasks],
     [shells, taskView.dialogTasks],
   )
+  const statusTasks = useMemo(
+    () => [...backgroundDialogTasks, ...taskView.agents.filter((task) => !task.isBackgrounded)],
+    [backgroundDialogTasks, taskView.agents],
+  )
   const observedWorkflows = useRef({ sessionID, deadlines: new Map<string, number>() })
   const retainedWorkflows = retainWorkflowRows(
     taskView.workflows,
@@ -1409,9 +1413,9 @@ function TuiAppView({
     (sessionID: string) => {
       setCursor(null)
       setViewingAgentID(sessionID)
-      void actions.loadSession(sessionID, true)
+      void actions.loadSession(sessionID, true).catch(shellError)
     },
-    [actions],
+    [actions, shellError],
   )
   const stopAgent = useCallback(
     (task: LocalAgentTask) => {
@@ -1877,7 +1881,7 @@ function TuiAppView({
         onStopShell={stopShell}
         readShellOutput={actions.readShellOutput}
         onDone={closeOverlay}
-        onLoadAgent={(sessionID) => void actions.loadSession(sessionID, true)}
+        onLoadAgent={(sessionID) => void actions.loadSession(sessionID, true).catch(shellError)}
         onForegroundAgent={(sessionID) => {
           closeOverlay()
           viewAgent(sessionID)
@@ -2066,7 +2070,7 @@ function TuiAppView({
                     key={viewingAgentID ?? "main"}
                     sessionID={viewingAgentID}
                     suppressHint={prompt.length > 0}
-                    backgroundTasks={backgroundDialogTasks}
+                    backgroundTasks={statusTasks}
                     tasksSelected={taskSelection === -1}
                     showTodos={showTodos}
                     onOpenTasks={() => {

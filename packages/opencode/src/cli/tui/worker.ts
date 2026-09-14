@@ -28,7 +28,7 @@ GlobalBus.on("event", (event) => {
 let server: Awaited<ReturnType<typeof Server.listen>> | undefined
 
 export const rpc = {
-  async fetch(input: { url: string; method: string; headers: Record<string, string>; body?: string }) {
+  async fetch(input: { url: string; method: string; headers: Record<string, string>; body?: string }, signal?: AbortSignal) {
     const headers = { ...input.headers }
     const auth = ServerAuth.header()
     if (auth && !headers["authorization"] && !headers["Authorization"]) {
@@ -38,6 +38,7 @@ export const rpc = {
       method: input.method,
       headers,
       body: input.body,
+      signal,
     })
     const response = await Server.Default().app.fetch(request)
     const body = await response.text()

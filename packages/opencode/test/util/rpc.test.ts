@@ -5,6 +5,27 @@ type TestRpc = {
   fetch: (input: { id: string }) => Promise<string>
 }
 
+test("cancels a pending RPC without breaking later requests or emitting a worker failure", async () => {
+  const messages: Array<{ type: string; id: number }> = []
+  const target = rpcTarget((request) => messages.push(request as { type: string; id: number }))
+  const client = Rpc.client<TestRpc>(target)
+  const errors: Error[] = []
+  client.onError(error => errors.push(error))
+  const controller = new AbortController()
+  const pending = client.call("fetch", { id: "slow" }, controller.signal)
+  controller.abort(new Error("request cancelled"))
+  await expect(pending).rejects.toThrow("request cancelled")
+  expect(messages.map(message => message.type)).toEqual(["rpc.request", "rpc.cancel"])
+  const next = client.call("fetch", { id: "next" })
+  for (const request of messages.filter(message => message.type === "rpc.request")) {
+    target.onmessage?.call({} as Worker, new MessageEvent("message", { data: JSON.stringify({ type: "rpc.result", id: request.id, result: "ok" }) }))
+  }
+  expect(await next).toBe("ok")
+  expect(errors).toEqual([])
+  await expect(client.call("fetch", { id: "already-aborted" }, controller.signal)).rejects.toThrow("request cancelled")
+  expect(messages).toHaveLength(3)
+})
+
 test("rejects an RPC call when the worker returns an error", async () => {
   const target = rpcTarget((request, reply) => {
     reply({

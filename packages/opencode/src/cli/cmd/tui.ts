@@ -91,8 +91,8 @@ export function createWorkerClient(file: string | URL, restartOnError = true) {
   }
   connect()
   return {
-    call<Method extends keyof typeof rpc>(method: Method, input: Parameters<typeof rpc[Method]>[0]) {
-      const request = client.call(method, input)
+    call<Method extends keyof typeof rpc>(method: Method, input: Parameters<typeof rpc[Method]>[0], signal?: AbortSignal) {
+      const request = client.call(method, input, signal)
       void request.then(connected, () => {})
       return request
     },
@@ -118,24 +118,27 @@ export function createWorkerClient(file: string | URL, restartOnError = true) {
   }
 }
 
-function createWorkerFetch(client: RpcClient): typeof fetch {
+export function createWorkerFetch(client: Pick<RpcClient, "call">): typeof fetch {
   const fn = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init)
     const body = request.body ? await request.text() : undefined
-    const call = client.call("fetch", {
-      url: request.url,
-      method: request.method,
-      headers: Object.fromEntries(request.headers.entries()),
-      body,
-    })
     const timeout = resolveTuiRequestTimeout(request)
-    const result = timeout === undefined
-      ? await call
-      : await withTimeout(
-          call,
-          timeout,
-          `TUI request timed out: ${request.method} ${new URL(request.url).pathname}`,
-        )
+    const controller = new AbortController()
+    const timer = timeout === undefined
+      ? undefined
+      : setTimeout(() => controller.abort(
+          new Error(`TUI request timed out: ${request.method} ${new URL(request.url).pathname}`),
+        ), timeout)
+    const result = await client.call(
+      "fetch",
+      {
+        url: request.url,
+        method: request.method,
+        headers: Object.fromEntries(request.headers.entries()),
+        body,
+      },
+      AbortSignal.any([request.signal, controller.signal]),
+    ).finally(() => clearTimeout(timer))
     return new Response(result.body, {
       status: result.status,
       headers: result.headers,

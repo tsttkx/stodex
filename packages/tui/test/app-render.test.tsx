@@ -11578,7 +11578,55 @@ for (const fullscreen of ["0", "1"]) {
   }, 15000)
 }
 
-function renderChildAgentApp(count: number, busy: boolean, hostBusy = false) {
+test("local Agent count includes a foreground Agent alongside two background Agents", async () => {
+  const harness = renderChildAgentApp(3, true, true, { foreground: 2 })
+  try {
+    const output = await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_3") && frame.includes("3localagents"))
+    expect(output).toContain("CHILD_FOOTER_1")
+    expect(output).toContain("CHILD_FOOTER_2")
+    expect(output).not.toContain("2localagents")
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
+
+test("Agent history errors stay in the UI and Escape still interrupts its session", async () => {
+  const harness = renderChildAgentApp(1, true, false, { history: async () => { throw new Error("TUI request timed out: GET /api/session/test/message") } })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("TUIrequesttimedout"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => harness.interrupts.length === 1)
+    expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
+
+test("Escape cancels a hanging Agent history read and allows reopening its history", async () => {
+  const reads: Request[] = []
+  const harness = renderChildAgentApp(1, true, false, { history: request => {
+    reads.push(request)
+    if (reads.length > 1) return Promise.resolve(Response.json([]))
+    return new Promise<Response>((_resolve, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }))
+  } })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitFor(() => reads.length > 0)
+    harness.stdin.write("\u001b")
+    await waitFor(() => harness.interrupts.length === 1)
+    expect(reads[0]!.signal.aborted).toBe(true)
+    expect(harness.appState()?.error).toBeUndefined()
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitFor(() => reads.length > 1)
+    await waitFor(() => harness.appState()?.messages[harness.children[0]!.id]?.some(message =>
+      message.parts.some(part => part.type === "text" && part.text === "Child response"),
+    ) === true)
+    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
+
+function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, options?: { foreground?: number; history?: (request: Request) => Promise<Response> }) {
   const now = Date.now()
   const root = { ...session("footer-root", "Footer root", undefined, undefined, "general"), time: { created: now - 10000, updated: now } }
   const children = Array.from({ length: count }, (_, index) => ({
@@ -11593,9 +11641,9 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false) {
       id: `footer-task-${index}`, sessionID: root.id, messageID: `msg-${root.id}-task-${index}`,
       type: "tool", callID: `footer-call-${index}`, tool: "Task",
       state: {
-        status: "completed", input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
+        status: index === options?.foreground ? "running" : "completed", input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
         output: "", title: `CHILD_FOOTER_${index + 1}`,
-        metadata: { background: true, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}` },
+        metadata: { background: index !== options?.foreground, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}` },
         time: { start: child.time.created, end: now - 1000 },
       },
     }],
@@ -11609,6 +11657,7 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false) {
     ]))
     if (pathname.endsWith("/shell")) return Response.json({ data: [] })
     if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Start child work"), ...tasks])
+    if (options?.history && children.some(child => pathname === `/api/session/${child.id}/message`)) return options.history(value)
     const index = children.findIndex(child => pathname === `/session/${child.id}/message`)
     if (index >= 0) return Response.json([
       userMessage(children[index]!.id, `Child prompt ${index + 1}`),

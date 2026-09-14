@@ -921,6 +921,10 @@ describe("session HttpApi", () => {
       expect(admitted.status).toBe(200)
       const running = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers }).pipe(Effect.forkChild)
       yield* llm.wait(1).pipe(Effect.timeout("10 seconds"))
+      const shells = yield* request(`/api/session/${session.id}/shell`, { headers }).pipe(Effect.timeout("2 seconds"))
+      expect(shells.status).toBe(200)
+      const messages = yield* request(`/api/session/${session.id}/message?limit=100`, { headers }).pipe(Effect.timeout("2 seconds"))
+      expect(messages.status).toBe(200)
       const interrupted = yield* request(`/api/session/${session.id}/interrupt`, { method: "POST", headers }).pipe(
         Effect.timeout("2 seconds"),
       )
