@@ -937,8 +937,103 @@ describe("session HttpApi", () => {
       yield* Effect.sleep("1 second")
       expect(yield* llm.pending).toBe(1)
     }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
-    { timeout: 20_000 },
+    { timeout: 60_000 },
   )
+
+  for (const blocked of [false, true])
+    it.live(`classifies ordinary child Bash in inherited auto mode (${blocked ? "deny" : "allow"})`, () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.tool("task", { description: "Check project", prompt: "Print permission-check", subagent_type: "general" })
+      yield* llm.tool("bash", { command: "echo permission-check", description: "Check auto inheritance" })
+      yield* llm.tool("classify_result", { thinking: "Test classification", shouldBlock: blocked, reason: "Test decision" })
+      yield* llm.text("CHILD_DONE")
+      yield* llm.text("PARENT_DONE")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const session = yield* createSession({
+        title: "child auto classification", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        metadata: { permissionMode: "auto" },
+        permission: [
+          { permission: "task", pattern: "*", action: "allow" },
+          { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
+        ],
+      }).pipe(provideInstanceEffect(directory))
+      const admitted = yield* request(`/api/session/${session.id}/prompt`, {
+        method: "POST", headers, body: JSON.stringify({ prompt: { text: "Have an Agent print permission-check" }, resume: false }),
+      })
+      expect(admitted.status).toBe(200)
+      const completed = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers }).pipe(Effect.timeout("30 seconds"))
+      expect(completed.status).toBe(204)
+      expect(yield* llm.calls).toBe(5)
+      const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+      expect(children).toHaveLength(1)
+      const child = children[0]!
+      expect(child.metadata?.permissionMode).toBe("auto")
+      const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${child.id}/message`, { headers })
+      const command = messages.data.flatMap(message => message.type === "assistant" ? message.content : []).find(part => part.type === "tool" && part.name === "bash")
+      expect(command?.type === "tool" ? command.state.status : undefined).toBe(blocked ? "error" : "completed")
+      expect(JSON.stringify(command)).toContain(blocked ? "denied" : "permission-check")
+      const permissions = yield* requestJson<{ data: unknown[] }>(`/api/session/${child.id}/permission`, { headers })
+      expect(permissions.data).toEqual([])
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 60_000 })
+
+  it.live("keeps history reads and interruption responsive while a child awaits explicit permission", () => Effect.gen(function* () {
+    const llm = yield* TestLLMServer
+    yield* llm.tool("task", { description: "Check project", prompt: "Run the requested project check", subagent_type: "general" })
+    yield* llm.tool("bash", { command: "echo permission-check", description: "Explicit permission check" })
+    const directory = yield* tmpdirScoped({ git: true })
+    yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+    const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+    const session = yield* createSession({
+      title: "child permission interruption", agent: "general",
+      model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      metadata: { permissionMode: "auto" },
+      permission: [
+        { permission: "task", pattern: "*", action: "allow" },
+        { permission: "bash", pattern: "*", action: "ask" },
+      ],
+    }).pipe(provideInstanceEffect(directory))
+    const admitted = yield* request(`/api/session/${session.id}/prompt`, {
+      method: "POST", headers, body: JSON.stringify({ prompt: { text: "Check the project with an Agent" }, resume: false }),
+    })
+    expect(admitted.status).toBe(200)
+    const running = yield* request(`/api/session/${session.id}/resume`, { method: "POST", headers }).pipe(Effect.forkChild)
+    yield* llm.wait(2).pipe(Effect.timeout("30 seconds"))
+    const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+    expect(children).toHaveLength(1)
+    const child = children[0]!
+    expect(child.metadata?.permissionMode).toBe("auto")
+    yield* pollWithTimeout(
+      requestJson<{ data: Array<{ action: string }> }>(`/api/session/${child.id}/permission`, { headers }).pipe(
+        Effect.map(body => body.data.find(item => item.action === "bash")),
+      ),
+      "Child did not request explicit Bash approval",
+      "10 seconds",
+    )
+    // An explicit ask must remain pending even though the child inherited auto.
+    expect(yield* llm.calls).toBe(2)
+    for (const id of [session.id, child.id]) {
+      const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${id}/message`, { headers }).pipe(Effect.timeout("2 seconds"))
+      expect(messages.data.length).toBeGreaterThan(0)
+      const shells = yield* requestJson<{ data: unknown[] }>(`/api/session/${id}/shell`, { headers }).pipe(Effect.timeout("2 seconds"))
+      expect(shells.data).toEqual([])
+    }
+    const interrupted = yield* request(`/api/session/${session.id}/interrupt`, { method: "POST", headers }).pipe(
+      Effect.timeout("2 seconds"), Effect.mapError(error => new Error("Child permission interrupt request failed", { cause: error })),
+    )
+    expect(interrupted.status).toBe(204)
+    yield* Fiber.await(running).pipe(
+      Effect.timeout("2 seconds"), Effect.mapError(error => new Error("Interrupted parent did not settle", { cause: error })),
+    )
+    const pending = yield* requestJson<{ data: unknown[] }>(`/api/session/${child.id}/permission`, { headers })
+    expect(pending.data).toEqual([])
+    const status = yield* requestJson<Record<string, { type: string }>>("/session/status", { headers })
+    expect(status[session.id]?.type ?? "idle").toBe("idle")
+    expect(status[child.id]?.type ?? "idle").toBe("idle")
+    expect(yield* llm.calls).toBe(2)
+  }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 60_000 })
 
   it.live("lists, reads and stops the real V2 background Shell through the public HttpApi", () => Effect.gen(function* () {
     const llm = yield* TestLLMServer

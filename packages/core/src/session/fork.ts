@@ -79,6 +79,12 @@ export const run = Effect.fn("SessionFork.run")(function* (
   const childID = input.id ?? SessionSchema.ID.create()
   const now = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis))
   const permissions = input.permissions ?? (yield* store.permissions(input.parent.id))
+  // Ordinary agents inherit the mode together with its rules. Workflow and
+  // internal forks retain their separately supplied permission policies.
+  const parent =
+    input.querySource.startsWith("agent:") && input.permissions === undefined
+      ? yield* store.get(input.parent.id)
+      : undefined
   const info = SessionV1.SessionInfo.make({
     id: childID,
     slug: Slug.create(),
@@ -100,6 +106,13 @@ export const run = Effect.fn("SessionFork.run")(function* (
       ...(rule.origin ? { origin: rule.origin } : {}),
     })),
     metadata: {
+      ...(parent?.metadata?.permissionMode !== undefined &&
+      parent.metadata.staticWorkflow === undefined &&
+      parent.metadata.dynamicWorkflow === undefined &&
+      input.metadata?.staticWorkflow === undefined &&
+      input.metadata?.dynamicWorkflow === undefined
+        ? { permissionMode: parent.metadata.permissionMode }
+        : {}),
       ...input.metadata,
       forkTranscript: SessionStore.ForkTranscript.make({
         messages: input.cacheSafeParams.forkContextMessages,

@@ -486,8 +486,12 @@ const recovery = Layer.succeed(
   SessionRecovery.Service,
   SessionRecovery.Service.of({ enabled: () => resumeInterruptedTurn }),
 )
+let snapshotCapture: Effect.Effect<Snapshot.ID | undefined> = Effect.succeed(undefined)
+const snapshots = Layer.effect(Snapshot.Service, Snapshot.Service.pipe(
+  Effect.map(service => ({ ...service, capture: () => snapshotCapture })),
+)).pipe(Layer.provide(Snapshot.noopLayer))
 const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, GoalTool.node]), [
-  [Snapshot.node, Snapshot.noopLayer],
+  [Snapshot.node, snapshots],
   [Global.node, testGlobal],
   [LayerNodePlatform.llmClient, client],
   [SessionRunnerModel.node, models],
@@ -504,7 +508,7 @@ const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node,
   [SessionRecovery.node, recovery],
 ])
 const taskRunnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, TaskTool.node]), [
-  [Snapshot.node, Snapshot.noopLayer],
+  [Snapshot.node, snapshots],
   [Global.node, testGlobal],
   [LayerNodePlatform.llmClient, client],
   [SessionRunnerModel.node, models],
@@ -585,7 +589,7 @@ const it = testEffect(
       [SkillV2.node, skills],
       [SkillGuidance.node, skillGuidance],
       [ReferenceGuidance.node, referenceGuidance],
-      [Snapshot.node, Snapshot.noopLayer],
+      [Snapshot.node, snapshots],
       [Global.node, testGlobal],
       [SessionExecution.node, execution],
       [Config.node, config],
@@ -639,7 +643,7 @@ const taskIt = testEffect(
       [SkillV2.node, skills],
       [SkillGuidance.node, skillGuidance],
       [ReferenceGuidance.node, referenceGuidance],
-      [Snapshot.node, Snapshot.noopLayer],
+      [Snapshot.node, snapshots],
       [Global.node, testGlobal],
       [SessionExecution.node, taskExecution],
       [Config.node, config],
@@ -733,6 +737,7 @@ const setup = Effect.gen(function* () {
     )
     .pipe(Effect.orDie)
   response = []
+  snapshotCapture = Effect.succeed(undefined)
   requests.length = 0
   systemBaseline = "Initial context"
   systemRemoved = false
@@ -2971,6 +2976,90 @@ describe("SessionRunnerLLM", () => {
       expect((yield* session.context(forked.session.id))[0]).toMatchObject({ type: "user", text: "Child prompt" })
     }),
   )
+
+  for (const cancel of [false, true]) {
+    it.effect(`settles tool usage ${cancel ? "without a new snapshot after interruption" : "with a snapshot after completion"}`, () => Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const captures: number[] = []
+      snapshotCapture = Effect.sync(() => { captures.push(Date.now()); return undefined })
+      toolExecutionGate = yield* Deferred.make<void>()
+      toolExecutionsStarted = yield* Deferred.make<void>()
+      toolExecutionsReady = 1
+      const streamed = yield* Deferred.make<void>()
+      responseStream = Stream.fromIterable([
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "snapshot-tool", name: "echo", input: { text: "Inspection" } }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls", usage: { inputTokens: 10, nonCachedInputTokens: 10, outputTokens: 3 } }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ]).pipe(Stream.ensuring(Deferred.succeed(streamed, undefined)))
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Inspect project" }), resume: false })
+      const running = yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread", maxTurns: 1 }).pipe(Effect.forkChild)
+      yield* Deferred.await(streamed)
+      yield* Deferred.await(toolExecutionsStarted)
+      if (cancel) yield* Fiber.interrupt(running)
+      if (!cancel) {
+        yield* Deferred.succeed(toolExecutionGate, undefined)
+        yield* Fiber.join(running)
+      }
+      expect(captures).toHaveLength(cancel ? 1 : 2)
+      const messages = yield* session.context(sessionID)
+      const assistant = messages.find(message => message.type === "assistant")
+      expect(assistant?.type === "assistant" ? assistant.tokens : undefined).toMatchObject({ input: 10, output: 3 })
+      const tool = assistant?.type === "assistant" ? assistant.content.find(part => part.type === "tool") : undefined
+      expect(tool?.type === "tool" ? tool.state.status : undefined).toBe(cancel ? "error" : "completed")
+    }))
+  }
+
+  for (const testCase of [
+    { label: "auto", mode: "auto", expected: "auto" },
+    { label: "default", mode: "default", expected: "default" },
+    { label: "accept edits", mode: "acceptEdits", expected: "acceptEdits" },
+    { label: "bypass", mode: "bypassPermissions", expected: "bypassPermissions" },
+    { label: "explicit child mode", mode: "auto", metadata: { permissionMode: "default" }, expected: "default" },
+    { label: "explicit child rules", mode: "auto", permissions: [], expected: undefined },
+    { label: "memory fork", mode: "auto", querySource: "session_memory", expected: undefined },
+    { label: "summary fork", mode: "auto", querySource: "agent_summary", expected: undefined },
+    { label: "Static Workflow parent", mode: "auto", parentMetadata: { staticWorkflow: {} }, expected: undefined },
+    { label: "Dynamic Workflow parent", mode: "auto", parentMetadata: { dynamicWorkflow: {} }, expected: undefined },
+    { label: "Static Workflow child", mode: "auto", metadata: { staticWorkflow: {} }, expected: undefined },
+    { label: "Dynamic Workflow child", mode: "auto", metadata: { dynamicWorkflow: {} }, expected: undefined },
+  ] as const) {
+    it.effect(`ordinary Agent fork permission inheritance: ${testCase.label}`, () => Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const database = yield* Database.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Parent task" }), resume: false })
+      response = fragmentFixture("text", "parent-answer", ["Ready"]).completeEvents
+      yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread" })
+      const parent = yield* store.get(sessionID)
+      if (!parent) return yield* Effect.die("Parent missing")
+      // The mode may change after the provider turn captured its parent snapshot.
+      yield* database.db.update(SessionTable).set({
+        metadata: { permissionMode: testCase.mode, ...("parentMetadata" in testCase ? testCase.parentMetadata : {}) },
+        permission: [{ permission: "bash", pattern: "*", action: "ask", origin: "mode" }],
+      }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+      response = fragmentFixture("text", "child-answer", ["Done"]).completeEvents
+      const child = yield* SessionFork.run({
+        parent,
+        prompt: Prompt.make({ text: "Child task" }),
+        cacheSafeParams: yield* runner.cacheSafeParams(sessionID),
+        querySource: "querySource" in testCase ? testCase.querySource ?? "agent:builtin:general" : "agent:builtin:general",
+        forkLabel: "permission-check",
+        metadata: "metadata" in testCase ? testCase.metadata : undefined,
+        permissions: "permissions" in testCase && testCase.permissions ? [...testCase.permissions] : undefined,
+        maxTurns: 1,
+      }, runner)
+      expect(child.session.metadata?.permissionMode).toBe(testCase.expected)
+      expect((yield* store.get(child.session.id))?.metadata?.permissionMode).toBe(testCase.expected)
+      expect(yield* store.permissions(child.session.id)).toEqual("permissions" in testCase ? [] : [
+        { action: "bash", resource: "*", effect: "ask", origin: "mode" },
+      ])
+    }))
+  }
 
   it.effect("registers Agent frontmatter hooks for the child lifecycle and clears them after the fork", () =>
     Effect.gen(function* () {

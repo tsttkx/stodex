@@ -2170,10 +2170,10 @@ const layer = Layer.effect(
           }
           if (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) yield* FiberSet.clear(toolFibers)
           const settled = yield* restore(awaitToolFibers(toolFibers)).pipe(Effect.exit)
-          if (
+          const interrupted =
             (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) ||
             (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
-          ) {
+          if (interrupted) {
             yield* FiberSet.clear(toolFibers)
             yield* withPublication(publisher.failUnsettledTools("Tool execution interrupted"))
             if (publisher.hasActiveAssistant())
@@ -2218,7 +2218,9 @@ const layer = Layer.effect(
               }),
             )
             if (cacheBreak) yield* Effect.logDebug(cacheBreak.summary)
-            const endSnapshot = yield* snapshots.capture()
+            // Cancellation must persist usage and settle tools without starting
+            // another Git scan in this uninterruptible cleanup path.
+            const endSnapshot = interrupted ? undefined : yield* snapshots.capture()
             const files =
               startSnapshot && endSnapshot
                 ? yield* snapshots
