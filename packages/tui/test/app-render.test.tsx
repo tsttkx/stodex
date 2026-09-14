@@ -1217,6 +1217,53 @@ test.each([
   }
 })
 
+test.each([false, true])("model picker switches back to the original model without session update events (reasoning: %s)", async (reasoning) => {
+  const current = { ...session("model-roundtrip", "Model roundtrip"), model: { providerID: "test", id: "first", ...(reasoning ? { variant: "high" } : {}) } }
+  const fallback = agentsFetch()
+  const sent: string[] = []
+  let selected = "first"
+  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
+    const value = request instanceof Request ? request : new Request(request, init)
+    const pathname = new URL(value.url).pathname
+    if (pathname === "/session") return Response.json([current])
+    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Model roundtrip")])
+    if (pathname === "/config/providers") return Response.json({ providers: [{ id: "test", name: "Test", models: {
+      first: { id: "first", name: "First Model", variants: reasoning ? { high: {} } : {}, limit: { context: 100000 } },
+      second: { id: "second", name: "Second Model", variants: reasoning ? { high: {} } : {}, limit: { context: 100000 } },
+    } }], default: {} })
+    if (pathname === `/api/session/${current.id}/model`) {
+      selected = (await value.json()).model.id
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === `/api/session/${current.id}/prompt`) {
+      sent.push(selected)
+      return new Response(null, { status: 204 })
+    }
+    return fallback(value)
+  } })
+  const command = (value: string) => { for (const character of value) harness.stdin.write(character); harness.stdin.write("\r") }
+  try {
+    await waitForFrame(harness, frame => frame.includes("Modelroundtrip"))
+    command("/model")
+    await waitForFrame(harness, frame => frame.includes("Selectmodel"))
+    harness.stdin.write("\u001b[B")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.modelID === "test/second")
+    command("First request")
+    await waitFor(() => sent.length === 1)
+    command("/model")
+    await waitForFrame(harness, frame => frame.includes("Selectmodel"))
+    harness.stdin.write("\u001b[A")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.modelID === "test/first")
+    command("Second request")
+    await waitFor(() => sent.length === 2)
+    expect(sent).toEqual(["second", "first"])
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+}, 20_000)
+
 test.each([false, true])("compact synchronizes the selected model before execution (switch failure: %s)", async (fail) => {
   const current = { ...session("compact-model", "Compact model"), model: { providerID: "test", id: "old" } }
   const fallback = agentsFetch()

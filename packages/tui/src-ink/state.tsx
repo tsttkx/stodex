@@ -412,6 +412,29 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const memoryPanelData = useRef<Promise<MemoryPanelData> | undefined>(undefined)
   const relatedSessionIDs = useRef(new Set<string>())
   const relatedRootSessionID = useRef<string | undefined>(undefined)
+  const modelUpdates = useRef(new Map<string, Promise<void>>())
+
+  const withSessionModel = useCallback(
+    (sessionID: string, model: NonNullable<Session["model"]>, run?: () => Promise<unknown>) => {
+      // Session list snapshots may predate a V2 model switch. Let the server
+      // reconcile the choice, and order pending effort changes before sending.
+      const request = (modelUpdates.current.get(sessionID) ?? Promise.resolve()).then(async () => {
+        await client.v2.session.switchModel({ sessionID, model }, { throwOnError: true })
+        store.setState((current) => ({
+          ...current,
+          sessions: current.sessions.map((session) => session.id === sessionID ? { ...session, model } : session),
+        }))
+        await run?.()
+      })
+      const settled = request.then(() => undefined, () => undefined)
+      modelUpdates.current.set(sessionID, settled)
+      void settled.then(() => {
+        if (modelUpdates.current.get(sessionID) === settled) modelUpdates.current.delete(sessionID)
+      })
+      return request
+    },
+    [client, store],
+  )
 
   const syncSessionPermission = useCallback(
     (target: string, state = store.getState()) => {
@@ -1672,6 +1695,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         }))
         return
       }
+      if (event.type === "session.next.model.switched") {
+        store.setState((current) => ({
+          ...current,
+          sessions: current.sessions.map((session) => session.id === event.properties.sessionID
+            ? { ...session, model: event.properties.model }
+            : session),
+        }))
+        return
+      }
       if (event.type === "session.deleted") {
         setCompactionProgress(store, event.properties.info.id)
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, null)
@@ -2334,18 +2366,21 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ? syncSessionPermission(target, current)
           : Promise.resolve()
       if (command) {
+        const execute = () => client.session.command({
+          runtime: "v2",
+          sessionID: target,
+          command: command.name,
+          arguments: text.slice(first.length).trimStart(),
+          agent: agent.name,
+          model: `${model.providerID}/${model.modelID}`,
+          variant,
+        }, { throwOnError: true })
         void permission
-          .then(() =>
-            client.session.command({
-              runtime: "v2",
-              sessionID: target,
-              command: command.name,
-              arguments: text.slice(first.length).trimStart(),
-              agent: agent.name,
-              model: `${model.providerID}/${model.modelID}`,
-              variant,
-            }, { throwOnError: true }),
-          )
+          .then(async () => {
+            if (!explicitTarget && current.sessionID)
+              await withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant })
+            await execute()
+          })
           .catch((error) => store.setState((state) => ({ ...state, error: errorMessage(error) })))
         return
       }
@@ -2401,26 +2436,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       }
       void permission
         .then(async () => {
-          // Claude applies the selected effort to the next provider turn.
-          // V2 owns that choice on the Session, not on PromptInput; use the
-          // same switchModel boundary as the CLI before admitting the prompt.
-          const sessionModel = current.sessions.find((session) => session.id === target)?.model
-          if (
-            !explicitTarget &&
-            current.sessionID &&
-            (sessionModel?.providerID !== model.providerID ||
-              sessionModel?.id !== model.modelID ||
-              sessionModel?.variant !== variant)
-          ) {
-            await client.v2.session.switchModel(
-              {
-                sessionID: target,
-                model: { providerID: model.providerID, id: model.modelID, variant },
-              },
-              { throwOnError: true },
-            )
-          }
-          await client.v2.session.prompt(
+          const prompt = () => client.v2.session.prompt(
             {
               sessionID: target,
               id: messageID,
@@ -2429,6 +2445,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             },
             { throwOnError: true },
           )
+          await (!explicitTarget && current.sessionID
+            ? withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant }, prompt)
+            : prompt())
           const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
           replies.add(messageID)
           sessionReplyReconciliations.current.set(target, replies)
@@ -2453,7 +2472,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           }))
         })
     },
-    [client, input.directory, input.fetch, input.headers, input.url, store, syncSessionPermission],
+    [client, input.directory, input.fetch, input.headers, input.url, store, syncSessionPermission, withSessionModel],
   )
 
   const abortSession = useCallback(
@@ -2508,20 +2527,16 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     compactRequests.current.set(sessionID, request)
     setCompactionProgress(store, sessionID, "compact")
     const model = selectModel(current)
-    const sessionModel = current.sessions.find((session) => session.id === sessionID)?.model
     const variant = supportedVariant(model, current.variant)
     await (
-      model &&
-      (sessionModel?.providerID !== model.providerID ||
-        sessionModel?.id !== model.modelID ||
-        sessionModel?.variant !== variant)
-        ? client.v2.session.switchModel(
-            { sessionID, model: { providerID: model.providerID, id: model.modelID, variant } },
-            { throwOnError: true },
+      model
+        ? withSessionModel(
+            sessionID,
+            { providerID: model.providerID, id: model.modelID, variant },
           )
         : Promise.resolve()
     )
-      .then(() => (request.cancelled ? undefined : client.v2.session.compact({ sessionID }, { throwOnError: true })))
+      .then(() => request.cancelled ? undefined : client.v2.session.compact({ sessionID }, { throwOnError: true }))
       .then(() => loadSession(sessionID, true))
       .catch((error) =>
         store.setState((current) =>
@@ -2535,7 +2550,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         compactRequests.current.delete(sessionID)
         setCompactionProgress(store, sessionID)
       })
-  }, [client, loadSession, store])
+  }, [client, loadSession, store, withSessionModel])
 
   const validateDirectory = useCallback(
     async (directory: string) => {
@@ -2760,25 +2775,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         const next = supportedVariant(model, variant)
         store.setState((state) => ({ ...state, variant: next }))
         if (!current.sessionID || !model) return
-        const sessionModel = current.sessions.find((session) => session.id === current.sessionID)?.model
-        if (
-          sessionModel?.providerID === model.providerID &&
-          sessionModel?.id === model.modelID &&
-          sessionModel?.variant === next
-        ) {
-          return
-        }
-        void client.v2.session
-          .switchModel(
-            {
-              sessionID: current.sessionID,
-              model: { providerID: model.providerID, id: model.modelID, variant: next },
-            },
-            { throwOnError: true },
-          )
-          .catch((error) => {
-            store.setState((state) => ({ ...state, error: errorMessage(error) }))
-          })
+        void withSessionModel(
+          current.sessionID,
+          { providerID: model.providerID, id: model.modelID, variant: next },
+        ).catch((error) => {
+          store.setState((state) => ({ ...state, error: errorMessage(error) }))
+        })
       },
       cyclePermissionMode: () => {
         const current = store.getState()
@@ -2920,6 +2922,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       sideQuestion,
       store,
       syncSessionPermission,
+      withSessionModel,
       toggleEditorMode,
       updateAgent,
       updateConfig,

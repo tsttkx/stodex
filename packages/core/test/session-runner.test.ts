@@ -2833,6 +2833,31 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("manual model switches reach the provider body when switching away and back", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      response = [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.textStart({ id: "reply" }),
+        LLMEvent.textDelta({ id: "reply", text: "Done" }),
+        LLMEvent.textEnd({ id: "reply" }),
+        LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+        LLMEvent.finish({ reason: "stop" }),
+      ]
+      for (const id of ["fake-model", "replacement", "fake-model"]) {
+        yield* session.switchModel({ sessionID, model: { providerID: ProviderV2.ID.make("fake"), id: ModelV2.ID.make(id) } })
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: `Reply using ${id}` }), resume: false })
+        yield* session.resume(sessionID)
+      }
+      expect(requests.map(request => String(request.model.id))).toEqual(["fake-model", "replacement", "fake-model"])
+      const compiled = yield* Effect.forEach(requests, request => LLMClient.prepare(request))
+      expect(compiled.map(request => request.body)).toMatchObject([
+        { model: "fake-model" }, { model: "replacement" }, { model: "fake-model" },
+      ])
+    }),
+  )
+
   it.effect("rejects a fallback model equal to the selected main model", () =>
     Effect.gen(function* () {
       yield* setup
