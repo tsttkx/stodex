@@ -2011,6 +2011,86 @@ test("concurrent V2 text deltas stay live-only instead of reloading message hist
   }
 })
 
+test("a new session accepts input after its first plain reply without loading syntax highlighting", async () => {
+  const current = session("first-plain-reply", "First reply")
+  const fallback = agentsFetch()
+  const prompts: { id: string; prompt: { text: string } }[] = []
+  const recap = Promise.withResolvers<Response>()
+  let created = false
+  let recapRequested = false
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session" && value.method === "POST") {
+        created = true
+        return Response.json(current)
+      }
+      if (pathname === "/session") return Response.json(created ? [current] : [])
+      if (pathname === "/global/config") return Response.json({ showRecaps: true, showTurnDuration: true })
+      if (pathname === `/api/session/${current.id}/prompt`) {
+        prompts.push(await value.json())
+        return new Response(null, { status: 204 })
+      }
+      if (pathname.endsWith("/btw")) {
+        recapRequested = true
+        return recap.promise
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    const loadedHighlighters = Object.keys(require.cache).filter(file => /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file))
+    for (const character of "hello") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => prompts.length === 1)
+    emit({ directory: "D:\\techCode", payload: {
+      id: "first-prompted", type: "session.next.prompted",
+      properties: { timestamp: Date.now(), sessionID: current.id, messageID: prompts[0]!.id, text: "hello" },
+    } })
+    emit({ directory: "D:\\techCode", payload: {
+      id: "first-step", type: "session.next.step.started",
+      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", agent: "general", model: { providerID: "test", id: "model" } },
+    } })
+    await waitFor(() => harness.appState()?.liveActivity[current.id]?.mode === "requesting")
+    emit({ directory: "D:\\techCode", payload: {
+      id: "first-text", type: "session.next.text.ended",
+      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", textID: "greeting", text: "你好！有什么需要我帮你处理的吗？" },
+    } })
+    const completed = performance.now()
+    emit({ directory: "D:\\techCode", payload: {
+      id: "first-ended", type: "session.next.step.ended",
+      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", finish: "stop", cost: 0, tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } } },
+    } })
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    harness.stdin.write("NEXT_INPUT")
+    await waitForFrame(harness, frame => frame.includes("NEXT_INPUT") && frame.includes("你好！有什么需要我帮你处理的吗？"))
+    const inputLatency = performance.now() - completed
+    await waitFor(() => recapRequested)
+    await waitForFrame(harness, frame => frame.includes("Workedfor"))
+    recap.resolve(Response.json("Ready for your next task."))
+    await waitForFrame(harness, frame => frame.includes("recap:Readyforyournexttask."))
+    // The parent starts this case in a fresh process: a warmed module cache
+    // would hide the synchronous language-registry initialization regression.
+    if (process.env.STODEX_TEST_COLD_REPLY === "1") {
+      expect(loadedHighlighters.some(file => file.includes("cli-highlight"))).toBe(false)
+      expect(Object.keys(require.cache).filter(file => /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file))).toEqual(loadedHighlighters)
+      console.log(`FIRST_REPLY_OK input=${Math.round(inputLatency)}ms`)
+    }
+    harness.stdin.write("\r")
+    await waitFor(() => prompts.length === 2)
+    expect(prompts[1]!.prompt.text).toBe("NEXT_INPUT")
+  } finally {
+    recap.resolve(Response.json(""))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("V2 step completion finalizes text after an empty projection at text start", async () => {
   const current = session("v2-text-completion", "V2 text completion")
   const userMessageID = "message-v2-user"

@@ -31,9 +31,7 @@ const tokenCache = new Map<string, Token[]>();
 // One pass instead of 10× includes scans.
 const MD_SYNTAX_RE = /[#*`|[>\-_~]|\n\n|^\d+\. |\n\d+\. /;
 function hasMarkdownSyntax(s: string): boolean {
-  // Sample first 500 chars — if markdown exists it's usually early (headers,
-  // code fence, list). Long tool outputs are mostly plain text tails.
-  return MD_SYNTAX_RE.test(s.length > 500 ? s.slice(0, 500) : s);
+  return MD_SYNTAX_RE.test(s);
 }
 function cachedLexer(content: string): Token[] {
   // Fast path: plain text with no markdown syntax → single paragraph token.
@@ -82,7 +80,17 @@ export function Markdown(props: Props): React.ReactNode {
   3: (React.JSX.Element);
 };
   const settings = useSettings();
-  if (settings.syntaxHighlightingDisabled) {
+  // A lazy import still evaluates on the input thread. Plain replies, lists,
+  // tables, and inline code do not need the code-block language registry.
+  const needsHighlight = useMemo(() => {
+    configureMarked();
+    let found = false;
+    marked.walkTokens(cachedLexer(stripPromptXMLTags(props.children)), token => {
+      if (token.type === 'code') found = true;
+    });
+    return found;
+  }, [props.children]);
+  if (settings.syntaxHighlightingDisabled || !needsHighlight) {
     let t0;
     if ($[0] !== props) {
       t0 = <MarkdownBody {...props} highlight={null} />;
