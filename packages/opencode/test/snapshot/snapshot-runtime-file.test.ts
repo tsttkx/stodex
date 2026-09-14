@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer, Option } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { AppProcess } from "@opencode-ai/core/process"
@@ -271,8 +271,14 @@ it.instance(
       const lock = path.join(requireGitdir(), "index.lock")
       yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(lock, { force: true })))
       observed.beforeDrop = () => fs.writeFile(lock, "busy", { flag: "wx" })
-      yield* snapshot.restore(historical)
+      const outcome = yield* Effect.exit(snapshot.restore(historical))
       observed.beforeDrop = undefined
+      expect(Exit.isFailure(outcome)).toBe(true)
+      if (!Exit.isFailure(outcome)) return
+      const error = Option.getOrThrow(Cause.findErrorOption(outcome.cause))
+      expect(error).toBeInstanceOf(Snapshot.RestoreError)
+      expect(error.snapshot).toBe(historical)
+      expect(error.message).toContain("index.lock")
       expect(observed.checkouts).toBe(0)
       expect(observed.errors.some((error) => error.includes("index.lock"))).toBe(true)
       expect(yield* snapshot.track()).toBeUndefined()

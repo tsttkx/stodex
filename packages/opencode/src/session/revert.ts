@@ -18,8 +18,10 @@ export const RevertInput = Schema.Struct({
 export type RevertInput = Schema.Schema.Type<typeof RevertInput>
 
 export interface Interface {
-  readonly revert: (input: RevertInput) => Effect.Effect<Session.Info, Session.BusyError>
-  readonly unrevert: (input: { sessionID: SessionID }) => Effect.Effect<Session.Info, Session.BusyError>
+  readonly revert: (input: RevertInput) => Effect.Effect<Session.Info, Session.BusyError | Snapshot.RestoreError>
+  readonly unrevert: (input: {
+    sessionID: SessionID
+  }) => Effect.Effect<Session.Info, Session.BusyError | Snapshot.RestoreError>
   readonly cleanup: (session: Session.Info) => Effect.Effect<void>
 }
 

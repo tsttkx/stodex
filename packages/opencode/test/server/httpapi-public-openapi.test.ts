@@ -276,6 +276,13 @@ describe("PublicApi OpenAPI v2 errors", () => {
     }
   })
 
+  test("documents legacy snapshot restore failures", () => {
+    const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
+    for (const route of ["/session/{sessionID}/revert", "/session/{sessionID}/unrevert"]) {
+      expect(componentName(responseRef(spec.paths[route]?.post?.responses?.["500"]) ?? "")).toMatch(/^UnknownError\d*$/)
+    }
+  })
+
   test("documents permission and question not-found errors", () => {
     const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
 

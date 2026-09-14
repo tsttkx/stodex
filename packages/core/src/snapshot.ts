@@ -11,6 +11,7 @@ import { Global } from "./global"
 import { Location } from "./location"
 import { AbsolutePath, RelativePath } from "./schema"
 import { Hash } from "./util/hash"
+import { SnapshotFiles } from "./snapshot-files"
 
 export const ID = Schema.String.pipe(Schema.brand("Snapshot.ID"))
 export type ID = typeof ID.Type
@@ -136,6 +137,7 @@ const layer = Layer.effect(
             scopes: [yield* scope()],
             ignores: source,
             maximumUntrackedFileBytes: 2 * 1024 * 1024,
+            exclude: SnapshotFiles.exclude,
           }),
         )
       }).pipe(
@@ -151,16 +153,19 @@ const layer = Layer.effect(
     const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
       const comparison = yield* compare("files", input)
       const files = yield* git.tree.files(comparison).pipe(Effect.mapError((cause) => failure("files", cause)))
-      if (!source) return files
+      if (!source) return files.filter((file) => !SnapshotFiles.isRuntimeFile(file))
       const ignored = yield* git.index
         .ignored({ repository: source, paths: files })
         .pipe(Effect.mapError((cause) => failure("files", cause)))
-      return files.filter((file) => !ignored.has(file))
+      return files.filter((file) => !ignored.has(file) && !SnapshotFiles.isRuntimeFile(file))
     })
 
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {
       const comparison = yield* compare("diff", input)
-      const files = yield* git.tree.files(comparison).pipe(Effect.mapError((cause) => failure("diff", cause)))
+      // Resolve selectors through Git before filtering concrete files; a directory or glob can contain runtime entries.
+      const files = yield* git.tree
+        .files({ ...comparison, paths: input.paths })
+        .pipe(Effect.mapError((cause) => failure("diff", cause)))
       const ignored = source
         ? yield* git.index
             .ignored({ repository: source, paths: files })
@@ -170,7 +175,8 @@ const layer = Layer.effect(
         .diff({
           ...comparison,
           context: input.context,
-          paths: (input.paths ?? files).filter((file) => !ignored.has(file)),
+          literalPaths: true,
+          paths: files.filter((file) => !ignored.has(file) && !SnapshotFiles.isRuntimeFile(file)),
         })
         .pipe(Effect.mapError((cause) => failure("diff", cause)))
     })
@@ -181,7 +187,19 @@ const layer = Layer.effect(
         const absolute = path.resolve(worktree, file)
         if (!FSUtil.contains(worktree, absolute))
           return yield* new Error({ operation, message: `Path escapes the project: ${file}` })
-        files.set(file, Git.TreeID.make(snapshot))
+        const native = path.relative(worktree, absolute)
+        const relative = RelativePath.make(
+          (process.platform === "win32" ? native.replaceAll("\\", "/") : native) || ".",
+        )
+        if (SnapshotFiles.isRuntimeFile(relative)) continue
+        const current = yield* fs.stat(absolute).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        const link =
+          current?.type === "Directory"
+            ? yield* fs.readLink(absolute).pipe(Effect.catch(() => Effect.succeed(undefined)))
+            : undefined
+        if (current?.type === "Directory" && link === undefined)
+          return yield* new Error({ operation, message: `Snapshot restore requires a file path: ${file}` })
+        files.set(relative, Git.TreeID.make(snapshot))
       }
       return files
     })
@@ -196,6 +214,7 @@ const layer = Layer.effect(
           scopes: Array.from(files.keys()),
           ignores: source,
           maximumUntrackedFileBytes: 2 * 1024 * 1024,
+          exclude: SnapshotFiles.exclude,
         })
         .pipe(Effect.mapError((cause) => failure("preview", cause)))
       return yield* git.tree
@@ -204,6 +223,7 @@ const layer = Layer.effect(
           current,
           files,
           context: input.context,
+          exclude: SnapshotFiles.exclude,
         })
         .pipe(Effect.mapError((cause) => failure("preview", cause)))
     })
@@ -212,14 +232,14 @@ const layer = Layer.effect(
       if (!(yield* enabled())) return yield* new Error({ operation: "restore", message: "Snapshots are disabled" })
       const repo = yield* repository().pipe(Effect.mapError((cause) => failure("restore", cause)))
       yield* git.tree
-        .restore({ repository: repo, files: yield* plan("restore", input) })
+        .restore({ repository: repo, files: yield* plan("restore", input), exclude: SnapshotFiles.exclude })
         .pipe(Effect.mapError((cause) => failure("restore", cause)))
     })
 
     const checkout = Effect.fn("Snapshot.checkout")(function* (snapshot: ID) {
       const repo = yield* repository().pipe(Effect.mapError((cause) => failure("restore", cause)))
       yield* git.tree
-        .checkout({ repository: repo, tree: Git.TreeID.make(snapshot) })
+        .checkout({ repository: repo, tree: Git.TreeID.make(snapshot), exclude: SnapshotFiles.exclude })
         .pipe(Effect.mapError((cause) => failure("restore", cause)))
     })
 

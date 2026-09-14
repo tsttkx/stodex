@@ -2313,6 +2313,58 @@ describe("session HttpApi", () => {
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )
+
+  for (const operation of ["revert", "unrevert"] as const) {
+    it.instance(
+      `${operation} reports snapshot restore failure and permits retry without losing revert state`,
+      () =>
+        Effect.gen(function* () {
+          const test = yield* TestInstance
+          const sessions = yield* Session.Service
+          const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+          const session = yield* createSession({ title: "restore failure" })
+          const first = yield* createTextMessage(session.id, "first turn")
+          const second = yield* createTextMessage(session.id, "second turn")
+          const source = Bun.file(path.join(test.directory, "source.txt"))
+          yield* Effect.promise(() => Bun.write(source, "current source\n"))
+          const reverted = yield* requestJson<Session.Info>(pathFor(SessionPaths.revert, { sessionID: session.id }), {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ messageID: second.info.id }),
+          })
+          if (!reverted.revert?.snapshot) throw new Error("Expected a real saved snapshot")
+
+          const damaged = { ...reverted.revert, snapshot: "missing-snapshot-tree" }
+          yield* sessions.setRevert({ sessionID: session.id, revert: damaged, summary: reverted.summary })
+          const url = pathFor(SessionPaths[operation], { sessionID: session.id })
+          const init = {
+            method: "POST",
+            headers,
+            body: operation === "revert" ? JSON.stringify({ messageID: first.info.id }) : undefined,
+          }
+          const failure = yield* request(url, init)
+          expect(failure.status).toBe(500)
+          expect(yield* responseJson(failure)).toEqual({
+            _tag: "UnknownError",
+            message: expect.stringContaining("Failed to read snapshot tree:"),
+          })
+          expect((yield* sessions.get(session.id)).revert).toEqual(damaged)
+          expect((yield* sessions.messages({ sessionID: session.id })).map((message) => message.info.id)).toEqual([
+            first.info.id,
+            second.info.id,
+          ])
+          expect(yield* Effect.promise(() => source.text())).toBe("current source\n")
+
+          yield* sessions.setRevert({ sessionID: session.id, revert: reverted.revert, summary: reverted.summary })
+          const retried = yield* requestJson<Session.Info>(url, init)
+          expect(retried.id).toBe(session.id)
+          expect(retried.revert?.messageID).toBe(operation === "revert" ? first.info.id : undefined)
+          expect(yield* Effect.promise(() => source.text())).toBe("current source\n")
+        }),
+      { git: true, config: { formatter: false, lsp: false } },
+      30_000,
+    )
+  }
 })
 
 

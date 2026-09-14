@@ -9,7 +9,7 @@ import { FSUtil } from "./fs-util"
 import { AppProcess } from "./process"
 import { makeGlobalNode } from "./effect/app-node"
 import { File } from "./file"
-import { KeyedMutex } from "./effect/keyed-mutex"
+import { GitLock } from "./git-lock"
 
 export class Repository extends Schema.Class<Repository>("Git.Repository")({
   worktree: AbsolutePath,
@@ -22,6 +22,12 @@ export type ChangeSet = typeof ChangeSet.Type
 
 export const TreeID = Schema.String.pipe(Schema.brand("Git.TreeID"))
 export type TreeID = typeof TreeID.Type
+
+/** Explicit exclusions supplied by a tree owner; generic Git has no runtime-file policy. */
+export interface Exclude {
+  readonly pathspecs: readonly string[]
+  readonly matches: (file: string) => boolean
+}
 
 export class OperationError extends Schema.TaggedErrorClass<OperationError>()("Git.OperationError", {
   operation: Schema.Literals([
@@ -130,6 +136,7 @@ export interface Interface {
       scope: RelativePath
       ignores?: Repository
       maximumUntrackedFileBytes?: number
+      exclude?: Exclude
     }) => Effect.Effect<{ readonly skipped: readonly RelativePath[] }, OperationError>
     readonly ignored: (input: {
       repository: Repository
@@ -142,12 +149,14 @@ export interface Interface {
       scopes: readonly RelativePath[]
       ignores?: Repository
       maximumUntrackedFileBytes?: number
+      exclude?: Exclude
     }) => Effect.Effect<TreeID, OperationError>
     readonly write: (repository: Repository) => Effect.Effect<TreeID, OperationError>
     readonly files: (input: {
       repository: Repository
       from: TreeID
       to: TreeID
+      paths?: readonly RelativePath[]
     }) => Effect.Effect<readonly RelativePath[], OperationError>
     readonly diff: (input: {
       repository: Repository
@@ -155,18 +164,25 @@ export interface Interface {
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      literalPaths?: boolean
     }) => Effect.Effect<readonly File.Diff[], OperationError>
     readonly preview: (input: {
       repository: Repository
       current: TreeID
       files: ReadonlyMap<RelativePath, TreeID>
       context?: number
+      exclude?: Exclude
     }) => Effect.Effect<readonly File.Diff[], OperationError>
     readonly restore: (input: {
       repository: Repository
       files: ReadonlyMap<RelativePath, TreeID>
+      exclude?: Exclude
     }) => Effect.Effect<void, OperationError>
-    readonly checkout: (input: { repository: Repository; tree: TreeID }) => Effect.Effect<void, OperationError>
+    readonly checkout: (input: {
+      repository: Repository
+      tree: TreeID
+      exclude?: Exclude
+    }) => Effect.Effect<void, OperationError>
   }
 }
 
@@ -177,9 +193,8 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const proc = yield* AppProcess.Service
-    const locks = KeyedMutex.makeUnsafe<string>()
     const locked = <A, E, R>(repository: Repository, effect: Effect.Effect<A, E, R>) =>
-      locks.withLock(repository.gitDirectory)(effect)
+      GitLock.withLock(repository.gitDirectory)(effect)
 
     const discover = Effect.fn("Git.repo.discover")(function* (input: AbsolutePath) {
       const dotgit = yield* fs.up({ targets: [".git"], start: input }).pipe(
@@ -356,74 +371,101 @@ const layer = Layer.effect(
       })
     })
 
-    const create = Effect.fn("Git.repo.create")(function* (input: {
-      worktree: AbsolutePath
-      gitDirectory: AbsolutePath
-      seed?: Repository
-    }) {
-      yield* fs.ensureDir(input.gitDirectory).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OperationError({
-              operation: "create",
-              directory: input.gitDirectory,
-              message: "Failed to create Git storage",
-              cause,
-            }),
+    const create = Effect.fn("Git.repo.create")(
+      (input: { worktree: AbsolutePath; gitDirectory: AbsolutePath; seed?: Repository }) =>
+        GitLock.withLock(input.gitDirectory)(
+          Effect.gen(function* () {
+            const repository = new Repository({
+              worktree: input.worktree,
+              gitDirectory: input.gitDirectory,
+              commonDirectory: input.gitDirectory,
+            })
+            // A different Snapshot implementation may have initialized this index while we waited.
+            if (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD"))) return repository
+            yield* fs.ensureDir(input.gitDirectory).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OperationError({
+                    operation: "create",
+                    directory: input.gitDirectory,
+                    message: "Failed to create Git storage",
+                    cause,
+                  }),
+              ),
+            )
+            yield* repositoryOperation("create", repository, ["init"])
+            yield* Effect.forEach(
+              [
+                ["core.autocrlf", "false"],
+                ["core.longpaths", "true"],
+                ["core.symlinks", "true"],
+                ["core.fsmonitor", "false"],
+                ["feature.manyFiles", "true"],
+                ["index.version", "4"],
+                ["index.threads", "true"],
+                ["core.untrackedCache", "true"],
+              ],
+              ([key, value]) => repositoryOperation("create", repository, ["config", key, value]),
+              { discard: true },
+            )
+            if (!input.seed) return repository
+            yield* fs.ensureDir(path.join(input.gitDirectory, "objects", "info")).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OperationError({
+                    operation: "create",
+                    directory: input.gitDirectory,
+                    message: "Failed to configure shared Git objects",
+                    cause,
+                  }),
+              ),
+            )
+            yield* fs
+              .writeFileString(
+                path.join(input.gitDirectory, "objects", "info", "alternates"),
+                path.join(input.seed.commonDirectory, "objects") + "\n",
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OperationError({
+                      operation: "create",
+                      directory: input.gitDirectory,
+                      message: "Failed to configure shared Git objects",
+                      cause,
+                    }),
+                ),
+              )
+            yield* fs
+              .copyFile(path.join(input.seed.gitDirectory, "index"), path.join(input.gitDirectory, "index"))
+              .pipe(Effect.catch(() => Effect.void))
+            return repository
+          }),
         ),
+    )
+
+    const purge = Effect.fnUntraced(function* (
+      repository: Repository,
+      exclude: Exclude | undefined,
+      operation: "refresh" | "restore",
+    ) {
+      if (!exclude) return
+      // Inspect the entire index: a seeded or historical entry can be outside today's capture scope.
+      const cached = yield* repositoryOperation(operation, repository, [
+        "ls-files",
+        "--cached",
+        "-z",
+        "--",
+        ...exclude.pathspecs,
+      ])
+      const files = cached.text.split("\0").filter((file) => file && exclude.matches(file))
+      if (!files.length) return
+      yield* repositoryOperation(
+        operation,
+        repository,
+        ["rm", "--cached", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        { stdin: files.map((file) => `:(top,literal)${file}`).join("\0") + "\0" },
       )
-      const repository = new Repository({
-        worktree: input.worktree,
-        gitDirectory: input.gitDirectory,
-        commonDirectory: input.gitDirectory,
-      })
-      yield* repositoryOperation("create", repository, ["init"])
-      yield* Effect.forEach(
-        [
-          ["core.autocrlf", "false"],
-          ["core.longpaths", "true"],
-          ["core.symlinks", "true"],
-          ["core.fsmonitor", "false"],
-          ["feature.manyFiles", "true"],
-          ["index.version", "4"],
-          ["index.threads", "true"],
-          ["core.untrackedCache", "true"],
-        ],
-        ([key, value]) => repositoryOperation("create", repository, ["config", key, value]),
-        { discard: true },
-      )
-      if (!input.seed) return repository
-      yield* fs.ensureDir(path.join(input.gitDirectory, "objects", "info")).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OperationError({
-              operation: "create",
-              directory: input.gitDirectory,
-              message: "Failed to configure shared Git objects",
-              cause,
-            }),
-        ),
-      )
-      yield* fs
-        .writeFileString(
-          path.join(input.gitDirectory, "objects", "info", "alternates"),
-          path.join(input.seed.commonDirectory, "objects") + "\n",
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OperationError({
-                operation: "create",
-                directory: input.gitDirectory,
-                message: "Failed to configure shared Git objects",
-                cause,
-              }),
-          ),
-        )
-      yield* fs
-        .copyFile(path.join(input.seed.gitDirectory, "index"), path.join(input.gitDirectory, "index"))
-        .pipe(Effect.catch(() => Effect.void))
-      return repository
     })
 
     const refresh = Effect.fn("Git.index.refresh")(function* (input: {
@@ -431,6 +473,7 @@ const layer = Layer.effect(
       scope: RelativePath
       ignores?: Repository
       maximumUntrackedFileBytes?: number
+      exclude?: Exclude
     }) {
       const list = (args: string[]) =>
         repositoryOperation("refresh", input.repository, args).pipe(
@@ -443,7 +486,7 @@ const layer = Layer.effect(
         ],
         { concurrency: 2 },
       )
-      const candidates = Array.from(new Set([...tracked, ...untracked]))
+      const candidates = Array.from(new Set([...tracked, ...untracked])).filter((file) => !input.exclude?.matches(file))
       if (!candidates.length) return { skipped: [] }
       const ignored = input.ignores
         ? new Set(
@@ -476,14 +519,14 @@ const layer = Layer.effect(
           "refresh",
           input.repository,
           ["rm", "--cached", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
-          { stdin: remove.join("\0") + "\0" },
+          { stdin: remove.map((file) => `:(top,literal)${file}`).join("\0") + "\0" },
         )
       if (stage.length)
         yield* repositoryOperation(
           "refresh",
           input.repository,
           ["add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"],
-          { stdin: stage.join("\0") + "\0" },
+          { stdin: stage.map((file) => `:(top,literal)${file}`).join("\0") + "\0" },
         )
       return { skipped }
     })
@@ -537,10 +580,12 @@ const layer = Layer.effect(
         scopes: readonly RelativePath[]
         ignores?: Repository
         maximumUntrackedFileBytes?: number
+        exclude?: Exclude
       }) =>
         locked(
           input.repository,
           Effect.gen(function* () {
+            yield* purge(input.repository, input.exclude, "refresh")
             yield* Effect.forEach(input.scopes, (scope) => refresh({ ...input, scope }), { discard: true })
             return yield* writeTree(input.repository)
           }),
@@ -551,13 +596,16 @@ const layer = Layer.effect(
       repository: Repository
       from: TreeID
       to: TreeID
+      paths?: readonly RelativePath[]
     }) {
+      if (input.paths?.length === 0) return []
       return (yield* repositoryOperation("list_files", input.repository, [
         "diff",
         "--name-only",
         "-z",
         input.from,
         input.to,
+        ...(input.paths ? ["--", ...input.paths] : []),
       ])).text
         .split("\0")
         .filter(Boolean)
@@ -570,6 +618,7 @@ const layer = Layer.effect(
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      literalPaths?: boolean
     }) {
       const paths = input.paths ?? (yield* treeFiles(input))
       return yield* Effect.forEach(paths, (file) =>
@@ -581,7 +630,7 @@ const layer = Layer.effect(
             input.from,
             input.to,
             "--",
-            file,
+            input.literalPaths ? `:(top,literal)${file}` : file,
           ])).text.trim()
           const status = statusText.startsWith("A") ? "added" : statusText.startsWith("D") ? "deleted" : "modified"
           const stats = (yield* repositoryOperation("diff", input.repository, [
@@ -591,7 +640,7 @@ const layer = Layer.effect(
             input.from,
             input.to,
             "--",
-            file,
+            input.literalPaths ? `:(top,literal)${file}` : file,
           ])).text.split("\t")
           const binary = stats[0] === "-" || stats[1] === "-"
           const patch = binary
@@ -603,7 +652,7 @@ const layer = Layer.effect(
                 input.from,
                 input.to,
                 "--",
-                file,
+                input.literalPaths ? `:(top,literal)${file}` : file,
               ])).text
           return {
             path: file,
@@ -616,23 +665,28 @@ const layer = Layer.effect(
       )
     })
 
-    const entry = Effect.fnUntraced(function* (repository: Repository, tree: TreeID, file: RelativePath) {
+    const entry = Effect.fnUntraced(function* (
+      repository: Repository,
+      tree: TreeID,
+      file: RelativePath,
+      literal = false,
+    ) {
       const text = (yield* repositoryOperation("restore", repository, [
         "ls-tree",
         "-z",
         tree,
         "--",
-        file,
+        literal ? `:(top,literal)${file}` : file,
       ])).text.replace(/\0$/, "")
       if (!text) return
-      const match = text.match(/^(\d+)\s+\w+\s+([0-9a-f]+)\t/)
+      const match = text.match(/^(\d+)\s+(\w+)\s+([0-9a-f]+)\t/)
       if (!match)
         return yield* new OperationError({
           operation: "restore",
           directory: repository.worktree,
           message: `Invalid tree entry for ${file}`,
         })
-      return { mode: match[1], object: match[2] }
+      return { mode: match[1], type: match[2], object: match[3] }
     })
 
     const preview = Effect.fn("Git.tree.preview")(
@@ -641,6 +695,7 @@ const layer = Layer.effect(
         current: TreeID
         files: ReadonlyMap<RelativePath, TreeID>
         context?: number
+        exclude?: Exclude
       }) =>
         locked(
           input.repository,
@@ -653,7 +708,13 @@ const layer = Layer.effect(
                 input.files,
                 ([file, tree]) =>
                   Effect.gen(function* () {
-                    const source = yield* entry(input.repository, tree, file)
+                    if (input.exclude?.matches(file)) return
+                    const source = yield* entry(input.repository, tree, file, Boolean(input.exclude))
+                    if (input.exclude && source?.type === "tree")
+                      return yield* new OperationError({
+                        operation: "restore",
+                        message: `Snapshot restore requires a file path: ${file}`,
+                      })
                     if (!source) {
                       yield* repositoryOperation(
                         "diff",
@@ -680,7 +741,8 @@ const layer = Layer.effect(
                 from: input.current,
                 to: target,
                 context: input.context,
-                paths: Array.from(input.files.keys()),
+                paths: Array.from(input.files.keys()).filter((file) => !input.exclude?.matches(file)),
+                literalPaths: Boolean(input.exclude),
               })
             }).pipe(Effect.ensuring(fs.remove(index).pipe(Effect.catch(() => Effect.void))))
           }),
@@ -688,42 +750,58 @@ const layer = Layer.effect(
     )
 
     const restore = Effect.fn("Git.tree.restore")(
-      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
+      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID>; exclude?: Exclude }) =>
         locked(
           input.repository,
           Effect.forEach(
             input.files,
             ([file, tree]) =>
               Effect.gen(function* () {
-                if (yield* entry(input.repository, tree, file)) {
-                  yield* repositoryOperation("restore", input.repository, ["checkout", tree, "--", file])
+                if (input.exclude?.matches(file)) return
+                const source = yield* entry(input.repository, tree, file, Boolean(input.exclude))
+                if (input.exclude && source?.type === "tree")
+                  return yield* new OperationError({
+                    operation: "restore",
+                    message: `Snapshot restore requires a file path: ${file}`,
+                  })
+                if (source) {
+                  yield* repositoryOperation("restore", input.repository, [
+                    "checkout",
+                    tree,
+                    "--",
+                    input.exclude ? `:(top,literal)${file}` : file,
+                  ])
                   return
                 }
-                yield* fs.remove(path.join(input.repository.worktree, file), { recursive: true, force: true }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new OperationError({
-                        operation: "restore",
-                        directory: input.repository.worktree,
-                        message: `Failed to remove ${file}`,
-                        cause,
-                      }),
-                  ),
-                )
+                yield* fs
+                  .remove(path.join(input.repository.worktree, file), { recursive: !input.exclude, force: true })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OperationError({
+                          operation: "restore",
+                          directory: input.repository.worktree,
+                          message: `Failed to remove ${file}`,
+                          cause,
+                        }),
+                    ),
+                  )
               }),
             { discard: true },
           ),
         ),
     )
 
-    const checkoutTree = Effect.fn("Git.tree.checkout")((input: { repository: Repository; tree: TreeID }) =>
-      locked(
-        input.repository,
-        Effect.gen(function* () {
-          yield* repositoryOperation("restore", input.repository, ["read-tree", input.tree])
-          yield* repositoryOperation("restore", input.repository, ["checkout-index", "--all", "--force"])
-        }),
-      ),
+    const checkoutTree = Effect.fn("Git.tree.checkout")(
+      (input: { repository: Repository; tree: TreeID; exclude?: Exclude }) =>
+        locked(
+          input.repository,
+          Effect.gen(function* () {
+            yield* repositoryOperation("restore", input.repository, ["read-tree", input.tree])
+            yield* purge(input.repository, input.exclude, "restore")
+            yield* repositoryOperation("restore", input.repository, ["checkout-index", "--all", "--force"])
+          }),
+        ),
     )
 
     const capture = Effect.fn("Git.change.capture")(function* (input: { repository: Repository; path: AbsolutePath }) {
@@ -929,10 +1007,17 @@ const layer = Layer.effect(
       sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
       change: { capture, apply, discard },
       worktree: { create: worktreeCreate, remove: worktreeRemove, list: worktreeList },
-      index: { refresh, ignored },
+      index: {
+        refresh: (input) =>
+          locked(
+            input.repository,
+            purge(input.repository, input.exclude, "refresh").pipe(Effect.andThen(refresh(input))),
+          ),
+        ignored,
+      },
       tree: {
         capture: captureTree,
-        write: writeTree,
+        write: (repository) => locked(repository, writeTree(repository)),
         files: treeFiles,
         diff: treeDiff,
         preview,

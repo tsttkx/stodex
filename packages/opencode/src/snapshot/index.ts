@@ -1,5 +1,5 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Cause, Duration, Effect, Layer, Schedule, Schema, Semaphore, Context } from "effect"
+import { Cause, Duration, Effect, Layer, Schedule, Schema, Context } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { formatPatch, structuredPatch } from "diff"
 import path from "path"
@@ -7,6 +7,8 @@ import { AppProcess } from "@opencode-ai/core/process"
 import { InstanceState } from "@/effect/instance-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Hash } from "@opencode-ai/core/util/hash"
+import { GitLock } from "@opencode-ai/core/git-lock"
+import { SnapshotFiles } from "@opencode-ai/core/snapshot-files"
 import { Config } from "@/config/config"
 import { Global } from "@opencode-ai/core/global"
 import { Info } from "@opencode-ai/schema/file-diff"
@@ -20,25 +22,16 @@ export type Patch = typeof Patch.Type
 export const FileDiff = Info
 export type FileDiff = typeof FileDiff.Type
 
+export class RestoreError extends Schema.TaggedErrorClass<RestoreError>()("Snapshot.RestoreError", {
+  snapshot: Schema.String,
+  message: Schema.String,
+}) {}
+
 const prune = "7.days"
 const limit = 2 * 1024 * 1024
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
 const cfg = ["-c", "core.autocrlf=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
-// Each project (including nested projects) owns this runtime database, not source files.
-const runtimeFiles = ["", "-wal", "-shm", "-journal"].map((suffix) => `.stodex/local/coordinator.sqlite${suffix}`)
-const runtimePathspecs = runtimeFiles.map(
-  (file) => `:(top,glob${process.platform === "win32" ? ",icase" : ""})**/${file}`,
-)
-const sourcePathspecs = [
-  ".",
-  ...runtimeFiles.map((file) => `:(top,glob,exclude${process.platform === "win32" ? ",icase" : ""})**/${file}`),
-]
-function isRuntimeFile(file: string) {
-  const normalized = process.platform === "win32" ? file.replaceAll("\\", "/").toLowerCase() : file
-  return runtimeFiles.some((runtime) => normalized === runtime || normalized.endsWith(`/${runtime}`))
-}
-
 interface GitResult {
   readonly code: ChildProcessSpawner.ExitCode
   readonly text: string
@@ -52,7 +45,7 @@ export interface Interface {
   readonly cleanup: () => Effect.Effect<void>
   readonly track: () => Effect.Effect<string | undefined>
   readonly patch: (hash: string) => Effect.Effect<Patch>
-  readonly restore: (snapshot: string) => Effect.Effect<void>
+  readonly restore: (snapshot: string) => Effect.Effect<void, RestoreError>
   readonly revert: (patches: Patch[]) => Effect.Effect<void>
   readonly diff: (hash: string) => Effect.Effect<string>
   readonly diffFull: (from: string, to: string) => Effect.Effect<FileDiff[]>
@@ -66,17 +59,6 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
     const fs = yield* FSUtil.Service
     const appProcess = yield* AppProcess.Service
     const config = yield* Config.Service
-    const locks = new Map<string, Semaphore.Semaphore>()
-
-    const lock = (key: string) => {
-      const hit = locks.get(key)
-      if (hit) return hit
-
-      const next = Semaphore.makeUnsafe(1)
-      locks.set(key, next)
-      return next
-    }
-
     const state = yield* InstanceState.make<State>(
       Effect.fn("Snapshot.state")(function* (ctx) {
         const state = {
@@ -158,7 +140,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
         })
 
         const dropRuntime = Effect.fnUntraced(function* (files: string[]) {
-          const result = yield* drop(files.filter(isRuntimeFile))
+          const result = yield* drop(files.filter(SnapshotFiles.isRuntimeFile))
           if (!result || result.code === 0) return true
           yield* Effect.logError("failed to exclude runtime database from snapshot", {
             exitCode: result.code,
@@ -206,7 +188,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
         const exists = (file: string) => fs.exists(file).pipe(Effect.orDie)
         const read = (file: string) => fs.readFileString(file).pipe(Effect.catch(() => Effect.succeed("")))
         const remove = (file: string) => fs.remove(file).pipe(Effect.catch(() => Effect.void))
-        const locked = <A, E, R>(fx: Effect.Effect<A, E, R>) => lock(state.gitdir).withPermits(1)(fx)
+        const locked = GitLock.withLock(state.gitdir)
 
         const enabled = Effect.fnUntraced(function* () {
           if (state.vcs !== "git") return false
@@ -280,7 +262,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
           yield* sync()
           const [diff, other] = yield* Effect.all(
             [
-              git([...quote, ...args(["diff-files", "--name-only", "-z", "--", ...sourcePathspecs])], {
+              git([...quote, ...args(["diff-files", "--name-only", "-z", "--", ...SnapshotFiles.sourcePathspecs])], {
                 cwd: state.directory,
               }),
               git(
@@ -296,7 +278,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                     "-z",
                     "--",
                     ".",
-                    ...runtimePathspecs,
+                    ...SnapshotFiles.runtimePathspecs,
                   ]),
                 ],
                 { cwd: state.directory },
@@ -321,7 +303,9 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
             return false
           const tracked = diff.text.split("\0").filter(Boolean)
           const untracked = entries.filter((item) => item.startsWith("? ")).map((item) => item.slice(2))
-          const all = Array.from(new Set([...tracked, ...untracked])).filter((item) => !isRuntimeFile(item))
+          const all = Array.from(new Set([...tracked, ...untracked])).filter(
+            (item) => !SnapshotFiles.isRuntimeFile(item),
+          )
           if (!all.length) return true
 
           // Resolve source-repo ignore rules against the exact candidate set.
@@ -418,7 +402,15 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               const result = yield* git(
                 [
                   ...quote,
-                  ...args(["diff", "--cached", "--no-ext-diff", "--name-only", hash, "--", ...sourcePathspecs]),
+                  ...args([
+                    "diff",
+                    "--cached",
+                    "--no-ext-diff",
+                    "--name-only",
+                    hash,
+                    "--",
+                    ...SnapshotFiles.sourcePathspecs,
+                  ]),
                 ],
                 {
                   cwd: state.directory,
@@ -452,39 +444,37 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
             Effect.gen(function* () {
               yield* Effect.logInfo("restore", { commit: snapshot })
               const result = yield* git([...core, ...args(["read-tree", snapshot])], { cwd: state.worktree })
-              if (result.code === 0) {
-                // Historical trees may contain live databases. Never check them out, even in sibling projects.
-                const cached = yield* git(
-                  [...quote, ...args(["ls-files", "--cached", "-z", "--", ...runtimePathspecs])],
-                  {
-                    cwd: state.worktree,
-                  },
-                )
-                if (cached.code !== 0) {
-                  yield* Effect.logError("failed to inspect snapshot runtime files", {
-                    snapshot,
-                    exitCode: cached.code,
-                    stderr: cached.stderr,
-                  })
-                  return
-                }
-                if (!(yield* dropRuntime(cached.text.split("\0").filter(Boolean)))) return
-                const checkout = yield* git([...core, ...args(["checkout-index", "-a", "-f"])], {
-                  cwd: state.worktree,
-                })
-                if (checkout.code === 0) return
-                yield* Effect.logError("failed to restore snapshot", {
+              if (result.code !== 0)
+                return yield* new RestoreError({
                   snapshot,
-                  exitCode: checkout.code,
-                  stderr: checkout.stderr,
+                  message: `Failed to read snapshot tree: ${result.stderr.trim() || `Git exited with ${result.code}`}`,
                 })
-                return
-              }
-              yield* Effect.logError("failed to restore snapshot", {
-                snapshot,
-                exitCode: result.code,
-                stderr: result.stderr,
+              // Historical trees may contain live databases. Never check them out, even in sibling projects.
+              const cached = yield* git(
+                [...quote, ...args(["ls-files", "--cached", "-z", "--", ...SnapshotFiles.runtimePathspecs])],
+                {
+                  cwd: state.worktree,
+                },
+              )
+              if (cached.code !== 0)
+                return yield* new RestoreError({
+                  snapshot,
+                  message: `Failed to inspect snapshot runtime files: ${cached.stderr.trim() || `Git exited with ${cached.code}`}`,
+                })
+              const removed = yield* drop(cached.text.split("\0").filter(SnapshotFiles.isRuntimeFile))
+              if (removed && removed.code !== 0)
+                return yield* new RestoreError({
+                  snapshot,
+                  message: `Failed to exclude runtime database from snapshot: ${removed.stderr.trim() || `Git exited with ${removed.code}`}`,
+                })
+              const checkout = yield* git([...core, ...args(["checkout-index", "-a", "-f"])], {
+                cwd: state.worktree,
               })
+              if (checkout.code !== 0)
+                return yield* new RestoreError({
+                  snapshot,
+                  message: `Failed to restore snapshot files: ${checkout.stderr.trim() || `Git exited with ${checkout.code}`}`,
+                })
             }),
           )
         })
@@ -498,7 +488,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                 for (const file of item.files) {
                   if (seen.has(file)) continue
                   const rel = path.relative(state.worktree, file)
-                  if (isRuntimeFile(rel)) continue
+                  if (SnapshotFiles.isRuntimeFile(rel)) continue
                   seen.add(file)
                   ops.push({
                     hash: item.hash,
@@ -614,7 +604,10 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
             Effect.gen(function* () {
               if (!(yield* add())) return ""
               const result = yield* git(
-                [...quote, ...args(["diff", "--cached", "--no-ext-diff", hash, "--", ...sourcePathspecs])],
+                [
+                  ...quote,
+                  ...args(["diff", "--cached", "--no-ext-diff", hash, "--", ...SnapshotFiles.sourcePathspecs]),
+                ],
                 {
                   cwd: state.worktree,
                 },
@@ -784,7 +777,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                     from,
                     to,
                     "--",
-                    ...sourcePathspecs,
+                    ...SnapshotFiles.sourcePathspecs,
                   ]),
                 ],
                 { cwd: state.directory },
@@ -800,7 +793,16 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               const numstat = yield* git(
                 [
                   ...quote,
-                  ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", ...sourcePathspecs]),
+                  ...args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--numstat",
+                    from,
+                    to,
+                    "--",
+                    ...SnapshotFiles.sourcePathspecs,
+                  ]),
                 ],
                 {
                   cwd: state.directory,

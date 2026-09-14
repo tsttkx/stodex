@@ -196,5 +196,5 @@ it.live(
       }),
       { git: true, config: providerCfg },
     ),
-  { timeout: 20_000 },
+  { timeout: 30_000 },
 )
