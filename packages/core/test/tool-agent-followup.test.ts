@@ -224,7 +224,7 @@ describe("ordinary SendMessage admission boundary", () => {
           expect(result.result).toEqual({
             type: "error",
             value:
-              "Ordinary SendMessage accepts 'parent', your direct parent's session ID, or a child agentId returned by Task in your current session. Other recipient names and '*' broadcast require a Team context.",
+              "Ordinary SendMessage accepts 'parent', '..', your direct parent's session ID, or a child agentId returned by Task in your current session. Other recipient names and '*' broadcast require a Team context.",
           })
           expect(spawned).toHaveLength(0)
           expect(observed.order).toEqual([])

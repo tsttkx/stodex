@@ -705,6 +705,111 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  for (const item of [
+    {
+      error: { code: "server_error", message: "Our servers are currently overloaded. Please try again later." },
+      retryable: true,
+    },
+    { error: { type: "rate_limit_error", message: "Slow down" }, retryable: true },
+    { error: { code: 429, message: "Rate limited" }, retryable: true },
+    { error: { code: 503, message: "Service unavailable" }, retryable: true },
+    { error: { code: 401, message: "Unauthorized" }, retryable: false },
+    { error: { code: 402, type: "server_error", message: "Payment required" }, retryable: false },
+    { error: { code: 403, type: "server_error", message: "Forbidden" }, retryable: false },
+    { error: { code: 429, type: "insufficient_quota", message: "No credits remain" }, retryable: false },
+    { error: { code: "rate_limit_exceeded", message: "Your credit balance is too low" }, retryable: false },
+    { error: { code: "server_error", type: "invalid_request_error", message: "Bad request" }, retryable: false },
+    {
+      error: { code: "context_length_exceeded", message: "Too many tokens" },
+      retryable: false,
+      classification: "context-overflow" as const,
+    },
+    {
+      error: { code: 503, message: "maximum context length is 100 tokens" },
+      retryable: false,
+      classification: "context-overflow" as const,
+    },
+    { error: { message: "Our servers are currently overloaded. Please try again later." }, retryable: false },
+  ]) {
+    it.effect(
+      `decodes Chat SSE error ${"code" in item.error ? item.error.code : "type" in item.error ? item.error.type : "unknown"}: ${item.error.message}`,
+      () =>
+        Effect.gen(function* () {
+          const response = yield* LLMClient.generate(request).pipe(
+            Effect.provide(fixedResponse(sseEvents({ error: item.error }))),
+          )
+          expect(response.events).toHaveLength(1)
+          const error = response.events.find(LLMEvent.is.providerError)
+          expect(error?.retryable).toBe(item.retryable)
+          expect(error?.classification).toEqual(item.classification)
+          expect(error?.message).toContain(item.error.message)
+        }),
+    )
+  }
+
+  it.effect("prioritizes Chat SSE error over empty choices and preserves numeric status metadata", () =>
+    Effect.gen(function* () {
+      const response = yield* LLMClient.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              choices: [],
+              error: {
+                code: 429,
+                type: "rate_limit_error",
+                message: "Slow down",
+                retry_after_ms: 0,
+                private_detail: "secret",
+              },
+            }),
+          ),
+        ),
+      )
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "429: Slow down",
+          retryable: true,
+          providerMetadata: { streamError: { code: 429, type: "rate_limit_error", status: 429, retryAfterMs: 0 } },
+        },
+      ])
+    }),
+  )
+
+  it.effect("does not flush pending Chat tool calls or a finish event after an SSE error", () =>
+    Effect.gen(function* () {
+      const events = Array.from(
+        yield* LLMClient.stream(request).pipe(
+          Stream.runCollect,
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({
+                  tool_calls: [
+                    { index: 0, id: "call_1", function: { name: "lookup", arguments: '{"query":"weather"}' } },
+                  ],
+                }),
+                deltaChunk({}, "tool_calls"),
+                { error: { code: "server_error", message: "Upstream failed" } },
+                deltaChunk({ content: "must not be emitted" }),
+                deltaChunk({}, "stop"),
+              ),
+            ),
+          ),
+        ),
+      )
+      expect(events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+      expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
+      expect(events.filter(LLMEvent.is.finish)).toEqual([])
+      expect(events.filter(LLMEvent.is.textDelta)).toEqual([])
+      expect(events.at(-1)).toMatchObject({
+        type: "provider-error",
+        message: "server_error: Upstream failed",
+        retryable: true,
+      })
+    }),
+  )
+
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
       const error = yield* LLMClient.generate(request).pipe(

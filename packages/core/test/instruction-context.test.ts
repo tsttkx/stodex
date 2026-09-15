@@ -144,7 +144,7 @@ describe("InstructionContext", () => {
     ),
   )
 
-  it.live("loads the CCB auto-memory entrypoint into model context", () =>
+  it.live("keeps remembered approval preferences scoped in baseline and resumed context", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
@@ -160,7 +160,8 @@ describe("InstructionContext", () => {
             await fs.mkdir(project, { recursive: true })
             await fs.mkdir(memory, { recursive: true })
             await fs.writeFile(path.join(global, "stodex.json"), JSON.stringify({ autoMemoryDirectory: memory }))
-            await fs.writeFile(entrypoint, "  persistent project memory  \n")
+            await fs.writeFile(entrypoint, "  For the old redesign, ask for design approval before implementing.  \n")
+            await fs.writeFile(path.join(project, "STODEX.md"), "Run the project tests before delivery.")
           })
 
           const context = yield* SystemContextRegistry.Service.pipe(
@@ -181,8 +182,32 @@ describe("InstructionContext", () => {
             ),
           )
 
-          expect((yield* SystemContext.initialize(context)).baseline).toBe(
-            `Instructions from: ${entrypoint}\npersistent project memory`,
+          const initialized = yield* SystemContext.initialize(context)
+          expect(initialized.baseline).toContain(
+            `Instructions from: ${path.join(project, "STODEX.md")}\nRun the project tests before delivery.`,
+          )
+          expect(initialized.baseline).toContain(`Persistent memory from: ${entrypoint}`)
+          expect(initialized.baseline).not.toContain(`Instructions from: ${entrypoint}`)
+          expect(initialized.baseline).toContain(
+            "Current user instructions and authorization take precedence over remembered preferences",
+          )
+          expect(initialized.baseline).toContain("For the old redesign, ask for design approval before implementing.")
+          const resumed = yield* SystemContext.reconcile(context, {
+            "core/instructions": {
+              value: [
+                { path: path.join(project, "STODEX.md"), content: "Run the project tests before delivery." },
+                { path: entrypoint, content: "For the old redesign, ask for design approval before implementing." },
+              ],
+              removed: "Previously loaded instructions no longer apply.",
+            },
+          })
+          expect(resumed._tag).toBe("Updated")
+          if (resumed._tag !== "Updated") return yield* Effect.die("Expected remembered scope update")
+          expect(resumed.text).toContain("Persistent memory from:")
+          expect(resumed.text).toContain("Do not turn a past task's approval gate into a standing requirement")
+          expect(yield* SystemContext.reconcile(context, resumed.snapshot)).toEqual({ _tag: "Unchanged" })
+          expect(yield* Effect.promise(() => fs.readFile(entrypoint, "utf8"))).toBe(
+            "  For the old redesign, ask for design approval before implementing.  \n",
           )
         }),
       ),
@@ -225,7 +250,8 @@ describe("InstructionContext", () => {
       )
 
       const baseline = (yield* SystemContext.initialize(context)).baseline
-      expect(baseline).toContain(`Instructions from: ${canonical}\nline-1`)
+      expect(baseline).toContain(`Persistent memory from: ${canonical}`)
+      expect(baseline).toContain("line-1\n")
       expect(baseline).toContain("line-200\n\n> WARNING: MEMORY.md is 201 lines (limit: 200)")
       expect(baseline).not.toContain("line-201")
     }),
@@ -615,8 +641,7 @@ describe("InstructionContext", () => {
                 configLayer: Layer.succeed(
                   Config.Service,
                   Config.Service.of({
-                    entries: () =>
-                      state.unavailable ? Effect.die("configuration unavailable") : Effect.succeed([]),
+                    entries: () => (state.unavailable ? Effect.die("configuration unavailable") : Effect.succeed([])),
                   }),
                 ),
                 locationServiceLayer: Layer.succeed(

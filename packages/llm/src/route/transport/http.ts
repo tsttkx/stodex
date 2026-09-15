@@ -7,7 +7,7 @@ import type { Transport, TransportPrepareInput } from "./index"
 import * as ProviderShared from "../../protocols/shared"
 import { mergeJsonRecords, type LLMRequest } from "../../schema"
 import { LLMError, TransportReason } from "../../schema"
-import { makeRetryState, retryStreamFailures } from "../executor"
+import { makeRetryState, retryStreamFailures, streamReadError } from "../executor"
 import { booleanEnvironment, numericEnvironment } from "../runtime-config"
 
 export type JsonRequestInput<Body> = TransportPrepareInput<Body>
@@ -223,41 +223,35 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
         const retryOptions = {
           onRetry: runtime.onRetry,
           querySource: request.querySource,
-          state: makeRetryState(),
+          state: runtime.retryState ?? makeRetryState(),
           firstByteTimeoutMs: firstByte,
           firstByteRetryTimeoutMs: firstByte === undefined ? undefined : apiTimeout - 1000,
         }
-        return retryStreamFailures(
-          () =>
-            Stream.unwrap(
-              runtime.http.execute(prepared.request, retryOptions).pipe(
-                Effect.map((response) =>
-                  withStreamIdleWatchdog(
-                    prepared.framing.frame(
-                      withStreamIdleWatchdog(response.stream, route, {
-                        enabled: byteEnabled || bodyEnabled,
-                        timeoutMs: Math.min(byteEnabled ? byteTimeout : Infinity, bodyEnabled ? 300_000 : Infinity),
-                      }).pipe(
-                        Stream.mapError((error) =>
-                          error instanceof LLMError
-                            ? error
-                            : ProviderShared.eventError(
-                                route,
-                                `Failed to read ${route} stream`,
-                                ProviderShared.errorText(error),
-                              ),
-                        ),
+        const read = () =>
+          Stream.unwrap(
+            runtime.http.execute(prepared.request, retryOptions).pipe(
+              Effect.map((response) =>
+                withStreamIdleWatchdog(
+                  prepared.framing.frame(
+                    withStreamIdleWatchdog(response.stream, route, {
+                      enabled: byteEnabled || bodyEnabled,
+                      timeoutMs: Math.min(byteEnabled ? byteTimeout : Infinity, bodyEnabled ? 300_000 : Infinity),
+                    }).pipe(
+                      Stream.mapError((error) =>
+                        error instanceof LLMError ? error : streamReadError(prepared.request, route, error),
                       ),
                     ),
-                    route,
-                    watchdog,
                   ),
+                  route,
+                  watchdog,
                 ),
               ),
             ),
-          (error) => error.reason._tag === "Transport" && error.reason.kind === "StreamIdleTimeout",
-          retryOptions,
-        )
+          )
+        // Normal routes retry decoded events, before any useful output escapes.
+        // Standalone transport consumers retain the conservative frame boundary.
+        if (runtime.retryState) return read()
+        return retryStreamFailures(read, (error) => error.reason._tag === "Transport", retryOptions)
       }),
     ),
 })

@@ -1,7 +1,7 @@
 import type { Effect, Stream } from "effect"
 import type { Endpoint } from "../endpoint"
 import type { Auth } from "../auth"
-import type { Interface as RequestExecutorInterface, RetryObserver } from "../executor"
+import type { Interface as RequestExecutorInterface, RetryObserver, RetryState } from "../executor"
 import type { Interface as WebSocketExecutorInterface } from "./websocket"
 import type { LLMError, LLMRequest } from "../../schema"
 
@@ -9,6 +9,8 @@ export interface TransportRuntime {
   readonly http: RequestExecutorInterface
   readonly webSocket?: WebSocketExecutorInterface
   readonly onRetry?: RetryObserver
+  /** Supplied by the decoded stream retry boundary; shared with HTTP attempts. */
+  readonly retryState?: RetryState
 }
 
 export interface Transport<Body, Prepared, Frame> {

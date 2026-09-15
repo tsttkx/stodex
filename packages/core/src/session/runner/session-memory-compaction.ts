@@ -13,10 +13,9 @@ export function prepare(input: {
   readonly messages: ReadonlyArray<Message>
   readonly lastSummarizedMessageID?: string
 }) {
-  const lastSummarizedIndex = input.lastSummarizedMessageID
-    ? input.messages.findIndex((message) => message.id === input.lastSummarizedMessageID)
-    : input.messages.length - 1
-  if (input.lastSummarizedMessageID && lastSummarizedIndex === -1) return
+  if (!input.lastSummarizedMessageID) return
+  const lastSummarizedIndex = input.messages.findIndex((message) => message.id === input.lastSummarizedMessageID)
+  if (lastSummarizedIndex === -1) return
   return input.messages
     .slice(calculateMessagesToKeepIndex(input.messages, lastSummarizedIndex))
     .filter((message) => !isCompactBoundary(message))

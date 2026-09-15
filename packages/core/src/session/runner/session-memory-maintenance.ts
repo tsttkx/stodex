@@ -1,7 +1,7 @@
 export * as SessionMemoryMaintenance from "./session-memory-maintenance"
 
 import { dirname, join } from "node:path"
-import { Deferred, Effect, Option } from "effect"
+import { Deferred, Effect, Option, Semaphore } from "effect"
 import { AgentV2 } from "../../agent"
 import { Config } from "../../config"
 import { Database } from "../../database/database"
@@ -41,13 +41,18 @@ type Input = {
 }
 
 type State = {
-  readonly queue: Input[]
-  running: boolean
+  readonly extraction: Semaphore.Semaphore
+  readonly publication: Semaphore.Semaphore
+  pending?: Input
+  generation: number
+  memory?: string
+  running?: symbol
   initialized: boolean
   tokensAtLastExtraction: number
   lastMemoryMessageID?: SessionMessage.ID
   lastSummarizedMessageID?: SessionMessage.ID
   extractionStartedAt?: number
+  extractionGeneration?: number
   settled?: Deferred.Deferred<void>
 }
 
@@ -77,8 +82,9 @@ export function make(input: {
     const existing = states.get(sessionID)
     if (existing) return existing
     const created: State = {
-      queue: [],
-      running: false,
+      extraction: Semaphore.makeUnsafe(1),
+      publication: Semaphore.makeUnsafe(1),
+      generation: 0,
       initialized: false,
       tokensAtLastExtraction: 0,
     }
@@ -86,7 +92,9 @@ export function make(input: {
     return created
   }
 
-  const process = Effect.fn("SessionMemoryMaintenance.process")(function* (current: Input) {
+  const process = Effect.fn("SessionMemoryMaintenance.process")(function* (current: Input, generation: number) {
+    const state = get(current.parent.id)
+    if (generation !== state.generation) return
     const resolved = yield* InstructionContext.resolvePaths({
       fs: input.fs,
       config: input.config,
@@ -96,8 +104,8 @@ export function make(input: {
     if (!current.force && !resolved.resolvedAutoMemoryPath) return
     const entries = yield* input.config.entries()
     if (!current.force && Config.latest(entries, "compaction")?.auto === false) return
+    if (generation !== state.generation) return
 
-    const state = get(current.parent.id)
     const tokens = tokenCount(current.messages)
     if (!state.initialized) {
       if (!current.force && tokens < DEFAULT_CONFIG.minimumMessageTokensToInit) return
@@ -116,130 +124,217 @@ export function make(input: {
         0,
       )
     const lastAssistant = current.messages.findLast((message) => message.type === "assistant")
-    const lastHasTools = lastAssistant?.type === "assistant" && lastAssistant.content.some((part) => part.type === "tool")
+    const lastHasTools =
+      lastAssistant?.type === "assistant" && lastAssistant.content.some((part) => part.type === "tool")
     if (!current.force && toolCalls < DEFAULT_CONFIG.toolCallsBetweenUpdates && lastHasTools) return
-    state.lastMemoryMessageID = current.messages.at(-1)?.id
+    const settled = Deferred.makeUnsafe<void>()
+    state.settled = settled
     state.extractionStartedAt = Date.now()
+    state.extractionGeneration = generation
 
-    const path = memoryPath(current.parent.id)
-    yield* input.fs.ensureDir(dirname(path)).pipe(Effect.orDie)
-    yield* input.fs.chmod(dirname(path), 0o700).pipe(Effect.ignore)
-    const existing = yield* input.fs.readFileStringSafe(path).pipe(Effect.orDie)
-    if (existing === undefined) {
-      yield* input.fs
-        .writeWithDirs(path, yield* Effect.promise(() => SessionMemoryPrompt.template(input.global.config)), 0o600)
-        .pipe(Effect.orDie)
-    }
-    const currentMemory = yield* input.fs.readFileStringSafe(path).pipe(Effect.orDie)
-    const prompt = yield* Effect.promise(() =>
-      SessionMemoryPrompt.build({
-        currentNotes: currentMemory ?? "",
-        notesPath: path,
-        configDirectory: input.global.config,
-      }),
-    )
-    const result = yield* SessionFork.run(
-      {
-        parent: current.parent,
-        prompt: Prompt.make({ text: prompt }),
-        cacheSafeParams: current.cacheSafeParams,
-        canUseTool: (tool, value) =>
-          Effect.succeed(
-            tool.name === "edit" && toolPath(value) === path
-              ? { behavior: "allow" as const, updatedInput: value }
-              : { behavior: "deny" as const, message: `only edit on ${path} is allowed` },
-          ),
-        permissions: [
-          { action: "edit", resource: "*", effect: "allow" },
-          { action: "external_directory", resource: "*", effect: "allow" },
-        ],
-        querySource: "session_memory",
-        forkLabel: "session_memory",
-        runStopHooks: false,
-        prepareChild: ({ session, agent }) =>
-          input.fs.stat(path).pipe(
-            Effect.orDie,
-            Effect.flatMap((info) =>
-              input.readState.set({
-                sessionID: session.id,
-                agent,
-                path,
-                content: currentMemory ?? "",
-                timestamp: Option.getOrElse(info.mtime, () => new Date(0)).getTime(),
-                isPartialView: false,
+    return yield* Effect.gen(function* () {
+      const destination = memoryPath(current.parent.id)
+      const path = join(dirname(destination), `summary-${SessionMessage.ID.create()}.md`)
+      yield* input.fs.ensureDir(dirname(destination)).pipe(Effect.orDie)
+      yield* input.fs.chmod(dirname(destination), 0o700).pipe(Effect.ignore)
+      const currentMemory =
+        (yield* input.fs.readFileStringSafe(destination).pipe(Effect.orDie)) ??
+        (yield* Effect.promise(() => SessionMemoryPrompt.template(input.global.config)))
+      // Tools edit a private draft. Compaction never reads a partially updated file.
+      return yield* Effect.acquireUseRelease(
+        input.fs.writeWithDirs(path, currentMemory, 0o600).pipe(Effect.orDie, Effect.as(path)),
+        () =>
+          Effect.gen(function* () {
+            const prompt = yield* Effect.promise(() =>
+              SessionMemoryPrompt.build({
+                currentNotes: currentMemory,
+                notesPath: path,
+                configDirectory: input.global.config,
               }),
-            ),
-          ),
-      },
-      current.runner,
-    ).pipe(
-      Effect.provideService(AgentV2.Service, input.agents),
-      Effect.provideService(Database.Service, input.database),
-      Effect.provideService(EventV2.Service, input.events),
-      Effect.provideService(Hook.Service, input.hooks),
-      Effect.provideService(Location.Service, input.location),
-      Effect.provideService(SessionStore.Service, input.store),
+            )
+            let invalid = false
+            const result = yield* SessionFork.run(
+              {
+                parent: current.parent,
+                prompt: Prompt.make({ text: prompt }),
+                cacheSafeParams: current.cacheSafeParams,
+                canUseTool: (tool, value) =>
+                  Effect.succeed(
+                    tool.name === "edit" && toolPath(value) === path
+                      ? { behavior: "allow" as const, updatedInput: value }
+                      : { behavior: "deny" as const, message: `only edit on ${path} is allowed` },
+                  ),
+                permissions: [
+                  { action: "edit", resource: "*", effect: "allow" },
+                  { action: "external_directory", resource: "*", effect: "allow" },
+                ],
+                querySource: "session_memory",
+                forkLabel: "session_memory",
+                runStopHooks: false,
+                onMessage: (message) => Effect.sync(() => {
+                  if (message.type !== "assistant") return
+                  invalid ||= Boolean(message.error) || message.content.some((part) =>
+                    part.type === "tool" && (part.name !== "edit" || part.state.status !== "completed"),
+                  )
+                }),
+                // A failed edit invalidates the entire draft. Finish the current
+                // tool batch, then stop before paying for another provider turn.
+                shouldStop: () => invalid,
+                prepareChild: ({ session, agent }) =>
+                  input.fs.stat(path).pipe(
+                    Effect.orDie,
+                    Effect.flatMap((info) =>
+                      input.readState.set({
+                        sessionID: session.id,
+                        agent,
+                        path,
+                        content: currentMemory,
+                        timestamp: Option.getOrElse(info.mtime, () => new Date(0)).getTime(),
+                        isPartialView: false,
+                      }),
+                    ),
+                  ),
+              },
+              current.runner,
+            ).pipe(
+              Effect.provideService(AgentV2.Service, input.agents),
+              Effect.provideService(Database.Service, input.database),
+              Effect.provideService(EventV2.Service, input.events),
+              Effect.provideService(Hook.Service, input.hooks),
+              Effect.provideService(Location.Service, input.location),
+              Effect.provideService(SessionStore.Service, input.store),
+            )
+            const assistants = result.messages.filter((message) => message.type === "assistant")
+            const edits = assistants.flatMap((message) => message.content.filter((part) => part.type === "tool"))
+            const failure = assistants.find((message) => message.error)?.error
+            if (failure) return yield* new SummaryFailedError({ message: failure.message })
+            if (
+              assistants.at(-1)?.finish !== "stop" ||
+              edits.length === 0 ||
+              edits.some((edit) => edit.name !== "edit" || edit.state.status !== "completed")
+            )
+              return yield* new SummaryFailedError({
+                message: "Session memory update did not complete all edits; preserving conversation history",
+              })
+            const memory = yield* input.fs.readFileString(path).pipe(Effect.orDie)
+            if (!memory.trim() || (yield* Effect.promise(() => SessionMemoryPrompt.empty(memory, input.global.config))))
+              return yield* new SummaryFailedError({ message: "Session memory update produced no summary" })
+            yield* state.publication.withPermit(
+              Effect.gen(function* () {
+                if (generation !== state.generation) return
+                yield* input.fs.rename(path, destination).pipe(Effect.orDie)
+                state.memory = memory
+                state.tokensAtLastExtraction = tokens
+                state.lastMemoryMessageID = current.messages.at(-1)?.id
+                state.lastSummarizedMessageID = current.messages.at(-1)?.id
+              }).pipe(Effect.uninterruptible),
+            )
+          }),
+        () => input.fs.remove(path, { force: true }).pipe(Effect.ignore),
+      )
+    }).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => {
+          if (generation === state.generation) state.memory = undefined
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          state.extractionStartedAt = undefined
+        }).pipe(Effect.andThen(Deferred.succeed(settled, undefined))),
+      ),
     )
-    const last = result.messages.findLast((message) => message.type === "assistant")
-    if (current.force && last?.type === "assistant" && last.error)
-      return yield* new SummaryFailedError({ message: last.error.message })
-    state.tokensAtLastExtraction = tokens
-    if (!lastHasTools) state.lastSummarizedMessageID = current.messages.at(-1)?.id
-    state.extractionStartedAt = undefined
   })
 
   const drain = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
     Effect.suspend(() => {
       const state = get(sessionID)
-      const current = state.queue.shift()
-      if (!current) {
-        state.running = false
-        state.extractionStartedAt = undefined
-        return state.settled ? Deferred.succeed(state.settled, undefined).pipe(Effect.asVoid) : Effect.void
+      if (!state.pending) {
+        state.running = undefined
+        return Effect.void
       }
-      return process(current).pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            state.extractionStartedAt = undefined
-          }).pipe(Effect.andThen(Effect.logWarning("session memory extraction failed", { sessionID, cause }))),
-        ),
-        Effect.andThen(drain(sessionID)),
-      )
+      return state.extraction
+        .withPermit(
+          Effect.suspend(() => {
+            const current = state.pending
+            state.pending = undefined
+            return current ? process(current, state.generation) : Effect.void
+          }),
+        )
+        .pipe(
+          Effect.catchCause((cause) => Effect.logWarning("session memory extraction failed", { sessionID, cause })),
+          // Let a forced summary already waiting on the permit run before
+          // reacquiring it for the trailing automatic snapshot.
+          Effect.andThen(Effect.yieldNow),
+          Effect.andThen(drain(sessionID)),
+        )
     })
 
   return {
-    summarize: (current: Input) => Effect.gen(function* () {
+    summarize: (current: Input) => {
       const state = get(current.parent.id)
-      if (state.running && state.settled) yield* Deferred.await(state.settled)
-      yield* process({ ...current, force: true }).pipe(Effect.ensuring(Effect.sync(() => { state.extractionStartedAt = undefined })))
-    }),
-    extract: (current: Input) =>
-      Effect.suspend(() => {
-        const state = get(current.parent.id)
-        state.queue.push(current)
+      const generation = state.generation
+      return Effect.gen(function* () {
+        const pending = state.pending
+        yield* state.extraction.withPermit(
+          Effect.gen(function* () {
+            yield* process({ ...current, force: true }, generation)
+            // Only a completed forced update supersedes earlier pending work.
+            // Cancellation while waiting for the permit must leave it runnable.
+            if (state.pending === pending) state.pending = undefined
+          }),
+        )
+      })
+    },
+    extract: (current: Input) => {
+      const state = get(current.parent.id)
+      const generation = state.generation
+      return Effect.suspend(() => {
+        if (generation !== state.generation) return Effect.void
+        state.pending = current
         if (state.running) return Effect.void
-        state.running = true
-        state.settled = Deferred.makeUnsafe<void>()
-        return drain(current.parent.id)
-      }),
+        const running = Symbol()
+        state.running = running
+        return drain(current.parent.id).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (state.running === running) state.running = undefined
+            }),
+          ),
+        )
+      })
+    },
     waitForExtraction: (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => {
         const state = get(sessionID)
         if (
           state.extractionStartedAt === undefined ||
+          state.extractionGeneration !== state.generation ||
           Date.now() - state.extractionStartedAt > 60_000 ||
           state.settled === undefined
         )
           return Effect.void
         return Deferred.await(state.settled).pipe(Effect.timeoutOption(15_000), Effect.asVoid)
       }),
-    memory: (sessionID: SessionSchema.ID) => input.fs.readFileStringSafe(memoryPath(sessionID)).pipe(Effect.orDie),
+    // A disk file alone carries no verified coverage cursor, including after resume.
+    memory: (sessionID: SessionSchema.ID) => Effect.sync(() => get(sessionID).memory),
     empty: (content: string) => Effect.promise(() => SessionMemoryPrompt.empty(content, input.global.config)),
     memoryPath,
     lastSummarizedMessageID: (sessionID: SessionSchema.ID) => get(sessionID).lastSummarizedMessageID,
     resetLastSummarizedMessageID: (sessionID: SessionSchema.ID) =>
-      Effect.sync(() => {
-        get(sessionID).lastSummarizedMessageID = undefined
+      Effect.suspend(() => {
+        const state = get(sessionID)
+        return state.publication.withPermit(
+          Effect.sync(() => {
+            state.generation++
+            state.pending = undefined
+            state.memory = undefined
+            state.initialized = false
+            state.tokensAtLastExtraction = 0
+            state.lastMemoryMessageID = undefined
+            state.lastSummarizedMessageID = undefined
+          }),
+        )
       }),
   }
 }

@@ -64,6 +64,9 @@ CRITICAL RULES FOR EDITING:
 - Keep each section under ~${MAX_SECTION_LENGTH} tokens/words - if a section is approaching this limit, condense it by cycling out less important details while preserving the most critical information
 - Focus on actionable, specific information that would help someone understand or recreate the work discussed in the conversation
 - IMPORTANT: Always update "Current State" to reflect the most recent work - this is critical for continuity after compaction
+- When the user's task changes, update "Task specification" and replace obsolete requirements. It must agree with "Current State" and the latest user instructions.
+- Copy oldString exactly from the supplied notes, including whitespace. An unsuccessful edit means the update is incomplete; never treat updates to other sections as a replacement for the failed edit.
+- Use the smallest unique oldString covering each changed passage. Do not resend the entire notes file or unchanged sections as tool arguments. Keep independent edits in one batch; any failed edit ends this update and the draft will be discarded.
 
 Use the Edit tool with path: {{notesPath}}
 

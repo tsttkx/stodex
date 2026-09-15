@@ -34,22 +34,52 @@ const layer = (list: () => SkillV2.Info[]) =>
   ])
 
 describe("SkillGuidance", () => {
+  it.effect("adds applicability to an unchanged legacy skill list without restarting the conversation", () => {
+    const agent = AgentV2.Info.empty(build)
+    return Effect.gen(function* () {
+      const guidance = yield* SkillGuidance.Service
+      const context = yield* guidance.load({ id: agent.id, info: agent }, [])
+      const resumed = yield* SystemContext.reconcile(context, {
+        "core/skill-guidance": {
+          value: [{ name: effect.name, description: "Build applications with Effect" }],
+          removed: "Skill guidance is no longer available. Do not use any previously listed skill.",
+        },
+      })
+      expect(resumed).toMatchObject({ _tag: "Updated" })
+      if (resumed._tag !== "Updated") return yield* Effect.die("Expected applicability guidance")
+      expect(resumed.text).toContain("current task and stage of work")
+      expect(resumed.text).toContain("Loading a skill does not reset the task to an earlier planning or approval phase")
+      expect(resumed.text).toContain("genuinely new decision outside the authorized scope")
+      expect(resumed.text).toContain("Runtime tool permissions remain enforced separately")
+      expect(yield* SystemContext.reconcile(context, resumed.snapshot)).toEqual({ _tag: "Unchanged" })
+    }).pipe(Effect.provide(layer(() => [effect])))
+  })
+
   it.effect("reconciles a mode change in an existing conversation", () => {
     const agent = AgentV2.Info.empty(build)
     let current: SkillV2.Info[] = [effect]
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
-      const original = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap(SystemContext.initialize))
+      const original = yield* guidance
+        .load({ id: agent.id, info: agent }, [])
+        .pipe(Effect.flatMap(SystemContext.initialize))
       current = [{ ...effect, mode: "name-only" }]
-      const named = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
+      const named = yield* guidance
+        .load({ id: agent.id, info: agent }, [])
+        .pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
       expect(named._tag).toBe("Updated")
       if (named._tag === "Updated") {
         expect(named.text).toContain("<name>effect</name>")
         expect(named.text).not.toContain("Build applications with Effect")
       }
       current = [{ ...effect, mode: "off" }]
-      const disabled = yield* guidance.load({ id: agent.id, info: agent }, []).pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
-      expect(disabled).toMatchObject({ _tag: "Updated", text: expect.stringContaining("No skills are currently available.") })
+      const disabled = yield* guidance
+        .load({ id: agent.id, info: agent }, [])
+        .pipe(Effect.flatMap((context) => SystemContext.reconcile(context, original.snapshot)))
+      expect(disabled).toMatchObject({
+        _tag: "Updated",
+        text: expect.stringContaining("No skills are currently available."),
+      })
     }).pipe(Effect.provide(layer(() => current)))
   })
 
@@ -64,20 +94,22 @@ describe("SkillGuidance", () => {
         .pipe(Effect.flatMap(SystemContext.initialize))
 
       expect(initialized.baseline).toBe(
-        [
-          "Skills provide specialized instructions and workflows for specific tasks.",
-          "Use the skill tool to load a skill when a task matches its description.",
-          "<available_skills>",
-          "  <skill>",
-          "    <name>denied</name>",
-          "    <description>Must not be advertised</description>",
-          "  </skill>",
-          "  <skill>",
-          "    <name>effect</name>",
-          "    <description>Build applications with Effect</description>",
-          "  </skill>",
-          "</available_skills>",
-        ].join("\n"),
+        SkillGuidance.applicability +
+          "\n\n" +
+          [
+            "Skills provide specialized instructions and workflows for specific tasks.",
+            "Use the skill tool to load a skill when a task matches its description.",
+            "<available_skills>",
+            "  <skill>",
+            "    <name>denied</name>",
+            "    <description>Must not be advertised</description>",
+            "  </skill>",
+            "  <skill>",
+            "    <name>effect</name>",
+            "    <description>Build applications with Effect</description>",
+            "  </skill>",
+            "</available_skills>",
+          ].join("\n"),
       )
 
       skills = []
@@ -121,11 +153,9 @@ describe("SkillGuidance", () => {
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        (
-          yield* guidance
-            .load({ id: agent.id, info: agent }, agent.permissions)
-            .pipe(Effect.flatMap(SystemContext.initialize))
-        ).baseline,
+        (yield* guidance
+          .load({ id: agent.id, info: agent }, agent.permissions)
+          .pipe(Effect.flatMap(SystemContext.initialize))).baseline,
       ).toContain("<name>effect</name>")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
@@ -141,11 +171,9 @@ describe("SkillGuidance", () => {
     return Effect.gen(function* () {
       const guidance = yield* SkillGuidance.Service
       expect(
-        (
-          yield* guidance
-            .load({ id: agent.id, info: agent }, agent.permissions)
-            .pipe(Effect.flatMap(SystemContext.initialize))
-        ).baseline,
+        (yield* guidance
+          .load({ id: agent.id, info: agent }, agent.permissions)
+          .pipe(Effect.flatMap(SystemContext.initialize))).baseline,
       ).toContain("<name>effect</name>")
     }).pipe(Effect.provide(layer(() => [effect])))
   })

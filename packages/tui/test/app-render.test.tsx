@@ -10689,7 +10689,7 @@ test("native task bootstrap cannot overwrite a newer shared-list update", async 
   }
 })
 
-test.each(["native", "legacy", "empty-error", "failed", "unconfirmed"] as const)("Escape handles %s interruption during provider retry", async (route) => {
+test.each(["native", "legacy", "empty-error", "failed", "unconfirmed", "unconfirmed-native"] as const)("Escape handles %s interruption during provider retry", async (route) => {
   const current = session("retry-interrupt", "Retry interrupt")
   const fallback = agentsFetch()
   let emit: (event: GlobalEvent) => void = () => {}
@@ -10712,6 +10712,7 @@ test.each(["native", "legacy", "empty-error", "failed", "unconfirmed"] as const)
       if (pathname === "/session/status") return Response.json(stopped ? {} : { [current.id]: { type: "busy" } })
       if (pathname === `/api/session/${current.id}/interrupt`) {
         nativeCalls++
+        if (route === "unconfirmed-native") return Response.json(false)
         if (route === "empty-error") return new Response(null, { status: 500 })
         if (route !== "native") return Response.json({ message: "Interrupt unavailable" }, { status: 500 })
         stopped = true
@@ -10720,7 +10721,7 @@ test.each(["native", "legacy", "empty-error", "failed", "unconfirmed"] as const)
       if (pathname === `/session/${current.id}/abort`) {
         legacyCalls++
         if (route === "failed") return Response.json({ message: "Cannot stop provider" }, { status: 500 })
-        if (route === "unconfirmed") return Response.json(false)
+        if (route === "unconfirmed" || route === "unconfirmed-native") return Response.json(false)
         stopped = true
         return Response.json(true)
       }
@@ -10737,12 +10738,15 @@ test.each(["native", "legacy", "empty-error", "failed", "unconfirmed"] as const)
     expect(frontScreen(harness)).not.toContain("NaN")
     harness.stdin.write("\u001b")
     await waitFor(() => nativeCalls === 1)
-    if (route === "failed" || route === "unconfirmed") {
+    if (route === "failed" || route === "unconfirmed" || route === "unconfirmed-native") {
       await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt") && frame.includes("Retryingin"))
       expect(harness.appState()?.liveActivity[current.id]?.retry).toBeDefined()
+      expect(frontScreen(harness)).not.toContain("Interrupted")
     } else {
       await waitForFrame(harness, (frame) => !frame.includes("Retryingin") && !frame.includes("esctointerrupt"))
       expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+      await waitForFrame(harness, frame => frame.includes("Interrupted"))
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
     }
     expect(legacyCalls).toBe(route === "native" ? 0 : 1)
   } finally {
@@ -13938,14 +13942,14 @@ test("restored compact history and replayed events do not manufacture completion
   } finally { harness.cleanupCompact() }
 }, 15_000)
 
-function renderCompactCompletionApp(history: unknown[] = []) {
+function renderCompactCompletionApp(history: unknown[] = [], interrupt?: (request: Request) => Promise<Response>) {
   const current = session("compact-completion", "Compact completion")
   const fallback = agentsFetch()
   const requests: Request[] = []
   const responses: ReturnType<typeof Promise.withResolvers<Response>>[] = []
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
     events: { subscribe: async handler => { emit = handler; return () => {} } },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
@@ -13961,7 +13965,8 @@ function renderCompactCompletionApp(history: unknown[] = []) {
         responses.push(response)
         return response.promise
       }
-      if (url.pathname === `/api/session/${current.id}/interrupt`) return new Response(null, { status: 204 })
+      if (url.pathname === `/api/session/${current.id}/interrupt` || url.pathname === `/session/${current.id}/abort`)
+        return interrupt ? interrupt(value) : new Response(null, { status: 204 })
       return fallback(value)
     },
   })
@@ -13986,6 +13991,478 @@ function renderCompactCompletionApp(history: unknown[] = []) {
     },
   }
 }
+
+test("compact retry displays its real countdown without resetting progress and clears on resumed output", async () => {
+  const harness = renderCompactCompletionApp()
+  try {
+    await harness.start()
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    const reference = harness.appState()!.compactionProgress![harness.current.id]!.responseLengthRef
+    const retry = () => harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+      attempt: 2, maxRetries: 3, delayMs: 2_000, error: { message: "overloaded", isRetryable: true },
+    } } })
+    retry()
+    await waitForFrame(harness, frame => frame.includes("Retryingin2seconds") && frame.includes("attempt2/3"))
+    await waitForFrame(harness, frame => frame.includes("Retryingin1second"))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.responseLengthRef).toBe(reference)
+    expect(frontScreen(harness)).toMatch(/[▰▱]+\s+8%/)
+    expect(harness.appState()?.liveActivity[harness.current.id]?.retry).toBeUndefined()
+    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "y".repeat(400) } } })
+    await waitForFrame(harness, frame => frame.includes("Compactingconversation") && !frame.includes("Retrying"))
+    await waitFor(() => /[▰▱]+\s+15%/.test(frontScreen(harness)))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
+    retry()
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Summary saved", recent: "" } } })
+    retry()
+    await waitForFrame(harness, frame => frame.includes("Conversationcompacted") && !frame.includes("Retrying"))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]?.responseLengthRef).toBe(reference)
+  } finally { harness.cleanupCompact() }
+})
+
+test("compact retry belongs only to the current attempt and session", async () => {
+  const harness = renderCompactCompletionApp()
+  const retry = (messageID: string, sessionID = harness.current.id) => harness.emit({ payload: {
+    type: "session.next.retried", properties: {
+      sessionID, compactionMessageID: messageID, timestamp: Date.now(), attempt: 1, maxRetries: 2,
+      delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
+    },
+  } })
+  try {
+    await harness.start()
+    const first = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: first } })
+    retry(first.messageID)
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    await harness.start()
+    retry(first.messageID)
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
+    const second = harness.properties(1)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: second } })
+    retry(first.messageID)
+    retry(second.messageID, "different-session")
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
+    expect(harness.appState()?.liveActivity["different-session"]).toBeUndefined()
+    retry(second.messageID)
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...first, text: "Old summary", recent: "" } } })
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
+    harness.emit({ payload: { type: "session.next.compaction.failed", properties: { ...second, error: "overload exhausted" } } })
+    retry(second.messageID)
+    await waitForFrame(harness, frame => !frame.includes("Retrying") && frame.includes("overloadexhausted"))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+  } finally { harness.cleanupCompact() }
+})
+
+test.each(["success", "failed"] as const)("Esc during compact retry reports only confirmed %s cancellation", async outcome => {
+  const reply = Promise.withResolvers<Response>()
+  const calls: string[] = []
+  let canStop = false
+  const harness = renderCompactCompletionApp([], async request => {
+    calls.push(new URL(request.url).pathname)
+    if (canStop) return new Response(null, { status: 204 })
+    return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
+  })
+  try {
+    await harness.start()
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    const retry = () => harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
+    } } })
+    retry()
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => calls.length === 1)
+    harness.stdin.write("\u001b")
+    await Bun.sleep(50)
+    expect(calls).toHaveLength(1)
+    expect(frontScreen(harness)).not.toContain("Interrupted")
+    reply.resolve(new Response(null, { status: outcome === "success" ? 204 : 500 }))
+    if (outcome === "success") {
+      await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+      retry()
+      expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+    } else {
+      await waitForFrame(harness, frame => frame.includes("Failedtointerrupt") && frame.includes("Retrying"))
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+      retry()
+      expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
+      canStop = true
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+    }
+  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+})
+
+test.each(["first", "updated"].flatMap(retry => ["failed", "success"].map(outcome => ({ retry, outcome }))))(
+  "compact $retry retry arriving during $outcome cancellation keeps the confirmed state",
+  async ({ retry, outcome }) => {
+    const reply = Promise.withResolvers<Response>()
+    let calls = 0
+    const harness = renderCompactCompletionApp([], async request => {
+      calls++
+      return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
+    })
+    try {
+      await harness.start()
+      const properties = harness.properties(0)
+      harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+      if (retry === "updated") {
+        harness.emit({ payload: { type: "session.next.retried", properties: {
+          sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+          attempt: 1, maxRetries: 3, delayMs: 10_000, error: { message: "First overload", isRetryable: true },
+        } } })
+        await waitForFrame(harness, frame => frame.includes("Retrying") && frame.includes("attempt1/3"))
+      }
+      harness.stdin.write("\u001b")
+      await waitFor(() => calls === 1)
+      const arriving = {
+        sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+        attempt: retry === "first" ? 1 : 2, maxRetries: 3, delayMs: 60_000,
+        error: { message: "Overload during cancellation", isRetryable: true },
+      }
+      harness.emit({ payload: { type: "session.next.retried", properties: arriving } })
+      reply.resolve(new Response(null, { status: outcome === "success" ? 204 : 500 }))
+      if (outcome === "failed") {
+        await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toEqual({
+          attempt: arriving.attempt, maxRetries: arriving.maxRetries, delayMs: arriving.delayMs,
+          startedAt: arriving.timestamp, error: arriving.error.message,
+        })
+        await waitForFrame(harness, frame => frame.includes(`attempt${arriving.attempt}/3`) && /Retryingin(?:5\d|60)seconds/.test(frame))
+        expect(frontScreen(harness)).not.toContain("Interrupted")
+      } else {
+        await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+        harness.emit({ payload: { type: "session.next.retried", properties: { ...arriving, attempt: 3 } } })
+        harness.emit({ payload: { type: "session.next.title.updated", properties: {
+          sessionID: harness.current.id, timestamp: Date.now(), previousTitle: harness.current.title,
+          title: "Late retry observed",
+        } } })
+        await waitFor(() => harness.appState()?.sessions.find(session => session.id === harness.current.id)?.title === "Late retry observed")
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+        expect(harness.appState()?.liveActivity[harness.current.id]?.retry).toBeUndefined()
+        expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      }
+    } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+  },
+)
+
+test("retry cancellation still adds feedback when historical Interrupted messages are reloaded", async () => {
+  const reply = Promise.withResolvers<Response>()
+  const historical = {
+    type: "assistant", id: "historical-interrupted", agent: "general", model: { providerID: "test", id: "model" },
+    content: [], time: { created: 2, completed: 3 }, error: { type: "unknown", message: "Provider turn interrupted" },
+  }
+  const harness = renderCompactCompletionApp([historical], () => reply.promise)
+  try {
+    await harness.start()
+    const before = harness.appState()!.messages[harness.current.id]!.find(message => message.info.id === "historical-interrupted")!.info
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    historical.time.completed = 4
+    harness.emit({ payload: { type: "session.next.synthetic", properties: {
+      sessionID: harness.current.id, messageID: "refresh-history", timestamp: Date.now(), text: "", metadata: { modelVisible: false },
+    } } })
+    await waitFor(() => harness.appState()?.messages[harness.current.id]?.find(message => message.info.id === "historical-interrupted")?.info !== before)
+    expect(harness.appState()!.messages[harness.current.id]!.find(message => message.info.id === "historical-interrupted")!.info).not.toBe(before)
+    reply.resolve(new Response(null, { status: 204 }))
+    await waitForFrame(harness, frame => (frame.match(/Interrupted/g)?.length ?? 0) === 2 && !frame.includes("Retrying"))
+    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(2)
+  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+})
+
+test.each(["pending refresh", "new step"] as const)("confirmed provider retry cancellation preserves %s", async scenario => {
+  const current = session("retry-refresh-pending", "Retry refresh pending")
+  const fallback = agentsFetch()
+  const refresh = Promise.withResolvers<Response>()
+  const interruptReply = Promise.withResolvers<Response>()
+  let stopped = false
+  let calls = 0
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return stopped ? refresh.promise : Response.json({ [current.id]: { type: "busy" } })
+      if (pathname === `/api/session/${current.id}/interrupt`) {
+        calls++; stopped = true
+        return scenario === "new step" && calls === 1 ? interruptReply.promise : new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: current.id, timestamp: Date.now(), attempt: 1, maxRetries: 2, delayMs: 60_000,
+      error: { message: "overloaded", isRetryable: true },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    if (scenario === "new step") {
+      await waitFor(() => calls === 1)
+      emit({ payload: { type: "session.next.step.started", properties: {
+        sessionID: current.id, assistantMessageID: "new-turn-after-cancel", timestamp: Date.now(),
+      } } })
+      interruptReply.resolve(new Response(null, { status: 204 }))
+    }
+    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+    if (scenario === "new step") {
+      expect(harness.appState()?.liveActivity[current.id]?.assistantMessageID).toBe("new-turn-after-cancel")
+      expect(harness.appState()?.status[current.id]?.type).toBe("busy")
+      harness.stdin.write("\u001b")
+      await waitFor(() => calls === 2)
+      await waitFor(() => harness.appState()?.liveActivity[current.id] === undefined)
+    }
+    expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+    expect(harness.appState()?.status[current.id]?.type).toBe("idle")
+    harness.stdin.write("\u001b")
+    await Bun.sleep(100)
+    expect(calls).toBe(scenario === "new step" ? 2 : 1)
+    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+  } finally { interruptReply.resolve(new Response(null, { status: 204 })); refresh.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
+})
+
+test("idle pending input does not turn a no-op Escape into Interrupted", async () => {
+  let calls = 0
+  const harness = renderCompactCompletionApp([], async () => { calls++; return new Response(null, { status: 204 }) })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
+      sessionID: harness.current.id, messageID: "admitted-only", timestamp: Date.now(), delivery: "queue",
+    } } })
+    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
+    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
+    harness.stdin.write("\u001b")
+    await Bun.sleep(150)
+    expect(calls).toBe(0)
+    expect(frontScreen(harness)).not.toContain("Interrupted")
+  } finally { harness.cleanupCompact() }
+})
+
+test.each(["same-turn", "next-user", "later-step"] as const)("late durable interruption matches only its local feedback: %s", async scenario => {
+  const history: unknown[] = []
+  const reply = Promise.withResolvers<Response>()
+  let interrupts = 0
+  const harness = renderCompactCompletionApp(history, async () => { interrupts++; return reply.promise })
+  try {
+    await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length))
+    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "busy" } } } })
+    harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, timestamp: Date.now(), attempt: 1, maxRetries: 2, delayMs: 60_000,
+      error: { message: "overloaded", isRetryable: true },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => interrupts === 1)
+    const created = Date.now()
+    if (scenario === "next-user") {
+      history.push({ type: "user", id: "next-user", text: "A different turn", time: { created } })
+      harness.emit({ payload: { type: "session.next.synthetic", properties: {
+        sessionID: harness.current.id, messageID: "reload-next-user", timestamp: created, text: "", metadata: { modelVisible: false },
+      } } })
+      await waitFor(() => Boolean(harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === "next-user")))
+    }
+    reply.resolve(new Response(null, { status: 204 }))
+    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+    await Bun.sleep(20)
+    const timestamp = scenario === "later-step" ? Date.now() : created
+    history.push({
+      type: "assistant", id: "late-interrupted", agent: "general", model: { providerID: "test", id: "model" },
+      content: [], time: { created: timestamp, completed: Date.now() },
+      error: { type: "unknown", message: "Provider turn interrupted" },
+    })
+    // The server created this assistant before cancellation, but its SSE and
+    // durable projection can reach the TUI after the interrupt HTTP response.
+    harness.emit({ payload: { type: "session.next.step.started", properties: {
+      sessionID: harness.current.id, assistantMessageID: "late-interrupted", timestamp,
+    } } })
+    harness.emit({ payload: { type: "session.next.step.failed", properties: {
+      sessionID: harness.current.id, assistantMessageID: "late-interrupted", timestamp: Date.now(),
+      error: { type: "unknown", message: "Provider turn interrupted" },
+    } } })
+    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
+    await waitFor(() => harness.appState()?.messages[harness.current.id]?.some(message =>
+      message.info.id === "late-interrupted" && message.info.role === "assistant" && Boolean(message.info.error),
+    ) === true)
+    const count = scenario === "same-turn" ? 1 : 2
+    await waitForFrame(harness, frame => (frame.match(/Interrupted/g)?.length ?? 0) === count)
+    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(count)
+    expect(harness.appState()?.messages[harness.current.id]?.filter(message => message.info.id === "late-interrupted")).toHaveLength(1)
+  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+})
+
+test.each(["delta", "ended", "unrelated"] as const)("compact recovery clears only its cancellation failure: %s", async recovery => {
+  const harness = renderCompactCompletionApp([], async request => new URL(request.url).pathname.endsWith("/interrupt")
+    ? new Response(null, { status: 500 }) : Response.json(false))
+  try {
+    await harness.start()
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
+      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
+    if (recovery === "unrelated") {
+      harness.emit({ payload: { type: "permission.asked", properties: {
+        id: "unrelated-permission", sessionID: harness.current.id, permission: "read", patterns: ["a"], always: [], metadata: {},
+      } } })
+      // A separate action owns this error; finishing compaction must not clear it.
+      await harness.appActions()!.abortSession("different-session")
+      expect(harness.appState()?.error).toContain("Failed to interrupt")
+    }
+    if (recovery === "delta") harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "Recovered summary" } } })
+    else harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Recovered summary", recent: "" } } })
+    if (recovery === "unrelated") expect(harness.appState()?.error).toContain("Failed to interrupt")
+    else await waitFor(() => harness.appState()?.error === undefined)
+    expect(frontScreen(harness)).not.toContain("Interrupted")
+  } finally { harness.cleanupCompact() }
+})
+
+test.each(["manual", "automatic"].flatMap(mode => ["completed", "new compact", "new error"].map(replacement => ({ mode, replacement }))))(
+  "late cancellation failure preserves $replacement after the original $mode compact completes",
+  async ({ mode, replacement }) => {
+    const reply = Promise.withResolvers<Response>()
+    let calls = 0
+    const harness = renderCompactCompletionApp([], async request => {
+      calls++
+      return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
+    })
+    try {
+      if (mode === "manual") await harness.start()
+      else await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length))
+      const first = mode === "manual" ? harness.properties(0) : {
+        sessionID: harness.current.id, messageID: "automatic-cancel-summary", reason: "auto" as const, timestamp: Date.now(),
+      }
+      harness.emit({ payload: { type: "session.next.compaction.started", properties: first } })
+      const cancellation = harness.appActions()!.abortSession(harness.current.id)
+      await waitFor(() => calls === 1)
+      harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...first, text: "Summary saved before cancellation failed", recent: "" } } })
+      await waitFor(() => Boolean(harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === first.messageID)))
+      if (replacement === "new compact") {
+        if (mode === "manual") await harness.start()
+        const second = mode === "manual" ? harness.properties(1) : {
+          sessionID: harness.current.id, messageID: "next-automatic-cancel-summary", reason: "auto" as const, timestamp: Date.now(),
+        }
+        harness.emit({ payload: { type: "session.next.compaction.started", properties: second } })
+        harness.emit({ payload: { type: "session.next.retried", properties: {
+          sessionID: harness.current.id, compactionMessageID: second.messageID, timestamp: Date.now(), attempt: 1,
+          maxRetries: 3, delayMs: 60_000, error: { message: "Second compact overload", isRetryable: true },
+        } } })
+        await waitForFrame(harness, frame => frame.includes("Retrying"))
+      }
+      if (replacement === "new error") {
+        harness.emit({ payload: { type: "session.error", properties: {
+          sessionID: harness.current.id, error: { name: "UnknownError", data: { message: "NEW_PROVIDER_FAILURE" } },
+        } } })
+        await waitForFrame(harness, frame => frame.includes("NEW_PROVIDER_FAILURE"))
+      }
+      reply.resolve(new Response(null, { status: 500 }))
+      expect(await cancellation).toBe(false)
+      expect(calls).toBe(2)
+      // Observe a render after the HTTP promise settles before asserting the
+      // absence of an error; the action resolves before React commits it.
+      harness.emit({ payload: { type: "session.next.title.updated", properties: {
+        sessionID: harness.current.id, timestamp: Date.now(), previousTitle: harness.current.title,
+        title: "Cancellation response observed",
+      } } })
+      await waitFor(() => harness.appState()?.sessions.find(session => session.id === harness.current.id)?.title === "Cancellation response observed")
+      if (replacement === "new error") expect(harness.appState()?.error).toContain("NEW_PROVIDER_FAILURE")
+      else expect(harness.appState()?.error).toBeUndefined()
+      if (replacement === "new compact") {
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.messageID).toBe(mode === "manual"
+          ? harness.properties(1).messageID : "next-automatic-cancel-summary")
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry?.error).toBe("Second compact overload")
+      }
+      expect(frontScreen(harness)).not.toContain("Failedtointerrupt")
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+    } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+  },
+)
+
+test("late cancellation confirmation does not clear a newer compact or prevent cancelling it", async () => {
+  const reply = Promise.withResolvers<Response>()
+  let calls = 0
+  const harness = renderCompactCompletionApp([], async () => ++calls === 1 ? reply.promise : new Response(null, { status: 204 }))
+  try {
+    await harness.start()
+    const first = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: first } })
+    harness.stdin.write("\u001b")
+    await waitFor(() => calls === 1)
+    await harness.start()
+    const second = harness.properties(1)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: second } })
+    harness.emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: harness.current.id, compactionMessageID: second.messageID, timestamp: Date.now(), attempt: 1,
+      maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
+    } } })
+    reply.resolve(new Response(null, { status: 204 }))
+    await waitForFrame(harness, frame => frame.includes("Interrupted") && frame.includes("Retrying"))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.messageID).toBe(second.messageID)
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
+    harness.stdin.write("\u001b")
+    await waitFor(() => calls === 2)
+    await waitForFrame(harness, frame => !frame.includes("Retrying"))
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+})
+
+test.each(["provider", "compact"] as const)("child %s retry cancellation displays Interrupted only in the child transcript", async mode => {
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderChildAgentApp(1, true, false, {
+    stopOnInterrupt: true, events: { subscribe: async handler => { emit = handler; return () => {} } },
+  })
+  const child = harness.children[0]!
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Message@explore"))
+    if (mode === "compact") emit({ payload: { type: "session.next.compaction.started", properties: {
+      sessionID: child.id, messageID: "child-retry-summary", timestamp: Date.now(), reason: "manual",
+    } } })
+    emit({ payload: { type: "session.next.retried", properties: {
+      sessionID: child.id, timestamp: Date.now(), attempt: 1, maxRetries: 3, delayMs: 60_000,
+      ...(mode === "compact" ? { compactionMessageID: "child-retry-summary" } : {}),
+      error: { message: "child overloaded", isRetryable: true },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+    expect(harness.interrupts).toEqual([`/api/session/${child.id}/interrupt`])
+    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+    expect(frontScreen(harness)).not.toContain("Interrupted")
+    expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
 
 test("automatic compact progress resets the spinner counter and preserves normal response activity", async () => {
   const current = session("compact-automatic", "Automatic compaction")

@@ -557,16 +557,15 @@ describe("RequestExecutor", () => {
     }),
   )
 
-  it.effect("does not retry named built-in agents on 529", () =>
+  it.effect("retries named built-in work agents on 529", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
       return yield* Effect.gen(function* () {
         const executor = yield* RequestExecutor.Service
-        const error = yield* executor.execute(request, { querySource: "agent:builtin:general" }).pipe(Effect.flip)
+        const response = yield* executor.execute(request, { querySource: "agent:builtin:general" })
 
-        expectLLMError(error)
-        expect(error.reason).toMatchObject({ _tag: "ProviderInternal", status: 529 })
-        expect(yield* Ref.get(attempts)).toBe(1)
+        expect(response.status).toBe(200)
+        expect(yield* Ref.get(attempts)).toBe(2)
       }).pipe(
         Effect.provide(
           countedResponsesLayer(attempts, [
@@ -574,7 +573,7 @@ describe("RequestExecutor", () => {
               status: 529,
               headers: { "retry-after-ms": "0", "x-should-retry": "true" },
             }),
-            new Response("must not be reached", { status: 200 }),
+            new Response("recovered", { status: 200 }),
           ]),
         ),
       )

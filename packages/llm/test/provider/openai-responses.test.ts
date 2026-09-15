@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Headers, HttpClientRequest } from "effect/unstable/http"
-import { LLM, LLMError, Message, Model, ToolCallPart, Usage } from "../../src"
+import { LLM, LLMError, LLMEvent, Message, Model, ToolCallPart, Usage } from "../../src"
 import { Auth, LLMClient, RequestExecutor, WebSocketExecutor } from "../../src/route"
 import * as Azure from "../../src/providers/azure"
 import * as OpenAI from "../../src/providers/openai"
@@ -1436,7 +1436,14 @@ describe("OpenAI Responses route", () => {
       // sometimes-generic provider message. The bare message alone meant
       // production errors like rate limits were indistinguishable from
       // unrelated stream failures.
-      expect(response.events).toEqual([{ type: "provider-error", message: "rate_limit_exceeded: Slow down" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "rate_limit_exceeded: Slow down",
+          retryable: true,
+          providerMetadata: { streamError: { code: "rate_limit_exceeded" } },
+        },
+      ])
     }),
   )
 
@@ -1446,7 +1453,14 @@ describe("OpenAI Responses route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error" }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "internal_error" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "internal_error",
+          retryable: true,
+          providerMetadata: { streamError: { code: "internal_error" } },
+        },
+      ])
     }),
   )
 
@@ -1456,7 +1470,14 @@ describe("OpenAI Responses route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error", message: "" }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "internal_error" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "internal_error",
+          retryable: true,
+          providerMetadata: { streamError: { code: "internal_error" } },
+        },
+      ])
     }),
   )
 
@@ -1480,7 +1501,14 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "server_error: Upstream model unavailable" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "server_error: Upstream model unavailable",
+          retryable: true,
+          providerMetadata: { streamError: { code: "server_error" } },
+        },
+      ])
     }),
   )
 
@@ -1497,7 +1525,14 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "invalid_prompt" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "invalid_prompt",
+          retryable: false,
+          providerMetadata: { streamError: { code: "invalid_prompt" } },
+        },
+      ])
     }),
   )
 
@@ -1524,6 +1559,8 @@ describe("OpenAI Responses route", () => {
           type: "provider-error",
           message: "context_length_exceeded: prompt too long",
           classification: "context-overflow",
+          retryable: false,
+          providerMetadata: { streamError: { code: "context_length_exceeded" } },
         },
       ])
     }),
@@ -1546,6 +1583,8 @@ describe("OpenAI Responses route", () => {
           type: "provider-error",
           message: "context_length_exceeded: prompt too long",
           classification: "context-overflow",
+          retryable: false,
+          providerMetadata: { streamError: { code: "context_length_exceeded" } },
         },
       ])
     }),
@@ -1565,7 +1604,14 @@ describe("OpenAI Responses route", () => {
           ),
         ),
       )
-      expect(response.events).toEqual([{ type: "provider-error", message: "server_error: Top-level failure" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "server_error: Top-level failure",
+          retryable: true,
+          providerMetadata: { streamError: { code: "server_error" } },
+        },
+      ])
     }),
   )
 
@@ -1582,7 +1628,14 @@ describe("OpenAI Responses route", () => {
           ),
         ),
       )
-      expect(response.events).toEqual([{ type: "provider-error", message: "server_error: Upstream failure" }])
+      expect(response.events).toEqual([
+        {
+          type: "provider-error",
+          message: "server_error: Upstream failure",
+          retryable: true,
+          providerMetadata: { streamError: { code: "server_error" } },
+        },
+      ])
     }),
   )
 
@@ -1592,7 +1645,9 @@ describe("OpenAI Responses route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "error" }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "OpenAI Responses stream error" }])
+      expect(response.events).toEqual([
+        { type: "provider-error", message: "OpenAI Responses stream error", retryable: false },
+      ])
     }),
   )
 
@@ -1602,7 +1657,84 @@ describe("OpenAI Responses route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "response.failed", response: { id: "resp_failed_3" } }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "OpenAI Responses response failed" }])
+      expect(response.events).toEqual([
+        { type: "provider-error", message: "OpenAI Responses response failed", retryable: false },
+      ])
+    }),
+  )
+
+  for (const item of [
+    {
+      error: { code: "gateway_concurrency_limit", message: "Concurrent request limit" },
+      retryable: true,
+      classification: "capacity" as const,
+    },
+    {
+      error: { code: "server_error", message: "Our servers are currently overloaded. Please try again later." },
+      retryable: true,
+    },
+    { error: { code: "insufficient_quota", type: "server_error", message: "Credit exhausted" }, retryable: false },
+    { error: { code: "rate_limit_exceeded", message: "Your credit balance is too low" }, retryable: false },
+    { error: { code: "server_error", type: "permission_error", message: "Access forbidden" }, retryable: false },
+    {
+      error: { code: "server_error", message: "maximum context length is 100 tokens" },
+      retryable: false,
+      classification: "context-overflow" as const,
+    },
+    {
+      error: { code: "unrecognized_error", message: "Our servers are currently overloaded. Please try again later." },
+      retryable: false,
+    },
+  ]) {
+    it.effect(`classifies structured Responses SSE failure ${item.error.code}: ${item.error.message}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(fixedResponse(sseEvents({ type: "response.failed", response: { error: item.error } }))),
+        )
+        expect(response.events).toHaveLength(1)
+        const error = response.events.find(LLMEvent.is.providerError)
+        expect(error?.retryable).toBe(item.retryable)
+        expect(error?.classification).toEqual(item.classification)
+        expect(error?.message).toContain(item.error.message)
+        expect(error?.providerMetadata?.streamError).toEqual({
+          code: item.error.code,
+          ...("type" in item.error ? { type: item.error.type } : {}),
+        })
+      }),
+    )
+  }
+
+  it.effect("stops at a Responses SSE error and preserves only structured retry metadata", () =>
+    Effect.gen(function* () {
+      const events = Array.from(
+        yield* LLMClient.stream(request).pipe(
+          Stream.runCollect,
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                {
+                  type: "error",
+                  code: "rate_limit_exceeded",
+                  message: "Slow down",
+                  status: 429,
+                  retry_after_ms: 1250,
+                  secret: "must not be retained",
+                },
+                { type: "response.output_text.delta", delta: "must not be emitted" },
+                { type: "response.completed", response: { id: "resp_late" } },
+              ),
+            ),
+          ),
+        ),
+      )
+      expect(events).toEqual([
+        {
+          type: "provider-error",
+          message: "rate_limit_exceeded: Slow down",
+          retryable: true,
+          providerMetadata: { streamError: { code: "rate_limit_exceeded", status: 429, retryAfterMs: 1250 } },
+        },
+      ])
     }),
   )
 

@@ -8,6 +8,7 @@ import { FSUtil } from "../fs-util"
 import { Hook } from "../hook"
 import { SkillV2 } from "../skill"
 import { SkillSettings } from "../skill/settings"
+import { SkillGuidance } from "../skill/guidance"
 import { PermissionV2 } from "../permission"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
@@ -27,7 +28,7 @@ export const Output = Schema.Struct({
 })
 
 export const description = [
-  "Load a specialized skill when the task at hand matches one of the available skills in the system context.",
+  "Load a specialized skill when its methods fit the current task and stage of work, following the skill applicability guidance in the system context.",
   "",
   "Use this tool to inject the skill's instructions and resources into the current conversation. The output may contain detailed workflow guidance as well as references to scripts, files, etc. in the same directory as the skill.",
   "",
@@ -37,12 +38,12 @@ export const description = [
 export const toModelOutput = (skill: SkillV2.Info, files: ReadonlyArray<string>) => {
   const directory = path.dirname(skill.location)
   return [
+    SkillGuidance.applicability,
+    "",
     `<skill_content name="${skill.name}">`,
     `# Skill: ${skill.name}`,
     "",
     skill.content.trim(),
-    "",
-    "User instructions take precedence over this skill. A clear selection or confirmation approves the scope you just presented; do not ask the user to approve that same scope again. If a genuinely new decision remains, identify that decision specifically. A skill must not add repeated approval gates to work the user has already authorized. Runtime tool permissions remain enforced separately.",
     "",
     `Base directory for this skill: ${directory}`,
     "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
@@ -80,7 +81,9 @@ const layer = Layer.effectDiscard(
               const skill = (yield* settings.apply(current.has(input.name) ? [current.get(input.name)!] : []))[0]
               if (!skill) return yield* unableToLoad(input.name)
               if (!SkillSettings.modelInvocable(skill))
-                return yield* new ToolFailure({ message: `Skill ${input.name} cannot be used by the model (${SkillSettings.mode(skill)}).` })
+                return yield* new ToolFailure({
+                  message: `Skill ${input.name} cannot be used by the model (${SkillSettings.mode(skill)}).`,
+                })
               return yield* Effect.gen(function* () {
                 yield* permission.assert({
                   action: name,

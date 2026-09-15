@@ -62,7 +62,7 @@ const makeLayer = (captureExecution: boolean) =>
       yield* tools.register({
         SendMessage: Tool.make({
           description:
-            "Send progress from an ordinary Task child to its direct parent using 'parent' or the parent's session ID. Send follow-up instructions to your own child using the agentId returned by Task in this session. Ordinary messaging does not address siblings or unrelated sessions. In a Team, send a durable message to a teammate or broadcast with '*'. Progress messages do not finish your Task; your final answer is delivered automatically to your parent.",
+            "Send progress from an ordinary Task child to its direct parent using 'parent', '..', or the parent's session ID. Send follow-up instructions to your own child using the agentId returned by Task in this session. Ordinary messaging does not address siblings or unrelated sessions. In a Team, recipient names keep their Team meaning; send a durable message to a teammate or broadcast with '*'. Progress messages do not finish your Task; your final answer is delivered automatically to your parent.",
           searchHint: "send messages to agent teammates",
           shouldDefer: true,
           input: Input,
@@ -79,7 +79,7 @@ const makeLayer = (captureExecution: boolean) =>
               if (!team) {
                 if (typeof input.message !== "string")
                   return yield* Effect.fail(new Tool.Failure({ message: "Structured messages require a Team context" }))
-                if (input.to === "parent" || input.to === session.parentID) {
+                if (input.to === "parent" || input.to === ".." || input.to === session.parentID) {
                   if (!session.parentID)
                     return yield* Effect.fail(
                       new Tool.Failure({ message: "This session has no parent Task to message" }),
@@ -103,7 +103,7 @@ const makeLayer = (captureExecution: boolean) =>
                     () =>
                       new Tool.Failure({
                         message:
-                          "Ordinary SendMessage accepts 'parent', your direct parent's session ID, or a child agentId returned by Task in your current session. Other recipient names and '*' broadcast require a Team context.",
+                          "Ordinary SendMessage accepts 'parent', '..', your direct parent's session ID, or a child agentId returned by Task in your current session. Other recipient names and '*' broadcast require a Team context.",
                       }),
                   ),
                 )

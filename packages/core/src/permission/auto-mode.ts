@@ -67,6 +67,13 @@ export function make(llm: Pick<LLMClientShape, "generate">) {
           model: input.model,
           querySource: "auto_mode",
           thinking: { type: "disabled" },
+          // OpenAI routes select reasoning from effort, independently of thinking.
+          effort:
+            (input.model.route.protocol === "openai-responses" || input.model.route.protocol === "openai-chat") &&
+            (input.model.compatibility?.reasoning === true || input.model.compatibility?.thinking !== undefined ||
+              input.model.defaults?.providerOptions?.openai?.reasoningEffort !== undefined ||
+              input.model.route.defaults.providerOptions?.openai?.reasoningEffort !== undefined)
+              ? "none" : undefined,
           system: BASE_PROMPT.replace("<permissions_template>", () => PERMISSIONS_PROMPT),
           prompt: transcript(input.messages, input.tool, input.args),
           tools: [

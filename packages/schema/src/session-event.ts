@@ -528,6 +528,7 @@ export const Retried = Event.define({
   ...options,
   schema: {
     ...Base,
+    compactionMessageID: SessionMessage.ID.pipe(optional),
     attempt: Schema.Finite,
     maxRetries: Schema.Finite,
     delayMs: Schema.Finite,

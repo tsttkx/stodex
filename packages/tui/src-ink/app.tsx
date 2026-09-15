@@ -40,8 +40,8 @@ import { PromptInput } from "./prompt"
 import { SelectList } from "./select-list"
 import { selectAgent, selectModel, selectSession, useAppActions, useAppState, useAppStateStore } from "./state"
 import { captureTransientError, clearTransientError, setTransientErrorView } from "./transient-error"
-import type { AppState } from "./state"
-import { Transcript } from "./transcript"
+import type { AppState, MessageBundle } from "./state"
+import { Transcript, messagesForAgentTranscript } from "./transcript"
 import type { TranscriptLocalOutput } from "./transcript"
 import type { JumpHandle } from "../src-claude/components/VirtualMessageList"
 import {
@@ -74,6 +74,8 @@ import { buildMergePrompt, SnapshotUpdateDialog } from "./memory/SnapshotUpdateD
 import { useAttentionNotifications } from "./attention-notifications"
 import { ContextVisualization } from "./context/ContextVisualization"
 import { SystemTextMessage } from "./messages/SystemTextMessage"
+import { isInterruptedMessage } from "./messages/InterruptedByUser"
+import { ERROR_MESSAGE_USER_ABORT } from "../src-claude/stodex/ui-boundary"
 import type { ClaudePermissionData } from "./claude-permissions-panel"
 import type { ConfigData } from "./claude-config-panel"
 import { ClaudeTeamsPanel, normalizeTeams } from "./claude-teams-panel"
@@ -98,6 +100,29 @@ import { PromptInputNotifications, useNotifications } from "./notifications"
 import { getStodexConfigDirectory } from "./stodex-paths"
 import { McpPanel } from "./mcp-panel"
 import { UserTextMessage } from "../src-claude/components/messages/UserTextMessage"
+
+type LocalInterruption = {
+  messageIDs: Set<string>
+  userMessageID: string | null
+  assistantMessageID?: string
+  confirmedAt: number
+}
+
+function isInterruptedAssistant(message: MessageBundle) {
+  if (message.info.role !== "assistant" || !message.info.error) return false
+  return message.info.error.name === "MessageAbortedError" ||
+    ("message" in message.info.error.data && isInterruptedMessage(String(message.info.error.data.message)))
+}
+
+function hasMatchingInterruption(messages: MessageBundle[], interruption: LocalInterruption) {
+  let userMessageID: string | null = null
+  return messages.some(message => {
+    if (message.info.role === "user") userMessageID = message.info.id
+    return userMessageID === interruption.userMessageID && isInterruptedAssistant(message) &&
+      (message.info.id === interruption.assistantMessageID || !interruption.messageIDs.has(message.info.id)) &&
+      message.info.time.created <= interruption.confirmedAt
+  })
+}
 
 const WorkflowPanel = React.lazy(() => import("./workflow/WorkflowsPanel").then(module => ({ default: module.WorkflowPanel })))
 const AgentsPanel = React.lazy(() => import("./agents/AgentsPanel").then(module => ({ default: module.AgentsPanel })))
@@ -181,6 +206,8 @@ function TuiAppView({
   const [stoppedAgentIDs, setStoppedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissedAgentIDs, setDismissedAgentIDs] = useState<ReadonlySet<string>>(() => new Set())
   const [localCommandOutputs, setAllLocalCommandOutputs] = useState<TranscriptLocalOutput[]>([])
+  const interruptingSessions = useRef(new Set<string>())
+  const localInterruptions = useRef(new Map<number, LocalInterruption>())
   const localOutputSessionRef = useRef(sessionID)
   const [userInputOnProcessing, setUserInputOnProcessing] = useState<{ text: string; baseline: number }>()
   const [exportData, setExportData] = useState<{ content: string; defaultFilename: string }>()
@@ -541,9 +568,56 @@ function TuiAppView({
   if (!busy) timedSessionRef.current = undefined
   wasBusyRef.current = busy
   const contextSessionID = viewingAgentID ?? sessionID
+  const interruptSession = useCallback(async (targetSessionID?: string) => {
+    if (!targetSessionID || interruptingSessions.current.has(targetSessionID)) return
+    const current = store.getState()
+    const live = current.liveActivity[targetSessionID]
+    const status = current.status[targetSessionID]?.type
+    if (!current.compactionProgress?.[targetSessionID] &&
+      (current.inactiveSessions?.[targetSessionID] ||
+        (status !== "busy" && status !== "retry" && !(status !== "idle" && live)))) return
+    interruptingSessions.current.add(targetSessionID)
+    const messages = current.messages[targetSessionID] ?? []
+    const active = messages.find(message => message.info.id === live?.assistantMessageID)
+    // Ordinary active turns already publish their own interruption. Retries
+    // before a turn starts and compaction have no assistant row to carry it.
+    const needsFeedback = current.compactionProgress?.[targetSessionID] || live?.retry || !active ||
+      (active.info.role === "assistant" && active.info.time.completed !== undefined)
+    const agentPrompt = targetSessionID === viewingAgentID ? viewedAgentTask?.prompt : undefined
+    const snapshot = {
+      messageIDs: new Set(messages.map(message => message.info.id)),
+      userMessageID: messages.findLast(message => message.info.role === "user")?.info.id ?? null,
+      assistantMessageID: active?.info.role === "assistant" && !active.info.error && active.info.time.completed === undefined
+        ? active.info.id : undefined,
+    }
+    try {
+      if (!await actions.abortSession(targetSessionID) || !needsFeedback) return
+      const interruption = { ...snapshot, confirmedAt: Date.now() }
+      if (hasMatchingInterruption(store.getState().messages[targetSessionID] ?? [], interruption)) return
+      const { createAssistantMessage } = await import("../src-claude/utils/uiMessages")
+      const { adaptMessageBundles } = await import("../src-claude/stodex/message-adapter")
+      const afterMessageID = Array.from(adaptMessageBundles(
+        messagesForAgentTranscript(messages, agentPrompt),
+      ).messageIDByUUIDPrefix.values()).at(-1) ?? null
+      const id = nextContextOutputID.current++
+      localInterruptions.current.set(id, interruption)
+      setAllLocalCommandOutputs(outputs => [...outputs, {
+        id,
+        sessionID: targetSessionID,
+        afterMessageID,
+        messages: [{ ...createAssistantMessage({ content: ERROR_MESSAGE_USER_ABORT }), isApiErrorMessage: true }],
+      }])
+    } finally {
+      interruptingSessions.current.delete(targetSessionID)
+    }
+  }, [actions.abortSession, store, viewedAgentTask?.prompt, viewingAgentID])
   const transcriptLocalOutputs = useMemo(
-    () => localCommandOutputs.filter((output) => output.sessionID === contextSessionID),
-    [contextSessionID, localCommandOutputs],
+    () => localCommandOutputs.filter(output => {
+      if (output.sessionID !== contextSessionID) return false
+      const interruption = localInterruptions.current.get(output.id)
+      return !interruption || !hasMatchingInterruption(taskMessages[contextSessionID ?? ""] ?? [], interruption)
+    }),
+    [contextSessionID, localCommandOutputs, taskMessages],
   )
   const setLocalCommandOutputs = useCallback((update: React.SetStateAction<TranscriptLocalOutput[]>) => {
     setAllLocalCommandOutputs((outputs) => {
@@ -599,6 +673,7 @@ function TuiAppView({
     const previous = localOutputSessionRef.current
     localOutputSessionRef.current = sessionID
     if (previous === sessionID) return
+    localInterruptions.current.clear()
     // Commands issued before the first prompt belong to the newly created session.
     setAllLocalCommandOutputs((outputs) => previous === undefined && sessionID !== undefined
       ? outputs.map((output) => output.sessionID === undefined ? { ...output, sessionID } : output)
@@ -2163,21 +2238,20 @@ function TuiAppView({
               onExit={() => {
                 if (viewingAgentID) {
                   if (viewedAgentTask?.status === "running") {
-                    void actions.abortSession(viewingAgentID)
+                    void interruptSession(viewingAgentID)
                     return
                   }
                   viewMain()
                   return
                 }
                 if (busy) {
-                  void actions.abort()
+                  void interruptSession(sessionID)
                   return
                 }
                 onExit()
               }}
               onInterrupt={() => {
-                if (viewingAgentID) void actions.abortSession(viewingAgentID)
-                else void actions.abort()
+                void interruptSession(viewingAgentID ?? sessionID)
               }}
               onMessageActionsEnter={enterMessageActions}
               onCyclePermissionMode={actions.cyclePermissionMode}

@@ -52,7 +52,12 @@ const SSE_HEADERS = { "content-type": "text/event-stream" } as const
 export const fixedResponse = (
   body: ConstructorParameters<typeof Response>[0],
   init: ResponseInit = { headers: SSE_HEADERS },
-) => runtimeLayer(handlerLayer((input) => Effect.succeed(input.respond(body, init))))
+) =>
+  runtimeLayer(handlerLayer((input) => Effect.succeed(input.respond(body, init)))).pipe(
+    // A parser fixture cannot recover: every request returns the same body.
+    // Retry integration tests use dynamicResponse with the normal retry budget.
+    Layer.provideMerge(Layer.succeed(RequestExecutor.RetryLimit, 0)),
+  )
 
 /**
  * Layer that builds a response per request. Useful for echo servers.
@@ -75,6 +80,9 @@ export const truncatedStream = (chunks: ReadonlyArray<string>) =>
       })
       return input.respond(stream, { headers: SSE_HEADERS })
     }),
+  ).pipe(
+    // This fixed failure also cannot recover; dynamicResponse itself keeps retries enabled.
+    Layer.provideMerge(Layer.succeed(RequestExecutor.RetryLimit, 0)),
   )
 
 /**

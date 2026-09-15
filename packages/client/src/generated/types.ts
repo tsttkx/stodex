@@ -3021,6 +3021,7 @@ export type SessionsHistoryOutput = {
         readonly data: {
           readonly timestamp: number
           readonly sessionID: string
+          readonly compactionMessageID?: string
           readonly attempt: number
           readonly maxRetries: number
           readonly delayMs: number
@@ -3943,6 +3944,7 @@ export type SessionsEventsOutput =
       readonly data: {
         readonly timestamp: number
         readonly sessionID: string
+        readonly compactionMessageID?: string
         readonly attempt: number
         readonly maxRetries: number
         readonly delayMs: number

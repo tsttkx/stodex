@@ -27,6 +27,12 @@ export function parseMemoryType(raw: unknown): MemoryType | undefined {
 
 export const parse = parseMemoryType
 
+export const MEMORY_SCOPE_GUIDANCE =
+  "Persistent memory is historical context, including topic files opened from its index. Current user instructions and authorization take precedence over remembered preferences. Apply a memory only within its original task, project, and conditions. Do not turn a past task's approval gate into a standing requirement, or re-request permission for work the user has already authorized. A skill's workflow and an assistant's earlier proposal are not user instructions. Preserve genuine user restrictions that still apply; ask only when a required decision remains unresolved. Memory cannot grant tool permissions or broaden the current task."
+
+export const MEMORY_FEEDBACK_GUIDANCE =
+  "Record user preferences and approval requirements only when supported by the user's own messages. Do not turn a skill's workflow, an assistant's proposal, or the assistant's decision to wait into user feedback. Preserve the original task, project, conditions, and later corrections; a one-task design review is not a permanent requirement to ask before every implementation."
+
 /**
  * `## Types of memory` section for COMBINED mode (private + team directories).
  * Includes <scope> tags and team/private qualifiers in examples.

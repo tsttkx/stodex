@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { asc, eq } from "drizzle-orm"
-import { DateTime, Effect, Exit, Stream } from "effect"
-import { LLM, LLMEvent, Model } from "@opencode-ai/llm"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Stream } from "effect"
+import { LLM, LLMError, LLMEvent, Model, ProviderInternalReason } from "@opencode-ai/llm"
 import { route } from "@opencode-ai/llm/protocols/openai-chat"
 import { Project } from "@opencode-ai/schema/project"
 import { Database } from "../src/database/database"
@@ -24,7 +24,7 @@ import { SessionMessageTable, SessionTable } from "../src/session/sql"
 import { SessionStore } from "../src/session/store"
 import { tmpdir } from "./fixture/tmpdir"
 
-test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-failure"] as const)(
+test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-failure", "provider-error", "retry-success", "retry-cancelled", "memory-missing-cursor", "memory-advanced-cursor"] as const)(
   "compaction preserves the correct durable failure boundary: %s",
   async (mode) => {
     await using tmp = await tmpdir()
@@ -34,10 +34,12 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
     )
     const summary = "## Objective\n- Finish the parser review and report its verified findings."
     const error =
-      mode === "incomplete-summary"
+      mode === "provider-error" ? "SessionCompaction.summary: server_error: upstream overloaded"
+        : mode === "incomplete-summary"
         ? "SessionCompaction.summary: Compaction did not produce a complete summary"
         : "cleanup unavailable"
     const committed = mode === "model-cleanup" || mode === "memory-cleanup"
+    const fallback = mode === "memory-missing-cursor" || mode === "memory-advanced-cursor"
     const requestID = mode === "incomplete-summary" ? undefined : `compact-request-${mode}`
     await Bun.write(path.join(tmp.path, "summary.md"), summary)
     await Effect.runPromise(
@@ -46,7 +48,9 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
         const events = yield* EventV2.Service
         const sessions = yield* SessionStore.Service
         const sessionID = SessionSchema.ID.create()
+        const retrying = yield* Deferred.make<void>()
         const calls: string[] = []
+        const cursor = { reads: 0 }
         const unused = () => Effect.die("Unexpected hook in compaction boundary test")
         const hooks = Hook.Service.of({
           hasStop: false,
@@ -110,8 +114,9 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
           })
           .run()
         const texts =
-          mode === "memory-cleanup"
+          mode === "memory-cleanup" || fallback
             ? [
+                "Build an order and inventory system; the previous resource platform task has been replaced.",
                 "Discarded investigation. ".repeat(3_000),
                 ...Array.from(
                   { length: 5 },
@@ -138,33 +143,55 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
           hooks,
           config: [],
           llm: {
-            stream: () => {
+            stream: (_request, options) => {
               calls.push("summary")
-              return Stream.fromIterable([
+              if (fallback) expect(JSON.stringify(_request.messages)).toContain("Build an order and inventory system")
+              const output = Stream.fromIterable<LLMEvent>(mode === "provider-error" ? [
+                LLMEvent.providerError({ message: "server_error: upstream overloaded" }),
+              ] : [
                 LLMEvent.stepStart({ index: 0 }),
                 LLMEvent.textStart({ id: "summary" }),
                 LLMEvent.textDelta({ id: "summary", text: summary }),
                 LLMEvent.textEnd({ id: "summary" }),
                 LLMEvent.finish({ reason: mode === "incomplete-summary" ? "length" : "stop" }),
               ])
+              if (mode !== "provider-error" && mode !== "retry-success" && mode !== "retry-cancelled") return output
+              return Stream.unwrap(Effect.gen(function* () {
+                if (!options?.onRetry) return yield* Effect.die("Compaction did not register a retry observer")
+                yield* options.onRetry({
+                  attempt: 1, maxRetries: 2, delayMs: 60_000,
+                  error: new LLMError({
+                    module: "CompactionFixture", method: "stream",
+                    reason: new ProviderInternalReason({ message: "upstream overloaded", status: 503 }),
+                  }),
+                })
+                yield* Deferred.succeed(retrying, undefined)
+                if (mode === "retry-cancelled") yield* Effect.never
+                return output
+              }))
             },
           },
           sessionMemory: {
             waitForExtraction: () => Effect.void,
             memory: () =>
-              mode === "memory-cleanup"
+              mode === "memory-cleanup" || fallback
                 ? Effect.promise(() => Bun.file(path.join(tmp.path, "summary.md")).text())
                 : Effect.succeed(undefined),
             empty: (content) => Effect.promise(() => SessionMemoryPrompt.empty(content, tmp.path)),
             memoryPath: () => path.join(tmp.path, "summary.md"),
-            lastSummarizedMessageID: () => before[0]?.id,
+            lastSummarizedMessageID: () => {
+              cursor.reads++
+              if (mode === "memory-missing-cursor") return undefined
+              if (mode === "memory-advanced-cursor" && cursor.reads > 1) return before.at(-1)?.id
+              return before[mode === "memory-cleanup" ? 1 : 0]?.id
+            },
             resetLastSummarizedMessageID: () =>
               Effect.sync(() => calls.push("reset")).pipe(
                 Effect.andThen(mode === "memory-cleanup" ? Effect.die(new Error(error)) : Effect.void),
               ),
           },
         })
-        const result = yield* compaction
+        const operation = compaction
           .compactNow({
             sessionID,
             requestID,
@@ -178,8 +205,13 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
               tools: [],
             }),
           })
-          .pipe(Effect.exit)
-        expect(Exit.isSuccess(result)).toBe(committed)
+        const result = mode === "retry-cancelled" ? yield* Effect.gen(function* () {
+          const fiber = yield* operation.pipe(Effect.forkChild)
+          yield* Deferred.await(retrying)
+          yield* Fiber.interrupt(fiber)
+          return yield* Fiber.await(fiber)
+        }) : yield* operation.pipe(Effect.exit)
+        expect(Exit.isSuccess(result)).toBe(committed || mode === "retry-success" || fallback)
         if (Exit.isSuccess(result)) expect(result.value).toBe(true)
         const history = yield* database.db
           .select({
@@ -203,6 +235,36 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
         const completed = history.filter(
           (event) => event.type === EventV2.versionedType(SessionEvent.Compaction.Ended.type, 1),
         )
+        if (fallback) {
+          expect(failures).toHaveLength(0)
+          expect(completed).toHaveLength(1)
+          expect(calls.filter((call) => call === "summary")).toHaveLength(1)
+          expect(calls.filter((call) => call === "reset")).toHaveLength(1)
+          expect((yield* sessions.context(sessionID)).find((message) => message.type === "compaction")?.summary).toBe(summary)
+          return
+        }
+        if (mode === "provider-error" || mode === "retry-success" || mode === "retry-cancelled") {
+          const retries = history.filter(event => event.type === EventV2.versionedType(SessionEvent.Retried.type, 1))
+          expect(retries).toHaveLength(1)
+          expect(retries[0]?.data).toMatchObject({
+            sessionID, compactionMessageID: starts[0]?.data.messageID,
+            attempt: 1, maxRetries: 2, delayMs: 60_000,
+            error: { message: "upstream overloaded", statusCode: 503, isRetryable: true },
+          })
+          expect(starts[0]!.seq).toBeLessThan(retries[0]!.seq)
+        }
+        if (mode === "retry-success" || mode === "retry-cancelled") {
+          expect(failures).toHaveLength(0)
+          expect(completed).toHaveLength(mode === "retry-success" ? 1 : 0)
+          expect(calls.filter(call => call === "summary")).toHaveLength(1)
+          if (mode === "retry-success") {
+            expect((yield* sessions.context(sessionID)).find(message => message.type === "compaction")?.summary).toBe(summary)
+          } else {
+            expect(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)).toBe(true)
+            expect(yield* sessions.context(sessionID)).toEqual(before)
+          }
+          return
+        }
         expect(failures).toHaveLength(1)
         expect(failures[0]?.data.requestID).toBe(requestID)
         expect(failures[0]?.data.messageID).toBe(starts[0]?.data.messageID)
@@ -224,7 +286,11 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
             compactionFailure: { reason: "manual", ...(committed ? { committed: true } : {}) },
           },
         })
-        if (committed) expect(after.find((message) => message.type === "compaction")?.summary).toBe(summary)
+        if (committed) {
+          expect(after.find((message) => message.type === "compaction")?.summary).toBe(summary)
+          expect(calls.filter((call) => call === "reset")).toHaveLength(1)
+        }
+        if (!committed) expect(calls).not.toContain("reset")
         if (!committed) expect(after.filter((message) => !message.metadata?.compactionFailure)).toEqual(before)
         expect(JSON.stringify(toLLMMessages(after, model))).not.toContain(error)
         expect(calls.filter((call) => call === "summary")).toHaveLength(mode === "memory-cleanup" ? 0 : 1)

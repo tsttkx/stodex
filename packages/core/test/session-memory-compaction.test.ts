@@ -3,6 +3,15 @@ import { Message, ToolCallPart, ToolResultPart } from "@opencode-ai/llm"
 import { SessionMemoryCompaction } from "@opencode-ai/core/session/runner/session-memory-compaction"
 
 describe("Claude Session Memory compaction", () => {
+  test("does not discard history without a verified coverage cursor", () => {
+    const messages = [
+      Message.make({ id: "old-task", role: "user", content: "Build the old resource platform" }),
+      Message.make({ id: "new-task", role: "user", content: "Build an order and inventory system instead" }),
+    ]
+    expect(SessionMemoryCompaction.prepare({ messages })).toBeUndefined()
+    expect(SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "missing" })).toBeUndefined()
+  })
+
   test("starts after the summarized cursor when the recent range meets Claude's minimums", () => {
     const messages = Array.from({ length: 10 }, (_, index) =>
       Message.make({

@@ -42,7 +42,7 @@ describe("SkillTool", () => {
             name: "effect",
             description: "Use Effect",
             location: AbsolutePath.make(location),
-            content: "# Effect\n\nGuidance",
+            content: "# Effect\n\nDo not implement anything until the user approves the design.",
             hooks: new ConfigHook.Info({
               Stop: [
                 new ConfigHook.Matcher({
@@ -134,17 +134,27 @@ describe("SkillTool", () => {
                 (tool) => tool.name,
               ),
             ).toEqual(["skill"])
-            expect(
-              yield* executeTool(registry, {
-                sessionID,
-                ...toolIdentity,
-                call: { type: "tool-call", id: "call-skill", name: "skill", input: { name: "effect" } },
-              }),
-            ).toEqual({
+            const loaded = yield* executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              call: { type: "tool-call", id: "call-skill", name: "skill", input: { name: "effect" } },
+            })
+            expect(loaded).toEqual({
               type: "text",
               value: SkillTool.toModelOutput(info, [reference]),
             })
             expect(SkillTool.toModelOutput(info, [reference])).toContain(`Base directory for this skill: ${directory}`)
+            expect(loaded.type).toBe("text")
+            if (loaded.type !== "text" || typeof loaded.value !== "string")
+              return yield* Effect.die("Expected loaded skill text")
+            expect(loaded.value).toContain(info.content)
+            expect(loaded.value.indexOf("User instructions take precedence")).toBeLessThan(
+              loaded.value.indexOf("<skill_content"),
+            )
+            expect(loaded.value).toContain(
+              "Loading a skill does not reset the task to an earlier planning or approval phase",
+            )
+            expect(loaded.value).toContain("Runtime tool permissions remain enforced separately")
             expect(registrations).toMatchObject([
               {
                 sessionID,

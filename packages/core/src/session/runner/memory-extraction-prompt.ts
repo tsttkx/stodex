@@ -1,5 +1,7 @@
 export * as MemoryExtractionPrompt from "./memory-extraction-prompt"
 
+import { MemoryTypes } from "../../memory/types"
+
 const types = [
   "## Types of memory",
   "",
@@ -14,7 +16,7 @@ const types = [
   "</type>",
   "<type>",
   "    <name>project</name>",
-  "    <description>Information about ongoing work, goals, initiatives, bugs, or incidents not derivable from code or git history. Convert relative dates to absolute dates when saving (e.g., \"Thursday\" → \"2026-03-05\").</description>",
+  '    <description>Information about ongoing work, goals, initiatives, bugs, or incidents not derivable from code or git history. Convert relative dates to absolute dates when saving (e.g., "Thursday" → "2026-03-05").</description>',
   "</type>",
   "<type>",
   "    <name>reference</name>",
@@ -52,6 +54,7 @@ export function build(newMessageCount: number, manifest: string) {
     "If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.",
     "",
     ...types,
+    MemoryTypes.MEMORY_FEEDBACK_GUIDANCE,
     ...exclusions,
     "",
     "## How to save memories",

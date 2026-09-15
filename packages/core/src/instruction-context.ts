@@ -12,6 +12,7 @@ import { Flag } from "./flag/flag"
 import { Global } from "./global"
 import { Location } from "./location"
 import { MemoryPaths } from "./memory/paths"
+import { MemoryTypes } from "./memory/types"
 import { AbsolutePath } from "./schema"
 import { SystemContext } from "./system-context/index"
 import { SystemContextRegistry } from "./system-context/registry"
@@ -19,6 +20,7 @@ import { SystemContextRegistry } from "./system-context/registry"
 class File extends Schema.Class<File>("InstructionContext.File")({
   path: AbsolutePath,
   content: Schema.String,
+  origin: Schema.optional(Schema.Literal("auto-memory")),
 }) {}
 
 const Files = Schema.Array(File)
@@ -105,8 +107,7 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
     resolvedAutoMemoryPath,
     configured,
     claude,
-    claudePaths:
-      claude === SystemContext.unavailable ? [] : claude.map((instruction) => instruction.path),
+    claudePaths: claude === SystemContext.unavailable ? [] : claude.map((instruction) => instruction.path),
     configuredPaths: configured.flatMap((instruction) =>
       instruction.type === "local" && instruction.paths !== SystemContext.unavailable ? instruction.paths : [],
     ),
@@ -177,6 +178,7 @@ const layer = Layer.effectDiscard(
                 : new File({
                     path: AbsolutePath.make(path),
                     content: path === resolved.resolvedAutoMemoryPath ? truncateEntrypointContent(content) : content,
+                    ...(path === resolved.resolvedAutoMemoryPath ? { origin: "auto-memory" as const } : {}),
                   }),
             ),
           ),
@@ -318,7 +320,13 @@ function configuredSource(instruction: ConfiguredInstruction, fs: FSUtil.Interfa
 }
 
 function render(files: ReadonlyArray<File>) {
-  return files.map((file) => `Instructions from: ${file.path}\n${file.content}`).join("\n\n")
+  return files
+    .map((file) =>
+      file.origin === "auto-memory"
+        ? `Persistent memory from: ${file.path}\n${MemoryTypes.MEMORY_SCOPE_GUIDANCE}\n\n${file.content}`
+        : `Instructions from: ${file.path}\n${file.content}`,
+    )
+    .join("\n\n")
 }
 
 function renderConfigured(source: string, content: string) {

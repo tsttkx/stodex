@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
-import { DateTime, Effect } from "effect"
-import { LLMEvent, LLMResponse, Model, type LLMRequest } from "@opencode-ai/llm"
+import { DateTime, Deferred, Effect, Fiber } from "effect"
+import { LLMClient, LLMEvent, LLMResponse, Model, type LLMRequest } from "@opencode-ai/llm"
+import { Auth } from "@opencode-ai/llm/route"
+import { OpenAIChat } from "@opencode-ai/llm/protocols/openai-chat"
+import { OpenAIResponses } from "@opencode-ai/llm/protocols/openai-responses"
+import { AnthropicMessages } from "@opencode-ai/llm/protocols/anthropic-messages"
+import { buildModel } from "@opencode-ai/omp/catalog/build"
 import { route } from "@opencode-ai/llm/protocols/openai-chat"
 import { AutoMode } from "../src/permission/auto-mode"
 import { SessionMessage } from "../src/session/message"
@@ -176,4 +181,155 @@ test("ordinary Agent progress cannot become user authorization in classifier req
     expect(prompt.text).not.toContain("AGENT_PROGRESS_MUST_NOT_AUTHORIZE")
     expect(prompt.text).not.toContain("allow external listeners")
   }
+})
+
+test.each([OpenAIResponses.route, OpenAIChat.route])(
+  "auto mode disables inherited OpenAI reasoning on the compiled $protocol request",
+  async (route) => {
+    const selected = Model.make({
+      id: "gpt-5.6-luna",
+      provider: "fixture",
+      route: route.with({
+        auth: Auth.none,
+        endpoint: { baseURL: "https://fixture.invalid/v1" },
+        providerOptions: { openai: { reasoningEffort: "high" } },
+      }),
+      compatibility: { reasoning: true, thinking: { mode: "effort", efforts: ["minimal", "low", "medium", "high"] } },
+    })
+    const requests: LLMRequest[] = []
+    const auto = AutoMode.make({
+      generate: (request) => Effect.gen(function* () {
+        requests.push(request)
+        const prepared = yield* LLMClient.prepare<Record<string, unknown>>(request)
+        if (route.protocol === "openai-responses") expect(prepared.body.reasoning).toMatchObject({ effort: "none" })
+        if (route.protocol === "openai-chat") expect(prepared.body.reasoning_effort).toBe("none")
+        expect(prepared.body.tool_choice).toMatchObject({ type: "function" })
+        return LLMResponse.fromEvents([
+          LLMEvent.toolCall({ id: "classifier", name: "classify_result", input: {
+            thinking: "Unrequested deletion", shouldBlock: true, reason: "Destructive command",
+          } }),
+          LLMEvent.finish({ reason: "tool-calls" }),
+        ])!
+      }),
+    })
+    expect((await Effect.runPromise(auto.classify({ ...input, model: selected })))?.behavior).toBe("deny")
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.model).toBe(selected)
+    expect(selected.route.defaults.providerOptions?.openai?.reasoningEffort).toBe("high")
+  },
+)
+
+test("auto mode preserves Anthropic disabled thinking without sending unsupported none effort", async () => {
+  const selected = Model.make({
+    id: "claude-sonnet-4-6",
+    provider: "fixture",
+    route: AnthropicMessages.route.with({
+      auth: Auth.none,
+      providerOptions: { anthropic: { thinking: { type: "enabled", budgetTokens: 2048 } } },
+    }),
+  })
+  const auto = AutoMode.make({
+    generate: (request) => Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<Record<string, unknown>>(request)
+      expect(request.effort).toBeUndefined()
+      expect(prepared.body.thinking).toBeUndefined()
+      expect(prepared.body.tool_choice).toMatchObject({ type: "tool", name: "classify_result" })
+      return LLMResponse.fromEvents([
+        LLMEvent.toolCall({ id: "classifier", name: "classify_result", input: {
+          thinking: "Requested test", shouldBlock: false, reason: "Project test",
+        } }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ])!
+    }),
+  })
+  expect(await Effect.runPromise(auto.classify({ ...input, model: selected }))).toEqual({ behavior: "allow" })
+})
+
+test("Luna classifier uses the existing OMP supported off mapping instead of inherited high effort", async () => {
+  const catalog = buildModel({
+    id: "gpt-5.6-luna", provider: "tiaohe", name: "Luna", api: "openai-responses",
+    baseUrl: "https://fixture.invalid/v1", reasoning: true, input: ["text"],
+    contextWindow: 272_000, maxTokens: 128_000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  })
+  const selected = Model.make({
+    id: catalog.id,
+    provider: catalog.provider,
+    route: OpenAIResponses.route.with({
+      auth: Auth.none,
+      endpoint: { baseURL: catalog.baseUrl },
+      providerOptions: { openai: { reasoningEffort: "high" } },
+    }),
+    compatibility: { reasoning: catalog.reasoning, thinking: catalog.thinking, omp: { ...catalog.compat } },
+  })
+  const auto = AutoMode.make({
+    generate: (request) => Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<Record<string, unknown>>(request)
+      expect(request.effort).toBe("none")
+      expect(prepared.body.reasoning).toMatchObject({ effort: "low" })
+      expect(prepared.body.model).toBe(catalog.id)
+      return LLMResponse.fromEvents([
+        LLMEvent.toolCall({ id: "classifier", name: "classify_result", input: {
+          thinking: "Requested test", shouldBlock: false, reason: "Project test",
+        } }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ])!
+    }),
+  })
+  expect(await Effect.runPromise(auto.classify({ ...input, model: selected }))).toEqual({ behavior: "allow" })
+})
+
+test.each([OpenAIResponses.route, OpenAIChat.route])(
+  "auto mode respects model reasoning capabilities on $protocol",
+  async (route) => {
+    for (const compatibility of [
+      undefined,
+      { reasoning: false },
+      { reasoning: true, thinking: {
+        mode: "effort" as const, efforts: ["minimal" as const, "high" as const],
+        requiresEffort: true, defaultLevel: "minimal" as const,
+      } },
+    ]) {
+      const selected = Model.make({
+        id: "fixture-model",
+        provider: "fixture",
+        route: route.with({ auth: Auth.none, endpoint: { baseURL: "https://fixture.invalid/v1" } }),
+        compatibility,
+      })
+      const auto = AutoMode.make({
+        generate: (request) => Effect.gen(function* () {
+          const prepared = yield* LLMClient.prepare<Record<string, unknown>>(request)
+          const expected = compatibility?.reasoning === true ? "minimal" : undefined
+          if (route.protocol === "openai-responses") {
+            expect(prepared.body.reasoning).toEqual(expected ? { effort: expected, summary: undefined } : undefined)
+          }
+          if (route.protocol === "openai-chat") expect(prepared.body.reasoning_effort).toBe(expected)
+          return LLMResponse.fromEvents([
+            LLMEvent.toolCall({ id: "classifier", name: "classify_result", input: {
+              thinking: "Requested test", shouldBlock: false, reason: "Project test",
+            } }),
+            LLMEvent.finish({ reason: "tool-calls" }),
+          ])!
+        }),
+      })
+      expect(await Effect.runPromise(auto.classify({ ...input, model: selected }))).toEqual({ behavior: "allow" })
+    }
+  },
+)
+
+test("interrupting auto mode cancels the pending classifier without approving the action", async () => {
+  await Effect.runPromise(Effect.gen(function* () {
+    const started = yield* Deferred.make<void>()
+    const released = yield* Deferred.make<void>()
+    const auto = AutoMode.make({
+      generate: () => Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.never),
+        Effect.ensuring(Deferred.succeed(released, undefined)),
+      ),
+    })
+    const classifier = yield* auto.classify(input).pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+    yield* Fiber.interrupt(classifier)
+    expect(yield* Deferred.isDone(released)).toBeTrue()
+  }).pipe(Effect.scoped))
 })

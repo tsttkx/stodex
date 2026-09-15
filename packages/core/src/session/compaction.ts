@@ -12,6 +12,7 @@ import {
   type FinishReason,
   type Model,
   type ProviderErrorEvent,
+  type RetryObserver,
   type ToolContent,
   type ToolResultValue,
 } from "@opencode-ai/llm"
@@ -103,7 +104,7 @@ type Dependencies = {
   readonly events: EventV2.Interface
   readonly hooks: Hook.Interface
   readonly llm: {
-    readonly stream: (request: LLMRequest) => Stream.Stream<LLMEvent, LLMError>
+    readonly stream: (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }) => Stream.Stream<LLMEvent, LLMError>
   }
   readonly config: readonly Config.Entry[]
   readonly sessionMemory: {
@@ -779,7 +780,27 @@ export const make = (dependencies: Dependencies) => {
     let providerFailure: ProviderErrorEvent | undefined
     let calledTool = false
     let finish: FinishReason | undefined
-    yield* dependencies.llm.stream(request).pipe(
+    yield* dependencies.llm.stream(request, {
+      onRetry: (retry) => Effect.gen(function* () {
+        const reason = retry.error.reason
+        const http = "http" in reason ? reason.http : undefined
+        yield* dependencies.events.publish(SessionEvent.Retried, {
+          sessionID,
+          compactionMessageID: messageID,
+          timestamp: yield* DateTime.now,
+          attempt: retry.attempt,
+          maxRetries: retry.maxRetries,
+          delayMs: retry.delayMs,
+          error: {
+            message: reason.message,
+            statusCode: "status" in reason ? reason.status : http?.response?.status,
+            isRetryable: retry.error.retryable,
+            responseHeaders: http?.response?.headers,
+            responseBody: http?.body,
+          },
+        })
+      }),
+    }).pipe(
       Stream.runForEach((event) => {
         if (LLMEvent.is.providerError(event)) providerFailure = event
         if (LLMEvent.is.toolCall(event)) calledTool = true
@@ -865,11 +886,14 @@ export const make = (dependencies: Dependencies) => {
     start: Effect.Effect<void>,
   ) {
     yield* dependencies.sessionMemory.waitForExtraction(input.sessionID)
+    const lastSummarizedMessageID = dependencies.sessionMemory.lastSummarizedMessageID(input.sessionID)
     const memory = yield* dependencies.sessionMemory.memory(input.sessionID)
     if (!memory || (yield* dependencies.sessionMemory.empty(memory))) return false
+    // Memory and its coverage cursor must come from the same committed extraction.
+    if (lastSummarizedMessageID !== dependencies.sessionMemory.lastSummarizedMessageID(input.sessionID)) return false
     const recent = SessionMemoryCompaction.prepare({
       messages: input.request.messages,
-      lastSummarizedMessageID: dependencies.sessionMemory.lastSummarizedMessageID(input.sessionID),
+      lastSummarizedMessageID,
     })
     if (!recent) return false
     const truncated = SessionMemoryPrompt.truncateForCompact(memory)
@@ -948,8 +972,8 @@ export const make = (dependencies: Dependencies) => {
       discoveredTools: discovered.length > 0 ? discovered : undefined,
     })
     onCommitted()
-    for (const execution of started.executions) yield* publishHookExecution(input.sessionID, "SessionStart", execution)
     yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
+    for (const execution of started.executions) yield* publishHookExecution(input.sessionID, "SessionStart", execution)
     return true
   })
   const compactWithModel = Effect.fn("SessionCompaction.compactWithModel")(function* (
@@ -1049,7 +1073,9 @@ export const make = (dependencies: Dependencies) => {
               module: "SessionCompaction",
               method: "summary",
               reason: new InvalidProviderOutputReason({
-                message: cause instanceof Error ? cause.message : "Conversation compaction failed",
+                message: cause instanceof Error ? cause.message
+                  : typeof cause === "object" && cause !== null && "message" in cause && typeof cause.message === "string"
+                  ? cause.message : "Conversation compaction failed",
               }),
             }),
     })
@@ -1144,6 +1170,7 @@ export const make = (dependencies: Dependencies) => {
       discoveredTools: discovered.length > 0 ? discovered : undefined,
     })
     onCommitted()
+    yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
     for (const message of attachmentMessages)
       yield* dependencies.events.publish(SessionEvent.Synthetic, {
         sessionID: input.sessionID,
@@ -1179,7 +1206,6 @@ export const make = (dependencies: Dependencies) => {
     })
     for (const execution of postCompact.executions)
       yield* publishHookExecution(input.sessionID, "PostCompact", execution)
-    yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
     return true
   })
   const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, useSessionMemory: boolean) {

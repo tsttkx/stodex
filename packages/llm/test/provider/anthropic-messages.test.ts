@@ -1,7 +1,7 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/unstable/http"
-import { CacheHint, LLM, LLMError, Message, ToolCallPart, Usage } from "../../src"
+import { CacheHint, LLM, LLMError, LLMEvent, Message, ToolCallPart, Usage } from "../../src"
 import { Auth, LLMClient } from "../../src/route"
 import * as AnthropicMessages from "../../src/protocols/anthropic-messages"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios"
@@ -828,7 +828,13 @@ describe("Anthropic Messages route", () => {
       // Prefix the error type so consumers can distinguish overloads, rate
       // limits, and quota errors without parsing the message string.
       expect(response.events).toEqual([
-        { type: "provider-error", message: "overloaded_error: Overloaded", classification: "capacity" },
+        {
+          type: "provider-error",
+          message: "overloaded_error: Overloaded",
+          classification: "capacity",
+          retryable: true,
+          providerMetadata: { streamError: { type: "overloaded_error" } },
+        },
       ])
     }),
   )
@@ -851,6 +857,8 @@ describe("Anthropic Messages route", () => {
           type: "provider-error",
           message: "invalid_request_error: prompt is too long: 210000 tokens",
           classification: "context-overflow",
+          retryable: false,
+          providerMetadata: { streamError: { type: "invalid_request_error" } },
         },
       ])
     }),
@@ -863,7 +871,13 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(response.events).toEqual([
-        { type: "provider-error", message: "overloaded_error", classification: "capacity" },
+        {
+          type: "provider-error",
+          message: "overloaded_error",
+          classification: "capacity",
+          retryable: true,
+          providerMetadata: { streamError: { type: "overloaded_error" } },
+        },
       ])
     }),
   )
@@ -874,7 +888,71 @@ describe("Anthropic Messages route", () => {
         Effect.provide(fixedResponse(sseEvents({ type: "error" }))),
       )
 
-      expect(response.events).toEqual([{ type: "provider-error", message: "Anthropic Messages stream error" }])
+      expect(response.events).toEqual([
+        { type: "provider-error", message: "Anthropic Messages stream error", retryable: false },
+      ])
+    }),
+  )
+
+  for (const item of [
+    { type: "rate_limit_error", message: "Slow down", retryable: true },
+    { type: "api_error", message: "Internal server error", retryable: true },
+    { type: "authentication_error", message: "Invalid credentials", retryable: false },
+    { type: "permission_error", message: "Access forbidden", retryable: false },
+    { type: "invalid_request_error", message: "Invalid model", retryable: false },
+    { type: "not_found_error", message: "Model not found", retryable: false },
+    { type: "overloaded_error", message: "Your credit balance is too low", retryable: false },
+    {
+      type: "api_error",
+      message: "prompt is too long: 210000 tokens",
+      retryable: false,
+      classification: "context-overflow" as const,
+    },
+    { type: "unrecognized_error", message: "Server overloaded, please try again", retryable: false },
+  ]) {
+    it.effect(`classifies structured Anthropic SSE failure ${item.type}: ${item.message}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(sseEvents({ type: "error", error: { type: item.type, message: item.message } })),
+          ),
+        )
+        expect(response.events).toHaveLength(1)
+        const error = response.events.find(LLMEvent.is.providerError)
+        expect(error?.retryable).toBe(item.retryable)
+        expect(error?.classification).toEqual(item.classification)
+        expect(error?.message).toBe(`${item.type}: ${item.message}`)
+        expect(error?.providerMetadata?.streamError).toEqual({ type: item.type })
+      }),
+    )
+  }
+
+  it.effect("stops at an Anthropic SSE error without emitting subsequent content or completion", () =>
+    Effect.gen(function* () {
+      const events = Array.from(
+        yield* LLMClient.stream(request).pipe(
+          Stream.runCollect,
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 1 } } },
+                { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+                { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "must not be emitted" } },
+                { type: "message_delta", delta: { stop_reason: "end_turn" } },
+              ),
+            ),
+          ),
+        ),
+      )
+      expect(events).toEqual([
+        {
+          type: "provider-error",
+          message: "overloaded_error: Overloaded",
+          retryable: true,
+          classification: "capacity",
+          providerMetadata: { streamError: { type: "overloaded_error" } },
+        },
+      ])
     }),
   )
 

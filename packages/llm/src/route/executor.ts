@@ -248,6 +248,19 @@ const redactBody = (body: string, request: HttpClientRequest.HttpClientRequest) 
     body.replace(REDACT_JSON_FIELD, `$1"${REDACTED}"`).replace(REDACT_QUERY_FIELD, `$1${REDACTED}`),
   )
 
+export const streamReadError = (request: HttpClientRequest.HttpClientRequest, route: string, error: unknown) => {
+  const cause = HttpClientError.isHttpClientError(error) ? error.reason.cause : error
+  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : undefined
+  return new LLMError({
+    module: "HttpTransport",
+    method: "frames",
+    reason: new TransportReason({
+      message: `Failed to read ${route} stream${detail ? `: ${redactBody(detail, request).slice(0, 500)}` : ""}`,
+      kind: "StreamReadError",
+    }),
+  })
+}
+
 const responseBody = (body: string | void, request: HttpClientRequest.HttpClientRequest) => {
   if (body === undefined) return {}
   const redacted = redactBody(body, request)
@@ -415,7 +428,8 @@ const shouldRetry = (error: LLMError, querySource: QuerySource | undefined) => {
     error.reason._tag === "ProviderInternal" &&
     error.reason.status === 529 &&
     querySource !== undefined &&
-    !FOREGROUND_529_RETRY_SOURCES.has(querySource)
+    !FOREGROUND_529_RETRY_SOURCES.has(querySource) &&
+    !querySource.startsWith("agent:builtin:")
   )
     return false
   const headers = "http" in error.reason ? error.reason.http?.response?.headers : undefined
@@ -433,6 +447,10 @@ export const getDefaultMaxRetries = () =>
       booleanEnvironment("CLAUDE_CODE_RETRY_WATCHDOG") ? Number.MAX_SAFE_INTEGER : 15,
     ),
   )
+
+export const RetryLimit = Context.Reference<number>("@opencode/LLM/RetryLimit", {
+  defaultValue: getDefaultMaxRetries,
+})
 
 export const makeRetryState = (maxRetries = getDefaultMaxRetries()): RetryState => {
   const persistent = booleanEnvironment("CLAUDE_CODE_RETRY_WATCHDOG")

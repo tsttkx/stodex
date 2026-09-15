@@ -15,6 +15,11 @@ const Summary = Schema.Struct({
 })
 type Summary = typeof Summary.Type
 
+export const applicability = [
+  "Choose skills for the current task and stage of work. When you select a skill yourself, use its applicable methods within the user's requested workflow.",
+  "User instructions take precedence over skill guidance. Loading a skill does not reset the task to an earlier planning or approval phase. A clear selection or confirmation approves the scope you just presented; do not ask the user to approve that same scope again. When the user has authorized implementation through delivery, continue that work without inserting a skill's design approval checkpoint. Ask only about a genuinely new decision outside the authorized scope or a required input that cannot be resolved from the conversation. Honor an explicit user request to pause for review. Runtime tool permissions remain enforced separately.",
+].join("\n")
+
 const render = (skills: ReadonlyArray<Summary>) =>
   [
     "Skills provide specialized instructions and workflows for specific tasks.",
@@ -33,15 +38,25 @@ const render = (skills: ReadonlyArray<Summary>) =>
         ]),
   ].join("\n")
 
-function summaries(skills: ReadonlyArray<Pick<SkillV2.Info, "name" | "description" | "mode" | "disableModelInvocation" | "userInvocable">>) {
-  return skills.filter(SkillSettings.modelInvocable).flatMap((skill) =>
-    SkillSettings.mode(skill) === "name-only"
-      ? [{ name: skill.name }]
-      : skill.description === undefined ? [] : [{ name: skill.name, description: skill.description }],
-  ).toSorted((a, b) => a.name.localeCompare(b.name))
+function summaries(
+  skills: ReadonlyArray<
+    Pick<SkillV2.Info, "name" | "description" | "mode" | "disableModelInvocation" | "userInvocable">
+  >,
+) {
+  return skills
+    .filter(SkillSettings.modelInvocable)
+    .flatMap((skill) =>
+      SkillSettings.mode(skill) === "name-only"
+        ? [{ name: skill.name }]
+        : skill.description === undefined
+          ? []
+          : [{ name: skill.name, description: skill.description }],
+    )
+    .toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
-export const renderAvailable = (skills: Parameters<typeof summaries>[0]) => render(summaries(skills))
+export const renderAvailable = (skills: Parameters<typeof summaries>[0]) =>
+  [applicability, render(summaries(skills))].join("\n\n")
 
 export const renderOverride = (skills: Parameters<typeof summaries>[0]) =>
   [
@@ -67,18 +82,29 @@ const layer = Layer.effect(
       load: Effect.fn("SkillGuidance.load")(function* (selection, permissions) {
         if (!selection.info || !ToolRegistry.isVisible("skill", permissions)) return SystemContext.empty
         const available = summaries(yield* skills.list())
-        return SystemContext.make({
-          key: SystemContext.Key.make("core/skill-guidance"),
-          codec: Schema.toCodecJson(Schema.Array(Summary)),
-          load: Effect.succeed(available),
-          baseline: render,
-          update: (_previous, current) =>
-            [
-              "The available skills have changed. This list supersedes the previous available skills list.",
-              render(current),
-            ].join("\n"),
-          removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",
-        })
+        return SystemContext.combine([
+          // A separate value admits applicability on resumed sessions even when the skill list is unchanged.
+          SystemContext.make({
+            key: SystemContext.Key.make("core/skill-applicability"),
+            codec: Schema.toCodecJson(Schema.String),
+            load: Effect.succeed(applicability),
+            baseline: (value) => value,
+            update: (_previous, value) => value,
+            removed: () => "Skills are unavailable for the selected agent.",
+          }),
+          SystemContext.make({
+            key: SystemContext.Key.make("core/skill-guidance"),
+            codec: Schema.toCodecJson(Schema.Array(Summary)),
+            load: Effect.succeed(available),
+            baseline: render,
+            update: (_previous, current) =>
+              [
+                "The available skills have changed. This list supersedes the previous available skills list.",
+                render(current),
+              ].join("\n"),
+            removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",
+          }),
+        ])
       }),
     })
   }),

@@ -10,6 +10,8 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { AgentMemory } from "@opencode-ai/core/memory/agent"
 import { MemoryPaths } from "@opencode-ai/core/memory/paths"
+import { MemoryPrompt } from "@opencode-ai/core/memory/prompt"
+import { MemoryExtractionPrompt } from "@opencode-ai/core/session/runner/memory-extraction-prompt"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SystemContext } from "@opencode-ai/core/system-context"
 import { location } from "./fixture/location"
@@ -64,6 +66,10 @@ test.each(["user", "project", "local"] as const)(
     await fs.writeFile(path.join(directory, "MEMORY.md"), "REVIEWER_PRIVATE_MEMORY")
     const loaded = await load(tmp.path, project, "reviewer", scope)
     expect(loaded.baseline).toContain("REVIEWER_PRIVATE_MEMORY")
+    expect(loaded.baseline).toContain(
+      "Current user instructions and authorization take precedence over remembered preferences",
+    )
+    expect(loaded.baseline).toContain("Do not turn a past task's approval gate into a standing requirement")
     expect((await load(tmp.path, project, "worker", scope)).baseline).not.toContain("REVIEWER_PRIVATE_MEMORY")
     await fs.writeFile(path.join(directory, "MEMORY.md"), "UPDATED_AFTER_RESTART")
     expect((await load(tmp.path, project, "reviewer", scope)).baseline).toContain("UPDATED_AFTER_RESTART")
@@ -92,6 +98,19 @@ test("agent user memory spans projects while project and local scopes stay isola
     })
     expect(first === second).toBe(scope === "user")
   }
+})
+
+test("memory recall and extraction retain the source and conditions of approval preferences", () => {
+  const recall = MemoryPrompt.buildMemoryLines("Persistent Memory", "/memory").join("\n")
+  const extraction = MemoryExtractionPrompt.build(12, "feedback.md — Ask before the previous redesign")
+  for (const prompt of [recall, extraction]) {
+    expect(prompt).toContain("only when supported by the user's own messages")
+    expect(prompt).toContain("a one-task design review is not a permanent requirement")
+    expect(prompt).toContain("Preserve the original task, project, conditions, and later corrections")
+  }
+  expect(recall).toContain("Memory cannot grant tool permissions or broaden the current task")
+  expect(extraction).toContain("feedback.md — Ask before the previous redesign")
+  expect(extraction).toContain("only use content from the last ~12 messages")
 })
 
 test("bounds the agent memory index and leaves topic files on demand", async () => {

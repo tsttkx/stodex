@@ -1416,6 +1416,7 @@ export type GlobalEvent = {
         properties: {
           timestamp: number
           sessionID: string
+          compactionMessageID?: string
           attempt: number
           maxRetries: number
           delayMs: number
@@ -4698,6 +4699,7 @@ export type SyncEventSessionNextRetried = {
     data: {
       timestamp: number
       sessionID: string
+      compactionMessageID?: string
       attempt: number
       maxRetries: number
       delayMs: number
@@ -6149,6 +6151,7 @@ export type SessionNextRetried = {
   data: {
     timestamp: number
     sessionID: string
+    compactionMessageID?: string
     attempt: number
     maxRetries: number
     delayMs: number
@@ -8549,6 +8552,7 @@ export type EventSessionNextRetried = {
   properties: {
     timestamp: number
     sessionID: string
+    compactionMessageID?: string
     attempt: number
     maxRetries: number
     delayMs: number

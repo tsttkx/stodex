@@ -21,11 +21,11 @@ import {
   type ToolResultPart,
 } from "../schema"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared"
-import { isContextOverflow } from "../provider-error"
 import { OpenAIOptions } from "./utils/openai-options"
 import { Lifecycle } from "./utils/lifecycle"
 import { ToolSchemaProjection } from "./utils/tool-schema"
 import { ToolStream } from "./utils/tool-stream"
+import { StreamError } from "./utils/stream-error"
 
 const ADAPTER = "openai-responses"
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -205,11 +205,7 @@ type OpenAIResponsesStreamItem = Schema.Schema.Type<typeof OpenAIResponsesStream
 // (`{ type: "error", code, message, param, sequence_number }`), while
 // `response.failed` carries them under `response.error`. We capture both so
 // the parser can surface a useful provider-error message in either path.
-const OpenAIResponsesErrorPayload = Schema.Struct({
-  code: optionalNull(Schema.String),
-  message: optionalNull(Schema.String),
-  param: optionalNull(Schema.String),
-})
+const OpenAIResponsesErrorPayload = StreamError.Payload
 
 const OpenAIResponsesEvent = Schema.Struct({
   type: Schema.String,
@@ -229,9 +225,11 @@ const OpenAIResponsesEvent = Schema.Struct({
       [Schema.Record(Schema.String, Schema.Unknown)],
     ),
   ),
-  code: Schema.optional(Schema.String),
+  code: optionalNull(Schema.Union([Schema.String, Schema.Number])),
   message: Schema.optional(Schema.String),
   param: Schema.optional(Schema.String),
+  status: optionalNull(Schema.Number),
+  retry_after_ms: optionalNull(Schema.Number),
   error: optionalNull(OpenAIResponsesErrorPayload),
 })
 type OpenAIResponsesEvent = Schema.Schema.Type<typeof OpenAIResponsesEvent>
@@ -658,7 +656,7 @@ const NO_EVENTS: StepResult["1"] = []
 // `finish` event; `response.failed` is a hard failure that emits a
 // `provider-error`. All three end the stream — kept in one set so `step` and
 // the protocol's `terminal` predicate stay in sync.
-const TERMINAL_TYPES = new Set(["response.completed", "response.incomplete", "response.failed"])
+const TERMINAL_TYPES = new Set(["response.completed", "response.incomplete", "response.failed", "error"])
 
 const onOutputTextDelta = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   if (!event.delta) return [state, NO_EVENTS]
@@ -941,21 +939,17 @@ const onResponseFinish = (state: ParserState, event: OpenAIResponsesEvent): Step
 // the failure mode (e.g. `rate_limit_exceeded: Slow down`) instead of just
 // the bare message — production rate limits and context-length failures used
 // to be indistinguishable from generic stream drops.
-const providerErrorMessage = (event: OpenAIResponsesEvent, fallback: string): string => {
-  const message = event.message || event.error?.message || event.response?.error?.message || undefined
-  const code = event.code || event.error?.code || event.response?.error?.code || undefined
-  if (message && code) return `${code}: ${message}`
-  return message || code || fallback
-}
-
-const providerError = (event: OpenAIResponsesEvent, fallback: string) => {
-  const code = event.code || event.error?.code || event.response?.error?.code || undefined
-  const message = providerErrorMessage(event, fallback)
-  return LLMEvent.providerError({
-    message,
-    classification: code === "context_length_exceeded" || isContextOverflow(message) ? "context-overflow" : undefined,
-  })
-}
+const providerError = (event: OpenAIResponsesEvent, fallback: string) =>
+  StreamError.providerError(
+    {
+      code: event.code || event.error?.code || event.response?.error?.code,
+      type: event.error?.type || event.response?.error?.type,
+      message: event.message || event.error?.message || event.response?.error?.message,
+      status: event.status ?? event.error?.status ?? event.response?.error?.status,
+      retry_after_ms: event.retry_after_ms ?? event.error?.retry_after_ms ?? event.response?.error?.retry_after_ms,
+    },
+    fallback,
+  )
 
 const onResponseFailed = (state: ParserState, event: OpenAIResponsesEvent): StepResult => [
   { ...state, terminal: true },

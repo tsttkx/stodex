@@ -9,6 +9,7 @@ import {
   LLMResponse,
   Message,
   Model,
+  ToolFailure,
   ProviderInternalReason,
   TransportReason,
   InvalidRequestReason,
@@ -5402,10 +5403,115 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  const sessionMemoryFixture = (summary: string) => Effect.gen(function* () {
+    const registry = yield* ToolRegistry.Service
+    const filesystem = yield* FSUtil.Service
+    const runner = yield* SessionRunner.Service
+    yield* registry.register({
+      edit: Tool.make({
+        description: "Edit the isolated Session Memory draft",
+        input: Schema.Struct({ path: Schema.String, oldString: Schema.String, newString: Schema.String }),
+        output: Schema.Struct({ path: Schema.String }),
+        execute: (input) => Effect.gen(function* () {
+          const content = yield* filesystem.readFileString(input.path).pipe(Effect.orDie)
+          if (content !== input.oldString) return yield* new ToolFailure({ message: "Old text not found" })
+          yield* filesystem.writeWithDirs(input.path, input.newString).pipe(Effect.orDie)
+          return { path: input.path }
+        }),
+      }),
+    })
+    routedResponseStreams = new Map([
+      ["session_memory", [
+        Stream.unwrap(Effect.gen(function* () {
+          const request = requests.findLast((request) => request.querySource === "session_memory")
+          if (!request) return yield* Effect.die("Missing Session Memory request")
+          const draft = /Use the Edit tool with path: (.+)/.exec(userTexts(request).at(-1) ?? "")?.[1]?.trim()
+          if (!draft) return yield* Effect.die("Missing Session Memory draft path")
+          return Stream.fromIterable([
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.toolCall({
+              id: "session-memory-draft-edit",
+              name: "edit",
+              input: {
+                path: draft,
+                oldString: yield* filesystem.readFileString(draft).pipe(Effect.orDie),
+                newString: `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\n${summary}`,
+              },
+            }),
+            LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+            LLMEvent.finish({ reason: "tool-calls" }),
+          ])
+        })),
+        Stream.fromIterable(fragmentFixture("text", "session-memory-draft-finished", ["Updated"]).completeEvents),
+      ]],
+    ])
+    return runner
+  })
+
+  for (const successfulTurns of [0, 1]) {
+    it.effect(`stops a failed session memory edit after ${successfulTurns} successful turns without another provider request`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const runner = yield* sessionMemoryFixture("Verified memory")
+        const session = yield* SessionV2.Service
+        const filesystem = yield* FSUtil.Service
+        const global = yield* Global.Service
+        response = fragmentFixture("text", "memory-failure-parent", ["Current task"]).completeEvents
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Keep the actual conversation" }), resume: false })
+        yield* session.resume(sessionID)
+        const target = path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md")
+        const original = yield* filesystem.readFileString(target).pipe(Effect.orDie)
+        const draftPaths: string[] = []
+        const edit = (matches: boolean) => Stream.unwrap(Effect.gen(function* () {
+          const request = requests.findLast((request) => request.querySource === "session_memory")
+          const draft = request && /Use the Edit tool with path: (.+)/.exec(userTexts(request).at(-1) ?? "")?.[1]?.trim()
+          if (!draft) return yield* Effect.die("Missing private memory draft")
+          draftPaths.push(draft)
+          return Stream.fromIterable([
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.toolCall({
+              id: matches ? "valid-memory-edit" : "failed-memory-edit",
+              name: "edit",
+              input: {
+                path: draft,
+                oldString: matches ? yield* filesystem.readFileString(draft).pipe(Effect.orDie) : "NONMATCHING OLD TEXT",
+                newString: `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nDraft must not be published`,
+              },
+            }),
+            LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+            LLMEvent.finish({ reason: "tool-calls" }),
+          ])
+        }))
+        routedResponseStreams = new Map([["session_memory", [
+          ...Array.from({ length: successfulTurns }, () => edit(true)),
+          edit(false),
+          Stream.fromIterable(fragmentFixture("text", "unexpected-memory-continuation", ["Pretend the update succeeded"]).completeEvents),
+        ]]])
+        requests.length = 0
+        const result = yield* runner.summarize(sessionID).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(requests.filter((request) => request.querySource === "session_memory")).toHaveLength(successfulTurns + 1)
+        expect(yield* filesystem.readFileString(target).pipe(Effect.orDie)).toBe(original)
+        expect(draftPaths.length).toBeGreaterThan(0)
+        for (const draft of draftPaths) expect(yield* filesystem.exists(draft)).toBe(false)
+        expect((yield* session.context(sessionID)).some((message) => message.type === "user" && message.text === "Keep the actual conversation")).toBe(true)
+
+        // A failed attempt must release its fork and serial lane for a fresh update.
+        yield* sessionMemoryFixture("Recovered memory")
+        requests.length = 0
+        yield* runner.summarize(sessionID)
+        expect(requests.filter((request) => request.querySource === "session_memory")).toHaveLength(2)
+        expect(yield* filesystem.readFileString(target).pipe(Effect.orDie)).toContain("Recovered memory")
+      }),
+      15_000,
+    )
+  }
+
   it.effect("compacts from Claude Session Memory without a provider call and preserves recent API messages", () =>
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Current implementation state is preserved from Session Memory.")
       const session = yield* SessionV2.Service
       response = fragmentFixture("text", "text-before-session-memory-compact", ["Earlier answer"]).completeEvents
       yield* session.prompt({
@@ -5414,14 +5520,7 @@ describe("SessionRunnerLLM", () => {
         resume: false,
       })
       yield* session.resume(sessionID)
-      const global = yield* Global.Service
-      const memoryPath = path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md")
-      yield* (yield* FSUtil.Service)
-        .writeWithDirs(
-          memoryPath,
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCurrent implementation state is preserved from Session Memory.`,
-        )
-        .pipe(Effect.orDie)
+      yield* memory.summarize(sessionID)
 
       const before = yield* session.context(sessionID)
       const original = requests[0]!
@@ -5469,18 +5568,12 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Cached implementation state.")
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      const fsutil = yield* FSUtil.Service
-      yield* fsutil
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCached implementation state.`,
-        )
-        .pipe(Effect.orDie)
       response = fragmentFixture("text", "memory-repeat-before", ["Earlier answer"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
       yield* session.resume(sessionID)
+      yield* memory.summarize(sessionID)
       requests.length = 0
       yield* session.compact({ sessionID })
       expect(requests).toHaveLength(0)
@@ -5533,18 +5626,12 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Cached implementation state.")
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      const fsutil = yield* FSUtil.Service
-      yield* fsutil
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCached implementation state.`,
-        )
-        .pipe(Effect.orDie)
       response = fragmentFixture("text", "memory-hook-before", ["Earlier answer"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
       yield* session.resume(sessionID)
+      yield* memory.summarize(sessionID)
       const original = requests[0]!
       const order: string[] = []
       const lifecycle: string[] = []
@@ -5613,18 +5700,12 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Cached implementation state.")
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      const fsutil = yield* FSUtil.Service
-      yield* fsutil
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCached implementation state.`,
-        )
-        .pipe(Effect.orDie)
       response = fragmentFixture("text", "memory-custom-before", ["Earlier answer"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
       yield* session.resume(sessionID)
+      yield* memory.summarize(sessionID)
       requests.length = 0
       response = fragmentFixture("text", "memory-custom-summary", [
         "Summary focusing on exact findings.",
@@ -5644,18 +5725,12 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Cached implementation state.")
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      const fsutil = yield* FSUtil.Service
-      yield* fsutil
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCached implementation state.`,
-        )
-        .pipe(Effect.orDie)
       response = fragmentFixture("text", "memory-auto-before", ["Earlier answer"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
       yield* session.resume(sessionID)
+      yield* memory.summarize(sessionID)
       currentModel = Model.make({
         ...model,
         route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 10_000 } }),
@@ -5681,19 +5756,15 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      const memory = yield* sessionMemoryFixture("Cached implementation state.")
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      const fsutil = yield* FSUtil.Service
-      yield* fsutil
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nCached implementation state.`,
-        )
-        .pipe(Effect.orDie)
       response = fragmentFixture("text", "memory-failure-before", ["Earlier answer"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
       yield* session.resume(sessionID)
+      yield* memory.summarize(sessionID)
+      requests.length = 0
       yield* session.compact({ sessionID })
+      expect(requests).toHaveLength(0)
       const before = yield* session.context(sessionID)
       requests.length = 0
       response = [LLMEvent.textDelta({ id: "incomplete-memory-summary", text: "Partial summary" })]
@@ -5711,15 +5782,9 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       yield* seedCompactionHistory
+      yield* sessionMemoryFixture("Existing Session Memory content.")
       autoMemoryEnabled = true
       const session = yield* SessionV2.Service
-      const global = yield* Global.Service
-      yield* (yield* FSUtil.Service)
-        .writeWithDirs(
-          path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md"),
-          `${SessionMemoryPrompt.DEFAULT_TEMPLATE}\nExisting Session Memory content.`,
-        )
-        .pipe(Effect.orDie)
       streamGate = yield* Deferred.make<void>()
       streamStarted = yield* Deferred.make<void>()
       streamGateQuerySource = "session_memory"
@@ -5743,7 +5808,6 @@ describe("SessionRunnerLLM", () => {
           }),
           LLMEvent.finish({ reason: "stop" }),
         ],
-        fragmentFixture("text", "session-memory-wait-child", ["Updated"]).completeEvents,
         fragmentFixture("text", "session-memory-wait-auto", ["No memory"]).completeEvents,
       ]
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Long running turn" }), resume: false })
@@ -5762,6 +5826,7 @@ describe("SessionRunnerLLM", () => {
         type: "compaction",
         summary: expect.stringContaining("Existing Session Memory content."),
       })
+      expect(requests.filter((request) => request.querySource === "compact")).toHaveLength(0)
     }),
   )
 
@@ -7222,7 +7287,10 @@ describe("SessionRunnerLLM", () => {
       expect(requests).toHaveLength(2)
       const context = yield* session.context(sessionID)
       expect(context.some((message) => message.type === "compaction")).toBe(false)
-      expect(context.slice(-2)).toMatchObject([
+      expect(context.filter((message) => message.metadata?.compactionFailure)).toMatchObject([
+        { type: "synthetic", metadata: { modelVisible: false, compactionFailure: { reason: "auto" } } },
+      ])
+      expect(context.filter((message) => message.metadata?.modelVisible !== false).slice(-2)).toMatchObject([
         { type: "user", text: "Continue" },
         { type: "assistant", finish: "error", error: { message: "prompt too long" } },
       ])

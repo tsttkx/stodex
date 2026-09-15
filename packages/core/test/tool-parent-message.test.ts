@@ -26,13 +26,14 @@ import { SessionProjector } from "../src/session/projector"
 import { SessionSchema } from "../src/session/schema"
 import { SessionAgentTaskTable, SessionInputTable, SessionMessageTable, SessionTable } from "../src/session/sql"
 import { SessionStore } from "../src/session/store"
+import { TeamStore } from "../src/team-store"
 import { SendMessageTool } from "../src/tool/send-message"
 import { ToolOutputStore } from "../src/tool-output-store"
 import { ToolRegistry } from "../src/tool/registry"
 import { tmpdir } from "./fixture/tmpdir"
 import { settleTool } from "./lib/tool"
 
-describe("ordinary child to parent progress", () => {
+describe.each(["parent", ".."] as const)("ordinary child to %s progress", (parentTarget) => {
   test.each([
     "parent",
     "parent-id",
@@ -48,6 +49,8 @@ describe("ordinary child to parent progress", () => {
     "owner-stops-at-admission",
     "closed-task",
     "settled-task",
+    "no-parent",
+    "team-recipient",
   ] as const)("%s", async (mode) => {
     await using tmp = await tmpdir()
     const permissionCalls: string[] = []
@@ -58,6 +61,7 @@ describe("ordinary child to parent progress", () => {
         EventV2.node,
         SessionProjector.node,
         SessionStore.node,
+        TeamStore.node,
         ToolRegistry.node,
         SendMessageTool.locationNode,
       ]),
@@ -90,6 +94,7 @@ describe("ordinary child to parent progress", () => {
         const events = yield* EventV2.Service
         const jobs = yield* BackgroundJob.Service
         const registry = yield* ToolRegistry.Service
+        const teams = yield* TeamStore.Service
         const parentID = SessionSchema.ID.create()
         const foreignID = SessionSchema.ID.create()
         const parentAssistant = SessionMessage.ID.create()
@@ -163,7 +168,7 @@ describe("ordinary child to parent progress", () => {
           timestamp: DateTime.makeUnsafe(1),
         })
         const input = {
-          to: mode === "parent-id" ? parentID : mode === "foreign-target" ? foreignID : "parent",
+          to: mode === "parent-id" ? parentID : mode === "foreign-target" ? foreignID : parentTarget,
           summary: "Parser progress",
           message: "Parser cause found; verification continues.",
         }
@@ -229,8 +234,25 @@ describe("ordinary child to parent progress", () => {
               agent: "general",
             })
             .run()
+        if (mode === "team-recipient") {
+          yield* teams.create({
+            name: "progress-team",
+            leadAgentId: "team-lead",
+            leadSessionID: parentID,
+            leadAgentType: "build",
+            cwd: tmp.path,
+          })
+          for (const member of [
+            { agentId: childID, name: "parser-child", sessionID: childID },
+            { agentId: foreignID, name: parentTarget, sessionID: foreignID },
+          ])
+            yield* teams.addMember({
+              teamName: "progress-team",
+              member: { ...member, agentType: "general", cwd: tmp.path, joinedAt: 0, status: "active" },
+            })
+        }
         const invocation = {
-          sessionID: mode === "missing-ledger" ? unrelated : childID,
+          sessionID: mode === "no-parent" ? parentID : mode === "missing-ledger" ? unrelated : childID,
           assistantMessageID: mode === "wrong-source" ? parentAssistant : childAssistant,
           agent: AgentV2.ID.make(mode === "wrong-agent" ? "build" : "general"),
           call: {
@@ -251,6 +273,22 @@ describe("ordinary child to parent progress", () => {
         expect(yield* database.db.select({ id: SessionAgentTaskTable.task_id }).from(SessionAgentTaskTable)).toEqual(
           beforeTasks,
         )
+        if (mode === "team-recipient") {
+          expect(result.output?.structured).toMatchObject({ success: true, target: parentTarget })
+          expect(result.output?.structured).not.toHaveProperty("inputID")
+          expect(admitted).toHaveLength(0)
+          expect(
+            yield* database.db
+              .select({ id: SessionInputTable.id })
+              .from(SessionInputTable)
+              .where(eq(SessionInputTable.session_id, parentID)),
+          ).toHaveLength(0)
+          const mailbox = yield* teams.listMessages({ teamName: "progress-team", recipient: parentTarget })
+          expect(mailbox).toHaveLength(1)
+          expect(mailbox[0]).toMatchObject({ from: "parser-child", to: parentTarget, text: input.message })
+          expect(yield* teams.listMessages({ teamName: "progress-team", recipient: "team-lead" })).toHaveLength(0)
+          return
+        }
         if (mode !== "parent" && mode !== "parent-id" && mode !== "implicit-agent") {
           expect(result.result.type).toBe("error")
           expect(admitted).toHaveLength(0)
@@ -261,6 +299,7 @@ describe("ordinary child to parent progress", () => {
               .where(eq(SessionInputTable.session_id, parentID)),
           ).toHaveLength(0)
           if (mode === "missing-owner") expect(result.result.value).toContain("does not resume old work")
+          if (mode === "no-parent") expect(result.result.value).toContain("This session has no parent Task to message")
           return
         }
         expect(result.output?.structured).toMatchObject({
@@ -293,10 +332,13 @@ describe("ordinary child to parent progress", () => {
           call: { ...invocation.call, input: { ...input, to: input.to === "parent" ? parentID : "parent" } },
         }
         expect((yield* settleTool(registry, retry)).output?.structured).toEqual(result.output?.structured)
-        const concurrent = yield* Effect.all([settleTool(registry, invocation), settleTool(registry, retry)], {
-          concurrency: 2,
-        })
+        const relative = { ...invocation, call: { ...invocation.call, input: { ...input, to: ".." } } }
+        const concurrent = yield* Effect.all(
+          [settleTool(registry, invocation), settleTool(registry, retry), settleTool(registry, relative)],
+          { concurrency: 3 },
+        )
         expect(concurrent.map((value) => value.output?.structured)).toEqual([
+          result.output?.structured,
           result.output?.structured,
           result.output?.structured,
         ])

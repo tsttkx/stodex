@@ -3,6 +3,7 @@ import * as Option from "effect/Option"
 import { Auth, type Auth as AuthDef } from "./auth"
 import { Endpoint, type EndpointPatch } from "./endpoint"
 import { RequestExecutor } from "./executor"
+import { retryProviderStream } from "./retry"
 import type { Framing } from "./framing"
 import { HttpTransport } from "./transport"
 import type { Transport, TransportRuntime } from "./transport"
@@ -280,20 +281,31 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
         }),
       streamPrepared: (prepared: Prepared, request: LLMRequest, runtime: TransportRuntime) => {
         const route = `${request.model.provider}/${request.model.route.id}`
-        const events = routeInput.transport
-          .frames(prepared, request, runtime)
-          .pipe(
-            Stream.mapEffect(decodeEvent(route)),
-            protocol.stream.terminal ? Stream.takeUntil(protocol.stream.terminal) : (stream) => stream,
+        const read = (runtime: TransportRuntime) =>
+          Stream.unwrap(
+            Effect.sync(() => {
+              let failed = false
+              const events = routeInput.transport.frames(prepared, request, runtime).pipe(
+                Stream.mapEffect(decodeEvent(route)),
+                protocol.stream.terminal ? Stream.takeUntil(protocol.stream.terminal) : (stream) => stream,
+                Stream.catchCause((cause) => {
+                  failed = true
+                  return Stream.failCause(cause)
+                }),
+              )
+              return events.pipe(
+                Stream.mapAccumEffect(
+                  () => protocol.stream.initial(request),
+                  protocol.stream.step,
+                  protocol.stream.onHalt
+                    ? { onHalt: (state) => (failed ? [] : protocol.stream.onHalt!(state)) }
+                    : undefined,
+                ),
+                Stream.catchCause((cause) => Stream.fail(streamError(route, `Failed to read ${route} stream`, cause))),
+              )
+            }),
           )
-        return events.pipe(
-          Stream.mapAccumEffect(
-            () => protocol.stream.initial(request),
-            protocol.stream.step,
-            protocol.stream.onHalt ? { onHalt: protocol.stream.onHalt } : undefined,
-          ),
-          Stream.catchCause((cause) => Stream.fail(streamError(route, `Failed to read ${route} stream`, cause))),
-        )
+        return routeInput.transport.id === "http-json" ? retryProviderStream(read, request, runtime) : read(runtime)
       },
     } satisfies Route<Body, Prepared>
     return route
@@ -378,8 +390,8 @@ const prepareWith = Effect.fn("LLMClient.prepare")(function* (request: LLMReques
   })
 })
 
-const streamRequestWith = (runtime: TransportRuntime) =>
-  (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }) =>
+const streamRequestWith =
+  (runtime: TransportRuntime) => (request: LLMRequest, options?: { readonly onRetry?: RetryObserver }) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const compiled = yield* compile(request)

@@ -3,6 +3,8 @@ import path from "node:path"
 import { MemoryPaths } from "./paths"
 import {
   MEMORY_FRONTMATTER_EXAMPLE,
+  MEMORY_SCOPE_GUIDANCE,
+  MEMORY_FEEDBACK_GUIDANCE,
   TRUSTING_RECALL_SECTION,
   TYPES_SECTION_INDIVIDUAL,
   WHAT_NOT_TO_SAVE_SECTION,
@@ -101,11 +103,14 @@ export function buildMemoryLines(
     "",
     `You have a persistent, file-based memory system at \`${memoryDir}\`. ${DIR_EXISTS_GUIDANCE}`,
     "",
+    MEMORY_SCOPE_GUIDANCE,
+    "",
     "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
     "",
     "If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.",
     "",
     ...TYPES_SECTION_INDIVIDUAL,
+    MEMORY_FEEDBACK_GUIDANCE,
     ...WHAT_NOT_TO_SAVE_SECTION,
     "",
     ...howToSave,

@@ -77,7 +77,8 @@ export function BusySpinner({
     return verbs[Math.floor(Math.random() * verbs.length)] ?? "Working"
   })
   const [now, setNow] = useState(Date.now)
-  const retryDeadline = live?.retry ? live.retry.startedAt + live.retry.delayMs : undefined
+  const retry = compaction ? compaction.retry : live?.retry
+  const retryDeadline = retry ? retry.startedAt + retry.delayMs : undefined
   useEffect(() => {
     if (!Number.isFinite(retryDeadline)) return
     setNow(Date.now())
@@ -90,9 +91,9 @@ export function BusySpinner({
   const fullMessage = compaction && compaction.phase !== "compact"
     ? `Running ${compaction.phase} hooks…`
     : completion ? "Conversation compacted"
+    : retry
+    ? `${retrySeconds === undefined ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${retry.attempt}/${retry.maxRetries})`
     : compaction ? "Compacting conversation…"
-    : live?.retry
-    ? `${retrySeconds === undefined ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${live.retry.attempt}/${live.retry.maxRetries})`
     : live?.mode === "tool-input"
     ? `Preparing ${live.latestTool?.trim() || "tool call"}…`
     : `${activeTask?.activeForm ?? activeTask?.subject ?? activeTodo?.content ?? verb}…`

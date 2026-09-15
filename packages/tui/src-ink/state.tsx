@@ -114,6 +114,7 @@ export type CompactionProgress = {
   startedAt: number
   responseLengthRef: { current: number }
   responding: boolean
+  retry?: SessionLiveActivity["retry"]
 }
 
 export type CompactionCompletion = {
@@ -132,6 +133,7 @@ type CompactionRequest = {
   messageID?: string
   failureReported?: boolean
   summaryCommitted?: boolean
+  interruptionFailure?: ReturnType<typeof captureTransientError>
   failure: ReturnType<typeof captureTransientError>
 }
 
@@ -282,8 +284,8 @@ type AppActions = {
     loadMessages: (session: Session) => Promise<readonly MessageBundle[]>
     dataDirectory: string
   }>
-  abort: () => Promise<void>
-  abortSession: (sessionID: string) => Promise<void>
+  abort: () => Promise<boolean>
+  abortSession: (sessionID: string) => Promise<boolean>
   refreshSessions: () => Promise<void>
   searchFiles: (query: string) => Promise<string[]>
   replyPermission: (
@@ -453,6 +455,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     reported?: boolean
     failure: ReturnType<typeof captureTransientError>
     request?: CompactionRequest
+    interruptionFailure?: ReturnType<typeof captureTransientError>
   }>())
   const compactionRequestsByID = useRef(new Map<string, CompactionRequest>())
   const relatedSessionIDs = useRef(new Set<string>())
@@ -2068,6 +2071,30 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.next.retried") {
+        if (event.properties.compactionMessageID) {
+          const progress = store.getState().compactionProgress?.[event.properties.sessionID]
+          const attempt = compactionErrors.current.get(event.properties.sessionID)
+          if (!progress || progress.messageID !== event.properties.compactionMessageID ||
+            attempt?.messageID !== event.properties.compactionMessageID || attempt.ended || attempt.superseded ||
+            attempt.request?.cancelled || attempt.request?.failureReported) return
+          store.setState((current) => ({
+            ...current,
+            compactionProgress: {
+              ...current.compactionProgress,
+              [event.properties.sessionID]: {
+                ...progress,
+                retry: {
+                  attempt: event.properties.attempt,
+                  maxRetries: event.properties.maxRetries,
+                  delayMs: event.properties.delayMs,
+                  startedAt: event.properties.timestamp,
+                  error: event.properties.error.message,
+                },
+              },
+            },
+          }))
+          return
+        }
         const activity = setLiveActivityMode(
           store,
           event.properties.sessionID,
@@ -2342,14 +2369,19 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       if (event.type === "session.next.compaction.delta") {
         const progress = store.getState().compactionProgress?.[event.properties.sessionID]
         if (progress && progress.messageID === event.properties.messageID && event.properties.text.length > 0) {
+          const attempt = compactionErrors.current.get(event.properties.sessionID)
+          if (attempt?.messageID === event.properties.messageID) {
+            attempt.interruptionFailure?.clear()
+            attempt.request?.interruptionFailure?.clear()
+          }
           // Only the first chunk changes the phase. Animation reads later counts without rerendering the transcript.
           progress.responseLengthRef.current += event.properties.text.length
-          if (!progress.responding) {
+          if (!progress.responding || progress.retry) {
             store.setState((current) => ({
               ...current,
               compactionProgress: {
                 ...current.compactionProgress,
-                [event.properties.sessionID]: { ...progress, responding: true },
+                [event.properties.sessionID]: { ...progress, responding: true, retry: undefined },
               },
             }))
           }
@@ -2364,6 +2396,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           !attempt.ended && !attempt.superseded && !attempt.request?.cancelled && !attempt.request?.failureReported &&
           progress?.messageID === event.properties.messageID && (!isPendingCompaction(request) || request === attempt.request)
         if (attempt?.messageID === event.properties.messageID) {
+          // The interrupt response can arrive after the summary is committed.
+          attempt.interruptionFailure?.clear()
+          attempt.interruptionFailure?.cancel()
+          attempt.request?.interruptionFailure?.clear()
+          attempt.request?.interruptionFailure?.cancel()
           attempt.ended = true
           if (attempt.request) attempt.request.summaryCommitted = true
         }
@@ -2384,6 +2421,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           }))
           return {
             ...current,
+            compactionProgress: progress?.messageID === event.properties.messageID && progress.retry ? {
+              ...current.compactionProgress,
+              [event.properties.sessionID]: { ...progress, retry: undefined },
+            } : current.compactionProgress,
             compactionCompletion: completed ? {
               ...current.compactionCompletion,
               [event.properties.sessionID]: {
@@ -2786,7 +2827,18 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       clearCompactionCompletion(store, sessionID)
       const failure = captureTransientError(store)
       const compactRequest = compactRequests.current.get(sessionID)
-      if (compactRequest) compactRequest.cancelled = true
+      const wasCancelled = compactRequest?.cancelled
+      const progress = store.getState().compactionProgress?.[sessionID]
+      const compactAttempt = compactionErrors.current.get(sessionID)
+      const compactOwner = progress?.messageID && compactAttempt?.messageID === progress.messageID
+        ? compactAttempt : compactRequest
+      if (progress && compactOwner) compactOwner.interruptionFailure = failure
+      const assistantMessageID = store.getState().liveActivity[sessionID]?.assistantMessageID
+      const activityStartedAt = store.getState().liveActivity[sessionID]?.startedAt
+      const status = store.getState().status[sessionID]
+      // Prevent an unsent request from starting, but keep observing a dispatched
+      // compaction until the server confirms interruption.
+      if (compactRequest && !compactRequest.dispatched) compactRequest.cancelled = true
       // Viewing history is advisory. Release outstanding reads before sending
       // the interrupt so retries cannot keep obsolete requests alive.
       for (const [target, controller] of sessionMessageControllers.current) {
@@ -2797,7 +2849,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       const result = await client.v2.session.interrupt({ sessionID }).catch(() => undefined)
       // SDK HTTP failures resolve with `error`; they do not reject by default.
       // A successful native interrupt is 204 and legitimately has no data.
-      if (!result || !result.response.ok || result.error || Array.isArray(result.data)) {
+      if (!result || result.response.status !== 204 || result.error || Array.isArray(result.data)) {
         const { createOpencodeClient } = await import("@opencode-ai/sdk")
         const stopped = await createOpencodeClient({
           baseUrl: input.url,
@@ -2812,22 +2864,50 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             return true
           })
           .catch((error) => {
-            failure.set(error, "Failed to interrupt: ")
+            const currentAttempt = compactionErrors.current.get(sessionID)
+            const sameCompact = compactOwner === compactRequest
+              ? compactRequests.current.get(sessionID) === compactRequest &&
+                (currentAttempt === compactAttempt || currentAttempt?.request === compactRequest)
+              : currentAttempt === compactOwner
+            if (!progress || (sameCompact && !currentAttempt?.superseded && !currentAttempt?.reported)) {
+              failure.set(error, "Failed to interrupt: ")
+            }
             return false
           })
-        if (!stopped) return
+        if (!stopped) {
+          if (compactRequest) compactRequest.cancelled = wasCancelled === true
+          return false
+        }
       }
-      setCompactionProgress(store, sessionID)
+      if (compactRequest) compactRequest.cancelled = true
+      if (compactRequests.current.get(sessionID) === compactRequest &&
+        store.getState().compactionProgress?.[sessionID]?.messageID === progress?.messageID) {
+        setCompactionProgress(store, sessionID)
+        store.setState(current => {
+          const sameTurn = current.liveActivity[sessionID]?.assistantMessageID === assistantMessageID &&
+            current.liveActivity[sessionID]?.startedAt === activityStartedAt
+          return {
+            ...current,
+            liveActivity: sameTurn
+              ? Object.fromEntries(Object.entries(current.liveActivity).filter(([id]) => id !== sessionID))
+              : current.liveActivity,
+            status: sameTurn && current.status[sessionID] === status
+              ? { ...current.status, [sessionID]: { type: "idle" as const } }
+              : current.status,
+          }
+        })
+      }
       // An interrupt can end before an assistant message exists; reconcile even
       // when there is no completion event (or the idle event was missed).
       void reconcileSessionStatus(sessionID, true)
+      return true
     },
     [client, input.directory, input.fetch, input.headers, input.url, reconcileSessionStatus, store],
   )
 
   const abort = useCallback(async () => {
     const sessionID = store.getState().sessionID
-    if (sessionID) await abortSession(sessionID)
+    return sessionID ? abortSession(sessionID) : false
   }, [abortSession, store])
 
   const compact = useCallback(async (targetSessionID?: string) => {
