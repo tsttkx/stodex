@@ -2471,6 +2471,7 @@ export type SessionsHistoryOutput = {
             readonly agent: string
             readonly parentAgent?: string
             readonly query: {
+              readonly contextMode?: "fresh" | "fork"
               readonly maxTurns?: number
               readonly maxOutputTokens?: number
               readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
@@ -3398,6 +3399,7 @@ export type SessionsEventsOutput =
           readonly agent: string
           readonly parentAgent?: string
           readonly query: {
+            readonly contextMode?: "fresh" | "fork"
             readonly maxTurns?: number
             readonly maxOutputTokens?: number
             readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }

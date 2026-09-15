@@ -170,6 +170,76 @@ describe("Session-owned ordinary Agent task ledger", () => {
     }),
   )
 
+  for (const contextMode of [undefined, "fresh", "fork"] as const)
+    it.effect(
+      `preserves ${contextMode ?? "legacy"} context mode through admission, durable replay, and exact retries`,
+      () =>
+        Effect.gen(function* () {
+          const ctx = yield* setup
+          const input = {
+            ...ctx.input,
+            query: { ...ctx.input.query, ...(contextMode === undefined ? {} : { contextMode }) },
+          }
+          const reserved = yield* SessionAgentTask.reserve(ctx.db, ctx.events, input)
+          yield* prepare(ctx, reserved.task)
+          const admitted = yield* SessionAgentTask.admit(ctx.db, ctx.events, {
+            ...input,
+            taskID: reserved.task.taskID,
+          })
+          expect(admitted.task.query).toEqual(input.query)
+          expect(admitted.task.state).toBe("running")
+          const saved = yield* SessionAgentTask.get(ctx.db, reserved.task.taskID)
+          if (!saved) return yield* Effect.die("Admitted task was not persisted")
+          const records = (yield* ctx.db
+            .select()
+            .from(EventTable)
+            .where(eq(EventTable.aggregate_id, reserved.task.childID))
+            .orderBy(asc(EventTable.seq))
+            .all()).map((row) => ({
+            id: row.id,
+            aggregateID: row.aggregate_id,
+            seq: row.seq,
+            type: row.type,
+            data: row.data,
+          }))
+          expect(records).toHaveLength(2)
+          expect(records[0]?.data).toMatchObject({ task: { query: input.query } })
+
+          yield* ctx.db
+            .delete(SessionAgentTaskTable)
+            .where(eq(SessionAgentTaskTable.task_id, reserved.task.taskID))
+            .run()
+          yield* ctx.db.delete(SessionTable).where(eq(SessionTable.id, reserved.task.childID)).run()
+          yield* ctx.events.remove(reserved.task.childID)
+          yield* ctx.events.replay(records[0]!)
+          yield* prepare(ctx, reserved.task)
+          yield* ctx.events.replayAll(records.slice(1))
+          expect(yield* SessionAgentTask.get(ctx.db, reserved.task.taskID)).toEqual(saved)
+          expect((yield* SessionInput.find(ctx.db, reserved.receipt.inputID))?.agentTaskID).toBe(reserved.task.taskID)
+
+          for (const retryMode of [undefined, "fresh", "fork"] as const) {
+            const retry = {
+              ...ctx.input,
+              query: { ...ctx.input.query, ...(retryMode === undefined ? {} : { contextMode: retryMode }) },
+            }
+            if ((contextMode ?? "fork") !== (retryMode ?? "fork")) {
+              expect(
+                failureReason(yield* SessionAgentTask.reserve(ctx.db, ctx.events, retry).pipe(Effect.exit)),
+              ).toContain("source-conflict")
+              continue
+            }
+            const replayed = yield* SessionAgentTask.reserve(ctx.db, ctx.events, retry)
+            expect(replayed.replayed).toBe(true)
+            expect(replayed.task).toEqual(saved)
+            expect(replayed.receipt).toEqual(reserved.receipt)
+          }
+          expect(yield* ctx.db.select().from(SessionAgentTaskTable).all()).toHaveLength(1)
+          expect(yield* SessionAgentTask.inputs(ctx.db, reserved.task.taskID)).toEqual([reserved.receipt])
+          expect(yield* EventV2.latestSequence(ctx.db, reserved.task.childID)).toBe(records.at(-1)!.seq)
+          expect(yield* SessionAgentTask.get(ctx.db, reserved.task.taskID)).toEqual(saved)
+        }),
+    )
+
   it.effect("replays settled preparation failure without preparing or admitting again", () =>
     Effect.gen(function* () {
       const ctx = yield* setup

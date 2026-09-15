@@ -13,13 +13,15 @@ import { Tools } from "./tools"
 
 export const name = "Task"
 export const Input = Schema.Struct({
-  prompt: Schema.String.annotate({ description: "The task for the subagent to complete" }),
+  prompt: Schema.String.annotate({
+    description: "The task to complete, with necessary background, scope, deliverable, modification ownership, and validation responsibility. A fork already has the parent conversation, so provide a focused directive.",
+  }),
   description: Schema.String.annotate({ description: "A short description of the task" }),
   name: Schema.String.pipe(Schema.optional).annotate({
     description: "Optional short agent name for progress and handoffs",
   }),
   subagent_type: Schema.String.pipe(Schema.optional).annotate({
-    description: "Agent type, such as explore, plan, or general",
+    description: "Agent type, such as explore, plan, general, or a configured custom agent; defaults to general. In ordinary conversations, use fork to inherit the parent's full conversation history, role, model, and tools instead of starting fresh.",
   }),
   run_in_background: Schema.Boolean.pipe(Schema.optional),
 }).annotate({
@@ -75,7 +77,7 @@ export const make = Effect.gen(function* () {
   const teams = yield* TeamStore.Service
   const tool = Tool.make({
     description:
-      "Create a new agent for an independent task. Task does not accept task_id or resume parameters. State its scope, deliverable, modification ownership, and validation responsibility. The agent's final answer is delivered automatically; SendMessage is for follow-up instructions.",
+      'Create a new agent for an independent task. In ordinary conversations, named agents (or general when subagent_type is omitted) start with fresh context and their own configuration: provide the necessary background, scope, deliverable, modification ownership, and validation responsibility. Use subagent_type: "fork" only when the task needs the parent\'s full conversation history; the fork inherits the parent\'s role, model, system instructions, and available tools within the existing permission boundary. Give a fork a focused task directive. Keep latency-sensitive work and tightly shared execution steps in the main agent. Fork selection is not available for Team or Workflow tasks, which retain their existing behavior. Task does not accept task_id or resume parameters. The agent\'s final answer is delivered automatically; SendMessage is for follow-up instructions.',
     searchHint: "delegate work to a subagent",
     input: Input,
     output: Output,
@@ -94,7 +96,15 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (!context.spawnAgent)
           return yield* Effect.fail(new ToolFailure({ message: "Subagent execution is unavailable in this runner" }))
-        const childAgent = AgentV2.ID.make(input.subagent_type ?? "general")
+        const parent = yield* sessions.get(context.sessionID)
+        const ordinary =
+          parent?.metadata?.staticWorkflow === undefined &&
+          parent?.metadata?.dynamicWorkflow === undefined &&
+          !(yield* teams.findBySession(context.sessionID))
+        const fork = input.subagent_type === "fork"
+        if (fork && !ordinary)
+          return yield* Effect.fail(new ToolFailure({ message: "Fork context is available only for ordinary Task agents, not Team or Workflow tasks" }))
+        const childAgent = fork ? context.agent : AgentV2.ID.make(input.subagent_type ?? "general")
         if (!(yield* agents.get(childAgent))) {
           const available = (yield* agents.all()).map((agent) => agent.id).join(", ")
           return yield* Effect.fail(
@@ -103,11 +113,6 @@ export const make = Effect.gen(function* () {
             }),
           )
         }
-        const parent = yield* sessions.get(context.sessionID)
-        const ordinary =
-          parent?.metadata?.staticWorkflow === undefined &&
-          parent?.metadata?.dynamicWorkflow === undefined &&
-          !(yield* teams.findBySession(context.sessionID))
         if (ordinary && !permission.taskAuthorization)
           return yield* Effect.fail(new ToolFailure({ message: "Ordinary agent task authorization is unavailable" }))
         const authorization = ordinary
@@ -119,12 +124,12 @@ export const make = Effect.gen(function* () {
           : undefined
         yield* permission.assert({
           action: "task",
-          resources: [childAgent],
+          resources: fork ? [...new Set(["fork", childAgent])] : [childAgent],
           save: ["*"],
           sessionID: context.sessionID,
           agent: context.agent,
           source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-          metadata: { description: input.description, subagent_type: childAgent },
+          metadata: { description: input.description, subagent_type: fork ? "fork" : childAgent },
         })
         return yield* context.spawnAgent({
           prompt: input.prompt,
@@ -135,6 +140,7 @@ export const make = Effect.gen(function* () {
           authorization,
           name: input.name,
           agent: childAgent,
+          contextMode: ordinary ? fork ? "fork" : "fresh" : undefined,
           runInBackground: input.run_in_background,
         })
       }).pipe(

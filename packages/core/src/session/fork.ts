@@ -32,6 +32,8 @@ export type Input = {
   readonly parent: SessionSchema.Info
   readonly prompt: Prompt
   readonly cacheSafeParams: CacheSafeParams
+  /** Omitted preserves existing internal and persisted fork behavior. */
+  readonly contextMode?: "fresh" | "fork"
   readonly querySource: QueryParams["querySource"]
   readonly forkLabel: string
   readonly teamMemberName?: string
@@ -90,6 +92,8 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
   const existing = input.resume ? yield* store.get(childID) : undefined
   if (input.resume && (!existing || existing.parentID !== input.parent.id))
     return yield* Effect.die(`Cannot resume a fork outside its direct parent: ${childID}`)
+  const fresh = input.contextMode === "fresh"
+  const agent = input.agent ? yield* agents.get(input.agent) : undefined
   const now = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis))
   const permissions = input.permissions ?? (yield* store.permissions(input.parent.id))
   // Ordinary agents inherit the mode together with its rules. Workflow and
@@ -109,7 +113,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     parentID: input.parent.id,
     title: input.forkLabel,
     agent: input.agent ?? input.parent.agent,
-    model: input.model ?? input.parent.model,
+    model: input.model ?? (fresh ? agent?.model : undefined) ?? input.parent.model,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     permission: permissions.map((rule) => ({
@@ -128,32 +132,38 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         : {}),
       ...input.metadata,
       forkTranscript: SessionStore.ForkTranscript.make({
-        messages: input.cacheSafeParams.forkContextMessages,
-        systemPrompt: input.cacheSafeParams.systemPrompt,
-        userContext: input.cacheSafeParams.userContext,
-        systemContext: input.cacheSafeParams.systemContext,
+        contextMode: input.contextMode,
+        messages: fresh ? [] : input.cacheSafeParams.forkContextMessages,
+        systemPrompt: fresh ? [] : input.cacheSafeParams.systemPrompt,
+        userContext: fresh ? {} : input.cacheSafeParams.userContext,
+        systemContext: fresh ? {} : input.cacheSafeParams.systemContext,
         additionalDirectoryContext: input.cacheSafeParams.additionalDirectoryContext,
         agent: input.agent ?? input.cacheSafeParams.toolUseContext.agent,
-        promptCacheKey: input.cacheSafeParams.toolUseContext.promptCacheKey,
+        promptCacheKey: fresh ? childID : input.cacheSafeParams.toolUseContext.promptCacheKey,
         querySource: input.querySource,
-        useExactTools: input.useExactTools ?? input.cacheSafeParams.useExactTools,
-        runtimeOptions: {
-          thinking: input.cacheSafeParams.toolUseContext.thinking,
-          effort: input.cacheSafeParams.toolUseContext.effort,
-        },
-        contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
-          ? {
-              seenIds: Array.from(input.cacheSafeParams.toolUseContext.contentReplacementState.seenIds),
-              replacements: Array.from(
-                input.cacheSafeParams.toolUseContext.contentReplacementState.replacements,
-                ([toolUseID, replacement]) => ({ toolUseID, replacement }),
-              ),
-            }
-          : null,
-        contentReplacements: Array.from(
-          input.cacheSafeParams.toolUseContext.contentReplacementState?.replacements ?? [],
-          ([toolUseID, replacement]) => ({ toolUseID, replacement }),
-        ),
+        useExactTools: fresh ? false : (input.useExactTools ?? input.cacheSafeParams.useExactTools),
+        runtimeOptions: fresh
+          ? undefined
+          : {
+              thinking: input.cacheSafeParams.toolUseContext.thinking,
+              effort: input.cacheSafeParams.toolUseContext.effort,
+            },
+        contentReplacementState:
+          !fresh && input.cacheSafeParams.toolUseContext.contentReplacementState
+            ? {
+                seenIds: Array.from(input.cacheSafeParams.toolUseContext.contentReplacementState.seenIds),
+                replacements: Array.from(
+                  input.cacheSafeParams.toolUseContext.contentReplacementState.replacements,
+                  ([toolUseID, replacement]) => ({ toolUseID, replacement }),
+                ),
+              }
+            : null,
+        contentReplacements: fresh
+          ? []
+          : Array.from(
+              input.cacheSafeParams.toolUseContext.contentReplacementState?.replacements ?? [],
+              ([toolUseID, replacement]) => ({ toolUseID, replacement }),
+            ),
       }),
     },
     time: { created: now, updated: now },
@@ -221,7 +231,6 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         },
       })
     }
-    const agent = input.agent ? yield* agents.get(input.agent) : undefined
     const subagentStart = hooks.subagentStart
       ? yield* hooks.subagentStart({
           sessionID: child.id,
@@ -250,17 +259,19 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         legacySession: info,
         agent: input.agent ?? input.cacheSafeParams.toolUseContext.agent,
       })
-    const forkCacheSafeParams = {
-      ...input.cacheSafeParams,
-      ...(input.useExactTools === undefined ? {} : { useExactTools: input.useExactTools }),
-      forkContextMessages: [],
-      toolUseContext: {
-        ...input.cacheSafeParams.toolUseContext,
-        contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
-          ? ToolResultBudget.clone(input.cacheSafeParams.toolUseContext.contentReplacementState)
-          : undefined,
-      },
-    }
+    const forkCacheSafeParams = fresh
+      ? undefined
+      : {
+          ...input.cacheSafeParams,
+          ...(input.useExactTools === undefined ? {} : { useExactTools: input.useExactTools }),
+          forkContextMessages: [],
+          toolUseContext: {
+            ...input.cacheSafeParams.toolUseContext,
+            contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
+              ? ToolResultBudget.clone(input.cacheSafeParams.toolUseContext.contentReplacementState)
+              : undefined,
+          },
+        }
     const queryParams: QueryParams = {
       sessionID: child.id,
       force: true,

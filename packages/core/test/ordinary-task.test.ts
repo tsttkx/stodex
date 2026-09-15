@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Deferred, Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
 import { eq } from "drizzle-orm"
 import { LLMClient, LLMEvent, LLMResponse, Model, type LLMRequest } from "@opencode-ai/llm"
 import { route } from "@opencode-ai/llm/protocols/openai-chat"
@@ -16,6 +16,9 @@ import { Global } from "../src/global"
 import { Hook } from "../src/hook"
 import { Location } from "../src/location"
 import { LocationServiceMap } from "../src/location-service-map"
+import { ModelV2 } from "../src/model"
+import { PermissionV2 } from "../src/permission"
+import { ProviderV2 } from "../src/provider"
 import { AbsolutePath } from "../src/schema"
 import { SessionV2 } from "../src/session"
 import { SessionAgentTask } from "../src/session/agent-task"
@@ -24,11 +27,13 @@ import { SessionExecution } from "../src/session/execution"
 import { SessionExecutionLocal } from "../src/session/execution/local"
 import { SessionInput } from "../src/session/input"
 import { SessionMessage } from "../src/session/message"
+import { OrdinaryTask } from "../src/session/ordinary-task"
 import { Prompt } from "../src/session/prompt"
 import { SessionProjector } from "../src/session/projector"
 import { SessionRunnerModel } from "../src/session/runner/model"
+import { SessionRunner } from "../src/session/runner"
 import { SessionSchema } from "../src/session/schema"
-import { SessionInputTable, SessionTable } from "../src/session/sql"
+import { SessionAgentTaskTable, SessionInputTable, SessionTable } from "../src/session/sql"
 import { SessionStore } from "../src/session/store"
 import { Snapshot } from "../src/snapshot"
 import { SystemContextBuiltIns } from "../src/system-context/builtins"
@@ -46,9 +51,12 @@ function fixture(options: {
   completion?: boolean
   failure?: boolean
   compact?: boolean
+  contextMode?: "fresh" | "fork"
   childResponses?: ReadonlyArray<ReadonlyArray<LLMEvent>>
 } = {}) {
   const requests: LLMRequest[] = []
+  const preparations: SessionSchema.ID[] = []
+  const childSource = options.contextMode === "fork" ? "agent:builtin:build" : "agent:builtin:general"
   const parentResponses: ReadonlyArray<LLMEvent>[] = []
   const prepared = Deferred.makeUnsafe<SessionSchema.ID>()
   const prepareGate = Deferred.makeUnsafe<void>()
@@ -69,14 +77,30 @@ function fixture(options: {
         yield* Deferred.await(compactGate)
         return Stream.fromIterable(final("task-summary", "## Objective\n- Inspect the parser and report findings.\n## Next Move\n1. Finish the parser inspection and return its report."))
       }
-      if (request.querySource === "agent:builtin:general") {
+      if (request.querySource === "session_memory") {
+        if (requests.filter((item) => item.querySource === "session_memory").length > 1)
+          return Stream.fromIterable(final("memory-updated", "Session memory updated."))
+        const prompt = request.messages.filter((message) => message.role === "user").at(-1)?.content
+          .flatMap((part) => part.type === "text" ? [part.text] : []).join("\n") ?? ""
+        const draft = /Use the Edit tool with path: (.+)/.exec(prompt)?.[1]?.trim()
+        if (!draft) return yield* Effect.die("Expected a session memory draft path")
+        const current = yield* Effect.promise(() => Bun.file(draft).text())
+        return Stream.fromIterable([
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.toolCall({ id: "memory-draft-edit", name: "edit", input: {
+            path: draft, oldString: current, newString: `${current}\nParser inspection completed.\n`,
+          } }),
+          LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
+        ])
+      }
+      if (request.querySource === childSource) {
         yield* Deferred.succeed(childStarted, undefined)
         if (options.child) yield* Deferred.await(childGate).pipe(Effect.onInterrupt(() => Deferred.succeed(childInterrupted, undefined)))
         if (options.failure) return Stream.fromIterable([
           LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "Controlled Task provider failure" }),
         ])
         if (options.childResponses) return Stream.fromIterable(
-          options.childResponses[requests.filter((item) => item.querySource === "agent:builtin:general").length - 1] ??
+          options.childResponses[requests.filter((item) => item.querySource === childSource).length - 1] ??
           [LLMEvent.providerError({ message: "Unexpected extra Task provider turn" })],
         )
         return Stream.fromIterable(final("child-result", "Inspected the parser."))
@@ -86,7 +110,7 @@ function fixture(options: {
           LLMEvent.stepStart({ index: 0 }),
           LLMEvent.toolCall({ id: "lifecycle-task", name: "Task", input: {
             name: "inspect-parser", description: "Inspect parser", prompt: "Inspect the parser and report findings.",
-            subagent_type: "general", run_in_background: true,
+            subagent_type: options.contextMode === "fork" ? "fork" : "general", run_in_background: true,
           } }),
           LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
         ])
@@ -108,6 +132,7 @@ function fixture(options: {
     preCompact: () => Effect.succeed({ executions: [] }), postCompact: () => Effect.succeed({ executions: [] }),
     sessionStart: () => Effect.succeed({ executions: [], additionalContexts: [], watchPaths: [] }),
     subagentStart: (input) => Effect.gen(function* () {
+      preparations.push(input.sessionID)
       yield* Deferred.succeed(prepared, input.sessionID)
       if (options.prepare) yield* Deferred.await(prepareGate)
       return { executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [] }
@@ -150,11 +175,11 @@ function fixture(options: {
     const events = yield* EventV2.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
-    return { session, execution, db: database.db, jobs, events, store, locations }
+    return { session, execution, database, db: database.db, jobs, events, store, locations }
   })
   type Services = Effect.Success<typeof services>
   return {
-    requests, parentResponses, prepared, prepareGate, childStarted, childGate, childInterrupted, completion, completeGate, compactStarted, compactGate,
+    requests, preparations, parentResponses, prepared, prepareGate, childStarted, childGate, childInterrupted, completion, completeGate, compactStarted, compactGate,
     run: (body: (ctx: Services & { parent: SessionSchema.Info }) => Effect.Effect<void, unknown>) =>
       Effect.gen(function* () {
         const env = yield* setup
@@ -301,11 +326,11 @@ describe("OrdinaryTask production lifecycle", () => {
   }, 30_000)
 
   test("separates inherited parent instructions from the child's assigned task", () => {
-    const env = fixture()
+    const env = fixture({ contextMode: "fork" })
     return env.run((ctx) => Effect.gen(function* () {
       const job = yield* env.launch(ctx)
       yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("5 seconds"))
-      const child = env.requests.find((request) => request.querySource === "agent:builtin:general")
+      const child = env.requests.find((request) => request.querySource === "agent:builtin:build")
       const parent = env.requests.find((request) => request.querySource === "repl_main_thread")
       if (!child || !parent) return yield* Effect.die("Expected both parent and child requests")
       const text = child.messages.flatMap((message) => message.content.flatMap((part) => part.type === "text" ? [part.text] : []))
@@ -324,6 +349,83 @@ describe("OrdinaryTask production lifecycle", () => {
       expect(context.filter((message) => message.type === "user")).toHaveLength(1)
     }))
   }, 30_000)
+
+  test("starts a default named task with fresh context and its own assignment", () => {
+    const env = fixture()
+    return env.run((ctx) => Effect.gen(function* () {
+      const job = yield* env.launch(ctx)
+      yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("5 seconds"))
+      const child = env.requests.find((request) => request.querySource === "agent:builtin:general")
+      if (!child) return yield* Effect.die("Expected a child request")
+      const text = child.messages.flatMap((message) => message.content.flatMap((part) => part.type === "text" ? [part.text] : []))
+      expect(text).toEqual(["Inspect the parser and report findings."])
+      expect(JSON.stringify(child.messages)).not.toContain("<parent_context>")
+      expect(JSON.stringify(child.messages)).not.toContain("Delegate inspection to a general agent.")
+      expect(child.system.some((part) => part.text.includes("Your final response ends this Task"))).toBe(true)
+      expect((yield* SessionAgentTask.get(ctx.db, job.id))?.query.contextMode).toBe("fresh")
+    }))
+  }, 30_000)
+
+  for (const contextMode of ["legacy", "fresh", "fork"] as const)
+    test(`replays a settled ${contextMode} Task from its exact source without preparing or running again`, () => {
+      const env = fixture({ contextMode: contextMode === "fork" ? "fork" : "fresh" })
+      return env.run((ctx) => Effect.gen(function* () {
+        const job = yield* env.launch(ctx)
+        yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("5 seconds"))
+        yield* ctx.execution.wait(ctx.parent.id)
+        const saved = yield* SessionAgentTask.get(ctx.db, job.id)
+        if (!saved || saved.state !== "settled") return yield* Effect.die("Expected a settled task")
+        // A pre-mode ledger has no contextMode property at all.
+        const task = contextMode === "legacy" ? { ...saved, query: {
+          model: saved.query.model, maxTurns: saved.query.maxTurns, maxOutputTokens: saved.query.maxOutputTokens,
+        } } : saved
+        if (contextMode === "legacy")
+          yield* ctx.db.update(SessionAgentTaskTable).set({ data: task }).where(eq(SessionAgentTaskTable.task_id, task.taskID)).run()
+        const services = yield* Effect.gen(function* () {
+          const permission = yield* PermissionV2.Service
+          const runner = yield* SessionRunner.Service
+          const ordinary = yield* OrdinaryTask.make(runner)
+          return { permission, runner, ordinary }
+        }).pipe(
+          Effect.provide(ctx.locations.get(ctx.parent.location)),
+          Effect.provideService(Database.Service, ctx.database),
+          Effect.provideService(EventV2.Service, ctx.events),
+          Effect.provideService(BackgroundJob.Service, ctx.jobs),
+          Effect.provideService(SessionStore.Service, ctx.store),
+        )
+        if (!services.permission.taskAuthorization) return yield* Effect.die("Task authorization unavailable")
+        const spawn: Parameters<typeof services.ordinary.start>[0]["spawn"] = {
+          prompt: "Inspect the parser and report findings.", description: task.description, name: task.name,
+          assistantMessageID: task.source.assistantMessageID, toolCallID: task.source.toolCallID,
+          sourceAgent: AgentV2.ID.make(task.parentAgent ?? "build"), agent: AgentV2.ID.make(task.agent),
+          model: task.query.model, maxTurns: task.query.maxTurns, maxOutputTokens: task.query.maxOutputTokens,
+          contextMode: contextMode === "fork" ? "fork" : "fresh", runInBackground: true,
+          authorization: yield* services.permission.taskAuthorization({
+            sessionID: ctx.parent.id, parentAgent: AgentV2.ID.make(task.parentAgent ?? "build"),
+            childAgent: AgentV2.ID.make(task.agent),
+          }),
+        }
+        const input = { parent: ctx.parent, execution: ctx.execution, cacheSafeParams: yield* services.runner.cacheSafeParams(ctx.parent.id), spawn }
+        const counts = { requests: env.requests.length, preparations: env.preparations.length, jobs: (yield* ctx.jobs.list()).length }
+        const sequence = yield* EventV2.latestSequence(ctx.db, task.childID)
+        expect(yield* services.ordinary.start(input)).toMatchObject({
+          status: "completed", taskID: task.taskID, agentId: task.childID, inputID: task.inputID, output: "Inspected the parser.",
+        })
+        for (const changed of [
+          { prompt: "A different assignment" },
+          { model: { id: ModelV2.ID.make("different-model"), providerID: ProviderV2.ID.make("controlled") } },
+          ...(contextMode === "legacy" ? [] : [{ contextMode: contextMode === "fresh" ? "fork" as const : "fresh" as const }]),
+        ]) {
+          const rejected = yield* services.ordinary.start({ ...input, spawn: { ...spawn, ...changed } }).pipe(Effect.exit)
+          expect(Exit.isFailure(rejected) ? Cause.pretty(rejected.cause) : "unexpected success").toContain("source-conflict")
+        }
+        expect(env.requests).toHaveLength(counts.requests)
+        expect(env.preparations).toHaveLength(counts.preparations)
+        expect(yield* ctx.jobs.list()).toHaveLength(counts.jobs)
+        expect(yield* EventV2.latestSequence(ctx.db, task.childID)).toBe(sequence)
+        expect(yield* SessionAgentTask.get(ctx.db, task.taskID)).toEqual(task)
+      }))
+    }, 30_000)
 
   test("restores the assignment contract when SendMessage resumes a child saved before the contract existed", () => {
     const env = fixture()
@@ -455,7 +557,7 @@ describe("OrdinaryTask production lifecycle", () => {
         const completed = yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("10 seconds"))
         expect(completed.info?.status).toBe("completed")
         const reply = yield* Fiber.join(caller).pipe(Effect.timeout("10 seconds"))
-        expect(Exit.isSuccess(reply)).toBe(true)
+        expect(Exit.isFailure(reply) ? Cause.pretty(reply.cause) : undefined).toBeUndefined()
         yield* ctx.execution.wait(childID).pipe(Effect.timeout("10 seconds"))
         expect((yield* ctx.execution.active).has(childID)).toBe(false)
         const messages = yield* ctx.session.context(childID)

@@ -10,6 +10,7 @@ import {
   SystemPart,
   ToolDefinition,
   ToolOutput,
+  ToolResultPart,
   isContextOverflowFailure,
   type ProviderErrorEvent,
 } from "@opencode-ai/llm"
@@ -755,6 +756,8 @@ const layer = Layer.effect(
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
       const forkTranscript = observed ? observed.forkTranscript : yield* store.forkTranscript(session.id)
+      // Fresh children keep their identity and allowed directories, not the parent's prompt or request cache.
+      const inherited = forkTranscript?.contextMode === "fresh" ? undefined : forkTranscript
       const additionalDirectoryContext =
         (yield* SessionInput.latestAdditionalDirectoryContext(db, session.id)) ??
         forkTranscript?.additionalDirectoryContext
@@ -794,7 +797,7 @@ const layer = Layer.effect(
       )
       const inheritedMessages = entries.some((entry) => entry.message.type === "compaction")
         ? []
-        : (forkTranscript?.messages ?? [])
+        : (inherited?.messages ?? [])
       const additionalSkills = additionalDirectoryContext?.additionalDirectories.length
         ? yield* skills.listAdditional(additionalDirectoryContext.additionalDirectories)
         : []
@@ -809,7 +812,7 @@ const layer = Layer.effect(
           })
         : []
       const inheritedSystemContext =
-        forkTranscript?.systemContext ?? (system.baseline.length > 0 ? { baseline: system.baseline } : {})
+        inherited?.systemContext ?? (system.baseline.length > 0 ? { baseline: system.baseline } : {})
       const additionalSystemContext = Object.fromEntries(
         Object.entries(inheritedSystemContext).filter(
           ([key]) => key !== "core/claude-add-dir-instructions" && key !== "core/claude-add-dir-skills" && key !== "core/agent-memory",
@@ -829,7 +832,7 @@ const layer = Layer.effect(
           Array.from(available.values()),
         )
       }
-      const systemPrompt = forkTranscript?.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)) ?? [
+      const systemPrompt = inherited?.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)) ?? [
           ...(agent.info?.system
             ? [SystemPart.make(agent.info.system)]
             : models.baseInstructions(model).map(SystemPart.make)),
@@ -842,34 +845,34 @@ const layer = Layer.effect(
         systemPrompt: forkTranscript?.querySource.startsWith("agent:") && (yield* SessionAgentTask.active(db, session.id))
           ? OrdinaryTask.withAssignmentContext(systemPrompt)
           : systemPrompt,
-        userContext: forkTranscript?.userContext ?? {},
+        userContext: inherited?.userContext ?? {},
         systemContext: additionalSystemContext,
         additionalDirectoryContext,
         toolUseContext: {
           agent: agent.id,
           model,
           toolMaterialization,
-          thinking: forkTranscript?.runtimeOptions ? forkTranscript.runtimeOptions.thinking : runtimeOptions.thinking,
-          effort: forkTranscript?.runtimeOptions ? forkTranscript.runtimeOptions.effort : runtimeOptions.effort,
+          thinking: inherited?.runtimeOptions ? inherited.runtimeOptions.thinking : runtimeOptions.thinking,
+          effort: inherited?.runtimeOptions ? inherited.runtimeOptions.effort : runtimeOptions.effort,
           promptCacheKey:
-            forkTranscript?.promptCacheKey ??
+            inherited?.promptCacheKey ??
             (/^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id),
           contentReplacementState:
             latestCacheSafeParams.get(session.id)?.toolUseContext.contentReplacementState ??
-            (forkTranscript?.contentReplacementState === null
+            (inherited?.contentReplacementState === null
               ? undefined
-              : forkTranscript?.contentReplacementState
+              : inherited?.contentReplacementState
                 ? yield* replacementState(session.id, messages, undefined, {
-                    seenIds: new Set(forkTranscript.contentReplacementState.seenIds),
+                    seenIds: new Set(inherited.contentReplacementState.seenIds),
                     replacements: new Map(
-                      forkTranscript.contentReplacementState.replacements.map((record) => [record.toolUseID, record.replacement]),
+                      inherited.contentReplacementState.replacements.map((record) => [record.toolUseID, record.replacement]),
                     ),
                   })
                 : yield* replacementState(
                     session.id,
                     [...inheritedMessages, ...messages],
-                    forkTranscript
-                      ? new Map(forkTranscript.contentReplacements.map((record) => [record.toolUseID, record.replacement]))
+                    inherited
+                      ? new Map(inherited.contentReplacements.map((record) => [record.toolUseID, record.replacement]))
                       : undefined,
                   )),
         },
@@ -1065,7 +1068,66 @@ const layer = Layer.effect(
           if (spawn.assistantMessageID && !team && session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined) {
             if (Option.isNone(execution))
               return yield* new TaskExecutionError({ message: "Session execution is unavailable for ordinary Task" })
-            return yield* ordinaryTasks.start({ parent: session, cacheSafeParams, spawn, execution: execution.value })
+            const forkContext = spawn.contextMode === "fork" && !spawn.followupTo
+              ? yield* withPublication(Effect.gen(function* () {
+                  const current = yield* store.message(spawn.assistantMessageID!)
+                  if (!current || current.sessionID !== session.id || current.message.type !== "assistant")
+                    return yield* new TaskExecutionError({ message: "Fork source assistant message is unavailable" })
+                  const snapshot = publisher.snapshot(current.message)
+                  const content = snapshot.content.filter((part) =>
+                    part.type !== "tool" || (part.state.status !== "pending" &&
+                      !(part.provider?.executed && part.state.status === "running")),
+                  ).map((part) => part.type === "reasoning"
+                    // This response is still open: native reasoning signatures
+                    // and item references are not yet safe to replay in a fork.
+                    ? { type: "text" as const, id: part.id, text: part.text }
+                    : part)
+                  // Running tools stay owned by the parent. Close their snapshot
+                  // pairs without waiting, replaying them, or inventing outcomes.
+                  const pending = content.flatMap((part) => part.type === "tool" && part.state.status === "running"
+                    ? [Message.tool(ToolResultPart.make({
+                        id: part.id,
+                        name: part.name,
+                        result: "Tool execution is still running in the parent session.",
+                      }))]
+                    : [])
+                  return {
+                    ...cacheSafeParams,
+                    systemPrompt: request.system,
+                    systemContext: {},
+                    userContext: {},
+                    toolUseContext: {
+                      ...cacheSafeParams.toolUseContext,
+                      model: request.model,
+                      thinking: request.thinking,
+                      effort: request.effort,
+                    },
+                    forkContextMessages: [
+                      ...request.messages,
+                      ...toLLMMessages([{ ...snapshot, content }], request.model),
+                      ...pending,
+                    ],
+                  }
+                }))
+              : cacheSafeParams
+            return yield* ordinaryTasks.start({
+              parent: session,
+              cacheSafeParams: forkContext,
+              spawn: spawn.contextMode === "fork" && !spawn.followupTo
+                ? {
+                    ...spawn,
+                    model: spawn.model ?? {
+                      id: ModelV2.ID.make(request.model.id),
+                      providerID: ProviderV2.ID.make(request.model.provider),
+                      ...(session.model?.variant !== undefined && String(session.model.id) === String(request.model.id) &&
+                      String(session.model.providerID) === String(request.model.provider)
+                        ? { variant: session.model.variant }
+                        : {}),
+                    },
+                  }
+                : spawn,
+              execution: execution.value,
+            })
           }
           const childID = SessionSchema.ID.create()
           const startedAt = Date.now()

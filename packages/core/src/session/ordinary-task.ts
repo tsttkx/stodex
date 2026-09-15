@@ -117,6 +117,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
     // This short gate only orders admission; provider work and hooks never hold it.
     const accepted = yield* Effect.gen(function* () {
       const source = yield* SessionAgentTask.findSource(database.db, request.source)
+      const original = source && !spawn.followupTo ? yield* SessionAgentTask.get(database.db, source.taskID) : undefined
       const previous = spawn.followupTo ? yield* SessionAgentTask.latest(database.db, spawn.followupTo) : undefined
       if (spawn.followupTo && (!previous || previous.source.parentSessionID !== input.parent.id))
         return yield* new TaskExecutionError({ message: "Agent is not an ordinary Task child of this Session" })
@@ -134,7 +135,14 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
         description: spawn.description,
         agent: spawn.agent ?? previous?.agent ?? "general",
         parentAgent: spawn.sourceAgent,
-        query: previous?.query ?? { model: spawn.model, maxTurns: spawn.maxTurns, maxOutputTokens: spawn.maxOutputTokens },
+        query: previous?.query ?? {
+          model: spawn.model, maxTurns: spawn.maxTurns, maxOutputTokens: spawn.maxOutputTokens,
+          // A precise retry of a pre-mode named Task still means its original fork.
+          // All other supplied execution fields continue through ledger comparison.
+          contextMode: original && original.query.contextMode === undefined && spawn.contextMode !== "fork"
+            ? undefined
+            : spawn.contextMode ?? "fresh",
+        },
       })
     })
     const task = accepted.task
@@ -171,7 +179,8 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
           resume: spawn.followupTo !== undefined,
           parent: input.parent,
           prompt: request.prompt,
-          cacheSafeParams: {
+          contextMode: task.query.contextMode ?? "fork",
+          cacheSafeParams: task.query.contextMode === "fresh" ? input.cacheSafeParams : {
             ...input.cacheSafeParams,
             // Fork system instructions survive compaction even when its parent
             // history and handoff messages have been replaced by the summary.

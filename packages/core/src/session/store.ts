@@ -32,6 +32,8 @@ export interface Interface {
 }
 
 export const ForkTranscript = Schema.Struct({
+  /** Older transcripts and internal forks retain inherited context. */
+  contextMode: Schema.Literals(["fresh", "fork"]).pipe(Schema.optional),
   messages: Schema.Array(Message),
   systemPrompt: Schema.Array(SystemPart),
   userContext: Schema.Record(Schema.String, Schema.String),

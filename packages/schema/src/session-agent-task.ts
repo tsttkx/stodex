@@ -52,6 +52,7 @@ export const Task = Schema.Struct({
   agent: Schema.String,
   parentAgent: Schema.String.pipe(optional),
   query: Schema.Struct({
+    contextMode: Schema.Literals(["fresh", "fork"]).pipe(optional),
     maxTurns: NonNegativeInt.pipe(optional),
     maxOutputTokens: NonNegativeInt.pipe(optional),
     model: Model.Ref.pipe(optional),

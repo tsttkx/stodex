@@ -535,6 +535,7 @@ const acknowledge = Effect.fn("SessionAgentTask.acknowledge")(function* (
       task.name !== reservation.name ||
       task.description !== reservation.description ||
       task.parentAgent !== reservation.parentAgent ||
+      (task.query.contextMode ?? "fork") !== (reservation.query.contextMode ?? "fork") ||
       task.query.maxTurns !== reservation.query.maxTurns ||
       task.query.maxOutputTokens !== reservation.query.maxOutputTokens ||
       task.query.model?.id !== reservation.query.model?.id ||

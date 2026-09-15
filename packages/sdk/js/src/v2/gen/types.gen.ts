@@ -982,6 +982,7 @@ export type GlobalEvent = {
             agent: string
             parentAgent?: string
             query: {
+              contextMode?: "fresh" | "fork"
               maxTurns?: number
               maxOutputTokens?: number
               model?: ModelRef
@@ -4198,6 +4199,7 @@ export type SyncEventSessionNextAgentTaskReserved = {
         agent: string
         parentAgent?: string
         query: {
+          contextMode?: "fresh" | "fork"
           maxTurns?: number
           maxOutputTokens?: number
           model?: ModelRef
@@ -5584,6 +5586,7 @@ export type SessionNextAgentTaskReserved = {
       agent: string
       parentAgent?: string
       query: {
+        contextMode?: "fresh" | "fork"
         maxTurns?: number
         maxOutputTokens?: number
         model?: ModelRef
@@ -8089,6 +8092,7 @@ export type EventSessionNextAgentTaskReserved = {
       agent: string
       parentAgent?: string
       query: {
+        contextMode?: "fresh" | "fork"
         maxTurns?: number
         maxOutputTokens?: number
         model?: ModelRef

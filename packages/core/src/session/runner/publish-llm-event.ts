@@ -135,7 +135,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     const flush = Effect.fnUntraced(function* () {
       for (const id of chunks.keys()) yield* end(id)
     })
-    return { start, append, end, flush }
+    return { start, append, end, flush, current: (id: string) => chunks.get(id)?.join("") }
   }
 
   const text = fragments("text", (textID, value) =>
@@ -430,6 +430,20 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
 
   return {
     publish,
+    // Forks can observe received deltas without ending the parent's open chunks.
+    snapshot: (message: SessionMessage.Assistant): SessionMessage.Assistant =>
+      message.id !== assistantMessageID
+        ? message
+        : {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === "text"
+                ? { ...part, text: text.current(part.id) ?? part.text }
+                : part.type === "reasoning"
+                  ? { ...part, text: reasoning.current(part.id) ?? part.text }
+                  : part,
+            ),
+          },
     flush,
     failAssistant,
     failUnsettledTools,

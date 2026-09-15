@@ -53,6 +53,8 @@ export type SpawnInput = {
   /** Optional Claude-style teammate name used to form a deterministic team agent ID. */
   readonly name?: string
   readonly agent?: AgentV2.ID
+  /** Ordinary named agents start fresh; explicit Fork inherits its parent context. */
+  readonly contextMode?: "fresh" | "fork"
   readonly runInBackground?: boolean
   readonly maxTurns?: number
   /** Trusted application adapters may constrain a fork without exposing these options to model tool input. */

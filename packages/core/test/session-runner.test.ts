@@ -3478,78 +3478,87 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("loads a child agent's own memory on first execution and restored continuation", () =>
-    Effect.gen(function* () {
-      yield* setup
-      autoMemoryEnabled = true
-      const session = yield* SessionV2.Service
-      const runner = yield* SessionRunner.Service
-      const filesystem = yield* FSUtil.Service
-      const global = yield* Global.Service
-      const childAgent = AgentV2.ID.make("memory-child")
-      const parent = yield* session.get(sessionID)
-      const parentAgent = parent.agent ?? AgentV2.defaultID
-      const parentAgents = yield* AgentV2.Service
-      yield* parentAgents.transform((draft) => {
-        draft.update(parentAgent, (agent) => {
-          agent.memory = "user"
-        })
-        draft.update(childAgent, (agent) => {
-          agent.mode = "subagent"
-          agent.memory = "user"
-          agent.permissions.push({ action: "echo", resource: "*", effect: "deny" })
-        })
-      })
-      const memory = (name: string) =>
-        path.join(
-          MemoryPaths.agent({
-            config: global.config,
-            directory: parent.location.directory,
-            project: parent.location.directory,
-            name,
-            scope: "user",
-          }),
-          "MEMORY.md",
-        )
-      yield* filesystem.writeWithDirs(memory(parentAgent), "PARENT_ONLY_MEMORY").pipe(Effect.orDie)
-      yield* filesystem.writeWithDirs(memory(childAgent), "CHILD_ONLY_MEMORY").pipe(Effect.orDie)
-      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Prepare delegation" }), resume: false })
-      response = fragmentFixture("text", "memory-parent", ["Ready"]).completeEvents
-      yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread" })
-      yield* runner.drainMemoryExtraction()
-      expect(
-        requests
-          .find((request) => request.querySource === "repl_main_thread")
-          ?.system.map((part) => part.text)
-          .join("\n"),
-      ).toContain("PARENT_ONLY_MEMORY")
-      const cached = yield* runner.cacheSafeParams(sessionID)
-      requests.length = 0
-      response = fragmentFixture("text", "memory-child-answer", ["Reviewed"]).completeEvents
-      const forked = yield* SessionFork.run(
-        {
-          parent,
-          prompt: Prompt.make({ text: "Review" }),
-          cacheSafeParams: cached,
-          querySource: "agent:builtin:memory-child",
-          forkLabel: "memory child",
-          agent: childAgent,
-          useExactTools: false,
-        },
-        runner,
-      )
-      expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("CHILD_ONLY_MEMORY")
-      expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
-      expect(requests[0]?.tools.map((tool) => tool.name)).not.toContain("echo")
-      yield* filesystem.writeWithDirs(memory(childAgent), "RESTORED_CHILD_MEMORY").pipe(Effect.orDie)
-      yield* session.prompt({ sessionID: forked.session.id, prompt: Prompt.make({ text: "Continue" }), resume: false })
-      requests.length = 0
-      yield* runner.releaseCacheSafeParams(forked.session.id)
-      yield* runner.query({ sessionID: forked.session.id, force: true, querySource: "agent:builtin:memory-child" })
-      expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("RESTORED_CHILD_MEMORY")
-      expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
-    }),
-  )
+  for (const contextMode of [undefined, "fresh"] as const) {
+    it.effect(
+      `loads a ${contextMode ?? "legacy fork"} child agent's own memory on first execution and restored continuation`,
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          autoMemoryEnabled = true
+          const session = yield* SessionV2.Service
+          const runner = yield* SessionRunner.Service
+          const filesystem = yield* FSUtil.Service
+          const global = yield* Global.Service
+          const childAgent = AgentV2.ID.make("memory-child")
+          const parent = yield* session.get(sessionID)
+          const parentAgent = parent.agent ?? AgentV2.defaultID
+          const parentAgents = yield* AgentV2.Service
+          yield* parentAgents.transform((draft) => {
+            draft.update(parentAgent, (agent) => {
+              agent.memory = "user"
+            })
+            draft.update(childAgent, (agent) => {
+              agent.mode = "subagent"
+              agent.memory = "user"
+              agent.permissions.push({ action: "echo", resource: "*", effect: "deny" })
+            })
+          })
+          const memory = (name: string) =>
+            path.join(
+              MemoryPaths.agent({
+                config: global.config,
+                directory: parent.location.directory,
+                project: parent.location.directory,
+                name,
+                scope: "user",
+              }),
+              "MEMORY.md",
+            )
+          yield* filesystem.writeWithDirs(memory(parentAgent), "PARENT_ONLY_MEMORY").pipe(Effect.orDie)
+          yield* filesystem.writeWithDirs(memory(childAgent), "CHILD_ONLY_MEMORY").pipe(Effect.orDie)
+          yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Prepare delegation" }), resume: false })
+          response = fragmentFixture("text", "memory-parent", ["Ready"]).completeEvents
+          yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread" })
+          yield* runner.drainMemoryExtraction()
+          expect(
+            requests
+              .find((request) => request.querySource === "repl_main_thread")
+              ?.system.map((part) => part.text)
+              .join("\n"),
+          ).toContain("PARENT_ONLY_MEMORY")
+          const cached = yield* runner.cacheSafeParams(sessionID)
+          requests.length = 0
+          response = fragmentFixture("text", "memory-child-answer", ["Reviewed"]).completeEvents
+          const forked = yield* SessionFork.run(
+            {
+              parent,
+              prompt: Prompt.make({ text: "Review" }),
+              cacheSafeParams: cached,
+              querySource: "agent:builtin:memory-child",
+              contextMode,
+              forkLabel: "memory child",
+              agent: childAgent,
+              useExactTools: false,
+            },
+            runner,
+          )
+          expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("CHILD_ONLY_MEMORY")
+          expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
+          expect(requests[0]?.tools.map((tool) => tool.name)).not.toContain("echo")
+          yield* filesystem.writeWithDirs(memory(childAgent), "RESTORED_CHILD_MEMORY").pipe(Effect.orDie)
+          yield* session.prompt({
+            sessionID: forked.session.id,
+            prompt: Prompt.make({ text: "Continue" }),
+            resume: false,
+          })
+          requests.length = 0
+          yield* runner.releaseCacheSafeParams(forked.session.id)
+          yield* runner.query({ sessionID: forked.session.id, force: true, querySource: "agent:builtin:memory-child" })
+          expect(requests[0]?.system.map((part) => part.text).join("\n")).toContain("RESTORED_CHILD_MEMORY")
+          expect(requests[0]?.system.map((part) => part.text).join("\n")).not.toContain("PARENT_ONLY_MEMORY")
+        }),
+    )
+  }
 
   it.effect("reruns a teammate through the real Runner after Claude TeammateIdle feedback", () =>
     Effect.gen(function* () {
@@ -6037,6 +6046,259 @@ describe("SessionRunnerLLM", () => {
   // These contracts use the production Local coordinator, Location map, permissions and tools.
   // The provider boundary remains controlled; the older taskIt fixture is unchanged.
   const taskAcceptance = taskAcceptanceIt.effect
+  for (const contextMode of ["fresh", "fork"] as const) {
+    for (const compact of [false, true]) {
+      taskAcceptance(
+        `ordinary Task context ${contextMode}: ${compact ? "compacted" : "restored"} follow-up`,
+        () =>
+          Effect.gen(function* () {
+            yield* setup
+            const session = yield* SessionV2.Service
+            const database = yield* Database.Service
+            const locations = yield* LocationServiceMap.Service
+            const jobs = yield* BackgroundJob.Service
+            const execution = yield* SessionExecution.Service
+            const store = yield* SessionStore.Service
+            const location = Location.Ref.make({ directory: AbsolutePath.make(path.resolve("/project")) })
+            yield* database.db
+              .update(SessionTable)
+              .set({
+                directory: location.directory,
+                model: { id: "fake-model", providerID: "fake" },
+              })
+              .where(eq(SessionTable.id, sessionID))
+              .run()
+              .pipe(Effect.orDie)
+            const agents = yield* AgentV2.Service.pipe(Effect.provide(locations.get(location)))
+            yield* agents.transform((draft) => {
+              draft.update(AgentV2.defaultID, (agent) => {
+                agent.system = "PARENT_ROLE_ONLY"
+              })
+              draft.update(AgentV2.ID.make("general"), (agent) => {
+                agent.mode = "subagent"
+                agent.system = "CHILD_ROLE_ONLY"
+                agent.model = { id: ModelV2.ID.make("replacement"), providerID: ProviderV2.ID.make("fake") }
+              })
+            })
+            runPermissionRequestHook = () =>
+              Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+            const childSource =
+              contextMode === "fresh" ? "agent:builtin:general" : (`agent:builtin:${AgentV2.defaultID}` as const)
+            const completedProbe = yield* Deferred.make<void>()
+            const releaseProbe = yield* Deferred.make<void>()
+            const registry = yield* ToolRegistry.Service.pipe(Effect.provide(locations.get(location)))
+            yield* registry.register({
+              ContextProbe: Tool.make({
+                description: "Inspect context snapshot tool pairing",
+                input: Schema.Struct({ wait: Schema.Boolean }),
+                output: Schema.String,
+                execute: (input) =>
+                  (input.wait ? Deferred.await(releaseProbe) : Effect.void).pipe(Effect.as("REAL_PARENT_TOOL_RESULT")),
+              }),
+            })
+            const events = yield* EventV2.Service
+            const unsubscribe = yield* events.listen((event) => {
+              if (event.type !== SessionEvent.Tool.Success.type) return Effect.void
+            const data = event.data as typeof SessionEvent.Tool.Success.data.Type
+              return data.sessionID === sessionID && data.callID === "completed-context-probe"
+                ? Deferred.succeed(completedProbe, undefined).pipe(Effect.asVoid)
+                : Effect.void
+            })
+            yield* Effect.addFinalizer(() => unsubscribe)
+            routedResponses = new Map([
+              [
+                "repl_main_thread",
+                [fragmentFixture("text", "context-parent-finished", ["The task result is available."]).completeEvents],
+              ],
+              [
+                childSource,
+                [fragmentFixture("text", "context-child-finished", ["Inspected src/parser.ts."]).completeEvents],
+              ],
+            ])
+            // Fork must observe already received text without ending that stream chunk.
+            routedResponseStreams = new Map([
+              [
+                "repl_main_thread",
+                [
+                  Stream.fromIterable([
+                    LLMEvent.stepStart({ index: 0 }),
+                    LLMEvent.reasoningStart({
+                      id: "open-parent-reasoning",
+                      providerMetadata: { openai: { itemId: "open-reasoning-item" } },
+                    }),
+                    LLMEvent.reasoningDelta({ id: "open-parent-reasoning", text: "CURRENT_PARENT_REASONING" }),
+                    LLMEvent.textStart({ id: "open-parent-text" }),
+                    LLMEvent.textDelta({ id: "open-parent-text", text: "CURRENT_PARENT_TEXT" }),
+                    LLMEvent.toolCall({
+                      id: "completed-context-probe",
+                      name: "ContextProbe",
+                      input: { wait: false },
+                      providerMetadata: { openai: { itemId: "open-function-item" } },
+                    }),
+                  ]).pipe(
+                    Stream.concat(
+                      Stream.fromEffect(Deferred.await(completedProbe)).pipe(
+                        Stream.flatMap(() =>
+                          Stream.fromIterable([
+                            LLMEvent.toolCall({
+                              id: "running-context-probe",
+                              name: "ContextProbe",
+                              input: { wait: true },
+                            }),
+                            LLMEvent.toolCall({
+                              id: "context-task",
+                              name: "Task",
+                              input: {
+                                name: "parser-context",
+                                description: "Inspect parser",
+                                prompt: "ASSIGNED_TASK_ONLY: inspect src/parser.ts",
+                                subagent_type: contextMode === "fresh" ? "general" : "fork",
+                                run_in_background: false,
+                              },
+                            }),
+                          ]),
+                        ),
+                      ),
+                    ),
+                    Stream.concat(
+                      Stream.fromEffect(
+                        waitForRequestCount(2).pipe(Effect.andThen(Deferred.succeed(releaseProbe, undefined))),
+                      ).pipe(
+                        Stream.flatMap(() =>
+                          Stream.fromIterable([
+                            LLMEvent.reasoningDelta({ id: "open-parent-reasoning", text: "_CONTINUED_WITHOUT_DAMAGE" }),
+                            LLMEvent.reasoningEnd({
+                              id: "open-parent-reasoning",
+                              providerMetadata: {
+                                openai: { itemId: "open-reasoning-item", reasoningEncryptedContent: "finished" },
+                              },
+                            }),
+                            LLMEvent.textDelta({ id: "open-parent-text", text: "_CONTINUED_WITHOUT_DAMAGE" }),
+                            LLMEvent.textEnd({ id: "open-parent-text" }),
+                            LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+                            LLMEvent.finish({ reason: "tool-calls" }),
+                          ]),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ])
+            yield* session.prompt({
+              sessionID,
+              prompt: Prompt.make({
+                text: "PARENT_PRIVATE_HISTORY: coordinate unrelated work, then delegate the parser task.",
+                execution: { thinking: { type: "disabled" }, effort: "low" },
+              }),
+              resume: false,
+            })
+            yield* session.resume(sessionID)
+            const launch = (yield* session.context(sessionID))
+              .flatMap((message) => (message.type === "assistant" ? message.content : []))
+              .find((part) => part.type === "tool" && part.id === "context-task")
+            expect(launch).toMatchObject({ state: { status: "completed", structured: { status: "completed" } } })
+            const job = yield* waitForTaskJob(jobs, sessionID)
+            const childID = SessionV2.ID.make(String(job.metadata?.sessionId))
+            yield* execution.wait(sessionID)
+            const child = requests.find((request) => request.querySource === childSource)
+            if (!child) return yield* Effect.die("No child provider request")
+            expect(String(child.model.id)).toBe(contextMode === "fresh" ? "replacement" : "fake-model")
+            expect(child.system.map((part) => part.text).join("\n")).toContain(
+              contextMode === "fresh" ? "CHILD_ROLE_ONLY" : "PARENT_ROLE_ONLY",
+            )
+            expect(child.system.map((part) => part.text).join("\n")).not.toContain(
+              contextMode === "fresh" ? "PARENT_ROLE_ONLY" : "CHILD_ROLE_ONLY",
+            )
+            expect(child.effort).toBe(contextMode === "fresh" ? undefined : "low")
+            expect(userTexts(child).join("\n")).toContain("ASSIGNED_TASK_ONLY")
+            expect(JSON.stringify(child.messages).includes("PARENT_PRIVATE_HISTORY")).toBe(contextMode === "fork")
+            expect(JSON.stringify(child.messages).includes("CURRENT_PARENT_TEXT")).toBe(contextMode === "fork")
+            expect(JSON.stringify(child.messages).includes("CURRENT_PARENT_REASONING")).toBe(contextMode === "fork")
+            expect(JSON.stringify(child.messages)).not.toContain("open-reasoning-item")
+            expect(JSON.stringify(child.messages).includes("REAL_PARENT_TOOL_RESULT")).toBe(contextMode === "fork")
+            const calls = child.messages.flatMap((message) =>
+              message.content.filter((part) => part.type === "tool-call"),
+            )
+            const results = child.messages.flatMap((message) =>
+              message.content.filter((part) => part.type === "tool-result"),
+            )
+            expect(results.map((part) => part.id).sort()).toEqual(calls.map((part) => part.id).sort())
+            if (contextMode === "fork") {
+              expect(calls.map((part) => part.id)).toEqual([
+                "completed-context-probe",
+                "running-context-probe",
+                "context-task",
+              ])
+              expect(JSON.stringify(results.find((part) => part.id === "running-context-probe"))).toContain(
+                "still running",
+              )
+            }
+            expect(
+              (yield* session.context(sessionID))
+                .flatMap((message) => (message.type === "assistant" ? message.content : []))
+                .some((part) => part.type === "text" && part.text === "CURRENT_PARENT_TEXT_CONTINUED_WITHOUT_DAMAGE"),
+            ).toBe(true)
+            expect((yield* store.forkTranscript(childID))?.contextMode).toBe(contextMode)
+            const runner = yield* SessionRunner.Service.pipe(Effect.provide(locations.get(location)))
+            if (compact) {
+              routedResponses.set("compact", [
+                fragmentFixture("text", "context-summary", [
+                  "The assigned parser review finished; verify callers next.",
+                ]).completeEvents,
+              ])
+              yield* session.compact({ sessionID: childID })
+              expect((yield* session.context(childID))[0]?.type).toBe("compaction")
+            }
+            yield* runner.releaseCacheSafeParams(childID)
+            routedResponses.set("repl_main_thread", [
+              [
+                LLMEvent.stepStart({ index: 0 }),
+                LLMEvent.toolCall({
+                  id: "context-followup",
+                  name: "SendMessage",
+                  input: {
+                    to: childID,
+                    summary: "Check callers",
+                    message: "FOLLOWUP_TASK_ONLY: verify parser callers.",
+                  },
+                }),
+                LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+                LLMEvent.finish({ reason: "tool-calls" }),
+              ],
+              fragmentFixture("text", "context-followup-parent", ["The review is complete."]).completeEvents,
+            ])
+            routedResponses.set(childSource, [
+              fragmentFixture("text", "context-followup-child", ["Parser callers verified."]).completeEvents,
+            ])
+            yield* session.prompt({
+              sessionID,
+              prompt: Prompt.make({ text: "NEW_PARENT_PRIVATE_HISTORY. Ask the same agent to verify callers." }),
+              resume: false,
+            })
+            yield* session.resume(sessionID)
+            const next = (yield* jobs.list()).find((item) => item.id !== job.id && item.metadata?.sessionId === childID)
+            if (!next) return yield* Effect.die("Follow-up did not retain the child")
+            expect((yield* jobs.wait({ id: next.id })).info?.status).toBe("completed")
+            yield* execution.wait(sessionID)
+            const continued = requests.findLast((request) => request.querySource === childSource)
+            if (!continued) return yield* Effect.die("No continued child request")
+            expect(continued.model.id).toBe(child.model.id)
+            expect(continued.system.map((part) => part.text).join("\n")).toContain(
+              contextMode === "fresh" ? "CHILD_ROLE_ONLY" : "PARENT_ROLE_ONLY",
+            )
+            expect(JSON.stringify(continued.messages)).not.toContain("NEW_PARENT_PRIVATE_HISTORY")
+            expect(JSON.stringify(continued.messages).includes("PARENT_PRIVATE_HISTORY")).toBe(
+              contextMode === "fork" && !compact,
+            )
+            expect(userTexts(continued).join("\n")).toContain("FOLLOWUP_TASK_ONLY")
+            expect((yield* store.forkTranscript(childID))?.contextMode).toBe(contextMode)
+          }),
+        { timeout: 20_000 },
+      )
+    }
+  }
+
   for (const scenario of ["followup", "ownership", "active-followup", "cancel-steers", "provider-error", "empty-result", "sync-success", "sync-provider-error", "sync-empty-result"] as const) {
     taskAcceptance(`ordinary Task v3 acceptance: ${scenario}`, () => Effect.gen(function* () {
       yield* setup
@@ -6213,8 +6475,8 @@ describe("SessionRunnerLLM", () => {
         const resumed = requests.filter((request) => request.querySource === "agent:builtin:general").at(-1)
         if (!resumed) return yield* Effect.die("Missing follow-up request")
         const resumedText = userTexts(resumed).join("\n")
-        expect(resumedText.match(/<parent_context>/g)).toHaveLength(1)
-        expect(resumedText.match(/<\/parent_context>/g)).toHaveLength(1)
+        expect(resumedText).not.toContain("<parent_context>")
+        expect(resumedText).not.toContain("Delegate the parser review")
         expect(resumedText).toContain("Now verify the callers of that entry point.")
         expect((yield* jobs.get(job.id))?.output).toBe("The entry point is src/parser.ts.")
         yield* execution.wait(sessionID)
@@ -9026,7 +9288,8 @@ describe("SessionRunnerLLM", () => {
       const first = yield* session.resume(sessionID).pipe(Effect.forkChild)
       yield* Deferred.await(streamStarted)
       const second = yield* session.resume(otherSessionID).pipe(Effect.forkChild)
-      yield* Effect.yieldNow
+      // Both provider calls must start while the first is still held at its gate.
+      yield* waitForRequestCount(2)
 
       expect(requests).toHaveLength(2)
       expect(requests.map((request) => request.providerOptions?.openai?.promptCacheKey)).toEqual([
