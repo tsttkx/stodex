@@ -51,7 +51,9 @@ const layer = Layer.effect(
             ? data.sessionID
             : undefined
         const session =
-          typeof sessionID === "string" ? yield* sessions.get(SessionSchema.ID.make(sessionID)) : undefined
+          event.location === undefined && typeof sessionID === "string"
+            ? yield* sessions.get(SessionSchema.ID.make(sessionID))
+            : undefined
         const location = event.location ?? session?.location
         // GlobalBus crosses JSON/worker boundaries. Encode domain values (notably
         // DateTime) with the event codec so SDK consumers receive epoch millis.

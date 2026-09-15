@@ -126,6 +126,7 @@ type ForkResult = {
 
 type CompactInput = {
   sessionID: SessionSchema.ID
+  requestID?: string
   prompt?: Prompt
   model?: ModelV2.Ref
   reason?: "auto" | "manual"
@@ -665,6 +666,7 @@ ${input.question}`,
         yield* result.get(input.sessionID)
         yield* execution.compact({
           sessionID: input.sessionID,
+          requestID: input.requestID,
           customInstructions: input.prompt?.text,
           model: input.model,
           reason: input.reason,

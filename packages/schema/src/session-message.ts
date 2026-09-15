@@ -218,6 +218,7 @@ export const Compaction = Schema.Struct({
   reason: Schema.Literals(["auto", "manual"]),
   summary: Schema.String,
   recent: Schema.String,
+  tokenEstimate: Schema.Struct({ before: NonNegativeInt, after: NonNegativeInt }).pipe(optional),
   ...Base,
 }).annotate({ identifier: "Session.Message.Compaction" })
 

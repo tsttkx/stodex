@@ -103,6 +103,7 @@ describe("SessionExecutionLocal async admission wake", () => {
 
       yield* assertWake("continue", { hookAsyncRewake: true })
       yield* assertWake("<task-notification>completed</task-notification>")
+      yield* assertWake("<agent-message>child progress</agent-message>", { ordinaryTaskProgress: true })
     }),
   )
 
@@ -112,6 +113,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       const gate = yield* Deferred.make<void>()
       const compacted = yield* Deferred.make<void>()
       const calls: string[] = []
+      const requestIDs: (string | undefined)[] = []
       let runs = 0
       const runner = Layer.succeed(
         SessionRunner.Service,
@@ -121,7 +123,10 @@ describe("SessionExecutionLocal async admission wake", () => {
           contextRequest: () => Effect.succeed(undefined),
           drainMemoryExtraction: () => Effect.void,
           compact: (input) =>
-            Effect.sync(() => calls.push(`compact:${input.reason}:${input.customInstructions}`)).pipe(
+            Effect.sync(() => {
+              calls.push(`compact:${input.reason}:${input.customInstructions}`)
+              requestIDs.push(input.requestID)
+            }).pipe(
               Effect.andThen(Deferred.succeed(compacted, undefined)),
               Effect.asVoid,
             ),
@@ -173,15 +178,22 @@ describe("SessionExecutionLocal async admission wake", () => {
         const execution = yield* SessionExecution.Service
         const running = yield* execution.resume(sessionID).pipe(Effect.forkChild)
         yield* Deferred.await(started)
-        const compacting = yield* execution
-          .compact({ sessionID, customInstructions: "preserve paths", reason: "manual" })
-          .pipe(Effect.forkChild)
+        const compacting = yield* Effect.forEach([undefined, "compact-request-1", "compact-request-2"], (requestID) =>
+          execution.compact({ sessionID, requestID, customInstructions: "preserve paths", reason: "manual" })
+            .pipe(Effect.forkChild),
+        )
         yield* Effect.yieldNow
         expect(yield* Deferred.isDone(compacted)).toBeFalse()
 
         yield* Deferred.succeed(gate, undefined)
-        yield* Effect.all([Fiber.join(running), Fiber.join(compacting)])
-        expect(calls).toEqual(["run:true", "compact:manual:preserve paths", "run:false"])
+        yield* Effect.all([Fiber.join(running), ...compacting.map(Fiber.join)])
+        expect(calls).toEqual([
+          "run:true",
+          "compact:manual:preserve paths", "run:false",
+          "compact:manual:preserve paths", "run:false",
+          "compact:manual:preserve paths", "run:false",
+        ])
+        expect(requestIDs).toEqual([undefined, "compact-request-1", "compact-request-2"])
       }).pipe(Effect.provide(layer), Effect.scoped)
     }),
   )
@@ -536,6 +548,7 @@ describe("SessionExecutionLocal async admission wake", () => {
 function localLayer(
   runner: Layer.Layer<SessionRunner.Service>,
   shell: Layer.Layer<SessionShell.Service>,
+  eventLayer = events,
 ) {
   const location = { directory: AbsolutePath.make("/project") }
   const services = Layer.merge(runner, shell)
@@ -561,11 +574,234 @@ function localLayer(
     } as unknown as SessionStore.Interface),
   )
   return AppNodeBuilder.build(SessionExecutionLocal.node, [
-    [EventV2.node, events],
+    [EventV2.node, eventLayer],
     [SessionStore.node, store],
     [LocationServiceMap.node, map],
   ])
 }
+
+describe("SessionExecutionLocal failure visibility", () => {
+  for (const mode of ["error", "defect", "interrupt"] as const) {
+    it(`reports ${mode} drains without losing the next prompt`, () => Effect.gen(function* () {
+      const published: { type: string; data: unknown }[] = []
+      const eventLayer = Layer.succeed(EventV2.Service, EventV2.Service.of({
+        listen: () => Effect.succeed(Effect.void),
+        publish: (event: { type: string }, data: unknown) => Effect.sync(() => { published.push({ type: event.type, data }) }),
+      } as unknown as EventV2.Interface))
+      let first = true
+      const runner = Layer.succeed(SessionRunner.Service, SessionRunner.Service.of({
+        summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+        contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+        compact: () => Effect.die("unused"), releaseCacheSafeParams: () => Effect.void,
+        query: () => Effect.die("unused"),
+        run: () => Effect.suspend(() => {
+          if (!first) return Effect.void
+          first = false
+          return mode === "interrupt" ? Effect.interrupt
+            : mode === "defect" ? Effect.die(new Error("compaction setup failed"))
+              : Effect.fail(new SessionRunner.SummaryFailedError({ message: "compaction setup failed" }))
+        }),
+      }))
+      const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        expect(Exit.isFailure(yield* execution.resume(sessionID).pipe(Effect.exit))).toBeTrue()
+        expect(published.filter((event) => event.type === "session.error")).toEqual(mode === "interrupt" ? [] : [{
+          type: "session.error",
+          data: { sessionID, error: { name: "UnknownError", data: { message: "compaction setup failed" } } },
+        }])
+        expect(published.at(-1)).toMatchObject({ type: "session.status", data: { sessionID, status: { type: "idle" } } })
+        yield* execution.resume(sessionID)
+        expect(published.filter((event) => event.type === "session.status")).toHaveLength(4)
+      }).pipe(Effect.provide(localLayer(runner, shell, eventLayer)), Effect.scoped)
+    }))
+  }
+})
+
+describe("SessionExecutionLocal ordinary Task ownership", () => {
+  it("registers a task without resolving its Location and dispatches task instead of run after wake", () =>
+    Effect.gen(function* () {
+      let initialized = 0
+      const calls: { sessionID: SessionV2.ID; taskID: string }[] = []
+      const result: SessionRunner.QueryResult = { reason: "completed", inputIDs: [], messages: [], text: "Task result" }
+      const runner = Layer.effect(SessionRunner.Service, Effect.sync(() => {
+        initialized++
+        return SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+          contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+          compact: () => Effect.die("unused"), releaseCacheSafeParams: () => Effect.void,
+          query: () => Effect.die("query must remain runner-owned"),
+          run: () => Effect.die("ordinary Task must dispatch runner.task"),
+          task: (input) => Effect.sync(() => { calls.push(input); return result }),
+        })
+      }))
+      const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        if (!execution.prepareTask) return yield* Effect.die("Task registration is unavailable")
+        const handle = yield* execution.prepareTask({ sessionID, taskID: "task_first" })
+        const retry = yield* execution.prepareTask({ sessionID, taskID: "task_first" })
+        expect(initialized).toBe(0)
+        expect(calls).toEqual([])
+        expect((yield* execution.active).has(sessionID)).toBe(false)
+        yield* execution.resume(sessionID)
+        yield* execution.wake(sessionID)
+        yield* execution.wait(sessionID)
+        expect(calls).toEqual([])
+        yield* handle.activate
+        yield* execution.wake(sessionID)
+        expect(yield* handle.wait).toEqual(result)
+        expect(yield* retry.wait).toEqual(result)
+        expect(calls).toEqual([{ sessionID, taskID: "task_first" }])
+        expect((yield* execution.active).has(sessionID)).toBe(false)
+        yield* handle.release
+      }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+    }),
+  )
+
+  it("does not allow a released task lease to interrupt successor work in the same child", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const interrupted: string[] = []
+      const runner = Layer.succeed(SessionRunner.Service, SessionRunner.Service.of({
+        summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+        contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+        compact: () => Effect.die("unused"), releaseCacheSafeParams: () => Effect.void,
+        query: () => Effect.die("unused"), run: () => Effect.die("unexpected ordinary run"),
+        task: (input) => Effect.gen(function* () {
+          if (input.taskID === "task_successor") {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(gate)
+          }
+          return { reason: "completed" as const, inputIDs: [], messages: [], text: input.taskID }
+        }).pipe(Effect.onInterrupt(() => Effect.sync(() => { interrupted.push(input.taskID) }))),
+      }))
+      const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        if (!execution.prepareTask) return yield* Effect.die("Task registration is unavailable")
+        const first = yield* execution.prepareTask({ sessionID, taskID: "task_original" })
+        yield* first.activate
+        yield* execution.wake(sessionID)
+        yield* first.wait
+        yield* first.release
+        const second = yield* execution.prepareTask({ sessionID, taskID: "task_successor" })
+        yield* second.activate
+        yield* execution.wake(sessionID)
+        yield* Deferred.await(started)
+        yield* first.interrupt
+        yield* first.release.pipe(Effect.timeout("1 second"))
+        expect(interrupted).toEqual([])
+        expect((yield* execution.active).has(sessionID)).toBe(true)
+        yield* Deferred.succeed(gate, undefined)
+        expect((yield* second.wait).text).toBe("task_successor")
+        yield* second.release
+      }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+    }),
+  )
+
+  for (const source of ["session", "task"] as const) {
+    it(`interrupts only the target child through the ${source} API while its parent and sibling stay active`, () =>
+      Effect.gen(function* () {
+        const parentID = SessionV2.ID.make("ses_interrupt_parent")
+        const childID = SessionV2.ID.make("ses_interrupt_child")
+        const siblingID = SessionV2.ID.make("ses_interrupt_sibling")
+        const parentStarted = yield* Deferred.make<void>()
+        const childStarted = yield* Deferred.make<void>()
+        const siblingStarted = yield* Deferred.make<void>()
+        const remaining = yield* Deferred.make<void>()
+        const cleaned: string[] = []
+        const interrupted: string[] = []
+        const runner = Layer.succeed(SessionRunner.Service, SessionRunner.Service.of({
+          summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+          contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+          compact: () => Effect.die("unused"), releaseCacheSafeParams: () => Effect.void,
+          query: () => Effect.die("unused"),
+          run: (input) => Deferred.succeed(parentStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(remaining)),
+            Effect.onInterrupt(() => Effect.sync(() => { interrupted.push(input.sessionID) })),
+            Effect.ensuring(Effect.sync(() => { cleaned.push(input.sessionID) })),
+          ),
+          task: (input) => Effect.gen(function* () {
+            yield* Deferred.succeed(input.sessionID === childID ? childStarted : siblingStarted, undefined)
+            yield* input.sessionID === childID ? Effect.never : Deferred.await(remaining)
+            return { reason: "completed" as const, inputIDs: [], messages: [], text: input.taskID }
+          }).pipe(
+            Effect.onInterrupt(() => Effect.sync(() => { interrupted.push(input.sessionID) })),
+            Effect.ensuring(Effect.yieldNow.pipe(Effect.andThen(Effect.sync(() => { cleaned.push(input.sessionID) })))),
+          ),
+        }))
+        const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+        yield* Effect.gen(function* () {
+          const execution = yield* SessionExecution.Service
+          if (!execution.prepareTask) return yield* Effect.die("Task registration is unavailable")
+          const child = yield* execution.prepareTask({ sessionID: childID, taskID: "task_target" })
+          const sibling = yield* execution.prepareTask({ sessionID: siblingID, taskID: "task_sibling" })
+          const parent = yield* execution.resume(parentID).pipe(Effect.forkChild)
+          const waiter = yield* child.wait.pipe(Effect.exit, Effect.forkChild)
+          yield* child.activate
+          yield* sibling.activate
+          yield* execution.wake(childID)
+          yield* execution.wake(siblingID)
+          yield* Effect.all([Deferred.await(parentStarted), Deferred.await(childStarted), Deferred.await(siblingStarted)])
+          expect(yield* execution.active).toEqual(new Set([parentID, childID, siblingID]))
+
+          yield* (source === "session" ? execution.interrupt(childID) : child.interrupt).pipe(Effect.timeout("1 second"))
+          yield* child.release.pipe(Effect.timeout("1 second"))
+          const result = yield* Fiber.join(waiter)
+          expect(Exit.isFailure(result)).toBeTrue()
+          if (Exit.isFailure(result)) expect(Cause.hasInterruptsOnly(result.cause)).toBeTrue()
+          expect(interrupted).toEqual([childID])
+          expect(cleaned).toEqual([childID])
+          expect(yield* execution.active).toEqual(new Set([parentID, siblingID]))
+          expect(yield* Deferred.isDone(remaining)).toBeFalse()
+
+          yield* Deferred.succeed(remaining, undefined)
+          expect((yield* sibling.wait).text).toBe("task_sibling")
+          yield* sibling.release
+          yield* Fiber.join(parent)
+          expect(interrupted).toEqual([childID])
+          expect(new Set(cleaned)).toEqual(new Set([parentID, childID, siblingID]))
+          expect((yield* execution.active).size).toBe(0)
+        }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+      }),
+      5_000,
+    )
+  }
+
+  it("keeps Task waiters pending until the owner finishes cleanup", () =>
+    Effect.gen(function* () {
+      const cleaning = yield* Deferred.make<void>()
+      const cleanup = yield* Deferred.make<void>()
+      let delivered = false
+      const runner = Layer.succeed(SessionRunner.Service, SessionRunner.Service.of({
+        summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+        contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+        compact: () => Effect.die("unused"), releaseCacheSafeParams: () => Effect.void,
+        query: () => Effect.die("unused"), run: () => Effect.die("unexpected ordinary run"),
+        task: () => Effect.succeed<SessionRunner.QueryResult>({ reason: "completed", inputIDs: [], messages: [], text: "Done" })
+          .pipe(Effect.ensuring(Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(cleanup))))),
+      }))
+      const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+      yield* Effect.gen(function* () {
+        const execution = yield* SessionExecution.Service
+        if (!execution.prepareTask) return yield* Effect.die("Task registration is unavailable")
+        const handle = yield* execution.prepareTask({ sessionID, taskID: "task_cleanup" })
+        const waiter = yield* handle.wait.pipe(Effect.tap(() => Effect.sync(() => { delivered = true })), Effect.forkChild)
+        yield* handle.activate
+        yield* execution.wake(sessionID)
+        yield* Deferred.await(cleaning)
+        expect(delivered).toBe(false)
+        expect((yield* execution.active).has(sessionID)).toBe(true)
+        yield* Deferred.succeed(cleanup, undefined)
+        expect((yield* Fiber.join(waiter)).text).toBe("Done")
+        expect((yield* execution.active).has(sessionID)).toBe(false)
+        yield* handle.release
+      }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+    }),
+  )
+})
 
 for (const operation of ["compact", "shell"] as const) {
   it(

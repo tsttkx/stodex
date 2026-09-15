@@ -9,7 +9,18 @@ test("session checklist guidance uses the actual Stodex tool name and skips triv
   expect(guidance).toContain("with todowrite")
   expect(guidance).toContain("in_progress")
   expect(guidance).toContain("Skip tracking for trivial")
-  expect(guidance).not.toContain("with TaskCreate")
+  expect(guidance).toContain("tracked with TaskCreate")
+  expect(guidance).toContain("before starting or delegating")
+  expect(guidance).toContain("acceptance checks passed")
+})
+
+test("native task maintenance guidance survives the combined legacy catalog and resume", () => {
+  const tools = ["todowrite", "TaskCreate", "TaskUpdate", "TaskList", "Task"].map((name) => ({ name }))
+  expect(ToolGuidance.render(tools)).toContain("use TaskList to recover existing task IDs and statuses")
+  expect(ToolGuidance.render(tools)).toContain("parent remains responsible")
+  expect(ToolGuidance.render(tools)).toContain("Do not leave every task pending")
+  expect(ToolGuidance.render([{ name: "TaskCreate" }, { name: "TaskUpdate" }])).not.toContain("TaskList")
+  expect(ToolGuidance.render([{ name: "Task" }, { name: "SendMessage" }])).toBeUndefined()
 })
 
 test("guidance never advertises absent task or question tools", () => {

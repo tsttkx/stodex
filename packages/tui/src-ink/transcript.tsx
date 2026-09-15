@@ -148,6 +148,7 @@ export const Transcript = React.memo(function Transcript({
       Boolean(target && state.pendingInputs[target]?.length)
   })
   const streamingText = useAppState(state => target ? state.liveActivity?.[target]?.streamingText : null)
+  const liveAssistantMessageID = useAppState(state => target ? state.liveActivity?.[target]?.assistantMessageID : undefined)
   const visibleStreamingText = streamingText && !hasCursorUpViewportYankBug()
     ? streamingText.substring(0, streamingText.lastIndexOf('\n') + 1) || null
     : null
@@ -329,7 +330,10 @@ export const Transcript = React.memo(function Transcript({
           conversationId={target ?? 'stodex'}
           screen={currentScreen}
           streamingToolUses={adapted.streamingToolUses}
-          isLoading={loading}
+          // A new provider turn can spend minutes generating tool arguments
+          // before it has a visible message. Keep previous read/search groups
+          // settled during that gap; their own in-progress tool IDs still animate.
+          isLoading={loading && (!liveAssistantMessageID || adapted.primaryUUIDByMessageID.has(liveAssistantMessageID))}
           streamingText={currentScreen === 'prompt' && loading ? visibleStreamingText : null}
           hidePastThinking={hidePastReasoning}
           showAllInTranscript={showAllInTranscript}

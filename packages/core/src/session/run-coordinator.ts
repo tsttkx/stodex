@@ -13,7 +13,7 @@ export interface Coordinator<Key, E> {
   /** Registers one coalesced follow-up after newly recorded work. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /** Stops active execution and waits for its cleanup. */
-  readonly interrupt: (key: Key) => Effect.Effect<void>
+  readonly interrupt: (key: Key, owner?: string) => Effect.Effect<void>
 }
 
 type Entry<E> = {
@@ -25,6 +25,8 @@ type Entry<E> = {
 
 export const make = <Key, E>(options: {
   readonly drain: (key: Key, force: boolean) => Effect.Effect<void, E>
+  /** A task lease spans successor drains; stale cancellation must not reach a new task. */
+  readonly owner?: (key: Key) => string | undefined
 }): Effect.Effect<Coordinator<Key, E>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const active = new Map<Key, Entry<E>>()
@@ -99,8 +101,9 @@ export const make = <Key, E>(options: {
         return entry === undefined ? Effect.void : Deferred.await(entry.done).pipe(Effect.ignore, Effect.andThen(wait(key)))
       })
 
-    const interrupt = (key: Key): Effect.Effect<void> =>
+    const interrupt = (key: Key, owner?: string): Effect.Effect<void> =>
       Effect.suspend(() => {
+        if (owner !== undefined && options.owner?.(key) !== owner) return Effect.void
         const entry = active.get(key)
         if (entry?.owner === undefined) return Effect.void
         entry.stopping = true

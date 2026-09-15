@@ -15,7 +15,7 @@ import {
   type ToolContent,
   type ToolResultValue,
 } from "@opencode-ai/llm"
-import { DateTime, Effect, Exit, Stream } from "effect"
+import { Cause, DateTime, Effect, Exit, Stream } from "effect"
 import { generateSummary } from "@opencode-ai/omp/summary"
 import { escapeSummaryBoundaryTags } from "@opencode-ai/omp/summary-input"
 import { prompts } from "@opencode-ai/omp/summary-prompts"
@@ -39,6 +39,7 @@ import { AgentListing } from "./runner/agent-listing"
 import { MCPInstructionsDelta } from "./runner/mcp-instructions-delta"
 import { SessionMemoryCompaction } from "./runner/session-memory-compaction"
 import { SessionMemoryPrompt } from "./runner/session-memory-prompt"
+import { toLLMMessages } from "./runner/to-llm-message"
 
 const DEFAULT_KEEP_TOKENS = 20_000
 const TOOL_OUTPUT_MAX_CHARS = 2_000
@@ -117,6 +118,7 @@ type Dependencies = {
 
 type Input = {
   readonly sessionID: SessionSchema.ID
+  readonly requestID?: string
   readonly entries: readonly Entry[]
   readonly prefix?: readonly Message[]
   readonly model: Model
@@ -144,6 +146,44 @@ type BlockingLimitInput = Pick<Input, "model" | "request"> & {
 }
 
 const estimate = (value: unknown) => Token.estimate(JSON.stringify(value))
+
+function estimateCompaction(
+  input: Input,
+  messageID: SessionMessage.ID,
+  summary: string,
+  recent: string,
+  discovered: readonly string[],
+  restored: readonly SessionMessage.Message[] = [],
+) {
+  return {
+    before: estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }),
+    after: estimate({
+      system: input.request.system,
+      messages: toLLMMessages(
+        [
+          SessionMessage.Compaction.make({
+            id: messageID,
+            type: "compaction",
+            reason: input.reason ?? "auto",
+            summary,
+            recent,
+            metadata:
+              discovered.length || input.transcriptPath
+                ? {
+                    ...(discovered.length ? { deferredTools: { discovered } } : {}),
+                    ...(input.transcriptPath ? { compaction: { transcriptPath: input.transcriptPath } } : {}),
+                  }
+                : undefined,
+            time: { created: DateTime.makeUnsafe(0) },
+          }),
+          ...restored,
+        ],
+        input.model,
+      ),
+      tools: input.request.tools,
+    }),
+  }
+}
 
 type InvokedSkill = {
   readonly name: string
@@ -817,7 +857,13 @@ export const make = (dependencies: Dependencies) => {
       },
     })
   })
-  const compactWithSessionMemory = Effect.fn("SessionCompaction.compactWithSessionMemory")(function* (input: Input) {
+  const compactWithSessionMemory = Effect.fn("SessionCompaction.compactWithSessionMemory")(function* (
+    input: Input,
+    messageID: SessionMessage.ID,
+    onCommitted: () => void,
+    sessionStart: ReturnType<Hook.Interface["sessionStart"]>,
+    start: Effect.Effect<void>,
+  ) {
     yield* dependencies.sessionMemory.waitForExtraction(input.sessionID)
     const memory = yield* dependencies.sessionMemory.memory(input.sessionID)
     if (!memory || (yield* dependencies.sessionMemory.empty(memory))) return false
@@ -832,47 +878,38 @@ export const make = (dependencies: Dependencies) => {
       (truncated.wasTruncated
         ? `\n\nSome session memory sections were truncated for length. The full session memory can be viewed at: ${dependencies.sessionMemory.memoryPath(input.sessionID)}`
         : "")
-    const summaryMessage = Message.user(
-      CompactionPrompt.getCompactUserSummaryMessage({
-        summary,
-        suppressFollowUpQuestions: (input.reason ?? "auto") === "auto",
-        transcriptPath: input.transcriptPath,
-        recentMessagesPreserved: true,
-      }),
-    )
-    const context = input.model.defaults?.limits?.context ?? input.model.route.defaults.limits?.context
-    if (
-      input.reason !== "manual" &&
-      context !== undefined &&
-      context > 0 &&
-      estimate({ messages: [summaryMessage, ...recent] }) >= autoCompactThreshold(input.model, config.buffer)
-    )
-      return false
-
     const reason = input.reason ?? "auto"
-    const messageID = SessionMessage.ID.create()
-    yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
-      sessionID: input.sessionID,
-      messageID,
-      timestamp: yield* DateTime.now,
-      reason,
-    })
     const planFile = input.planFile ? yield* input.planFile : undefined
     const planMode = input.planMode ? yield* input.planMode : undefined
     const planAttachments = [
       planFile ? createPlanAttachmentIfNeeded(planFile) : undefined,
       planMode ? createPlanModeAttachmentIfNeeded(planMode) : undefined,
     ].filter((attachment): attachment is PostCompactAttachment => attachment !== undefined)
-    const sessionStart = yield* dependencies.hooks.sessionStart({
-      sessionID: input.sessionID,
-      source: "compact",
-      transcriptPath: input.transcriptPath,
-      agentType: input.agentType,
-      model: `${input.model.provider}/${input.model.id}`,
-    })
+    const discovered = [...DeferredTools.extractDiscoveredToolNames(input.request.messages)].toSorted()
+    const planMessages = planAttachments.flatMap((attachment) => attachment.texts.map((text) => Message.user(text)))
+    const candidate = estimateCompaction(
+      input,
+      messageID,
+      summary,
+      JSON.stringify({ type: "session-memory-recent-v1", messages: [...planMessages, ...recent] }),
+      discovered,
+    )
+    // Reject the cached boundary before running any restoration hooks if it
+    // retains all of the current context or makes it larger.
+    if (candidate.after >= candidate.before) return false
+    const context = input.model.defaults?.limits?.context ?? input.model.route.defaults.limits?.context
+    if (
+      reason !== "manual" &&
+      context !== undefined &&
+      context > 0 &&
+      candidate.after >= autoCompactThreshold(input.model, config.buffer)
+    )
+      return false
+    yield* start
+    const started = yield* sessionStart
     const restored = [
-      ...planAttachments.flatMap((attachment) => attachment.texts.map((text) => Message.user(text))),
-      ...sessionStart.executions.flatMap((execution) =>
+      ...planMessages,
+      ...started.executions.flatMap((execution) =>
         execution.outcome === "success" && execution.modelVisibleOutput
           ? [
               Message.user(
@@ -881,35 +918,48 @@ export const make = (dependencies: Dependencies) => {
             ]
           : [],
       ),
-      ...(sessionStart.additionalContexts.length > 0
+      ...(started.additionalContexts.length > 0
         ? [
             Message.user(
-              `<system-reminder>\nSessionStart hook additional context: ${sessionStart.additionalContexts.join("\n")}\n</system-reminder>`,
+              `<system-reminder>\nSessionStart hook additional context: ${started.additionalContexts.join("\n")}\n</system-reminder>`,
             ),
           ]
         : []),
     ]
-    const discovered = [...DeferredTools.extractDiscoveredToolNames(input.request.messages)].toSorted()
+    const compactedRecent = JSON.stringify({ type: "session-memory-recent-v1", messages: [...restored, ...recent] })
+    const tokenEstimate = estimateCompaction(input, messageID, summary, compactedRecent, discovered)
+    if (
+      tokenEstimate.after >= tokenEstimate.before ||
+      (reason !== "manual" &&
+        context !== undefined &&
+        context > 0 &&
+        tokenEstimate.after >= autoCompactThreshold(input.model, config.buffer))
+    )
+      return false
     yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
       sessionID: input.sessionID,
       messageID,
       timestamp: yield* DateTime.now,
       reason,
       text: summary,
-      recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [...restored, ...recent] }),
+      recent: compactedRecent,
+      tokenEstimate,
       transcriptPath: input.transcriptPath,
       discoveredTools: discovered.length > 0 ? discovered : undefined,
     })
-    for (const execution of sessionStart.executions)
-      yield* publishHookExecution(input.sessionID, "SessionStart", execution)
+    onCommitted()
+    for (const execution of started.executions) yield* publishHookExecution(input.sessionID, "SessionStart", execution)
     yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
     return true
   })
-  const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, useSessionMemory: boolean) {
-    if (input.request.messages.length === 0) return false
-    if (useSessionMemory && !input.customInstructions?.trim() && (yield* compactWithSessionMemory(input))) return true
+  const compactWithModel = Effect.fn("SessionCompaction.compactWithModel")(function* (
+    input: Input,
+    messageID: SessionMessage.ID,
+    onCommitted: () => void,
+    sessionStart: ReturnType<Hook.Interface["sessionStart"]>,
+    start: Effect.Effect<void>,
+  ) {
     const reason = input.reason ?? "auto"
-    const messageID = SessionMessage.ID.create()
     const preCompact = yield* dependencies.hooks.preCompact({
       sessionID: input.sessionID,
       trigger: reason,
@@ -917,12 +967,7 @@ export const make = (dependencies: Dependencies) => {
       transcriptPath: input.transcriptPath,
     })
     for (const execution of preCompact.executions) yield* publishHookExecution(input.sessionID, "PreCompact", execution)
-    yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
-      sessionID: input.sessionID,
-      messageID,
-      timestamp: yield* DateTime.now,
-      reason,
-    })
+    yield* start
 
     const instructions = mergeHookInstructions(input.customInstructions, preCompact.newCustomInstructions)
     const contextWindow = input.model.defaults?.limits?.context ?? input.model.route.defaults.limits?.context ?? null
@@ -1039,14 +1084,54 @@ export const make = (dependencies: Dependencies) => {
       agentListing ? createAgentListingAttachment(agentListing) : undefined,
       mcpInstructions ? createMCPInstructionsAttachment(mcpInstructions) : undefined,
     ].filter((attachment): attachment is PostCompactAttachment => attachment !== undefined)
-    const sessionStart = yield* dependencies.hooks.sessionStart({
-      sessionID: input.sessionID,
-      source: "compact",
-      transcriptPath: input.transcriptPath,
-      agentType: input.agentType,
-      model: `${input.model.provider}/${input.model.id}`,
-    })
+    const started = yield* sessionStart
+    const restoredAt = yield* DateTime.now
+    const attachmentMessages = postCompactAttachments.flatMap((attachment) =>
+      attachment.texts.map((text, index) =>
+        SessionMessage.Synthetic.make({
+          id: SessionMessage.ID.create(),
+          sessionID: input.sessionID,
+          type: "synthetic",
+          text,
+          metadata:
+            index === attachment.texts.length - 1
+              ? attachment.metadata
+              : { modelVisible: true, compactionAttachmentPart: attachment.attachment.type },
+          time: { created: restoredAt },
+        }),
+      ),
+    )
+    const hookMessages = started.executions.map((execution) => ({
+      execution,
+      message:
+        execution.outcome === "success" && execution.modelVisibleOutput
+          ? SessionMessage.Synthetic.make({
+              id: SessionMessage.ID.create(),
+              sessionID: input.sessionID,
+              type: "synthetic",
+              text: `<system-reminder>\nSessionStart:compact hook success: ${execution.modelVisibleOutput}\n</system-reminder>`,
+              metadata: { modelVisible: true, hook: { event: "SessionStart", outcome: execution.outcome } },
+              time: { created: restoredAt },
+            })
+          : undefined,
+    }))
+    const additionalContext =
+      started.additionalContexts.length > 0
+        ? SessionMessage.Synthetic.make({
+            id: SessionMessage.ID.create(),
+            sessionID: input.sessionID,
+            type: "synthetic",
+            text: `<system-reminder>\nSessionStart hook additional context: ${started.additionalContexts.join("\n")}\n</system-reminder>`,
+            metadata: { modelVisible: true, hook: { event: "SessionStart", additionalContext: true } },
+            time: { created: restoredAt },
+          })
+        : undefined
     const discovered = [...DeferredTools.extractDiscoveredToolNames(input.request.messages)].toSorted()
+    const tokenEstimate = estimateCompaction(input, messageID, summary, "", discovered, [
+      ...attachmentMessages,
+      ...hookMessages.flatMap((hook) => (hook.message ? [hook.message] : [])),
+      ...(additionalContext ? [additionalContext] : []),
+    ])
     yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
       sessionID: input.sessionID,
       messageID,
@@ -1054,39 +1139,37 @@ export const make = (dependencies: Dependencies) => {
       reason,
       text: summary,
       recent: "",
+      tokenEstimate,
       transcriptPath: input.transcriptPath,
       discoveredTools: discovered.length > 0 ? discovered : undefined,
     })
-    for (const attachment of postCompactAttachments)
-      for (const [index, text] of attachment.texts.entries())
-        yield* dependencies.events.publish(SessionEvent.Synthetic, {
-          sessionID: input.sessionID,
-          messageID: SessionMessage.ID.create(),
-          timestamp: yield* DateTime.now,
-          text,
-          metadata:
-            index === attachment.texts.length - 1
-              ? attachment.metadata
-              : { modelVisible: true, compactionAttachmentPart: attachment.attachment.type },
-        })
-    for (const execution of sessionStart.executions) {
-      yield* publishHookExecution(input.sessionID, "SessionStart", execution)
-      if (execution.outcome !== "success" || !execution.modelVisibleOutput) continue
+    onCommitted()
+    for (const message of attachmentMessages)
       yield* dependencies.events.publish(SessionEvent.Synthetic, {
         sessionID: input.sessionID,
-        messageID: SessionMessage.ID.create(),
-        timestamp: yield* DateTime.now,
-        text: `<system-reminder>\nSessionStart:compact hook success: ${execution.modelVisibleOutput}\n</system-reminder>`,
-        metadata: { modelVisible: true, hook: { event: "SessionStart", outcome: execution.outcome } },
+        messageID: message.id,
+        timestamp: message.time.created,
+        text: message.text,
+        metadata: message.metadata,
+      })
+    for (const hook of hookMessages) {
+      yield* publishHookExecution(input.sessionID, "SessionStart", hook.execution)
+      if (!hook.message) continue
+      yield* dependencies.events.publish(SessionEvent.Synthetic, {
+        sessionID: input.sessionID,
+        messageID: hook.message.id,
+        timestamp: hook.message.time.created,
+        text: hook.message.text,
+        metadata: hook.message.metadata,
       })
     }
-    if (sessionStart.additionalContexts.length > 0)
+    if (additionalContext)
       yield* dependencies.events.publish(SessionEvent.Synthetic, {
         sessionID: input.sessionID,
-        messageID: SessionMessage.ID.create(),
-        timestamp: yield* DateTime.now,
-        text: `<system-reminder>\nSessionStart hook additional context: ${sessionStart.additionalContexts.join("\n")}\n</system-reminder>`,
-        metadata: { modelVisible: true, hook: { event: "SessionStart", additionalContext: true } },
+        messageID: additionalContext.id,
+        timestamp: additionalContext.time.created,
+        text: additionalContext.text,
+        metadata: additionalContext.metadata,
       })
     const postCompact = yield* dependencies.hooks.postCompact({
       sessionID: input.sessionID,
@@ -1098,6 +1181,68 @@ export const make = (dependencies: Dependencies) => {
       yield* publishHookExecution(input.sessionID, "PostCompact", execution)
     yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
     return true
+  })
+  const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, useSessionMemory: boolean) {
+    if (input.request.messages.length === 0) return false
+    const messageID = SessionMessage.ID.create()
+    let committed = false
+    const onCommitted = () => {
+      committed = true
+    }
+    return yield* Effect.gen(function* () {
+      const start = yield* Effect.cached(
+        DateTime.now.pipe(
+          Effect.flatMap((timestamp) =>
+            dependencies.events.publish(SessionEvent.Compaction.Started, {
+              sessionID: input.sessionID,
+              ...(input.requestID === undefined ? {} : { requestID: input.requestID }),
+              messageID,
+              timestamp,
+              reason: input.reason ?? "auto",
+            }),
+          ),
+          Effect.asVoid,
+        ),
+      )
+      // A cached candidate can lose its savings after hooks restore context.
+      // Reuse that hook result if model compaction must take over.
+      const sessionStart = yield* Effect.cached(
+        dependencies.hooks.sessionStart({
+          sessionID: input.sessionID,
+          source: "compact",
+          transcriptPath: input.transcriptPath,
+          agentType: input.agentType,
+          model: `${input.model.provider}/${input.model.id}`,
+        }),
+      )
+      if (
+        useSessionMemory &&
+        !input.customInstructions?.trim() &&
+        (yield* compactWithSessionMemory(input, messageID, onCommitted, sessionStart, start))
+      )
+        return true
+      return yield* compactWithModel(input, messageID, onCommitted, sessionStart, start)
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.gen(function* () {
+          if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
+          const error = Cause.squash(cause)
+          yield* dependencies.events.publish(SessionEvent.Compaction.Failed, {
+            sessionID: input.sessionID,
+            ...(input.requestID === undefined ? {} : { requestID: input.requestID }),
+            messageID,
+            timestamp: yield* DateTime.now,
+            reason: input.reason ?? "auto",
+            error: error instanceof Error ? error.message : String(error),
+            ...(committed ? { committed: true } : {}),
+          })
+          // Once the summary is durable, continuation must rebuild from it even if
+          // a cleanup hook fails. Retrying the old request would undo the boundary.
+          if (committed) return true
+          return yield* Effect.failCause(cause)
+        }),
+      ),
+    )
   })
   const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")(function* (input: Input) {
     const compacted = yield* compact(input, false).pipe(Effect.catch(() => Effect.succeed(false)))

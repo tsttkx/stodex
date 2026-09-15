@@ -2,7 +2,8 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 
 type Client = ReturnType<typeof createOpencodeClient>
 
-export function bootstrap(client: Client) {
+export function bootstrap(client: Client, onStatusRequest?: () => void) {
+  const sessions = client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" })
   const permissionSources = "permissionSource" in client.config && client.config.permissionSource
     ? Promise.all(
         (["userSettings", "projectSettings", "localSettings"] as const).map((source) =>
@@ -13,8 +14,12 @@ export function bootstrap(client: Client) {
   const core = Promise.all([
     client.config.providers({}, { throwOnError: true }),
     client.app.agents({}, { throwOnError: true }),
-    client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" }),
-    client.session.status(),
+    sessions,
+    // Only a later owner snapshot can invalidate these restored child Tasks.
+    sessions.then(() => {
+      onStatusRequest?.()
+      return client.session.status()
+    }),
     client.permission.list(),
     client.question.list(),
     permissionSources,

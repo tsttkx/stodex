@@ -125,12 +125,16 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
       "session.next.message.removed": () => Effect.void,
       "session.next.moved": () => Effect.void,
       "session.next.title.updated": () => Effect.void,
+      "session.next.agent-task.reserved": () => Effect.void,
+      "session.next.agent-task.claimed": () => Effect.void,
+      "session.next.agent-task.settled": () => Effect.void,
+      "session.next.agent-task.delivery-failed": () => Effect.void,
       "session.next.prompted": (event) => {
         return adapter.appendMessage(
           SessionMessage.User.make({
             id: event.data.messageID,
             type: "user",
-            metadata: event.metadata,
+            metadata: event.data.metadata ?? event.metadata,
             text: event.data.prompt.text,
             subtask: event.data.prompt.subtask,
             files: event.data.prompt.files,
@@ -396,6 +400,26 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
       "session.next.content.replacement": () => Effect.void,
       "session.next.compaction.started": () => Effect.void,
       "session.next.compaction.delta": () => Effect.void,
+      "session.next.compaction.failed": (event) =>
+        adapter.appendMessage(
+          SessionMessage.Synthetic.make({
+            id: SessionMessage.ID.make(`${event.data.messageID}_failed`),
+            sessionID: event.data.sessionID,
+            type: "synthetic",
+            text: event.data.committed
+              ? `Conversation compacted; cleanup failed: ${event.data.error}\nThe summary is saved. You can continue the conversation.`
+              : `Compaction failed: ${event.data.error}\nConversation history is preserved. Retry with /compact.`,
+            metadata: {
+              modelVisible: false,
+              displayRole: "assistant",
+              compactionFailure: {
+                reason: event.data.reason,
+                ...(event.data.committed ? { committed: true } : {}),
+              },
+            },
+            time: { created: event.data.timestamp },
+          }),
+        ),
       "session.next.compaction.ended": (event) => {
         return adapter.appendMessage(
           SessionMessage.Compaction.make({
@@ -414,6 +438,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             reason: event.data.reason,
             summary: event.data.text,
             recent: event.data.recent,
+            tokenEstimate: event.data.tokenEstimate,
             time: { created: event.data.timestamp },
           }),
         )

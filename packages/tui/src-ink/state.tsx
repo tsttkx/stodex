@@ -44,11 +44,13 @@ import { nextPermissionMode, permissionModeRules, withPermissionModeRules } from
 import type { PermissionMode } from "./permission-mode"
 import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
+import { captureTransientError, clearTransientError, isTransientErrorSession, setTransientErrorView } from "./transient-error"
 import type { Store } from "./store"
 import type { TuiInput } from "./types"
 import { buildMemoryPanelData, resolveAutoMemoryEnabled } from "./memory/data"
 import type { MemoryPanelData } from "./memory/types"
 import { analyzeContext } from "./context/data"
+import { contextUsageMessage } from "./context-progress"
 import type { ContextData } from "./context/types"
 import { deriveBranchTitle } from "./claude-branch"
 import { claudeAddDirectoryPattern, claudeRememberDirectoryPatch } from "./claude-add-dir"
@@ -73,6 +75,8 @@ export type MessageBundle = {
   info: Message
   parts: Part[]
   contextSummary?: string
+  contextRecent?: string
+  contextTokenEstimate?: { before: number; after: number }
 }
 
 export type SpinnerMode = "tool-input" | "tool-use" | "responding" | "thinking" | "requesting"
@@ -88,6 +92,7 @@ function currentPermissionMode(input: {
 
 export type SessionLiveActivity = {
   mode: SpinnerMode
+  assistantMessageID?: string
   startedAt: number
   responseLengthRef: { current: number }
   fragmentLengths: Map<string, number>
@@ -105,9 +110,29 @@ export type SessionLiveActivity = {
 
 export type CompactionProgress = {
   phase: "compact" | "PreCompact" | "PostCompact" | "SessionStart"
+  messageID?: string
   startedAt: number
   responseLengthRef: { current: number }
   responding: boolean
+}
+
+export type CompactionCompletion = {
+  messageID: string
+  finishedAt: number
+  startedAt: number
+  responseLengthRef: { current: number }
+}
+
+type CompactionRequest = {
+  requestID: string
+  sessionID: string
+  cancelled: boolean
+  settled: boolean
+  dispatched?: boolean
+  messageID?: string
+  failureReported?: boolean
+  summaryCommitted?: boolean
+  failure: ReturnType<typeof captureTransientError>
 }
 
 export type SessionHookActivity = {
@@ -195,11 +220,15 @@ export type AppState = {
   recentActivity?: { sessionID: string; prompt: string }[]
   dreamSessions: Session[]
   messages: Record<string, MessageBundle[]>
+  contextEstimates?: Record<string, { messageID: string; tokens: number }>
   todos: Record<string, Todo[]>
   taskLists?: Record<string, TaskList.Snapshot>
   status: Record<string, SessionStatus>
+  // Successful owner snapshots can invalidate historical Task.running metadata.
+  inactiveSessions?: Record<string, boolean>
   liveActivity: Record<string, SessionLiveActivity>
   compactionProgress?: Record<string, CompactionProgress>
+  compactionCompletion?: Record<string, CompactionCompletion>
   hookActivities: Record<string, SessionHookActivity[]>
   pendingInputs: Record<string, SessionPendingInput[]>
   providers: Provider[]
@@ -245,7 +274,7 @@ type AppActions = {
   clearCompletedTasks: (sessionID: string, listID: string) => Promise<void>
   getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number }>>
   newSession: () => void
-  compact: () => Promise<void>
+  compact: (targetSessionID?: string) => Promise<void>
   send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue") => Promise<void>
   sideQuestion: (question: string, signal?: AbortSignal, maxOutputTokens?: number) => Promise<string | null>
   getInsightsHistory: () => Promise<{
@@ -288,7 +317,7 @@ type AppActions = {
   getWorkflowSavePaths: () => Promise<{ home: string; config: string }>
   getMemoryPanelData: () => Promise<MemoryPanelData>
   refreshMemoryPanelData: () => Promise<MemoryPanelData>
-  getContextData: (input: { sessionID?: string; terminalWidth?: number }) => Promise<ContextData>
+  getContextData: (input: { sessionID?: string; terminalWidth?: number; compactionBoundaryID?: string }) => Promise<ContextData>
   getConfig: () => Promise<unknown>
   renderStatusLine: (
     input: Record<string, unknown>,
@@ -363,8 +392,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       todos: {},
       taskLists: {},
       status: {},
+      inactiveSessions: {},
       liveActivity: {},
       compactionProgress: {},
+      compactionCompletion: {},
       hookActivities: {},
       pendingInputs: {},
       providers: [],
@@ -395,6 +426,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const baseSessionPermissions = useRef(new Map<string, PermissionRuleset>())
   const coordinatorRefreshVersion = useRef(0)
   const dynamicWorkflowRefresh = useRef<Promise<void> | undefined>(undefined)
+  const dynamicWorkflowError = useRef<ReturnType<typeof captureTransientError> | undefined>(undefined)
   const dynamicWorkflowRefreshPending = useRef(false)
   const loadedSessionMessages = useRef(new Set<string>())
   const taskListRequests = useRef(new Map<string, object>())
@@ -411,6 +443,18 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     new Map<string, { assistantMessageID: string; timestamp: number }>(),
   )
   const memoryPanelData = useRef<Promise<MemoryPanelData> | undefined>(undefined)
+  const contextEstimateRequests = useRef(new Map<string, "pending" | "complete" | "failed">())
+  const contextRecoveryGeneration = useRef(0)
+  const compactionErrors = useRef(new Map<string, {
+    messageID: string
+    previous: Set<string>
+    superseded: boolean
+    ended?: boolean
+    reported?: boolean
+    failure: ReturnType<typeof captureTransientError>
+    request?: CompactionRequest
+  }>())
+  const compactionRequestsByID = useRef(new Map<string, CompactionRequest>())
   const relatedSessionIDs = useRef(new Set<string>())
   const relatedRootSessionID = useRef<string | undefined>(undefined)
   const modelUpdates = useRef(new Map<string, Promise<void>>())
@@ -438,7 +482,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const syncSessionPermission = useCallback(
-    (target: string, state = store.getState()) => {
+    (target: string, state = store.getState(), failure = captureTransientError(store)) => {
       const cached = permissionSync.current.get(target)
       if (cached?.mode === state.permissionMode) return cached.promise
       if (!baseSessionPermissions.current.has(target)) {
@@ -465,7 +509,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       permissionSync.current.set(target, { mode: state.permissionMode, promise })
       void promise.catch((error) => {
         if (permissionSync.current.get(target)?.promise === promise) permissionSync.current.delete(target)
-        store.setState((current) => ({ ...current, error: errorMessage(error) }))
+        failure.set(error)
       })
       return promise
     },
@@ -555,14 +599,19 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     const request = (async () => {
       do {
         dynamicWorkflowRefreshPending.current = false
-        const result = await client.experimental.dynamicWorkflow.state({}, { throwOnError: true })
+        const failure = captureTransientError(store)
+        const result = await client.experimental.dynamicWorkflow.state({}, { throwOnError: true }).catch((error) => {
+          failure.set(error)
+          dynamicWorkflowError.current = failure
+        })
+        if (!result) break
+        dynamicWorkflowError.current?.clear()
         store.setState((current) => ({
           ...current,
           dynamicWorkflow: normalizeDynamicWorkflowState(result.data),
         }))
       } while (dynamicWorkflowRefreshPending.current)
     })()
-      .catch((error) => store.setState((current) => ({ ...current, error: errorMessage(error) })))
       .finally(() => {
         if (dynamicWorkflowRefresh.current === request) dynamicWorkflowRefresh.current = undefined
       })
@@ -643,6 +692,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               },
             }
           })
+          const compactFailure = compactionErrors.current.get(target)
+          if (compactFailure?.reported && remote.some(message =>
+            message.info.id === `${compactFailure.messageID}_failed` && message.parts.some(part =>
+              part.type === "text" && part.metadata?.compactionFailure,
+            ),
+          )) {
+            compactFailure.failure.clear()
+            compactFailure.reported = false
+          }
         })
         .catch((error) => {
           if (!controller.signal.aborted) throw error
@@ -1125,7 +1183,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   }, [getMemoryPanelData])
 
   const getContextData = useCallback(
-    async (input: { sessionID?: string; terminalWidth?: number }) => {
+    async (input: { sessionID?: string; terminalWidth?: number; compactionBoundaryID?: string }) => {
       const current = store.getState()
       const targetSession = input.sessionID
         ? current.sessions.find((session) => session.id === input.sessionID)
@@ -1138,13 +1196,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ) ?? selectedModel)
         : selectedModel
       const targetSessionID = input.sessionID ?? current.sessionID
-      const [memory, config, skills, tools, request] = await Promise.all([
-        refreshMemoryPanelData().catch(() => undefined),
-        client.config
+      const [memory, config, skills, tools, request, context] = await Promise.all([
+        (input.compactionBoundaryID ? getMemoryPanelData() : refreshMemoryPanelData()).catch(() => undefined),
+        input.compactionBoundaryID ? Promise.resolve(undefined) : client.config
           .get({}, { throwOnError: true })
           .then((result) => result.data)
           .catch(() => undefined),
-        client.v2.skill
+        input.compactionBoundaryID ? Promise.resolve(current.skills) : client.v2.skill
           .list({}, { throwOnError: true })
           .then((result) => result.data.data ?? [])
           .catch(() => []),
@@ -1152,14 +1210,24 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ? client.tool
               .list({ provider: model.providerID, model: model.modelID }, { throwOnError: true })
               .then((result) => result.data ?? [])
-              .catch(() => [])
+              .catch((error) => {
+                if (input.compactionBoundaryID) throw error
+                return []
+              })
           : Promise.resolve([]),
         targetSessionID
           ? client.v2.session
               .contextRequest({ sessionID: targetSessionID }, { throwOnError: true })
               .then((result) => (result.data?.data as SessionContextRequest | null) ?? null)
-              .catch(() => null)
+              .catch((error) => {
+                if (input.compactionBoundaryID) throw error
+                return null
+              })
           : Promise.resolve(null),
+        input.compactionBoundaryID && targetSessionID
+          ? client.v2.session.context({ sessionID: targetSessionID }, { throwOnError: true })
+              .then((result) => result.data?.data)
+          : Promise.resolve(undefined),
       ])
       const requestModel = request
         ? current.models.find(
@@ -1168,8 +1236,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           )
         : undefined
       return analyzeContext({
-        messages: targetSessionID ? (current.messages[targetSessionID] ?? []) : [],
+        messages: context?.length ? adaptSessionMessages(context, targetSession)
+          : targetSessionID ? (current.messages[targetSessionID] ?? []) : [],
         request: request ?? undefined,
+        requestMetadataOnly: Boolean(input.compactionBoundaryID),
         model: requestModel?.model ?? model?.model,
         modelName: requestModel?.model.name ?? request?.model.modelID ?? model?.model.name ?? "No model",
         modelID: request?.model.modelID ?? model?.model.id,
@@ -1182,8 +1252,47 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         terminalWidth: input.terminalWidth,
       })
     },
-    [client, refreshMemoryPanelData, store],
+    [client, getMemoryPanelData, refreshMemoryPanelData, store],
   )
+
+  useEffect(() => {
+    let disposed = false
+    const estimate = () => {
+      const current = store.getState()
+      if (!current.sessionID || current.loading) return
+      const sessionID = current.sessionID
+      const boundary = contextUsageMessage(current.messages[sessionID] ?? [])
+      if (!boundary || boundary.contextTokenEstimate ||
+        (boundary.contextSummary === undefined && !(boundary.info.role === "assistant" && boundary.info.summary))) return
+      const key = JSON.stringify([sessionID, boundary.info.id])
+      if (contextEstimateRequests.current.has(key)) return
+      const generation = contextRecoveryGeneration.current
+      contextEstimateRequests.current.set(key, "pending")
+      void getContextData({ sessionID, compactionBoundaryID: boundary.info.id }).then((data) => {
+        contextEstimateRequests.current.set(key, "complete")
+        store.setState((state) => {
+          const latest = contextUsageMessage(state.messages[sessionID] ?? [])
+          if (latest?.info.id !== boundary.info.id || latest.contextTokenEstimate) return state
+          return { ...state, contextEstimates: {
+            ...state.contextEstimates, [sessionID]: { messageID: boundary.info.id, tokens: data.totalTokens },
+          } }
+        })
+      }).catch(() => {
+        contextEstimateRequests.current.set(key, "failed")
+        // A disconnect can be reported after the new connection is already up.
+        // Consume that reconnect once; a failure in the new generation waits again.
+        if (disposed || generation === contextRecoveryGeneration.current) return
+        contextEstimateRequests.current.delete(key)
+        estimate()
+      })
+    }
+    const unsubscribe = store.subscribe(estimate)
+    estimate()
+    return () => {
+      disposed = true
+      unsubscribe()
+    }
+  }, [getContextData, store])
 
   const updateMemorySettings = useCallback(
     async (config: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean }) => {
@@ -1241,6 +1350,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const openSession = useCallback(
     async (target?: string) => {
+      setTransientErrorView(store)
+      const failure = captureTransientError(store)
       if (store.getState().sessionID !== target) coordinatorRefreshVersion.current++
       store.setState((current) => ({
         ...current,
@@ -1259,7 +1370,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         loadTodos(target),
         refreshCoordinator(target),
         syncSessionPermission(target),
-      ])
+      ]).catch(failure.set)
     },
     [loadSession, loadTodos, refreshCoordinator, store, syncSessionPermission],
   )
@@ -1294,26 +1405,39 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const sessionBootstrapEvents = useRef(new Map<string, Session | null>())
   const statusBootstrapEvents = useRef(new Map<string, SessionStatus>())
   const sessionEventVersions = useRef(new Map<string, number>())
-  const compactRequests = useRef(new Map<string, { cancelled: boolean }>())
+  const sessionStatusRequestVersion = useRef(0)
+  const sessionStatusSnapshot = useRef<{ version: number; data: Record<string, SessionStatus> } | undefined>(undefined)
+  const compactRequests = useRef(new Map<string, CompactionRequest>())
   const permissionBootstrapEvents = useRef(new Map<string, PermissionRequest | null>())
   const v2PermissionIDs = useRef(new Set<string>())
   const v2QuestionIDs = useRef(new Set<string>())
   const questionBootstrapEvents = useRef(new Map<string, QuestionRequest | null>())
 
   const reconcileSessionStatus = useCallback(
-    async (targetSessionID?: string) => {
+    async (targetSessionID?: string, checkInactiveTasks = false) => {
+      const requestVersion = ++sessionStatusRequestVersion.current
       const versions = new Map(sessionEventVersions.current)
+      const before = store.getState()
+      const children = new Set(before.sessions.filter((session) => session.parentID).map((session) => session.id))
       const result = await client.session.status().catch(() => undefined)
-      if (!result?.data) return
+      if (!result?.data || requestVersion !== sessionStatusRequestVersion.current) return
+      sessionStatusSnapshot.current = { version: requestVersion, data: result.data }
 
       const current = store.getState()
       const sessionIDs = [
-        ...new Set([...Object.keys(current.status), ...Object.keys(current.liveActivity), ...Object.keys(result.data)]),
+        ...new Set([
+          ...children,
+          ...Object.keys(current.status),
+          ...Object.keys(current.liveActivity),
+          ...Object.keys(current.compactionProgress ?? {}),
+          ...Object.keys(result.data),
+        ]),
       ]
       const idle = { type: "idle" } as const
       const reconciled = Object.fromEntries(
         sessionIDs.flatMap((sessionID) =>
-          (versions.get(sessionID) ?? 0) === (sessionEventVersions.current.get(sessionID) ?? 0)
+          (versions.get(sessionID) ?? 0) === (sessionEventVersions.current.get(sessionID) ?? 0) &&
+          before.pendingInputs[sessionID] === current.pendingInputs[sessionID]
             ? [[sessionID, result.data[sessionID] ?? idle] as const]
             : [],
         ),
@@ -1326,10 +1450,21 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       store.setState((state) => ({
         ...state,
         status: { ...state.status, ...reconciled },
+        inactiveSessions: {
+          ...state.inactiveSessions,
+          ...Object.fromEntries(Object.entries(reconciled)
+            .filter(([sessionID, status]) => children.has(sessionID) && (checkInactiveTasks || status.type !== "idle"))
+            .map(([sessionID, status]) => [sessionID, status.type === "idle"])),
+        },
         liveActivity: Object.fromEntries(
           Object.entries(state.liveActivity).filter(
             ([sessionID]) =>
-              reconciled[sessionID]?.type !== "idle" || (state.pendingInputs[sessionID]?.length ?? 0) > 0,
+              reconciled[sessionID]?.type !== "idle" || ((!checkInactiveTasks || !children.has(sessionID)) && (state.pendingInputs[sessionID]?.length ?? 0) > 0),
+          ),
+        ),
+        compactionProgress: Object.fromEntries(
+          Object.entries(state.compactionProgress ?? {}).filter(
+            ([sessionID]) => reconciled[sessionID]?.type !== "idle" || isPendingCompaction(compactRequests.current.get(sessionID)),
           ),
         ),
       }))
@@ -1345,7 +1480,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     statusBootstrapEvents.current.clear()
     permissionBootstrapEvents.current.clear()
     questionBootstrapEvents.current.clear()
-    const load = bootstrap(client)
+    const versions = new Map(sessionEventVersions.current)
+    let statusRequestVersion = 0
+    const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current })
     void load.recentActivity
       .then((result) => {
         if (controller.signal.aborted) return
@@ -1395,6 +1532,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         args: input.args,
         configured: configuredPermissionMode,
       })
+      const ownerStatus = statusRequestVersion === sessionStatusRequestVersion.current
+        ? status.data
+        : sessionStatusSnapshot.current?.version === sessionStatusRequestVersion.current
+          ? sessionStatusSnapshot.current.data
+          : undefined
       store.setState((current) => ({
         ...current,
         loading: false,
@@ -1413,7 +1555,17 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           (left, right) => right.time.updated - left.time.updated,
         ),
         dreamSessions: nextSessions.filter(isDreamSession),
-        status: Object.fromEntries([...Object.entries(status.data ?? {}), ...statusBootstrapEvents.current]),
+        status: Object.fromEntries([
+          ...Object.entries(ownerStatus ?? current.status),
+          ...statusBootstrapEvents.current,
+        ]),
+        inactiveSessions: {
+          ...current.inactiveSessions,
+          ...Object.fromEntries(nextSessions
+            .filter((session) => session.parentID && ownerStatus &&
+              (versions.get(session.id) ?? 0) === (sessionEventVersions.current.get(session.id) ?? 0))
+            .map((session) => [session.id, (ownerStatus?.[session.id]?.type ?? "idle") === "idle"])),
+        },
         permissions: mergeBootstrapItems(permissions.data ?? [], permissionBootstrapEvents.current),
         questions: mergeBootstrapItems(questions.data ?? [], questionBootstrapEvents.current),
       }))
@@ -1583,6 +1735,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       )
     }
     const recover = () => {
+      contextRecoveryGeneration.current++
+      // Retry incomplete context hydration only after an explicit reconnect,
+      // not on ordinary transcript/status updates while the connection is down.
+      contextEstimateRequests.current.forEach((status, key) => {
+        if (status === "failed") contextEstimateRequests.current.delete(key)
+      })
       if (recovery) return recovery
       const request = (async () => {
         await refreshSessions().catch(() => undefined)
@@ -1598,7 +1756,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ),
         ]
         await Promise.all([
-          reconcileSessionStatus(current.sessionID),
+          reconcileSessionStatus(current.sessionID, true),
           refreshCoordinator(current.sessionID).catch(() => undefined),
           refreshDynamicWorkflow(),
           ...sessionIDs.flatMap((sessionID) => [
@@ -1682,6 +1840,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         sessionEventVersions.current.set(eventSessionID, (sessionEventVersions.current.get(eventSessionID) ?? 0) + 1)
       }
       if (event.type === "session.created" || event.type === "session.updated") {
+        if (event.type === "session.created") {
+          const id = event.properties.info.id
+          sessionEventVersions.current.set(id, (sessionEventVersions.current.get(id) ?? 0) + 1)
+        }
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, event.properties.info)
         store.setState((current) => ({
           ...current,
@@ -1713,6 +1875,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.deleted") {
+        clearCompactionCompletion(store, event.properties.info.id)
         setCompactionProgress(store, event.properties.info.id)
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, null)
         sessionReplyReconciliations.current.delete(event.properties.info.id)
@@ -1740,8 +1903,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.status") {
+        if (event.properties.status.type !== "idle") clearInactiveSession(store, event.properties.sessionID)
         if (event.properties.status.type === "idle") {
-          setCompactionProgress(store, event.properties.sessionID)
+          if (!isPendingCompaction(compactRequests.current.get(event.properties.sessionID))) {
+            setCompactionProgress(store, event.properties.sessionID)
+          }
           const timer = statusReconciliationTimers.get(event.properties.sessionID)
           if (timer) clearTimeout(timer)
           statusReconciliationTimers.delete(event.properties.sessionID)
@@ -1756,7 +1922,14 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.error" && event.properties.sessionID) {
+        clearCompactionCompletion(store, event.properties.sessionID)
+        const progress = store.getState().compactionProgress?.[event.properties.sessionID]
         setCompactionProgress(store, event.properties.sessionID)
+        if (event.properties.error && event.properties.error.name !== "MessageAbortedError") {
+          if (isTransientErrorSession(store, event.properties.sessionID)) {
+            captureTransientError(store).set(event.properties.error.data, progress ? "Compaction failed: " : "")
+          }
+        }
       }
       if (event.type === "message.updated") {
         store.setState((current) => ({ ...current, messages: updateMessage(current.messages, event.properties.info) }))
@@ -1828,9 +2001,21 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ),
         }))
         ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        const metadata = event.properties.metadata
+        const origin = metadata?.origin
+        if (metadata?.ordinaryTaskProgress === true && typeof origin === "object" && origin !== null &&
+          "kind" in origin && origin.kind === "agent-message") {
+          void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        }
         return
       }
       if (event.type === "session.next.step.started") {
+        clearCompactionCompletion(store, event.properties.sessionID)
+        const compact = compactionErrors.current.get(event.properties.sessionID)
+        if (compact) compact.superseded = true
+        setCompactionProgress(store, event.properties.sessionID)
+        const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        activity.assistantMessageID = event.properties.assistantMessageID
         setLiveActivityMode(store, event.properties.sessionID, "requesting", event.properties.timestamp)
         store.setState((current) => ({
           ...current,
@@ -2015,14 +2200,11 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.next.tool.input.started") {
-        const activity = setLiveActivityMode(
-          store,
-          event.properties.sessionID,
-          "tool-input",
-          event.properties.timestamp,
-        )
+        const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
         activity.fragmentLengths.set(`tool:${event.properties.callID}`, 0)
+        activity.assistantMessageID = event.properties.assistantMessageID
         activity.latestTool = event.properties.name
+        setLiveActivityMode(store, event.properties.sessionID, "tool-input", event.properties.timestamp)
         return
       }
       if (event.type === "session.next.tool.input.delta") {
@@ -2132,12 +2314,34 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.next.compaction.started") {
-        setCompactionProgress(store, event.properties.sessionID, "compact", event.properties.timestamp, true)
+        const previous = compactionErrors.current.get(event.properties.sessionID)
+        if (previous?.previous.has(event.properties.messageID)) return
+        if (previous?.messageID === event.properties.messageID && previous.ended) return
+        if (previous?.messageID !== event.properties.messageID) {
+          const candidate = event.properties.requestID
+            ? compactionRequestsByID.current.get(event.properties.requestID)
+            : undefined
+          const request = candidate?.sessionID === event.properties.sessionID ? candidate : undefined
+          if (!request && store.getState().messages[event.properties.sessionID]?.some(message =>
+            message.info.id === event.properties.messageID && message.parts.some(part => part.type === "compaction"),
+          )) return
+          clearCompactionCompletion(store, event.properties.sessionID)
+          if (request) request.messageID = event.properties.messageID
+          compactionErrors.current.set(event.properties.sessionID, {
+            messageID: event.properties.messageID,
+            previous: new Set([...(previous?.previous ?? []), ...(previous ? [previous.messageID] : [])]),
+            superseded: false,
+            failure: request?.failure ?? captureTransientError(store),
+            request,
+          })
+          if (request?.settled) compactionRequestsByID.current.delete(request.requestID)
+        }
+        setCompactionProgress(store, event.properties.sessionID, "compact", event.properties.timestamp, event.properties.messageID)
         return
       }
       if (event.type === "session.next.compaction.delta") {
         const progress = store.getState().compactionProgress?.[event.properties.sessionID]
-        if (progress && event.properties.text.length > 0) {
+        if (progress && progress.messageID === event.properties.messageID && event.properties.text.length > 0) {
           // Only the first chunk changes the phase. Animation reads later counts without rerendering the transcript.
           progress.responseLengthRef.current += event.properties.text.length
           if (!progress.responding) {
@@ -2153,7 +2357,88 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.next.compaction.ended") {
+        const attempt = compactionErrors.current.get(event.properties.sessionID)
+        const progress = store.getState().compactionProgress?.[event.properties.sessionID]
+        const request = compactRequests.current.get(event.properties.sessionID)
+        const completed = attempt?.messageID === event.properties.messageID &&
+          !attempt.ended && !attempt.superseded && !attempt.request?.cancelled && !attempt.request?.failureReported &&
+          progress?.messageID === event.properties.messageID && (!isPendingCompaction(request) || request === attempt.request)
+        if (attempt?.messageID === event.properties.messageID) {
+          attempt.ended = true
+          if (attempt.request) attempt.request.summaryCommitted = true
+        }
+        store.setState((current) => {
+          const session = current.sessions.find((candidate) => candidate.id === event.properties.sessionID)
+          const compacted = adaptSessionMessages([{
+            type: "compaction",
+            id: event.properties.messageID,
+            reason: event.properties.reason,
+            summary: event.properties.text,
+            recent: event.properties.recent,
+            time: { created: event.properties.timestamp },
+            tokenEstimate: event.properties.tokenEstimate,
+          }], session).map((bundle) => ({
+            ...bundle,
+            info: { ...bundle.info, sessionID: event.properties.sessionID },
+            parts: bundle.parts.map((part) => ({ ...part, sessionID: event.properties.sessionID })),
+          }))
+          return {
+            ...current,
+            compactionCompletion: completed ? {
+              ...current.compactionCompletion,
+              [event.properties.sessionID]: {
+                messageID: event.properties.messageID,
+                finishedAt: Date.now(),
+                startedAt: progress.startedAt,
+                responseLengthRef: progress.responseLengthRef,
+              },
+            } : current.compactionCompletion,
+            messages: {
+              ...current.messages,
+              [event.properties.sessionID]: mergeSessionMessages(
+                compacted, current.messages[event.properties.sessionID] ?? [], true,
+              ).toSorted((a, b) => a.info.time.created - b.info.time.created),
+            },
+          }
+        })
+        // The summary is durable before restoration hooks finish. Keep their
+        // spinner until the next provider turn or terminal session status.
+        void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.compaction.failed") {
+        const known = compactionErrors.current.get(event.properties.sessionID)
+        if (known?.previous.has(event.properties.messageID)) return
+        const attempt = known?.messageID === event.properties.messageID ? known : undefined
+        if (attempt?.superseded) return
+        const progress = store.getState().compactionProgress?.[event.properties.sessionID]
+        if (progress?.messageID && progress.messageID !== event.properties.messageID) return
+        clearCompactionCompletion(store, event.properties.sessionID)
         setCompactionProgress(store, event.properties.sessionID)
+        const candidate = event.properties.requestID
+          ? compactionRequestsByID.current.get(event.properties.requestID)
+          : undefined
+        const request = attempt?.request ?? (candidate?.sessionID === event.properties.sessionID ? candidate : undefined)
+        const failure = attempt?.failure ?? request?.failure ?? captureTransientError(store)
+        compactionErrors.current.set(event.properties.sessionID, {
+          messageID: event.properties.messageID,
+          previous: attempt?.previous ?? new Set([...(known?.previous ?? []), ...(known ? [known.messageID] : [])]),
+          superseded: false,
+          ended: attempt?.ended,
+          reported: true,
+          failure,
+          request,
+        })
+        if (request) {
+          request.messageID = event.properties.messageID
+          request.failureReported = true
+          if (request.settled) compactionRequestsByID.current.delete(request.requestID)
+        }
+        if (isTransientErrorSession(store, event.properties.sessionID)) {
+          failure.set(event.properties.error, event.properties.committed
+            ? "Conversation compacted; cleanup failed: "
+            : "Compaction failed: ")
+        }
         void loadSession(event.properties.sessionID, true).catch(() => undefined)
         return
       }
@@ -2173,12 +2458,14 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       // unrecognised event causes one message GET per token and starves the
       // TUI when several child Agents stream concurrently.
       if (event.type === "permission.asked") {
+        clearInactiveSession(store, event.properties.sessionID)
         if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.id, event.properties)
         store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, event.properties) }))
         return
       }
       if (event.type === "permission.v2.asked") {
         const request = adaptV2PermissionRequest(event.properties)
+        clearInactiveSession(store, request.sessionID)
         v2PermissionIDs.current.add(request.id)
         if (!coreHydrated.current) permissionBootstrapEvents.current.set(request.id, request)
         store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, request) }))
@@ -2202,12 +2489,14 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "question.asked") {
+        clearInactiveSession(store, event.properties.sessionID)
         if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.id, event.properties)
         store.setState((current) => ({ ...current, questions: upsertByID(current.questions, event.properties) }))
         return
       }
       if (event.type === "question.v2.asked") {
         const request = adaptV2QuestionRequest(event.properties)
+        clearInactiveSession(store, request.sessionID)
         v2QuestionIDs.current.add(request.id)
         if (!coreHydrated.current) questionBootstrapEvents.current.set(request.id, request)
         store.setState((current) => ({ ...current, questions: upsertByID(current.questions, request) }))
@@ -2272,7 +2561,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           }
         })().catch(() => undefined)
         if (controller.signal.aborted) return
-        await reconcileSessionStatus(store.getState().sessionID)
+        await reconcileSessionStatus(store.getState().sessionID, true)
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
     })().catch(() => {})
@@ -2313,180 +2602,189 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer") => {
       const text = raw.trim()
       if (!text) return
-      const current = store.getState()
-      const explicitTarget = targetSessionID !== undefined
-      const targetSession = explicitTarget
-        ? current.sessions.find((session) => session.id === targetSessionID)
-        : undefined
-      const agent = explicitTarget
-        ? (current.agents.find((candidate) => candidate.name === targetSession?.agent) ?? selectAgent(current))
-        : current.permissionMode === "plan"
-          ? (current.agents.find((candidate) => candidate.name === "plan" && !candidate.hidden) ?? selectAgent(current))
-          : selectAgent(current)
-      const selectedModel = selectModel(current)
-      const model =
-        explicitTarget && targetSession?.model
-          ? (current.models.find(
-              (candidate) =>
-                candidate.providerID === targetSession.model?.providerID &&
-                candidate.modelID === targetSession.model.id,
-            ) ?? selectedModel)
-          : selectedModel
-      const variant = explicitTarget
-        ? supportedVariant(model, targetSession?.model?.variant)
-        : supportedVariant(model, current.variant)
-      if (!agent) throw new Error("No primary agent is available")
-      if (!model) throw new Error("Configure a model API in stodex.json before sending a prompt")
-      const first = text.split(/\s+/, 1)[0]
-      const command = first?.startsWith("/")
-        ? store.getState().commands.find((item) => item.name === first.slice(1))
-        : undefined
-      const requestedSkill = first?.startsWith("/") ? current.skills.find((skill) => skill.name === first.slice(1)) : undefined
-      if (requestedSkill && (!command || command.source === "skill") && (requestedSkill.mode === "off" || requestedSkill.userInvocable === false))
-        throw new Error(`Skill ${requestedSkill.name} is disabled for manual invocation. Change its mode in /skills.`)
-      const created = !explicitTarget && !current.sessionID
-        ? (
-          await client.session.create(
-            {
-              agent: agent.name,
-              model: { providerID: model.providerID, id: model.modelID, variant },
-              metadata: { permissionMode: current.permissionMode },
-              permission: permissionModeRules(
-                current.permissionMode,
-                current.agents.some((candidate) => candidate.name === "plan" && !candidate.hidden),
-              ),
-            },
-            { throwOnError: true },
-          )
-        ).data
-        : undefined
-      const target = targetSessionID ?? current.sessionID ?? created!.id
-      if (created) {
-        baseSessionPermissions.current.set(target, [])
-        permissionSync.current.set(target, { mode: current.permissionMode, promise: Promise.resolve() })
+      clearTransientError(store)
+      const failure = captureTransientError(store)
+      try {
+        const current = store.getState()
+        const explicitTarget = targetSessionID !== undefined
+        const targetSession = explicitTarget
+          ? current.sessions.find((session) => session.id === targetSessionID)
+          : undefined
+        const agent = explicitTarget
+          ? (current.agents.find((candidate) => candidate.name === targetSession?.agent) ?? selectAgent(current))
+          : current.permissionMode === "plan"
+            ? (current.agents.find((candidate) => candidate.name === "plan" && !candidate.hidden) ?? selectAgent(current))
+            : selectAgent(current)
+        const selectedModel = selectModel(current)
+        const model =
+          explicitTarget && targetSession?.model
+            ? (current.models.find(
+                (candidate) =>
+                  candidate.providerID === targetSession.model?.providerID &&
+                  candidate.modelID === targetSession.model.id,
+              ) ?? selectedModel)
+            : selectedModel
+        const variant = explicitTarget
+          ? supportedVariant(model, targetSession?.model?.variant)
+          : supportedVariant(model, current.variant)
+        if (!agent) throw new Error("No primary agent is available")
+        if (!model) throw new Error("Configure a model API in stodex.json before sending a prompt")
+        const first = text.split(/\s+/, 1)[0]
+        const command = first?.startsWith("/")
+          ? store.getState().commands.find((item) => item.name === first.slice(1))
+          : undefined
+        const requestedSkill = first?.startsWith("/") ? current.skills.find((skill) => skill.name === first.slice(1)) : undefined
+        if (requestedSkill && (!command || command.source === "skill") && (requestedSkill.mode === "off" || requestedSkill.userInvocable === false))
+          throw new Error(`Skill ${requestedSkill.name} is disabled for manual invocation. Change its mode in /skills.`)
+        const created = !explicitTarget && !current.sessionID
+          ? (
+            await client.session.create(
+              {
+                agent: agent.name,
+                model: { providerID: model.providerID, id: model.modelID, variant },
+                metadata: { permissionMode: current.permissionMode },
+                permission: permissionModeRules(
+                  current.permissionMode,
+                  current.agents.some((candidate) => candidate.name === "plan" && !candidate.hidden),
+                ),
+              },
+              { throwOnError: true },
+            )
+          ).data
+          : undefined
+        const target = targetSessionID ?? current.sessionID ?? created!.id
+        if (created) {
+          baseSessionPermissions.current.set(target, [])
+          permissionSync.current.set(target, { mode: current.permissionMode, promise: Promise.resolve() })
+          store.setState((state) => ({
+            ...state,
+            sessionID: failure.isCurrent() ? target : state.sessionID,
+            sessions: upsertSession(state.sessions, state.sessions.find((session) => session.id === target) ?? created),
+          }))
+        }
+        const permission = explicitTarget
+          ? Promise.resolve()
+          : current.sessionID
+            ? syncSessionPermission(target, current)
+            : Promise.resolve()
+        if (command) {
+          const execute = () => client.session.command({
+            runtime: "v2",
+            sessionID: target,
+            command: command.name,
+            arguments: text.slice(first.length).trimStart(),
+            agent: agent.name,
+            model: `${model.providerID}/${model.modelID}`,
+            variant,
+          }, { throwOnError: true })
+          void permission
+            .then(async () => {
+              if (!explicitTarget && current.sessionID)
+                await withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant })
+              await execute()
+            })
+            .catch(failure.set)
+          return
+        }
+        const messageID = Identifier.ascending("message")
+        const partID = Identifier.ascending("part")
+        const system = explicitTarget ? undefined : permissionModeSystemPrompt(current.permissionMode)
+        const existingStatus = store.getState().status[target]
+        const optimisticActivity =
+          existingStatus?.type === "busy" || existingStatus?.type === "retry"
+            ? undefined
+            : ensureLiveActivity(store, target)
+        if (optimisticActivity) {
+          store.setState((state) => ({
+            ...state,
+            status: { ...state.status, [target]: { type: "busy" } },
+          }))
+        }
         store.setState((state) => ({
           ...state,
-          sessionID: target,
-          sessions: upsertSession(state.sessions, state.sessions.find((session) => session.id === target) ?? created),
+          pendingInputs: {
+            ...state.pendingInputs,
+            [target]: upsertPendingInput(state.pendingInputs[target] ?? [], { id: messageID, delivery }),
+          },
         }))
-      }
-      const permission = explicitTarget
-        ? Promise.resolve()
-        : current.sessionID
-          ? syncSessionPermission(target, current)
-          : Promise.resolve()
-      if (command) {
-        const execute = () => client.session.command({
-          runtime: "v2",
-          sessionID: target,
-          command: command.name,
-          arguments: text.slice(first.length).trimStart(),
-          agent: agent.name,
-          model: `${model.providerID}/${model.modelID}`,
-          variant,
-        }, { throwOnError: true })
+        if (delivery === "steer") {
+          queueMicrotask(() => {
+            store.setState((state) => ({
+              ...state,
+              messages: updatePart(
+                updateMessage(state.messages, {
+                  id: messageID,
+                  sessionID: target,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: agent.name,
+                  model: {
+                    providerID: model.providerID,
+                    modelID: model.modelID,
+                    variant,
+                  },
+                  ...(system ? { system } : {}),
+                }),
+                {
+                  id: partID,
+                  sessionID: target,
+                  messageID,
+                  type: "text",
+                  text,
+                },
+              ),
+            }))
+          })
+        }
         void permission
           .then(async () => {
-            if (!explicitTarget && current.sessionID)
-              await withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant })
-            await execute()
-          })
-          .catch((error) => store.setState((state) => ({ ...state, error: errorMessage(error) })))
-        return
-      }
-      const messageID = Identifier.ascending("message")
-      const partID = Identifier.ascending("part")
-      const system = explicitTarget ? undefined : permissionModeSystemPrompt(current.permissionMode)
-      const existingStatus = store.getState().status[target]
-      const optimisticActivity =
-        existingStatus?.type === "busy" || existingStatus?.type === "retry"
-          ? undefined
-          : ensureLiveActivity(store, target)
-      if (optimisticActivity) {
-        store.setState((state) => ({
-          ...state,
-          status: { ...state.status, [target]: { type: "busy" } },
-        }))
-      }
-      store.setState((state) => ({
-        ...state,
-        pendingInputs: {
-          ...state.pendingInputs,
-          [target]: upsertPendingInput(state.pendingInputs[target] ?? [], { id: messageID, delivery }),
-        },
-      }))
-      if (delivery === "steer") {
-        queueMicrotask(() => {
-          store.setState((state) => ({
-            ...state,
-            messages: updatePart(
-              updateMessage(state.messages, {
-                id: messageID,
-                sessionID: target,
-                role: "user",
-                time: { created: Date.now() },
-                agent: agent.name,
-                model: {
-                  providerID: model.providerID,
-                  modelID: model.modelID,
-                  variant,
-                },
-                ...(system ? { system } : {}),
-              }),
+            const prompt = () => client.v2.session.prompt(
               {
-                id: partID,
                 sessionID: target,
-                messageID,
-                type: "text",
-                text,
+                id: messageID,
+                prompt: { text, ...(system ? { system } : {}) },
+                delivery,
               },
-            ),
-          }))
-        })
+              { throwOnError: true },
+            )
+            await (!explicitTarget && current.sessionID
+              ? withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant }, prompt)
+              : prompt())
+            const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
+            replies.add(messageID)
+            sessionReplyReconciliations.current.set(target, replies)
+            statusReconciliationScheduler.current(target)
+          })
+          .catch((error) => {
+            const replies = sessionReplyReconciliations.current.get(target)
+            replies?.delete(messageID)
+            if (replies?.size === 0) sessionReplyReconciliations.current.delete(target)
+            failure.set(error)
+            store.setState((state) => ({
+              ...state,
+              pendingInputs: removePendingInput(state.pendingInputs, target, messageID),
+              status:
+                optimisticActivity && state.liveActivity[target] === optimisticActivity
+                  ? { ...state.status, [target]: { type: "idle" } }
+                  : state.status,
+              liveActivity:
+                optimisticActivity && state.liveActivity[target] === optimisticActivity
+                  ? Object.fromEntries(Object.entries(state.liveActivity ?? {}).filter(([id]) => id !== target))
+                  : state.liveActivity,
+            }))
+          })
+      } catch (error) {
+        failure.set(error)
       }
-      void permission
-        .then(async () => {
-          const prompt = () => client.v2.session.prompt(
-            {
-              sessionID: target,
-              id: messageID,
-              prompt: { text, ...(system ? { system } : {}) },
-              delivery,
-            },
-            { throwOnError: true },
-          )
-          await (!explicitTarget && current.sessionID
-            ? withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant }, prompt)
-            : prompt())
-          const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
-          replies.add(messageID)
-          sessionReplyReconciliations.current.set(target, replies)
-          statusReconciliationScheduler.current(target)
-        })
-        .catch((error) => {
-          const replies = sessionReplyReconciliations.current.get(target)
-          replies?.delete(messageID)
-          if (replies?.size === 0) sessionReplyReconciliations.current.delete(target)
-          store.setState((state) => ({
-            ...state,
-            error: errorMessage(error),
-            pendingInputs: removePendingInput(state.pendingInputs, target, messageID),
-            status:
-              optimisticActivity && state.liveActivity[target] === optimisticActivity
-                ? { ...state.status, [target]: { type: "idle" } }
-                : state.status,
-            liveActivity:
-              optimisticActivity && state.liveActivity[target] === optimisticActivity
-                ? Object.fromEntries(Object.entries(state.liveActivity ?? {}).filter(([id]) => id !== target))
-                : state.liveActivity,
-          }))
-        })
     },
     [client, input.directory, input.fetch, input.headers, input.url, store, syncSessionPermission, withSessionModel],
   )
 
   const abortSession = useCallback(
     async (sessionID: string) => {
+      clearTransientError(store)
+      clearCompactionCompletion(store, sessionID)
+      const failure = captureTransientError(store)
       const compactRequest = compactRequests.current.get(sessionID)
       if (compactRequest) compactRequest.cancelled = true
       // Viewing history is advisory. Release outstanding reads before sending
@@ -2514,7 +2812,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             return true
           })
           .catch((error) => {
-            store.setState((current) => ({ ...current, error: `Failed to interrupt: ${errorMessage(error)}` }))
+            failure.set(error, "Failed to interrupt: ")
             return false
           })
         if (!stopped) return
@@ -2522,7 +2820,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       setCompactionProgress(store, sessionID)
       // An interrupt can end before an assistant message exists; reconcile even
       // when there is no completion event (or the idle event was missed).
-      void reconcileSessionStatus(sessionID)
+      void reconcileSessionStatus(sessionID, true)
     },
     [client, input.directory, input.fetch, input.headers, input.url, reconcileSessionStatus, store],
   )
@@ -2532,18 +2830,31 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     if (sessionID) await abortSession(sessionID)
   }, [abortSession, store])
 
-  const compact = useCallback(async () => {
+  const compact = useCallback(async (targetSessionID?: string) => {
+    clearTransientError(store)
+    const failure = captureTransientError(store)
     const current = store.getState()
-    const sessionID = current.sessionID
+    const sessionID = targetSessionID ?? current.sessionID
     if (!sessionID) {
-      store.setState((current) => ({ ...current, error: "No messages to compact" }))
+      failure.set("No messages to compact")
       return
     }
-    store.setState((current) => ({ ...current, error: undefined }))
-    const request = { cancelled: false }
+    clearCompactionCompletion(store, sessionID)
+    const request: CompactionRequest = {
+      requestID: Identifier.ascending("message"),
+      sessionID,
+      cancelled: false,
+      settled: false,
+      failure,
+    }
     compactRequests.current.set(sessionID, request)
+    compactionRequestsByID.current.set(request.requestID, request)
+    clearInactiveSession(store, sessionID)
+    // A previous request can still be settling after its summary was committed.
+    setCompactionProgress(store, sessionID)
     setCompactionProgress(store, sessionID, "compact")
-    const model = selectModel(current)
+    // The host picker must not replace a viewed child's persisted model.
+    const model = sessionID === current.sessionID ? selectModel(current) : undefined
     const variant = supportedVariant(model, current.variant)
     await (
       model
@@ -2553,16 +2864,21 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           )
         : Promise.resolve()
     )
-      .then(() => request.cancelled ? undefined : client.v2.session.compact({ sessionID }, { throwOnError: true }))
+      .then(() => {
+        if (request.cancelled) return
+        request.dispatched = true
+        return client.v2.session.compact({ sessionID, requestID: request.requestID }, { throwOnError: true })
+      })
       .then(() => loadSession(sessionID, true))
-      .catch((error) =>
-        store.setState((current) =>
-          !request.cancelled && current.sessionID === sessionID
-            ? { ...current, error: `Compaction failed: ${errorMessage(error)}` }
-            : current,
-        ),
-      )
+      .catch((error) => {
+        if (compactRequests.current.get(sessionID) === request) clearCompactionCompletion(store, sessionID)
+        if (!request.cancelled && !request.failureReported) failure.set(error, "Compaction failed: ")
+      })
       .finally(() => {
+        request.settled = true
+        // HTTP may finish before Started arrives. Keep an unbound request's
+        // original scope until its explicit requestID appears on an event.
+        if (!request.dispatched || request.messageID) compactionRequestsByID.current.delete(request.requestID)
         if (compactRequests.current.get(sessionID) !== request) return
         compactRequests.current.delete(sessionID)
         setCompactionProgress(store, sessionID)
@@ -2602,6 +2918,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const addDirectory = useCallback(
     async (directory: string, remember = false) => {
+      const failure = captureTransientError(store)
       const current = store.getState()
       const sessionID = current.sessionID
       if (!sessionID) throw new Error("No active session")
@@ -2617,7 +2934,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       ]
       baseSessionPermissions.current.set(sessionID, next)
       permissionSync.current.delete(sessionID)
-      await syncSessionPermission(sessionID, current)
+      await syncSessionPermission(sessionID, current, failure)
       store.setState((state) => ({
         ...state,
         sessions: state.sessions.map((session) =>
@@ -2643,6 +2960,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       permissionMode?: PermissionMode,
     ) => {
       if (!store.getState().permissions.some((item) => item.id === request.id)) return
+      clearTransientError(store)
+      const failure = captureTransientError(store)
       if (reply !== "reject" && permissionMode) {
         const current = store.getState()
         store.setState(() => ({ ...current, permissionMode }))
@@ -2660,9 +2979,9 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         : client.permission.reply({ requestID: request.id, reply, message }, { throwOnError: true })
       await response.catch((error) => {
         if (errorMessage(error).includes(`Permission request not found: ${request.id}`)) return
+        failure.set(error)
         store.setState((current) => ({
           ...current,
-          error: errorMessage(error),
           permissions: upsertByID(current.permissions, request),
         }))
       })
@@ -2787,6 +3106,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       setSkillMode,
       reloadPlugins,
       setVariant: (variant) => {
+        clearTransientError(store)
+        const failure = captureTransientError(store)
         const current = store.getState()
         const model = selectModel(current)
         const next = supportedVariant(model, variant)
@@ -2795,11 +3116,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         void withSessionModel(
           current.sessionID,
           { providerID: model.providerID, id: model.modelID, variant: next },
-        ).catch((error) => {
-          store.setState((state) => ({ ...state, error: errorMessage(error) }))
-        })
+        ).catch(failure.set)
       },
       cyclePermissionMode: () => {
+        clearTransientError(store)
         const current = store.getState()
         const permissionMode = nextPermissionMode(current.permissionMode)
         store.setState(() => ({ ...current, permissionMode }))
@@ -2809,6 +3129,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       openSession,
       loadSession,
       newSession: () => {
+        setTransientErrorView(store)
         coordinatorRefreshVersion.current++
         store.setState((current) => ({
           ...current,
@@ -2877,6 +3198,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       getTeams,
       getSessionDiff,
       setPermissionMode: (permissionMode) => {
+        clearTransientError(store)
         const current = store.getState()
         if (current.permissionMode === permissionMode) return
         store.setState(() => ({ ...current, permissionMode }))
@@ -3126,6 +3448,8 @@ function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], pr
         const preserveCompleted = current.info.time.completed !== undefined && message.info.time.completed === undefined
         const remotePartIDs = new Set(message.parts.map((part) => part.id))
         return {
+          ...current,
+          ...message,
           info: preserveCompleted ? current.info : message.info,
           parts: [
             ...message.parts.map((part) => {
@@ -3152,6 +3476,8 @@ function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], pr
       if (!current) return message
       const remotePartIDs = new Set(message.parts.map((part) => part.id))
       return {
+        ...message,
+        ...current,
         info: current.info,
         parts: [
           ...message.parts.map((part) => current.parts.find((candidate) => candidate.id === part.id) ?? part),
@@ -3380,6 +3706,8 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         {
           info,
           contextSummary: message.summary,
+          ...(message.recent ? { contextRecent: message.recent } : {}),
+          ...(message.tokenEstimate ? { contextTokenEstimate: message.tokenEstimate } : {}),
           parts: [
             {
               id: `${message.id}:compaction`,
@@ -3585,14 +3913,27 @@ function removePendingInput(pendingInputs: AppState["pendingInputs"], sessionID:
   return Object.fromEntries(Object.entries(pendingInputs).filter(([id]) => id !== sessionID))
 }
 
+function clearCompactionCompletion(store: AppStateStore, sessionID: string) {
+  if (!store.getState().compactionCompletion?.[sessionID]) return
+  store.setState(current => ({
+    ...current,
+    compactionCompletion: Object.fromEntries(Object.entries(current.compactionCompletion ?? {}).filter(([id]) => id !== sessionID)),
+  }))
+}
+
+function isPendingCompaction(request: CompactionRequest | undefined) {
+  return request !== undefined && !request.cancelled && !request.failureReported && !request.summaryCommitted
+}
+
 function setCompactionProgress(
   store: AppStateStore,
   sessionID: string,
   phase?: CompactionProgress["phase"],
   timestamp = Date.now(),
-  resetResponse = false,
+  messageID?: string,
 ) {
   const previous = store.getState().compactionProgress?.[sessionID]
+  const resetResponse = messageID !== undefined && messageID !== previous?.messageID
   if (previous?.phase === phase && !resetResponse) return
   store.setState((current) => ({
     ...current,
@@ -3601,6 +3942,7 @@ function setCompactionProgress(
           ...current.compactionProgress,
           [sessionID]: {
             phase,
+            messageID: messageID ?? previous?.messageID,
             startedAt: previous?.startedAt ?? timestamp,
             responseLengthRef: resetResponse ? { current: 0 } : (previous?.responseLengthRef ?? { current: 0 }),
             responding: !resetResponse && previous?.responding === true,
@@ -3611,6 +3953,7 @@ function setCompactionProgress(
 }
 
 function ensureLiveActivity(store: AppStateStore, sessionID: string, timestamp = Date.now()) {
+  clearInactiveSession(store, sessionID)
   const existing = store.getState().liveActivity?.[sessionID]
   if (existing) return existing
   const activity: SessionLiveActivity = {
@@ -3625,6 +3968,14 @@ function ensureLiveActivity(store: AppStateStore, sessionID: string, timestamp =
     liveActivity: { ...(current.liveActivity ?? {}), [sessionID]: activity },
   }))
   return activity
+}
+
+function clearInactiveSession(store: AppStateStore, sessionID: string) {
+  if (!store.getState().inactiveSessions?.[sessionID]) return
+  store.setState((current) => ({
+    ...current,
+    inactiveSessions: { ...current.inactiveSessions, [sessionID]: false },
+  }))
 }
 
 function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: SpinnerMode, timestamp = Date.now()) {

@@ -3,11 +3,12 @@ import React, { useEffect, useRef, useState } from "react"
 import { MessageResponse } from "./message-response"
 import { SpinnerAnimationRow } from "./spinner/SpinnerAnimationRow"
 import { TeammateSpinnerTree } from "./spinner/TeammateSpinnerTree"
-import type { AppState, SpinnerMode } from "./state"
+import type { AppState, CompactionCompletion, SpinnerMode } from "./state"
 import { useAppState } from "./state"
 import { TodoList } from "./TaskListV2"
 import type { LocalAgentTask } from "./tasks/types"
 import { getSpinnerVerbs } from "../src-claude/constants/spinnerVerbs"
+import { useSettings } from "../src-claude/stodex/ui-settings"
 
 const emptyTodos: AppState["todos"][string] = []
 
@@ -22,6 +23,7 @@ export function BusySpinner({
   teammateSelectionMode = false,
   viewingAgentTaskID,
   showTeammateTree = false,
+  completion,
 }: {
   mode: SpinnerMode
   showTodos: boolean
@@ -33,16 +35,21 @@ export function BusySpinner({
   teammateSelectionMode?: boolean
   viewingAgentTaskID?: string
   showTeammateTree?: boolean
+  completion?: CompactionCompletion
 }) {
+  const settings = useSettings()
   const fallbackResponseLength = useRef(0)
   const target = useAppState((state) => sessionID ?? state.sessionID)
   const compaction = useAppState((state) => target ? state.compactionProgress?.[target] : undefined)
+  const completed = useAppState((state) => target ? state.compactionCompletion?.[target] : undefined)
+  const compactPresentation = Boolean(compaction || completion)
   const compactStartRef = useRef(0)
+  if (completion) compactStartRef.current = completion.startedAt
   if (compaction) compactStartRef.current = compaction.startedAt
   const leaderTarget = useAppState((state) => state.sessionID)
   const live = useAppState((state) => target ? state.liveActivity?.[target] : undefined)
   const leaderLive = useAppState((state) => leaderTarget ? state.liveActivity?.[leaderTarget] : undefined)
-  const responseLengthRef = compaction?.responseLengthRef ?? live?.responseLengthRef ?? fallbackResponseLength
+  const responseLengthRef = completion?.responseLengthRef ?? compaction?.responseLengthRef ?? live?.responseLengthRef ?? fallbackResponseLength
   const messages = useAppState((state) => target ? state.messages[target] : undefined)
   const leaderMessages = useAppState((state) => leaderTarget ? state.messages[leaderTarget] : undefined)
   const leaderStatus = useAppState((state) => leaderTarget ? state.status[leaderTarget] : undefined)
@@ -62,7 +69,7 @@ export function BusySpinner({
     .filter((value): value is number => value !== undefined)
     .sort((left, right) => left - right)
     .at(0)
-  const leaderIsIdle = !compaction && runningTeammates.length > 0 && !leaderLive && leaderStatus?.type !== "busy" && leaderStatus?.type !== "retry"
+  const leaderIsIdle = !compactPresentation && runningTeammates.length > 0 && !leaderLive && leaderStatus?.type !== "busy" && leaderStatus?.type !== "retry"
   const activeTodo = todos.find((todo) => todo.status === "in_progress")
   const activeTask = nativeTasks?.find((task) => task.status === "in_progress")
   const [verb] = useState(() => {
@@ -80,12 +87,16 @@ export function BusySpinner({
   const retrySeconds = retryDeadline !== undefined && Number.isFinite(retryDeadline)
     ? Math.ceil(Math.max(0, retryDeadline - now) / 1_000)
     : undefined
-  const fullMessage = compaction
-    ? compaction.phase === "compact" ? "Compacting conversation…" : `Running ${compaction.phase} hooks…`
+  const fullMessage = compaction && compaction.phase !== "compact"
+    ? `Running ${compaction.phase} hooks…`
+    : completion ? "Conversation compacted"
+    : compaction ? "Compacting conversation…"
     : live?.retry
     ? `${retrySeconds === undefined ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${live.retry.attempt}/${live.retry.maxRetries})`
+    : live?.mode === "tool-input"
+    ? `Preparing ${live.latestTool?.trim() || "tool call"}…`
     : `${activeTask?.activeForm ?? activeTask?.subject ?? activeTodo?.content ?? verb}…`
-  const message = compaction && fullMessage.length > Math.max(1, columns - 7)
+  const message = compactPresentation && fullMessage.length > Math.max(1, columns - 7)
     ? `${fullMessage.slice(0, Math.max(0, columns - 8))}…`
     : fullMessage
   const leaderActiveTodo = leaderTodos.find((todo) => todo.status === "in_progress")
@@ -120,6 +131,9 @@ export function BusySpinner({
     }
   }, [mode])
 
+  // A slow post-summary history refresh must not restart the compact animation.
+  if (!completion && completed && compaction?.phase === "compact" && compaction.messageID === completed.messageID) return null
+
   if (leaderIsIdle && !foregroundedTeammate) {
     return (
       <Box flexDirection="column" width="100%" alignItems="flex-start">
@@ -147,19 +161,28 @@ export function BusySpinner({
         hasActiveTools={hasActiveTools}
         responseLengthRef={responseLengthRef}
         message={message}
-        loadingStartTimeRef={compaction ? compactStartRef : loadingStartTimeRef}
-        overrideColor={compaction ? "claudeBlue_FOR_SYSTEM_SPINNER" : undefined}
-        overrideShimmerColor={compaction ? "claudeBlueShimmer_FOR_SYSTEM_SPINNER" : undefined}
-        compactProgressActive={compaction?.phase === "compact" || compaction?.responding === true}
+        loadingStartTimeRef={compactPresentation ? compactStartRef : loadingStartTimeRef}
+        overrideColor={compactPresentation ? "claudeBlue_FOR_SYSTEM_SPINNER" : undefined}
+        overrideShimmerColor={compactPresentation ? "claudeBlueShimmer_FOR_SYSTEM_SPINNER" : undefined}
+        compactProgressActive={Boolean(completion) || (!completed && (compaction?.phase === "compact" || compaction?.responding === true))}
+        compactComplete={Boolean(completion)}
+        isCompacting={compactPresentation}
         verbose={verbose}
         columns={columns}
-        hasRunningTeammates={!compaction && runningTeammates.length > 0}
-        teammateTokens={compaction ? 0 : teammateTokens}
-        foregroundedTeammate={compaction ? undefined : foregroundedTeammate}
-        earliestTeammateStart={compaction ? undefined : earliestTeammateStart}
+        hasRunningTeammates={!compactPresentation && runningTeammates.length > 0}
+        teammateTokens={compactPresentation ? 0 : teammateTokens}
+        foregroundedTeammate={compactPresentation ? undefined : foregroundedTeammate}
+        earliestTeammateStart={compactPresentation ? undefined : earliestTeammateStart}
         leaderIsIdle={false}
-        thinkingStatus={compaction ? null : thinkingStatus}
+        thinkingStatus={compactPresentation ? null : thinkingStatus}
       />
+      {compaction && settings.spinnerTipsEnabled ? (
+        <Box width="100%" flexDirection="column">
+          <MessageResponse>
+            <Text dimColor>Tip: Use /permissions to pre-approve and pre-deny bash, edit, and MCP tools</Text>
+          </MessageResponse>
+        </Box>
+      ) : null}
       {showTeammateTree && runningTeammates.length > 0 ? (
         <TeammateSpinnerTree
           tasks={runningTeammates}

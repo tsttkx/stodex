@@ -1,7 +1,27 @@
 import { Box, getTheme, Text, useTheme } from "@anthropic/ink"
-import type { RGBColor } from "@anthropic/ink"
+import type { MessageBundle } from "./state"
 
-export function ContextProgress({ used, limit }: { used: number; limit: number }) {
+export function contextUsageMessage(messages: MessageBundle[]) {
+  // Stop at the latest successful compaction even when older provider usage exists.
+  return messages.findLast(
+    (message) =>
+      message.contextSummary !== undefined ||
+      (message.info.role === "assistant" &&
+        (message.info.summary
+          ? Boolean(message.info.finish && !message.info.error)
+          : message.info.tokens.input + message.info.tokens.cache.read + message.info.tokens.cache.write > 0)),
+  )
+}
+
+export function ContextProgress({
+  used,
+  limit,
+  estimated = false,
+}: {
+  used: number
+  limit: number
+  estimated?: boolean
+}) {
   const [themeName] = useTheme()
   const theme = getTheme(themeName)
   const percentage = limit > 0 ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0
@@ -9,31 +29,28 @@ export function ContextProgress({ used, limit }: { used: number; limit: number }
   const filled = Math.floor(lines / 5)
   const partial = lines % 5
   const ratio = limit > 0 ? used / limit : 0
-  const fillColor = ratio >= 0.9 ? "error" : ratio >= 0.7 ? "warning" : "suggestion"
+  const fill = grayscaleLevel(ratio >= 0.9 ? theme.error : ratio >= 0.7 ? theme.warning : theme.suggestion, 188)
+  const empty = grayscaleLevel(theme.rate_limit_empty, 84)
+  const partialFill = Math.round(empty + (fill - empty) * partial / 5)
 
   return (
     <Box flexShrink={0}>
-      <Text>
-        <Text color={fillColor}>{"▓".repeat(filled)}</Text>
-        {partial > 0 ? (
-          <Text color={blendThemeColor(theme.rate_limit_empty, theme[fillColor], partial / 5, fillColor)}>░</Text>
-        ) : null}
-        <Text color="rate_limit_empty">{"░".repeat(10 - filled - Number(partial > 0))}</Text>
-        <Text color={fillColor}> {percentage}%</Text>
+      <Text color={`rgb(${fill},${fill},${fill})`}>
+        <Text>{"▓".repeat(filled)}</Text>
+        {partial > 0 ? <Text color={`rgb(${partialFill},${partialFill},${partialFill})`}>░</Text> : null}
+        <Text color={`rgb(${empty},${empty},${empty})`}>{"░".repeat(10 - filled - Number(partial > 0))}</Text>
+        <Text>
+          {" "}
+          {estimated ? "~" : ""}
+          {percentage}%
+        </Text>
       </Text>
     </Box>
   )
 }
 
-function blendThemeColor(
-  from: string,
-  to: string,
-  ratio: number,
-  fallback: "suggestion" | "warning" | "error",
-): RGBColor | typeof fallback {
-  const start = from.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/)
-  const end = to.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/)
-  if (!start || !end) return fallback
-  const mix = (index: number) => Math.round(Number(start[index]) + (Number(end[index]) - Number(start[index])) * ratio)
-  return `rgb(${mix(1)},${mix(2)},${mix(3)})`
+function grayscaleLevel(color: string, fallback: number) {
+  const rgb = color.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/)
+  if (!rgb) return fallback
+  return Math.round(Number(rgb[1]) * 0.2126 + Number(rgb[2]) * 0.7152 + Number(rgb[3]) * 0.0722)
 }

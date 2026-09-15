@@ -17,6 +17,33 @@ export type Info = {
   exitCode?: number
   error?: string
   metadata?: Record<string, unknown>
+  settlement?: {
+    state: "pending" | "failed"
+    /** Local candidate until resolve succeeds; status remains running until commit. */
+    chosenStatus: Exclude<Status, "running">
+    error?: string
+  }
+}
+
+export type Settlement = {
+  /** Reconciles the local candidate with durable ownership; success is cached. */
+  resolve?: (candidate: Readonly<Info>) => Effect.Effect<Readonly<Info>, unknown>
+  /** Also runs after failed resolution; successful cleanup is not repeated. */
+  cleanup?: (chosen: Readonly<Info>) => Effect.Effect<void, unknown>
+  /** Must be idempotent: retries commit the same resolved result, never new work. */
+  persist: (chosen: Readonly<Info>) => Effect.Effect<void, unknown>
+}
+
+type SettlementState = {
+  handlers?: Settlement
+  chosen?: Info
+  observed: Deferred.Deferred<Info>
+  processing: boolean
+  resolved: boolean
+  closed: boolean
+  cancelled: boolean
+  cleaned: boolean
+  error?: string
 }
 
 type Active = {
@@ -32,6 +59,7 @@ type Active = {
   onPromote?: Effect.Effect<void>
   onCancel?: Effect.Effect<void>
   onComplete?: (info: Info) => Effect.Effect<void>
+  settlement?: SettlementState
 }
 
 type State = {
@@ -45,6 +73,8 @@ type FinishResult = {
   scope?: Scope.Closeable
   onCancel?: Effect.Effect<void>
   onComplete?: (info: Info) => Effect.Effect<void>
+  settlement?: { token: object; observed: Deferred.Deferred<Info> }
+  guarded?: boolean
 }
 
 type PromoteResult = {
@@ -64,6 +94,7 @@ type ExtendResult =
       tail: Deferred.Deferred<void>
       token: object
       sequence: number
+      guarded: boolean
     }
 
 export type StartInput = {
@@ -74,6 +105,8 @@ export type StartInput = {
   onPromote?: Effect.Effect<void>
   onCancel?: Effect.Effect<void>
   onComplete?: (info: Info) => Effect.Effect<void>
+  /** Opt-in commit barrier; ordinary jobs retain their existing completion order. */
+  settlement?: Settlement
   run: Effect.Effect<Result, unknown>
 }
 
@@ -93,6 +126,7 @@ export type WaitInput = {
 export type WaitResult = {
   info?: Info
   timedOut: boolean
+  settlementError?: string
 }
 
 export interface Interface {
@@ -105,6 +139,8 @@ export interface Interface {
   readonly waitForPromotion: (id: string) => Effect.Effect<Info>
   readonly promote: (id: string) => Effect.Effect<Info | undefined>
   readonly cancel: (id: string) => Effect.Effect<Info | undefined>
+  /** Retries settlement of the same chosen result without restarting work. */
+  readonly retrySettlement: (id: string) => Effect.Effect<Info | undefined>
   readonly forget: (id: string) => Effect.Effect<void>
 }
 
@@ -114,6 +150,15 @@ function snapshot(job: Active): Info {
   return {
     ...job.info,
     ...(job.info.metadata ? { metadata: { ...job.info.metadata } } : {}),
+    ...(job.settlement?.chosen
+      ? {
+          settlement: {
+            state: job.settlement.error === undefined ? "pending" as const : "failed" as const,
+            chosenStatus: job.settlement.chosen.status as Exclude<Status, "running">,
+            ...(job.settlement.error === undefined ? {} : { error: job.settlement.error }),
+          },
+        }
+      : {}),
   }
 }
 
@@ -135,6 +180,87 @@ export const make = Effect.gen(function* () {
     scope: yield* Scope.Scope,
   }
 
+  const commitSettlement = Effect.fn("BackgroundJob.commitSettlement")(function* (id: string, token: object) {
+    const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
+    const settlement = job?.settlement
+    if (!job || job.token !== token || !settlement?.chosen || !settlement.handlers || !settlement.processing) return
+    const candidate = settlement.chosen
+    const handlers = settlement.handlers
+    const mark = (stage: "closed" | "cancelled" | "cleaned") => SynchronizedRef.update(state.jobs, (jobs) => {
+      const current = jobs.get(id)
+      if (current?.token !== token || current.settlement?.observed !== settlement.observed) return jobs
+      return new Map(jobs).set(id, { ...current, settlement: { ...current.settlement, [stage]: true } })
+    })
+    const resolution = yield* Effect.gen(function* () {
+      if (state.scope.state._tag === "Closed")
+        return yield* Effect.fail(new Error("BackgroundJob owner scope closed before settlement completed"))
+      const chosen = !settlement.resolved && handlers.resolve
+        ? yield* handlers.resolve({ ...candidate })
+        : candidate
+      if (chosen.id !== id || !["completed", "error", "cancelled"].includes(chosen.status))
+        return yield* Effect.fail(new Error("Settlement must preserve the task ID and resolve a terminal result"))
+      yield* SynchronizedRef.update(state.jobs, (jobs) => {
+        const current = jobs.get(id)
+        if (current?.token !== token || current.settlement?.observed !== settlement.observed) return jobs
+        return new Map(jobs).set(id, { ...current, settlement: { ...current.settlement, chosen: { ...chosen }, resolved: true } })
+      })
+      return chosen
+    }).pipe(Effect.interruptible, Effect.exit)
+    const chosen = Exit.isSuccess(resolution) ? resolution.value : candidate
+    // Failed reconciliation must not prevent cancellation from reaching actual work.
+    const cleanup = yield* Effect.gen(function* () {
+      if (state.scope.state._tag === "Closed")
+        return yield* Effect.fail(new Error("BackgroundJob owner scope closed before settlement completed"))
+      if (!settlement.closed) {
+        yield* Scope.close(job.scope, Exit.void)
+        yield* mark("closed")
+      }
+      if (!settlement.cancelled) {
+        if (chosen.status === "cancelled" && job.onCancel) yield* job.onCancel
+        yield* mark("cancelled")
+      }
+      if (!settlement.cleaned) {
+        if (handlers.cleanup) yield* handlers.cleanup({ ...chosen })
+        yield* mark("cleaned")
+      }
+    }).pipe(Effect.interruptible, Effect.exit)
+    const exit = Exit.isFailure(resolution) ? resolution : Exit.isFailure(cleanup) ? cleanup
+      : yield* Effect.suspend(() => handlers.persist({ ...chosen })).pipe(Effect.interruptible, Effect.exit)
+    const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
+      const current = jobs.get(id)
+      if (current?.token !== token || current.settlement?.observed !== settlement.observed) return [{}, jobs]
+      if (Exit.isFailure(exit)) {
+        const next = {
+          ...current,
+          settlement: { ...current.settlement, processing: false, error: state.scope.state._tag === "Closed"
+            ? "BackgroundJob owner scope closed before settlement completed"
+            : errorText(Cause.squash(exit.cause)) },
+        }
+        return [{ info: snapshot(next), settlement: { token, observed: settlement.observed } }, new Map(jobs).set(id, next)]
+      }
+      const next = {
+        ...current,
+        info: chosen,
+        onCancel: undefined,
+        onComplete: undefined,
+        // Keep the identity marker while releasing callbacks and the chosen copy.
+        settlement: { ...current.settlement, handlers: undefined, chosen: undefined, processing: false },
+      }
+      return [{ info: snapshot(next), done: current.done, onComplete: current.onComplete,
+        settlement: { token, observed: settlement.observed } }, new Map(jobs).set(id, next)]
+    })
+    if (result.info && result.done) yield* Deferred.succeed(result.done, result.info)
+    if (result.info && result.settlement) yield* Deferred.succeed(result.settlement.observed, result.info)
+    if (result.info && result.onComplete)
+      yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
+  }, Effect.uninterruptible)
+
+  const launchSettlement = (id: string, token: object) => Effect.suspend(() =>
+    state.scope.state._tag === "Closed"
+      ? commitSettlement(id, token)
+      : commitSettlement(id, token).pipe(Effect.forkIn(state.scope), Effect.asVoid),
+  )
+
   const settle = Effect.fn("BackgroundJob.settle")(function* (
     id: string,
     token: object,
@@ -147,6 +273,7 @@ export const make = Effect.gen(function* () {
       if (!job) return [{}, jobs]
       if (job.token !== token) return [{}, jobs]
       if (job.info.status !== "running") return [{ info: snapshot(job) }, jobs]
+      if (job.settlement?.chosen) return [{ info: snapshot(job) }, jobs]
       const pending = job.pending - 1
       const output =
         Exit.isSuccess(exit) && (!job.output || sequence > job.output.sequence)
@@ -191,11 +318,26 @@ export const make = Effect.gen(function* () {
           ...(Exit.isFailure(exit) ? { error: errorText(Cause.squash(exit.cause)) } : {}),
         },
       }
+      if (job.settlement) {
+        const sealed = {
+          ...job,
+          onPromote: undefined,
+          pending: 0,
+          output,
+          settlement: { ...job.settlement, chosen: next.info, processing: true },
+        }
+        return [{ info: snapshot(sealed), settlement: { token, observed: job.settlement.observed } }, new Map(jobs).set(id, sealed)]
+      }
       return [
         { info: snapshot(next), done: job.done, scope: job.scope, onComplete: job.onComplete },
         new Map(jobs).set(id, next),
       ]
     })
+    if (result.settlement) {
+      // This finalizer must outlive the job fiber whose scope it closes.
+      yield* launchSettlement(id, result.settlement.token)
+      return result.info
+    }
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     if (result.info && result.onComplete)
       yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
@@ -211,7 +353,16 @@ export const make = Effect.gen(function* () {
     token: object,
     sequence: number,
     run: Effect.Effect<Result, unknown>,
+    guarded = false,
   ) {
+    if (guarded) return yield* run.pipe(
+      // onExit also runs when the owning scope interrupts the worker. A regular
+      // error handler can be skipped by that interruption before claiming a result.
+      Effect.onExit((exit) => settle(id, token, sequence, exit)),
+      Effect.exit,
+      Effect.asVoid,
+      Effect.forkIn(scope, { startImmediately: true }),
+    )
     return yield* run.pipe(
       Effect.matchCauseEffect({
         onSuccess: (output) => settle(id, token, sequence, Exit.succeed(output)),
@@ -259,11 +410,12 @@ export const make = Effect.gen(function* () {
         const done = yield* Deferred.make<Info>()
         const promoted = yield* Deferred.make<Info>()
         const tail = yield* Deferred.make<void>()
+        const observed = input.settlement ? yield* Deferred.make<Info>() : undefined
         const result = yield* SynchronizedRef.modifyEffect(
           state.jobs,
           Effect.fnUntraced(function* (jobs) {
             const existing = jobs.get(id)
-            if (existing?.info.status === "running") {
+            if (existing?.info.status === "running" || existing?.settlement) {
               return [{ info: snapshot(existing) }, jobs] as readonly [StartResult, Map<string, Active>]
             }
             const scope = yield* Scope.fork(state.scope, "parallel")
@@ -287,6 +439,9 @@ export const make = Effect.gen(function* () {
               onPromote: input.onPromote,
               onCancel: input.onCancel,
               onComplete: input.onComplete,
+              ...(input.settlement && observed ? {
+                settlement: { handlers: input.settlement, observed, processing: false, resolved: false, closed: false, cancelled: false, cleaned: false },
+              } : {}),
             }
             return [{ info: snapshot(job), scope, token }, new Map(jobs).set(id, job)] as readonly [
               StartResult,
@@ -301,6 +456,7 @@ export const make = Effect.gen(function* () {
             result.token,
             0,
             restore(input.run).pipe(Effect.ensuring(Deferred.succeed(tail, undefined))),
+            input.settlement !== undefined,
           )
         return result.info
       }),
@@ -315,9 +471,9 @@ export const make = Effect.gen(function* () {
           state.jobs,
           (jobs): readonly [ExtendResult, Map<string, Active>] => {
             const job = jobs.get(input.id)
-            if (!job || job.info.status !== "running") return [{ extended: false }, jobs]
+            if (!job || job.info.status !== "running" || job.settlement?.chosen) return [{ extended: false }, jobs]
             return [
-              { extended: true, previous: job.tail, scope: job.scope, tail, token: job.token, sequence: job.next },
+              { extended: true, previous: job.tail, scope: job.scope, tail, token: job.token, sequence: job.next, guarded: job.settlement !== undefined },
               new Map(jobs).set(input.id, {
                 ...job,
                 pending: job.pending + 1,
@@ -337,6 +493,7 @@ export const make = Effect.gen(function* () {
             Effect.andThen(restore(input.run)),
             Effect.ensuring(Deferred.succeed(result.tail, undefined)),
           ),
+          result.guarded,
         )
         return true
       }),
@@ -347,11 +504,18 @@ export const make = Effect.gen(function* () {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(input.id)
     if (!job) return { timedOut: false }
     if (job.info.status !== "running") return { info: snapshot(job), timedOut: false }
-    if (input.timeout === undefined) return { info: yield* Deferred.await(job.done), timedOut: false }
+    const result = (info: Info | undefined, timedOut: boolean): WaitResult => ({
+      info,
+      timedOut,
+      ...(info?.settlement?.state === "failed" ? { settlementError: info.settlement.error } : {}),
+    })
+    if (job.settlement?.error !== undefined) return result(snapshot(job), false)
+    const done = job.settlement?.observed ?? job.done
+    if (input.timeout === undefined) return result(yield* Deferred.await(done), false)
     if (input.timeout <= 0) return { info: snapshot(job), timedOut: true }
-    const info = yield* Deferred.await(job.done).pipe(Effect.timeoutOption(input.timeout))
-    if (info._tag === "Some") return { info: info.value, timedOut: false }
-    return { info: yield* get(input.id), timedOut: true }
+    const info = yield* Deferred.await(done).pipe(Effect.timeoutOption(input.timeout))
+    if (info._tag === "Some") return result(info.value, false)
+    return result(yield* get(input.id), true)
   })
 
   const waitForPromotion: Interface["waitForPromotion"] = Effect.fn("BackgroundJob.waitForPromotion")(function* (id) {
@@ -366,7 +530,7 @@ export const make = Effect.gen(function* () {
       state.jobs,
       Effect.fnUntraced(function* (jobs) {
         const job = jobs.get(id)
-        if (!job || job.info.status !== "running") return [{}, jobs] as readonly [PromoteResult, Map<string, Active>]
+        if (!job || job.info.status !== "running" || job.settlement?.chosen) return [{}, jobs] as readonly [PromoteResult, Map<string, Active>]
         if (job.info.metadata?.background === true)
           return [{ info: snapshot(job) }, jobs] as readonly [PromoteResult, Map<string, Active>]
         const next = {
@@ -388,11 +552,60 @@ export const make = Effect.gen(function* () {
     return result.info
   })
 
+  const cancelSettlement = Effect.fn("BackgroundJob.cancelSettlement")((id: string) =>
+    Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      const completed_at = yield* Clock.currentTimeMillis
+      const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
+        const job = jobs.get(id)
+        if (!job) return [{}, jobs]
+        if (!job.settlement || job.info.status !== "running" || job.settlement.chosen)
+          return [{ info: snapshot(job) }, jobs]
+        const next = {
+          ...job,
+          onPromote: undefined,
+          pending: 0,
+          settlement: { ...job.settlement, processing: true, chosen: {
+            ...job.info,
+            status: "cancelled" as const,
+            completed_at,
+            ...(job.output ? { output: job.output.text } : {}),
+          } },
+        }
+        return [{ info: snapshot(next), settlement: { token: job.token, observed: job.settlement.observed } }, new Map(jobs).set(id, next)]
+      })
+      if (!result.settlement) return result.info
+      yield* launchSettlement(id, result.settlement.token)
+      return yield* restore(Deferred.await(result.settlement.observed))
+    })),
+  )
+
+  const retrySettlement: Interface["retrySettlement"] = Effect.fn("BackgroundJob.retrySettlement")((id) =>
+    Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      const observed = yield* Deferred.make<Info>()
+      const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
+        const job = jobs.get(id)
+        if (!job) return [{}, jobs]
+        if (!job.settlement?.chosen || state.scope.state._tag === "Closed") return [{ info: snapshot(job) }, jobs]
+        if (job.settlement.processing)
+          return [{ settlement: { token: job.token, observed: job.settlement.observed } }, jobs]
+        const next = {
+          ...job,
+          settlement: { ...job.settlement, observed, processing: true, error: undefined },
+        }
+        return [{ guarded: true, settlement: { token: job.token, observed } }, new Map(jobs).set(id, next)]
+      })
+      if (!result.settlement) return result.info
+      if (result.guarded) yield* launchSettlement(id, result.settlement.token)
+      return yield* restore(Deferred.await(result.settlement.observed))
+    })),
+  )
+
   const cancel: Interface["cancel"] = Effect.fn("BackgroundJob.cancel")(function* (id) {
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
       const job = jobs.get(id)
       if (!job) return [{}, jobs]
+      if (job.settlement) return [{ guarded: true }, jobs]
       if (job.info.status !== "running") return [{ info: snapshot(job) }, jobs]
       const next = {
         ...job,
@@ -411,6 +624,7 @@ export const make = Effect.gen(function* () {
         new Map(jobs).set(id, next),
       ]
     })
+    if (result.guarded) return yield* cancelSettlement(id)
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
     if (result.onCancel) yield* result.onCancel
@@ -421,12 +635,12 @@ export const make = Effect.gen(function* () {
 
   const forget: Interface["forget"] = (id) =>
     SynchronizedRef.update(state.jobs, (jobs) => {
-      if (!jobs.has(id) || jobs.get(id)?.info.status === "running") return jobs
+      if (!jobs.has(id) || jobs.get(id)?.info.status === "running" || jobs.get(id)?.settlement) return jobs
       const next = new Map(jobs)
       next.delete(id)
       return next
     })
-  return Service.of({ list, get, updateMetadata, start, extend, wait, waitForPromotion, promote, cancel, forget })
+  return Service.of({ list, get, updateMetadata, start, extend, wait, waitForPromotion, promote, cancel, retrySettlement, forget })
 })
 
 const layer = Layer.effect(Service, make)

@@ -146,6 +146,27 @@ export default {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_agent_task_input\` (
+          \`input_id\` text PRIMARY KEY,
+          \`task_id\` text NOT NULL,
+          \`parent_session_id\` text NOT NULL,
+          \`assistant_message_id\` text NOT NULL,
+          \`tool_call_id\` text NOT NULL,
+          \`data\` text NOT NULL,
+          CONSTRAINT \`fk_session_agent_task_input_task_id_session_agent_task_task_id_fk\` FOREIGN KEY (\`task_id\`) REFERENCES \`session_agent_task\`(\`task_id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`session_agent_task\` (
+          \`task_id\` text PRIMARY KEY,
+          \`child_id\` text NOT NULL,
+          \`parent_session_id\` text NOT NULL,
+          \`state\` text NOT NULL,
+          \`data\` text NOT NULL,
+          CONSTRAINT \`fk_session_agent_task_parent_session_id_session_id_fk\` FOREIGN KEY (\`parent_session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_context_epoch\` (
           \`session_id\` text PRIMARY KEY,
           \`baseline\` text NOT NULL,
@@ -162,6 +183,8 @@ export default {
           \`delivery\` text NOT NULL,
           \`admitted_seq\` integer NOT NULL,
           \`promoted_seq\` integer,
+          \`agent_task_id\` text,
+          \`cancelled_seq\` integer,
           \`time_created\` integer NOT NULL,
           CONSTRAINT \`fk_session_input_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
         );
@@ -247,13 +270,25 @@ export default {
       yield* tx.run(`CREATE INDEX \`part_message_id_id_idx\` ON \`part\` (\`message_id\`,\`id\`);`)
       yield* tx.run(`CREATE INDEX \`part_session_idx\` ON \`part\` (\`session_id\`);`)
       yield* tx.run(
-        `CREATE INDEX \`session_input_session_pending_delivery_seq_idx\` ON \`session_input\` (\`session_id\`,\`promoted_seq\`,\`delivery\`,\`admitted_seq\`);`,
+        `CREATE UNIQUE INDEX \`session_agent_task_input_source_idx\` ON \`session_agent_task_input\` (\`parent_session_id\`,\`assistant_message_id\`,\`tool_call_id\`);`,
+      )
+      yield* tx.run(`CREATE INDEX \`session_agent_task_input_task_idx\` ON \`session_agent_task_input\` (\`task_id\`);`)
+      yield* tx.run(`CREATE INDEX \`session_agent_task_parent_idx\` ON \`session_agent_task\` (\`parent_session_id\`);`)
+      yield* tx.run(`CREATE INDEX \`session_agent_task_child_idx\` ON \`session_agent_task\` (\`child_id\`);`)
+      yield* tx.run(
+        `CREATE UNIQUE INDEX \`session_agent_task_active_child_idx\` ON \`session_agent_task\` (\`child_id\`) WHERE "session_agent_task"."state" != 'settled';`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_input_session_pending_delivery_seq_idx\` ON \`session_input\` (\`session_id\`,\`promoted_seq\`,\`cancelled_seq\`,\`delivery\`,\`admitted_seq\`);`,
       )
       yield* tx.run(
         `CREATE UNIQUE INDEX \`session_input_session_admitted_seq_idx\` ON \`session_input\` (\`session_id\`,\`admitted_seq\`);`,
       )
       yield* tx.run(
         `CREATE UNIQUE INDEX \`session_input_session_promoted_seq_idx\` ON \`session_input\` (\`session_id\`,\`promoted_seq\`);`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_input_agent_task_idx\` ON \`session_input\` (\`agent_task_id\`,\`promoted_seq\`,\`cancelled_seq\`);`,
       )
       yield* tx.run(
         `CREATE UNIQUE INDEX \`session_message_session_seq_idx\` ON \`session_message\` (\`session_id\`,\`seq\`);`,

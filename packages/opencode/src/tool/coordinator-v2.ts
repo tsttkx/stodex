@@ -2,6 +2,7 @@ import { Cause, Effect, JsonSchema, Layer, Schema } from "effect"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { TaskTool } from "@opencode-ai/core/tool/task"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { TeamStore } from "@opencode-ai/core/team-store"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { Location } from "@opencode-ai/core/location"
 import { Tool as CoreTool } from "@opencode-ai/core/tool/tool"
@@ -276,6 +277,7 @@ export const node = (input: AdapterInput) =>
       AgentV2.node,
       TaskTool.node,
       SessionStore.node,
+      TeamStore.node,
     ],
   })
 

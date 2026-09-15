@@ -1,4 +1,4 @@
-import { Box, Byline, getTheme, ProgressBar, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
+import { Box, Byline, getTheme, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
 import type { RGBColor } from "@anthropic/ink"
 import figures from "figures"
 import React, { useMemo, useRef } from "react"
@@ -36,6 +36,8 @@ export function SpinnerAnimationRow({
   overrideColor,
   overrideShimmerColor,
   compactProgressActive = false,
+  compactComplete = false,
+  isCompacting = compactProgressActive || compactComplete,
 }: {
   mode: SpinnerMode
   hasActiveTools: boolean
@@ -54,6 +56,8 @@ export function SpinnerAnimationRow({
   overrideColor?: keyof Theme
   overrideShimmerColor?: keyof Theme
   compactProgressActive?: boolean
+  compactComplete?: boolean
+  isCompacting?: boolean
 }) {
   const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50)
   const now = Date.now()
@@ -71,12 +75,12 @@ export function SpinnerAnimationRow({
   const frame = reducedMotion ? 0 : Math.floor(time / 120)
   const messageWidth = useMemo(() => stringWidth(message), [message])
   const cycleLength = messageWidth + 20
-  const cyclePosition = Math.floor(time / (mode === "requesting" ? 50 : 200))
+  const cyclePosition = Math.floor(time / (isCompacting ? 100 : mode === "requesting" ? 50 : 200))
   const glimmerIndex = reducedMotion
     ? -100
-    : isStalled
+    : isStalled && !isCompacting
       ? -100
-      : mode === "requesting"
+      : isCompacting || mode === "requesting"
         ? cyclePosition % cycleLength - 10
         : messageWidth + 10 - cyclePosition % cycleLength
   const flashOpacity = reducedMotion || mode !== "tool-use"
@@ -153,12 +157,30 @@ export function SpinnerAnimationRow({
       : <><Text dimColor>(</Text><Byline>{parts}</Byline><Text dimColor>)</Text></>
   ) : null
 
-  // CCB's compact spinner estimates progress from streamed summary tokens.
-  // Keep the estimate below completion even when the rounded curve would reach 100%.
-  const compactRatio = compactProgressActive
-    ? Math.min(0.99, 1 - Math.exp(-Math.round(tokenCounterRef.current / 4) / 1200))
-    : 0
-  const compactBarWidth = Math.max(1, Math.min(30, Math.max(10, columns - 20), columns - 7))
+  // Only real output advances the estimate. Animate the ratio over elapsed time
+  // so a large chunk takes the same time to catch up as a small one.
+  const compactActive = compactProgressActive || compactComplete
+  const compactTarget = compactComplete ? 1 : compactProgressActive
+    ? Math.min(0.99, 1 - Math.exp(-Math.round(currentResponseLength / 4) / 1200)) : 0
+  const compactTransition = useRef({
+    source: responseLengthRef, length: currentResponseLength, active: false, complete: false,
+    from: 0, target: 0, startedAt: time,
+  })
+  const previous = compactTransition.current
+  const resetCompact = previous.source !== responseLengthRef || currentResponseLength < previous.length ||
+    (compactActive && !previous.active) || (previous.complete && !compactComplete)
+  const fraction = Math.min(1, Math.max(0, time - previous.startedAt) / (previous.complete ? 650 : 450))
+  const compactRatio = reducedMotion ? compactTarget : resetCompact ? 0
+    : previous.from + (previous.target - previous.from) * (1 - (1 - fraction) ** 3)
+  const targetChanged = resetCompact || previous.target !== compactTarget
+  compactTransition.current = {
+    source: responseLengthRef, length: currentResponseLength, active: compactActive, complete: compactComplete,
+    from: targetChanged ? compactRatio : previous.from,
+    target: compactTarget,
+    startedAt: targetChanged ? time : previous.startedAt,
+  }
+  const compactBarWidth = Math.max(1, Math.min(40, columns - 10))
+  const compactFilledWidth = Math.min(compactComplete ? compactBarWidth : compactBarWidth - 1, Math.round(compactRatio * compactBarWidth))
   const spinnerRow = (
     <Box ref={viewportRef} flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
       <SpinnerGlyph
@@ -168,26 +190,29 @@ export function SpinnerAnimationRow({
         reducedMotion={reducedMotion}
         time={time}
       />
-      <GlimmerMessage
-        message={message}
-        mode={mode}
-        messageColor={overrideColor ?? "claude"}
-        shimmerColor={overrideShimmerColor ?? "claudeShimmer"}
-        glimmerIndex={glimmerIndex}
-        flashOpacity={flashOpacity}
-        stalledIntensity={overrideColor ? 0 : stalledIntensity}
-      />
-      {status}
+      <Text italic={isCompacting}>
+        <GlimmerMessage
+          message={message}
+          mode={isCompacting ? "requesting" : mode}
+          messageColor={overrideColor ?? "claude"}
+          shimmerColor={overrideShimmerColor ?? "claudeShimmer"}
+          glimmerIndex={glimmerIndex}
+          flashOpacity={flashOpacity}
+          stalledIntensity={overrideColor ? 0 : stalledIntensity}
+        />
+      </Text>
+      {isCompacting ? null : status}
     </Box>
   )
 
-  if (!compactProgressActive) return spinnerRow
+  if (!compactActive) return spinnerRow
 
   return (
     <Box flexDirection="column" width="100%">
       {spinnerRow}
       <Box flexDirection="row" marginLeft={2}>
-        <ProgressBar ratio={compactRatio} width={compactBarWidth} fillColor={overrideColor ?? "claude"} />
+        <Text color="text">{"▰".repeat(compactFilledWidth)}</Text>
+        <Text color="inactive">{"▱".repeat(compactBarWidth - compactFilledWidth)}</Text>
         <Text dimColor> {Math.round(compactRatio * 100)}%</Text>
       </Box>
     </Box>

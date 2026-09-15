@@ -9,6 +9,8 @@ import { ModelV2 } from "../model"
 import { SessionShell } from "./shell"
 
 export interface Interface {
+  /** Register observation before admitting an ordinary Task's first input. Does not start execution. */
+  readonly prepareTask?: (input: { readonly sessionID: SessionSchema.ID; readonly taskID: string }) => Effect.Effect<TaskObservation, SessionRunner.RunError>
   readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
   /** Snapshots active execution owned by this process. */
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
@@ -19,6 +21,7 @@ export interface Interface {
   /** Serializes one manual compaction after current Session work. */
   readonly compact: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly requestID?: string
     readonly customInstructions?: string
     readonly model?: ModelV2.Ref
     readonly reason?: "auto" | "manual"
@@ -31,6 +34,16 @@ export interface Interface {
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Interrupt active work owned by this process. Idle interruption is a no-op. */
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+}
+
+export interface TaskObservation {
+  /** Called after durable input admission; registration alone cannot start provider work. */
+  readonly activate: Effect.Effect<void>
+  readonly wait: Effect.Effect<SessionRunner.QueryResult, SessionRunner.RunError>
+  /** The capability is valid only for this logical Task, including successor drains. */
+  readonly interrupt: Effect.Effect<void>
+  /** Release only after the task's execution and lifecycle cleanup have finished. */
+  readonly release: Effect.Effect<void>
 }
 
 /** Routes execution from a Session ID to the runner owned by that Session's Location. */

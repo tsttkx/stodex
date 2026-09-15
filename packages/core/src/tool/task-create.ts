@@ -26,7 +26,7 @@ const layer = Layer.effectDiscard(
     const hooks = yield* Hook.Service
     yield* tools.register({
       [name]: Tool.make({
-        description: "Create a task in the current task list.",
+        description: "Create a pending task in the current task list for multi-step work. Reuse existing tasks when resuming work. After creation, use TaskUpdate to mark it in_progress before starting or delegating it, and update it as its work and verification finish. Creating or completing a background Agent does not update this task automatically.",
         searchHint: "create a task in the task list",
         shouldDefer: true,
         input: Input,

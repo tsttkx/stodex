@@ -16,12 +16,14 @@ import type {
   Message,
   UserMessage,
 } from '../types/message.js'
+import type { Attachment } from '../types/attachment.js'
 import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
 import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from './message-text.js'
 import { ERROR_MESSAGE_USER_ABORT } from './ui-boundary.js'
 import { isInterruptedMessage } from '../../src-ink/messages/InterruptedByUser.js'
 import { presentationToolName } from './presentation-tools.js'
 import { normalizeWebSearchResult } from './web-search-result.js'
+import type { OrdinaryAgentMessage } from '../components/messages/UserTeammateMessage.js'
 
 export type ClaudeMessageAdapterResult = {
   messages: Message[]
@@ -136,15 +138,15 @@ function isFinalizedClaudeMessage(bundle: MessageBundle): boolean {
 }
 
 function adaptBundle(source: MessageBundle): AdaptedBundle {
-  const memory = adaptMemoryAttachments(source)
-  const bundle = memory.parts.size > 0
-    ? { ...source, parts: source.parts.filter(part => !memory.parts.has(part)) }
+  const attachments = adaptContextAttachments(source)
+  const bundle = attachments.parts.size > 0
+    ? { ...source, parts: source.parts.filter(part => !attachments.parts.has(part)) }
     : source
   if (bundle.info.role === 'user') {
     const messages = bundle.parts.length > 0 ? [adaptUserBundle(bundle)] : []
     return {
-      messages: [...messages, ...memory.messages],
-      primary: messages[0] ?? memory.messages[0],
+      messages: [...messages, ...attachments.messages],
+      primary: messages[0] ?? attachments.messages[0],
       toolNames: [],
       inProgressToolUseIDs: [],
     }
@@ -175,25 +177,38 @@ function adaptBundle(source: MessageBundle): AdaptedBundle {
     } }]
   })
   const assistant = adaptAssistantBundle(completions.length ? { ...bundle, parts: bundle.parts.filter(part => !completions.some(item => item.part === part)) } : bundle, inProgressToolUseIDs, toolNames)
-  const messages = memory.parts.size > 0 && assistant.message.message.content.length === 0
-    ? []
-    : splitAssistantMessage(assistant.message)
-  const primary = messages[0] ?? memory.messages[0]
+  const messages = splitAssistantMessage(assistant.message)
+  const primary = messages[0] ?? attachments.messages[0] ?? assistant.progress[0] ?? completions[0]?.message
   return {
-    messages: [...messages, ...assistant.results, ...assistant.progress, ...memory.messages, ...completions.map(item => item.message)],
+    messages: [...messages, ...assistant.results, ...assistant.progress, ...attachments.messages, ...completions.map(item => item.message)],
     primary,
     toolNames: [...toolNames],
     inProgressToolUseIDs: [...inProgressToolUseIDs],
   }
 }
 
-/** Map Stodex's durable memory metadata to Claude's native attachment UI. */
-function adaptMemoryAttachments(bundle: MessageBundle) {
+/** Map durable context metadata to Claude's native attachment UI. */
+function adaptContextAttachments(bundle: MessageBundle) {
   const parts = new Set<Part>()
   const messages: Message[] = []
   const memories: Array<{ path: string; content: string; mtimeMs: number }> = []
   for (const part of bundle.parts) {
     if (part.type !== 'text' || !part.synthetic) continue
+    if (part.metadata?.compactionAttachmentPart !== undefined || part.metadata?.compactionAttachment !== undefined) {
+      // A restored file can span several model messages. Only its final
+      // metadata carries the attachment; the wrappers are never UI prose.
+      parts.add(part)
+      const attachment = isRecord(part.metadata.compactionAttachment)
+        ? adaptCompactionAttachment(part.metadata.compactionAttachment)
+        : undefined
+      if (attachment) messages.push({
+        type: 'attachment',
+        uuid: stableUUID(`compaction-attachment:${bundle.info.id}:${part.id}`),
+        timestamp: new Date(bundle.info.time.created).toISOString(),
+        attachment,
+      })
+      continue
+    }
     const nested = part.metadata?.nestedMemory
     const memoryPath = part.metadata?.memoryRelevantPath
     if (typeof memoryPath === 'string' && memoryPath.length > 0) {
@@ -244,6 +259,44 @@ function adaptMemoryAttachments(bundle: MessageBundle) {
   return { parts, messages }
 }
 
+function adaptCompactionAttachment(attachment: Record<string, unknown>): Attachment | undefined {
+  if ((attachment.type === 'file' || attachment.type === 'compact_file_reference') &&
+    typeof attachment.filename === 'string' && attachment.filename.length > 0) {
+    const result = isRecord(attachment.result) ? attachment.result : undefined
+    const value = result?.type === 'json' && isRecord(result.value) ? result.value : undefined
+    const content = typeof value?.content === 'string' && value.encoding !== 'base64'
+      ? value.content
+      : result?.type === 'text' && typeof result.value === 'string' && !result.value.trimStart().startsWith('<persisted-output>')
+        ? result.value
+        : undefined
+    if (attachment.type === 'file' && content !== undefined) {
+      const lines = content.length === 0 ? 0 : content.split(/\r\n|\r|\n/).length
+      return {
+        type: 'file',
+        filename: attachment.filename,
+        displayPath: attachment.filename,
+        content: { type: 'text', file: {
+          filePath: attachment.filename, content, numLines: lines, startLine: 1, totalLines: lines,
+        } },
+      }
+    }
+    // Persisted output previews and binary payloads do not provide a text
+    // line count. Keep CCB's file reference instead of presenting their JSON.
+    return { type: 'compact_file_reference', filename: attachment.filename, displayPath: attachment.filename }
+  }
+  if (attachment.type === 'plan_file_reference' && typeof attachment.planFilePath === 'string' &&
+    typeof attachment.planContent === 'string') {
+    return { type: 'plan_file_reference', planFilePath: attachment.planFilePath, planContent: attachment.planContent }
+  }
+  if (attachment.type === 'invoked_skills' && Array.isArray(attachment.skills)) {
+    const skills = attachment.skills.flatMap(skill => isRecord(skill) && typeof skill.name === 'string' &&
+      typeof skill.path === 'string' && typeof skill.content === 'string'
+      ? [{ name: skill.name, path: skill.path, content: skill.content }]
+      : [])
+    if (skills.length > 0) return { type: 'invoked_skills', skills }
+  }
+}
+
 /**
  * CCB's grouping and read/search collapse operate on one tool_use per
  * assistant message. V2 bundles can contain explanatory text and several
@@ -251,6 +304,7 @@ function adaptMemoryAttachments(bundle: MessageBundle) {
  * this boundary while keeping the durable bundle unchanged.
  */
 function splitAssistantMessage(message: AssistantMessage): AssistantMessage[] {
+  if (message.message.content.length === 0) return []
   if (!message.message.content.some((content) => content.type === 'tool_use')) {
     return [message]
   }
@@ -267,7 +321,13 @@ function splitAssistantMessage(message: AssistantMessage): AssistantMessage[] {
 
 function adaptUserBundle(bundle: MessageBundle): UserMessage {
   const content: ContentBlockParam[] = bundle.parts.flatMap(part => {
-    if (part.type === 'text') return [{ type: 'text' as const, text: part.text.startsWith('# /loop — schedule a recurring prompt\n') ? `/loop ${part.text.slice(part.text.lastIndexOf('\n## Input\n\n') + 11)}` : part.text }]
+    if (part.type === 'text') {
+      const ordinary = ordinaryAgentMessage(part)
+      return [{ type: 'text' as const,
+        text: ordinary?.message ?? (part.text.startsWith('# /loop — schedule a recurring prompt\n') ? `/loop ${part.text.slice(part.text.lastIndexOf('\n## Input\n\n') + 11)}` : part.text),
+        ...(ordinary ? { stodexAgentMessage: ordinary } : {}),
+      }]
+    }
     if (part.type === 'file') return fileContent(part)
     if (part.type === 'subtask') {
       return [{ type: 'text' as const, text: part.prompt || `${part.agent} · ${part.description}` }]
@@ -307,6 +367,10 @@ function adaptAssistantBundle(
 
   for (const part of bundle.parts) {
     if (part.type === 'text') {
+      if (part.synthetic && isRecord(part.metadata?.compactionFailure) && part.text.trim()) {
+        progress.push(systemMessage(bundle, part.id, 'informational', part.text, 'error'))
+        continue
+      }
       const task = parseTaskEnvelope(part.text)
       if (task) {
         const toolID = stableToolID(`task:${bundle.info.id}:${part.id}`)
@@ -343,7 +407,7 @@ function adaptAssistantBundle(
       // memory state remains durable in the backend, so only the UI projection
       // is suppressed at this boundary.
       if (
-        part.text &&
+        part.text.trim() &&
         part.text.trim() !== '<internal-placeholder>' &&
         !part.ignored &&
         !isBackgroundMemoryNotification(part.metadata)
@@ -549,6 +613,22 @@ function assistantError(bundle: MessageBundle): string | undefined {
       : ERROR_MESSAGE_USER_ABORT
   }
   return message
+}
+
+function ordinaryAgentMessage(part: Extract<Part, { type: 'text' }>): OrdinaryAgentMessage | undefined {
+  const origin = part.metadata?.origin
+  if (part.metadata?.ordinaryTaskProgress !== true || !isRecord(origin) || origin.kind !== 'agent-message' ||
+    typeof origin.sessionID !== 'string' || !origin.sessionID || typeof origin.taskID !== 'string' || !origin.taskID) return
+  const envelope = part.text.trim().match(/^<agent-message>\s*([\s\S]*)\s*<\/agent-message>$/)
+  if (!envelope?.[1]) return
+  const parsed = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(envelope[1])
+  if (parsed._tag === 'None' || !isRecord(parsed.value)) return
+  const value = parsed.value
+  if (!isRecord(value.from) || value.from.agentId !== origin.sessionID || value.from.taskID !== origin.taskID ||
+    typeof value.from.name !== 'string' || !value.from.name.trim() ||
+    typeof value.message !== 'string' || !value.message.trim() ||
+    (value.summary !== undefined && typeof value.summary !== 'string')) return
+  return { name: value.from.name, message: value.message, ...(typeof value.summary === 'string' ? { summary: value.summary } : {}) }
 }
 
 function isInterruptedTool(part: PartTool) {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { getTheme, instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
-import type { GlobalEvent } from "@opencode-ai/sdk/v2"
+import type { GlobalEvent, SessionMessage } from "@opencode-ai/sdk/v2"
 import chalk from "chalk"
 import figures from "figures"
 import React from "react"
@@ -18,8 +18,9 @@ import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 import { getExternalEditor } from "../src-claude/utils/editor"
 import { TuiConfig } from "../src-ink/config"
 import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
-import { AppStateProvider, useAppState } from "../src-ink/state"
+import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
+import { buildTaskViewModel } from "../src-ink/tasks/model"
 import type { PermissionMode } from "../src-ink/permission-mode"
 import type { TuiInput } from "../src-ink/types"
 
@@ -77,6 +78,766 @@ test("the real app tree renders the full-width CCB status line and inline slash 
     harness.instance.cleanup()
   }
 })
+
+test.each(["send", "queue", "command", "help", "switch", "clear"])("temporary footer errors clear on a valid entry: %s", async (entry) => {
+  const current = session("temporary-error-entry", "Error entry")
+  const other = session("temporary-error-other", "Other session")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  let submitted = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, other])
+      if (pathname === "/command") return Response.json([{ name: "transient-check", template: "Check the task", hints: [] }])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [{
+        type: "assistant", id: "historical-error", agent: "general", model: { providerID: "test", id: "model" },
+        content: [], time: { created: 1, completed: 2 }, error: { type: "unknown", message: "HISTORICAL_PROVIDER_ERROR" },
+      }], cursor: {} })
+      if ((pathname === `/api/session/${current.id}/prompt` || pathname === `/session/${current.id}/command`) && value.method === "POST") {
+        submitted = true
+        if (entry === "queue") expect((await value.json() as { delivery: string }).delivery).toBe("queue")
+        return Response.json({})
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
+    emit({ payload: { type: "session.error", properties: {
+      sessionID: current.id, error: { name: "UnknownError", data: { message: "CURRENT_HTTP_503" } },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("CURRENT_HTTP_503"))
+    await harness.appActions()!.send("   ")
+    expect(harness.appState()?.error).toBe("CURRENT_HTTP_503")
+    if (entry === "queue") await harness.appActions()!.send("A valid queued continuation", undefined, "queue")
+    if (entry === "switch") await harness.appActions()!.openSession(other.id)
+    if (entry !== "queue" && entry !== "switch") {
+      const command = entry === "send" ? "A valid continuation" : entry === "command" ? "/transient-check" : entry === "help" ? "/help" : "/clear"
+      for (const character of command) harness.stdin.write(character)
+      harness.stdin.write("\r")
+    }
+    if (["send", "queue", "command"].includes(entry)) await waitFor(() => submitted)
+    if (entry === "clear") await waitFor(() => harness.appState()?.sessionID === undefined)
+    await Bun.sleep(100)
+    expect(harness.appState()?.error).toBeUndefined()
+    expect(frontScreen(harness)).not.toContain("CURRENT_HTTP_503")
+    expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === "historical-error")?.info).toMatchObject({
+      role: "assistant", error: { name: "APIError", data: { message: "HISTORICAL_PROVIDER_ERROR" } },
+    })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch", "new"].map(replacement => ({ operation, replacement }))))(
+  "temporary footer error ignores late $operation failure after $replacement but shows the current failure",
+  async ({ operation, replacement }) => {
+    const current = session("temporary-error-old", "Old operation")
+    const other = session("temporary-error-current", "Current operation")
+    const oldResponse = Promise.withResolvers<Response>()
+    const currentResponse = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let oldStarted = false
+    let currentStarted = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id }, trackState: true, trackActions: true,
+      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json(value.method === "POST" ? other : [current, other])
+        if (pathname === "/command") return Response.json([{ name: "deferred-command", template: "Run deferred command", hints: [] }])
+        if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
+        if (pathname === `/session/${other.id}/message`) return Response.json([userMessage(other.id, "Current task")])
+        if (pathname.endsWith("/prompt") && value.method === "POST") {
+          const body = await value.json() as { prompt: { text: string } }
+          if (body.prompt.text === "OLD_REQUEST") {
+            oldStarted = true
+            return oldResponse.promise
+          }
+          if (body.prompt.text === "CURRENT_REQUEST") {
+            currentStarted = true
+            return currentResponse.promise
+          }
+        }
+        if ((pathname === `/session/${current.id}/command` || pathname === `/api/session/${current.id}/compact`) && value.method === "POST") {
+          oldStarted = true
+          return oldResponse.promise
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
+      const oldWork = operation === "compact" ? harness.appActions()!.compact()
+        : harness.appActions()!.send(operation === "command" ? "/deferred-command" : "OLD_REQUEST")
+      await waitFor(() => oldStarted)
+      if (replacement === "switch") await harness.appActions()!.openSession(other.id)
+      if (replacement === "new") harness.appActions()!.newSession()
+      await harness.appActions()!.send("CURRENT_REQUEST")
+      oldResponse.resolve(Response.json({ message: "OLD_REQUEST_HTTP_503" }, { status: 503 }))
+      await oldWork
+      await waitFor(() => currentStarted)
+      await Bun.sleep(100)
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toContain("OLD_REQUEST_HTTP_503")
+      expect(harness.appState()?.sessionID).toBe(replacement === "send" ? current.id : other.id)
+      currentResponse.resolve(Response.json({ message: "CURRENT_REQUEST_HTTP_503" }, { status: 503 }))
+      await waitForFrame(harness, frame => frame.includes("CURRENT_REQUEST_HTTP_503"))
+      expect(harness.appState()?.error).toContain("CURRENT_REQUEST_HTTP_503")
+      emit({ payload: { type: "session.status", properties: {
+        sessionID: replacement === "send" ? current.id : other.id, status: { type: "idle" },
+      } } })
+      await Bun.sleep(100)
+      expect(harness.appState()?.error).toContain("CURRENT_REQUEST_HTTP_503")
+    } finally {
+      oldResponse.resolve(Response.json({}))
+      currentResponse.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }, 15_000,
+)
+
+test.each(["create", "permission", "variant", "abort"].flatMap(operation => [false, true].map(switched => ({ operation, switched }))))(
+  "temporary footer error scopes $operation failure to its initiating view (switched: $switched)",
+  async ({ operation, switched }) => {
+    const current = session("temporary-error-settings", "Settings operation")
+    const other = session("temporary-error-destination", "Destination session")
+    const response = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let armed = false
+    let requested = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: operation === "create" ? undefined : { sessionID: current.id }, trackState: true, trackActions: true,
+      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (armed && (
+          (operation === "create" && pathname === "/session" && value.method === "POST") ||
+          (operation === "permission" && pathname === `/session/${current.id}` && value.method === "PATCH") ||
+          (operation === "variant" && pathname === `/api/session/${current.id}/model`) ||
+          (operation === "abort" && pathname === `/session/${current.id}/abort`)
+        )) {
+          requested = true
+          return response.promise
+        }
+        if (operation === "abort" && pathname === `/api/session/${current.id}/interrupt`)
+          return Response.json({ message: "Native interruption unavailable" }, { status: 503 })
+        if (pathname === "/session") return Response.json([current, other])
+        if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
+        if (pathname === `/session/${other.id}/message`) return Response.json([userMessage(other.id, "Destination task")])
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      armed = true
+      const work = operation === "create" ? harness.appActions()!.send("CREATE_REQUEST")
+        : operation === "permission" ? harness.appActions()!.setPermissionMode("acceptEdits")
+          : operation === "variant" ? harness.appActions()!.setVariant("high")
+            : harness.appActions()!.abort()
+      await waitFor(() => requested)
+      if (switched) await harness.appActions()!.openSession(other.id)
+      response.resolve(Response.json({ message: "SCOPED_OPERATION_HTTP_503" }, { status: 503 }))
+      await work
+      if (switched) {
+        await Bun.sleep(150)
+        expect(harness.appState()?.sessionID).toBe(other.id)
+        expect(harness.appState()?.error).toBeUndefined()
+        expect(frontScreen(harness)).not.toContain("SCOPED_OPERATION_HTTP_503")
+      } else {
+        await waitForFrame(harness, frame => frame.includes("SCOPED_OPERATION_HTTP_503"))
+        expect(harness.appState()?.error).toContain("SCOPED_OPERATION_HTTP_503")
+        emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+        await Bun.sleep(100)
+        expect(harness.appState()?.error).toContain("SCOPED_OPERATION_HTTP_503")
+      }
+    } finally {
+      response.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }, 15_000,
+)
+
+test.each(["send", "step"])("temporary footer error ignores a superseded compact failure event after %s", async (replacement) => {
+  const current = session("temporary-error-compact-event", "Compaction event")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
+      return fallback(value)
+    },
+  })
+  const properties = { sessionID: current.id, messageID: "old-compact-attempt", timestamp: Date.now(), reason: "auto" as const }
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
+    if (replacement === "send") await harness.appActions()!.send("NEW_REQUEST")
+    if (replacement === "step") emit({ payload: { type: "session.next.step.started", properties: {
+      sessionID: current.id, assistantMessageID: "new-provider-turn", timestamp: properties.timestamp + 1,
+      agent: "general", model: { providerID: "test", id: "model" },
+    } } })
+    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_COMPACT_EVENT_503" } } })
+    await Bun.sleep(150)
+    expect(harness.appState()?.error).toBeUndefined()
+    expect(frontScreen(harness)).not.toContain("OLD_COMPACT_EVENT_503")
+    emit({ payload: { type: "session.error", properties: {
+      sessionID: current.id, error: { name: "UnknownError", data: { message: "CURRENT_PRE_PROVIDER_503" } },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("CURRENT_PRE_PROVIDER_503"))
+    expect(harness.appState()?.error).toBe("CURRENT_PRE_PROVIDER_503")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["0", "1"])("temporary footer error follows the visible Agent session in fullscreen=%s", async (fullscreen) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderChildAgentApp(2, true, true, {
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+  })
+  const fail = (sessionID: string, message: string) => emit({ payload: { type: "session.error", properties: {
+    sessionID, error: { name: "UnknownError", data: { message } },
+  } } })
+  try {
+    await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
+    fail(harness.root.id, "PREVIOUS_HOST_503")
+    await waitForFrame(harness, frame => frame.includes("PREVIOUS_HOST_503"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+    expect(harness.appState()?.error).toBeUndefined()
+    expect(frontScreen(harness)).not.toContain("PREVIOUS_HOST_503")
+    fail(harness.root.id, "BACKGROUND_HOST_503")
+    fail(harness.children[1]!.id, "BACKGROUND_CHILD_503")
+    await Bun.sleep(150)
+    expect(harness.appState()?.error).toBeUndefined()
+    expect(frontScreen(harness)).not.toMatch(/BACKGROUND_HOST_503|BACKGROUND_CHILD_503/)
+    fail(harness.children[0]!.id, "VISIBLE_CHILD_503")
+    await waitForFrame(harness, frame => frame.includes("VISIBLE_CHILD_503"))
+    expect(harness.appState()?.error).toBe("VISIBLE_CHILD_503")
+    expect(harness.appState()?.sessionID).toBe(harness.root.id)
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+    expect(harness.appState()?.error).toBeUndefined()
+    fail(harness.root.id, "CURRENT_HOST_503")
+    await waitForFrame(harness, frame => frame.includes("CURRENT_HOST_503"))
+    expect(harness.appState()?.error).toBe("CURRENT_HOST_503")
+    expect(frontScreen(harness)).not.toContain("VISIBLE_CHILD_503")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+}, 15_000)
+
+test("temporary footer error captures each coalesced dynamic Workflow request separately", async () => {
+  const current = session("temporary-error-workflow-coalesced", "Workflow refresh")
+  const first = Promise.withResolvers<Response>()
+  const second = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  let armed = false
+  let reads = 0
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        if (!armed) return Response.json({ named: [], runs: [] })
+        reads++
+        return reads === 1 ? first.promise : second.promise
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    await harness.appActions()!.refreshDynamicWorkflow()
+    armed = true
+    const refresh = harness.appActions()!.refreshDynamicWorkflow()
+    await waitFor(() => reads === 1)
+    await harness.appActions()!.send("NEW_INTERACTION")
+    const pending = harness.appActions()!.refreshDynamicWorkflow()
+    expect(reads).toBe(1)
+    first.resolve(Response.json({ named: [], runs: [] }))
+    await waitFor(() => reads === 2)
+    second.resolve(Response.json({ message: "NEW_WORKFLOW_REFRESH_503" }, { status: 503 }))
+    await Promise.all([refresh, pending])
+    await waitForFrame(harness, frame => frame.includes("NEW_WORKFLOW_REFRESH_503"))
+    expect(harness.appState()?.error).toBe("NEW_WORKFLOW_REFRESH_503")
+    expect(reads).toBe(2)
+  } finally {
+    first.resolve(Response.json({ named: [], runs: [] }))
+    second.resolve(Response.json({ named: [], runs: [] }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each([false, true])("temporary footer error recovery clears only its own dynamic Workflow error (new session error: %s)", async (newerError) => {
+  const current = session("temporary-error-workflow-recovery", "Workflow recovery")
+  const recovered = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  let armed = false
+  let reads = 0
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/experimental/dynamic-workflow/state") {
+        if (!armed) return Response.json({ named: [], runs: [] })
+        reads++
+        if (reads === 1) return Response.json({ message: "WORKFLOW_READ_503" }, { status: 503 })
+        return recovered.promise
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    await harness.appActions()!.refreshDynamicWorkflow()
+    armed = true
+    await harness.appActions()!.refreshDynamicWorkflow()
+    await waitForFrame(harness, frame => frame.includes("WORKFLOW_READ_503"))
+    const refresh = harness.appActions()!.refreshDynamicWorkflow()
+    await waitFor(() => reads === 2)
+    if (newerError) {
+      emit({ payload: { type: "session.error", properties: {
+        sessionID: current.id, error: { name: "UnknownError", data: { message: "NEWER_SESSION_503" } },
+      } } })
+      await waitForFrame(harness, frame => frame.includes("NEWER_SESSION_503"))
+    }
+    recovered.resolve(Response.json({ named: [], runs: [] }))
+    await refresh
+    await Bun.sleep(100)
+    expect(harness.appState()?.error).toBe(newerError ? "NEWER_SESSION_503" : undefined)
+    expect(frontScreen(harness)).not.toContain("WORKFLOW_READ_503")
+    expect(frontScreen(harness).includes("NEWER_SESSION_503")).toBe(newerError)
+    expect(reads).toBe(2)
+  } finally {
+    recovered.resolve(Response.json({ named: [], runs: [] }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["unknown-new", "known-old"])("temporary footer error identifies compact attempts after completion: %s", async (attempt) => {
+  const current = session("temporary-error-compact-order", "Compaction ordering")
+  const compactResponse = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  let compactRequested = false
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
+      if (pathname === `/api/session/${current.id}/compact`) {
+        compactRequested = true
+        return compactResponse.promise
+      }
+      return fallback(value)
+    },
+  })
+  const properties = { sessionID: current.id, messageID: "attempt-a", timestamp: Date.now(), reason: "manual" as const }
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    if (attempt === "known-old") emit({ payload: { type: "session.next.compaction.started", properties: {
+      ...properties, messageID: "attempt-b", timestamp: properties.timestamp + 1,
+    } } })
+    const completed = attempt === "known-old" ? "attempt-b" : "attempt-a"
+    emit({ payload: { type: "session.next.compaction.ended", properties: {
+      ...properties, messageID: completed, timestamp: properties.timestamp + 2, text: "Completed summary", recent: "Retained context",
+    } } })
+    emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
+    const request = attempt === "unknown-new" ? harness.appActions()!.compact() : undefined
+    if (attempt === "unknown-new") await waitFor(() => compactRequested)
+    emit({ payload: { type: "session.next.compaction.failed", properties: {
+      ...properties, messageID: attempt === "unknown-new" ? "attempt-b" : "attempt-a",
+      timestamp: properties.timestamp + 3, error: "COMPACT_ATTEMPT_503",
+    } } })
+    if (attempt === "unknown-new") {
+      await waitForFrame(harness, frame => frame.includes("COMPACT_ATTEMPT_503"))
+      expect(harness.appState()?.error).toBe("Compaction failed: COMPACT_ATTEMPT_503")
+    } else {
+      await Bun.sleep(150)
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toContain("COMPACT_ATTEMPT_503")
+    }
+    expect(harness.appState()?.messages[current.id]?.some(bundle => bundle.info.id === completed && bundle.contextSummary === "Completed summary")).toBe(true)
+    compactResponse.resolve(new Response(null, { status: 204 }))
+    await request
+  } finally {
+    compactResponse.resolve(new Response(null, { status: 204 }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ reason, fullscreen }))))(
+  "compact result and context usage survive history reloads for $reason in fullscreen=$fullscreen",
+  async ({ reason, fullscreen }) => {
+    const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("compact-estimate", "Compaction estimate")
+    const child = { ...session("compact-estimate-child", "Child estimate"), parentID: current.id }
+    const history: Record<string, SessionMessage[]> = {
+      [current.id]: [{ type: "assistant", id: "before-compact", agent: "general", model: { providerID: "test", id: "model" },
+        content: [{ type: "text", id: "before-text", text: "Previous provider response" }], time: { created: 1, completed: 2 },
+        tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } } }],
+      [child.id]: [],
+    }
+    const inputs: { context_window: { current_usage: unknown; used_percentage: number | null } }[] = []
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let reconnect: (() => void) | undefined
+    let historyReads = 0
+    let contextReads = 0
+    const harness = renderTestApp({
+      args: { sessionID: current.id }, trackState: true,
+      events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === `/api/session/${current.id}/context` || pathname === `/api/session/${current.id}/context/request`) contextReads++
+        if (pathname === "/session") return Response.json([current, child])
+        const target = [current.id, child.id].find(id => pathname === `/api/session/${id}/message`)
+        if (target) {
+          historyReads++
+          return Response.json({ data: history[target], cursor: {} })
+        }
+        if (pathname === "/config/statusline") {
+          const body = await value.json() as { input: typeof inputs[number] }
+          inputs.push(body.input)
+          return Response.json({ configured: true, text: "custom usage" })
+        }
+        return fallback(value)
+      },
+    })
+    const properties = { sessionID: current.id, messageID: "compact-summary", timestamp: 3, reason: reason as "manual" | "auto" }
+    const compacted: SessionMessage = {
+      type: "compaction", id: properties.messageID, reason: properties.reason, summary: "Short summary",
+      recent: JSON.stringify({ format: "session-memory-recent-v1", messages: ["Retained context".repeat(2000)] }),
+      tokenEstimate: { before: 60_000, after: 32_000 }, time: { created: properties.timestamp },
+    }
+    try {
+      await waitForFrame(harness, frame => frame.includes("38%"))
+      await waitFor(() => inputs.at(-1)?.context_window.used_percentage === 38)
+      emit({ payload: { type: "session.next.compaction.ended", properties: {
+        ...properties, sessionID: child.id, messageID: "child-summary", text: "Child summary", recent: "",
+        tokenEstimate: { before: 40_000, after: 12_000 },
+      } } })
+      await waitFor(() => harness.appState()?.messages[child.id]?.some(bundle => bundle.contextTokenEstimate?.after === 12_000) === true)
+      expect(frontScreen(harness)).toContain("38%")
+      expect(frontScreen(harness)).not.toContain("~12,000")
+      emit({ payload: { type: "session.next.compaction.started", properties } })
+      emit({ payload: { type: "session.next.compaction.ended", properties: {
+        ...properties, text: compacted.summary, recent: compacted.recent, tokenEstimate: compacted.tokenEstimate,
+      } } })
+      emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+      await waitForFrame(harness, frame => frame.includes("✻Conversationcompacted(ctrl+oforhistory)") && frame.includes("~25%"))
+      expect(frontScreen(harness)).not.toContain("~60,000")
+      expect(frontScreen(harness)).not.toContain("38%")
+      await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
+      expect(inputs.at(-1)?.context_window.used_percentage).toBeNull()
+      history[current.id]!.push(compacted)
+      const reads = historyReads
+      reconnect?.()
+      await waitFor(() => historyReads > reads)
+      await waitForFrame(harness, frame => frame.includes("~25%"))
+      expect(harness.appState()?.messages[current.id]?.find(bundle => bundle.info.id === properties.messageID)).toMatchObject({
+        contextSummary: compacted.summary, contextTokenEstimate: compacted.tokenEstimate,
+      })
+      emit({ payload: { type: "session.next.compaction.failed", properties: {
+        ...properties, messageID: "failed-retry", timestamp: 4, error: "Retry unavailable",
+      } } })
+      await waitForFrame(harness, frame => frame.includes("Retryunavailable") && frame.includes("~25%"))
+      emit({ payload: { type: "session.next.step.started", properties: {
+        timestamp: 5, sessionID: current.id, assistantMessageID: "after-compact", agent: "general", model: { providerID: "test", id: "model" },
+      } } })
+      await Bun.sleep(350)
+      expect(frontScreen(harness)).toContain("~25%")
+      emit({ payload: { type: "session.next.step.ended", properties: {
+        timestamp: 6, sessionID: current.id, assistantMessageID: "after-compact", finish: "stop", cost: 0,
+        tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+      } } })
+      await waitForFrame(harness, frame => frame.includes("20%") && !frame.includes("~25%"))
+      expect(frontScreen(harness)).not.toContain("~20%")
+      await waitFor(() => inputs.at(-1)?.context_window.used_percentage === 20)
+      expect(inputs.at(-1)?.context_window.current_usage).toMatchObject({ input_tokens: 25_600, output_tokens: 500 })
+      expect(contextReads).toBe(0)
+      const scriptCalls = inputs.length
+      emit({ payload: { type: "message.part.updated", properties: { part: {
+        type: "text", id: "provider-body", messageID: "after-compact", sessionID: current.id, text: "Completed provider reply",
+      } } } })
+      await Bun.sleep(450)
+      expect(inputs).toHaveLength(scriptCalls)
+      history[current.id]!.push({
+        type: "assistant", id: "after-compact", agent: "general", model: { providerID: "test", id: "model" },
+        content: [], time: { created: 5, completed: 6 },
+        tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+      }, {
+        type: "compaction", id: "old-compact-without-estimate", reason: properties.reason,
+        summary: "Restored old summary", recent: "Restored recent context".repeat(3500), time: { created: 7 },
+      })
+      reconnect?.()
+      await waitForFrame(harness, frame => /~\d+%/.test(frame) && frame.includes("✻Conversationcompacted(ctrl+oforhistory)"))
+      expect(frontScreen(harness)).not.toMatch(/unknown|~25%|20%|38%|0%/)
+      await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
+      expect(inputs.at(-1)?.context_window.used_percentage).toBeNull()
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+    }
+  }, 15_000,
+)
+
+test.each([false, true])("resumed old compaction estimates retained context once without overwriting new usage (race: %s)", async (race) => {
+  const current = session("resume-old-compact", "Old compact context")
+  const child = { ...session("resume-old-compact-child", "Other old compact"), parentID: current.id }
+  const compacted: SessionMessage = {
+    type: "compaction", id: "old-compact", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
+    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
+      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
+    }] }),
+  }
+  const retained: SessionMessage[] = [compacted, {
+    type: "synthetic", id: "restored-file", sessionID: current.id, time: { created: 4 }, text: "attachment".repeat(1600),
+    metadata: { modelVisible: true },
+  }]
+  const pending = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  let reconnect: (() => void) | undefined
+  let emit: (event: GlobalEvent) => void = () => {}
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      requests.push(pathname)
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [{
+        type: "assistant", id: "pre-compact-usage", agent: "general", model: { providerID: "test", id: "model" },
+        content: [], time: { created: 1, completed: 2 }, tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+      }, compacted], cursor: {} })
+      if (pathname === `/api/session/${current.id}/context`) return pending.promise
+      if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: {
+        model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
+        system: ["system instructions".repeat(1000)],
+        messages: [{ role: "user", content: [{ type: "text", text: "STALE PRE-COMPACT REQUEST".repeat(100_000) }] }],
+        tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }], availableTools: [],
+      } })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("~17%") && frame.includes("Conversationcompacted"))
+    expect(frontScreen(harness)).not.toMatch(/unknown|38%|~0%/)
+    await waitFor(() => requests.includes(`/api/session/${current.id}/context`))
+    reconnect?.()
+    await Bun.sleep(200)
+    expect(requests.filter(path => path === `/api/session/${current.id}/context`)).toHaveLength(1)
+    expect(requests).not.toContain(`/api/session/${child.id}/context`)
+    expect(requests).not.toContain(`/api/session/${child.id}/context/request`)
+    if (race) {
+      emit({ payload: { type: "session.next.step.ended", properties: {
+        timestamp: 5, sessionID: current.id, assistantMessageID: "after-resume", finish: "stop", cost: 0,
+        tokens: { input: 25_600, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+      } } })
+      await waitForFrame(harness, frame => frame.includes("20%") && !frame.includes("~17%"))
+    }
+    pending.resolve(Response.json({ data: retained }))
+    if (race) {
+      await Bun.sleep(250)
+      expect(frontScreen(harness)).toContain("20%")
+      expect(frontScreen(harness)).not.toContain("~20%")
+      expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+    } else {
+      await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 30_000)
+      expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeLessThan(100_000)
+      await waitForFrame(harness, frame => /~\d+%/.test(frame) && !frame.includes("~17%"))
+      reconnect?.()
+      await Bun.sleep(200)
+      expect(requests.filter(path => path === `/api/session/${current.id}/context`)).toHaveLength(1)
+    }
+  } finally {
+    pending.resolve(Response.json({ data: retained }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["context", "context/request", "tools"])("old context estimate retries a failed %s read only after reconnect", async (failedRoute) => {
+  const current = session("resume-context-retry", "Context estimate retry")
+  const child = { ...session("resume-context-retry-child", "Other child"), parentID: current.id }
+  const compacted: SessionMessage = {
+    type: "compaction", id: "retry-old-compact", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
+    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
+      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
+    }] }),
+  }
+  const reads = { context: 0, "context/request": 0, tools: 0 }
+  let reconnect: (() => void) | undefined
+  let emit: (event: GlobalEvent) => void = () => {}
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
+      const route = pathname === `/api/session/${current.id}/context` ? "context"
+        : pathname === `/api/session/${current.id}/context/request` ? "context/request"
+          : pathname === "/experimental/tool" ? "tools" : undefined
+      if (route) {
+        reads[route]++
+        if (route === failedRoute && reads[route] === 1) throw new Error("Temporary daemon disconnect")
+        if (route === "tools") return Response.json([{
+          id: "read", description: "tool-schema ".repeat(12_000), parameters: { type: "object" },
+        }])
+        if (route === "context") return Response.json({ data: [compacted, {
+          type: "synthetic", id: "restored-after-reconnect", sessionID: current.id, time: { created: 4 },
+          text: "restored attachment".repeat(1600), metadata: { modelVisible: true },
+        }] })
+        if (failedRoute === "tools") return Response.json({ data: null })
+        return Response.json({ data: {
+          model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
+          system: ["system instructions".repeat(1000)], messages: [],
+          tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }], availableTools: [],
+        } })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("~17%"))
+    await waitFor(() => reads.context === 1 && reads["context/request"] === 1)
+    await Bun.sleep(150)
+    expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+    for (let index = 0; index < 12; index++) {
+      emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
+      emit({ payload: { type: "session.status", properties: {
+        sessionID: child.id, status: { type: index % 2 ? "idle" : "busy" },
+      } } })
+    }
+    await Bun.sleep(200)
+    expect(reads).toEqual({ context: 1, "context/request": 1, tools: 1 })
+    expect(frontScreen(harness)).toContain("~17%")
+    reconnect?.()
+    await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 35_000)
+    expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
+    if (failedRoute === "tools") expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeGreaterThan(60_000)
+    await waitForFrame(harness, frame => /~\d+%/.test(frame) && !frame.includes("~17%"))
+    expect(frontScreen(harness)).not.toContain("unknown")
+    reconnect?.()
+    await Bun.sleep(200)
+    expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each([false, true])("a context request rejected after reconnect consumes only that reconnect (retry fails: %s)", async (retryFails) => {
+  const current = session("resume-late-context-failure", "Late context failure")
+  const compacted: SessionMessage = {
+    type: "compaction", id: "late-context-boundary", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
+    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
+      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
+    }] }),
+  }
+  const pending = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  let reads = 0
+  let reconnect: (() => void) | undefined
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
+      if (pathname === `/api/session/${current.id}/context`) {
+        reads++
+        if (reads === 1) return pending.promise
+        if (reads === 2 && retryFails) throw new Error("Still unavailable after reconnect")
+        return Response.json({ data: [compacted, {
+          type: "synthetic", id: "extra-retained-context", sessionID: current.id, time: { created: 4 },
+          text: "restored attachment".repeat(4000), metadata: { modelVisible: true },
+        }] })
+      }
+      if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: null })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("~17%"))
+    await waitFor(() => reads === 1)
+    reconnect?.()
+    await Bun.sleep(150)
+    expect(reads).toBe(1)
+    pending.reject(new Error("Old HTTP request observed the disconnect late"))
+    await waitFor(() => reads === 2)
+    if (retryFails) {
+      await Bun.sleep(100)
+      for (let index = 0; index < 12; index++) emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
+      await Bun.sleep(150)
+      expect(reads).toBe(2)
+      expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+      expect(frontScreen(harness)).toContain("~17%")
+      reconnect?.()
+    }
+    await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 40_000)
+    expect(reads).toBe(retryFails ? 3 : 2)
+    reconnect?.()
+    await Bun.sleep(150)
+    expect(reads).toBe(retryFails ? 3 : 2)
+  } finally {
+    pending.resolve(Response.json({ data: [compacted] }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
 
 test("compact shows failures and refreshes history after a successful retry", async () => {
   const current = session("compact-feedback", "Compact feedback")
@@ -1888,6 +2649,72 @@ test("an admitted V2 prompt keeps the Claude spinner through transient idle snap
   }
 })
 
+test("trusted Agent progress appears after Prompted while the parent is still thinking", async () => {
+  const current = session("ordinary-progress-live", "Ordinary progress live")
+  const fallback = agentsFetch()
+  const metadata = { ordinaryTaskProgress: true, origin: {
+    kind: "agent-message", taskID: "task_backend", sessionID: "ses_backend", assistantMessageID: "msg_backend", toolCallID: "call_progress",
+  } }
+  const progress = { type: "user" as const, id: "msg_agent_progress_live", time: { created: 2 }, metadata,
+    text: `<agent-message>\n${JSON.stringify({ from: { agentId: "ses_backend", taskID: "task_backend", name: "backend" }, summary: "Backend ready", message: "Backend implementation is complete" })}\n</agent-message>`,
+  }
+  let messages: SessionMessage[] = [{ type: "user", id: "user-progress-live", text: "Build the platform", time: { created: 1 } }]
+  let loads = 0
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
+      if (pathname === `/api/session/${current.id}/message`) {
+        loads++
+        return Response.json({ data: messages, cursor: {} })
+      }
+      return fallback(value)
+    },
+  })
+  const publish = (type: string, properties: Record<string, unknown>) => emit({ payload: {
+    type, properties: { timestamp: Date.now(), sessionID: current.id, ...properties },
+  } } as GlobalEvent)
+  try {
+    await waitFor(() => harness.appState()?.loading === false && loads === 1)
+    publish("session.next.step.started", { assistantMessageID: "parent-thinking", agent: "general", model: { providerID: "test", id: "model" } })
+    publish("session.next.reasoning.started", { assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning" })
+    publish("session.next.reasoning.delta", { assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning", delta: "Reviewing the platform" })
+    messages = [...messages, progress]
+    publish("session.next.prompted", { messageID: progress.id, prompt: { text: progress.text }, delivery: "steer", metadata })
+    await waitFor(() => frontScreen(harness).includes("Backend ready")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
+    expect(frontScreen(harness)).toContain(`@backend${figures.pointer}`)
+    expect(frontScreen(harness)).not.toMatch(/task_backend|ses_backend|agent-message/)
+    expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("thinking")
+    expect(loads).toBe(2)
+    for (let index = 0; index < 50; index++) publish("session.next.reasoning.delta", {
+      assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning", delta: " continuing",
+    })
+    await Bun.sleep(100)
+    expect(loads).toBe(2)
+    await harness.appActions()!.loadSession(current.id, true)
+    expect(harness.appState()?.messages[current.id]?.filter(message => message.info.id === progress.id)).toHaveLength(1)
+    expect(frontScreen(harness).match(/@backend/g)).toHaveLength(1)
+    const typed = { ...progress, id: "user-typed-envelope", metadata: undefined, time: { created: 3 }, text: progress.text.replace('"backend"', '"pretender"') }
+    messages = [...messages, typed]
+    const before = loads
+    publish("session.next.prompted", { messageID: typed.id, prompt: { text: typed.text }, delivery: "steer" })
+    await Bun.sleep(100)
+    expect(loads).toBe(before)
+    await harness.appActions()!.loadSession(current.id, true)
+    await waitFor(() => frontScreen(harness).includes("pretender"))
+    expect(frontScreen(harness)).not.toContain(`@pretender${figures.pointer}`)
+    expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("thinking")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("V2 text deltas stay in Claude live activity without reloading history", async () => {
   const current = session("v2-text", "V2 text")
   const fallback = agentsFetch()
@@ -2706,6 +3533,121 @@ test("V2 activity sequence clears the Claude spinner from authoritative status w
   }
 })
 
+test.each(["main", "child"])("tool input progress replaces completed read activity in the %s transcript", async (view) => {
+  const current = session("tool-input-progress", "Tool input progress")
+  const target = view === "child" ? "footer-child-0" : current.id
+  const parent = view === "child" ? "footer-root" : "unrelated-tool-input-parent"
+  const timestamp = Date.now() - 1000
+  const model = { providerID: "test", id: "model" }
+  const tokens = { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } }
+  const reads = [
+    { name: "glob", input: { pattern: "*.tsx", path: "." } },
+    ...Array.from({ length: 5 }, (_, index) => ({ name: "read", input: { filePath: `D:\\techCode\\file-${index}.tsx` } })),
+  ]
+  const initial: SessionMessage[] = [{
+    id: "tool-input-read-turn", type: "assistant", agent: "general", model,
+    content: reads.map((tool, index) => ({
+      type: "tool", id: `read-call-${index}`, name: tool.name,
+      state: { status: "completed", input: tool.input, structured: {}, content: [{ type: "text", text: "File contents" }], result: "File contents" },
+      time: { created: timestamp, completed: timestamp + 1 },
+    })),
+    time: { created: timestamp, completed: timestamp + 2 }, finish: "tool-calls", cost: 0, tokens,
+  }]
+  let projection = initial
+  let busy = true
+  let emit: (event: GlobalEvent) => void = () => {}
+  const events = { subscribe: async (handler: (event: GlobalEvent) => void) => { emit = handler; return () => {} } }
+  const fallback = agentsFetch()
+  const harness = view === "child"
+    ? renderChildAgentApp(1, true, true, { events, history: async () => Response.json({ data: projection, cursor: {} }) })
+    : renderTestApp({
+      args: { sessionID: target }, trackState: true, events, columns: 120,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === "/session/status") return Response.json(busy ? { [target]: { type: "busy" } } : {})
+        if (pathname === `/api/session/${target}/message`) return Response.json({ data: projection, cursor: {} })
+        return fallback(value)
+      },
+    })
+  const publish = (type: string, properties: Record<string, unknown>, sessionID = target) => emit({
+    directory: "D:\\techCode", payload: { type, properties: { timestamp: Date.now(), sessionID, ...properties } },
+  } as GlobalEvent)
+  const assistantMessageID = "tool-input-patch-turn"
+  const callID = "tool-input-patch-call"
+  const frame = () => frontScreen(harness).replace(/\s/g, "")
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    if (view === "child") {
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await waitFor(() => frontScreen(harness).includes("CHILD_FOOTER_1"))
+      clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    }
+    await waitFor(() => frame().includes("Searchingfor1pattern,reading5files")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
+    for (const [index] of reads.entries()) publish("session.next.tool.success", {
+      assistantMessageID: "tool-input-read-turn", callID: `read-call-${index}`, structured: {},
+      content: [{ type: "text", text: "File contents" }], result: "File contents", provider: { executed: false },
+    })
+    publish("session.next.step.ended", { assistantMessageID: "tool-input-read-turn", finish: "tool-calls", cost: 0, tokens })
+    publish("session.next.step.started", { assistantMessageID, agent: "general", model })
+    publish("session.next.reasoning.started", { assistantMessageID, reasoningID: "patch-reasoning" })
+    publish("session.next.reasoning.delta", { assistantMessageID, reasoningID: "patch-reasoning", delta: "Plan the patch" })
+    publish("session.next.reasoning.ended", { assistantMessageID, reasoningID: "patch-reasoning", text: "Plan the patch" })
+    await waitFor(() => harness.appState()?.messages[target]?.some(message =>
+      message.info.id === assistantMessageID && message.parts.some(part => part.type === "reasoning" && part.text === "Plan the patch"),
+    ) === true)
+    publish("session.next.tool.input.started", { assistantMessageID, callID, name: "apply_patch" })
+    await waitFor(() => frame().includes("Preparingapply_patch…")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
+    expect(frame()).toContain("Searchedfor1pattern,read5files")
+    expect(frame()).not.toContain("Searchingfor1pattern")
+    expect(frontScreen(harness).split("\n").some(line => /^[\s]*[○●⏺][\s]*$/.test(line))).toBe(false)
+    const messages = harness.appState()!.messages[target]
+    const activity = harness.appState()!.liveActivity[target]
+    const input = `*** Begin Patch\n${"+patch content\n".repeat(4000)}*** End Patch`
+    for (let index = 0; index < input.length; index += 1000) {
+      publish("session.next.tool.input.delta", { assistantMessageID, callID, delta: input.slice(index, index + 1000) })
+    }
+    expect(harness.appState()!.liveActivity[target]).toBe(activity)
+    expect(activity?.responseLengthRef.current).toBe("Plan the patch".length + input.length)
+    expect(harness.appState()!.messages[target]).toBe(messages)
+    publish("session.next.tool.input.started", { assistantMessageID: "parent-turn", callID: "parent-call", name: "shell" }, parent)
+    await Bun.sleep(100)
+    expect(frame()).toContain("Preparingapply_patch…")
+    expect(frame()).not.toContain("Preparingshell")
+    publish("session.next.tool.input.ended", { assistantMessageID, callID, text: input })
+    publish("session.next.tool.called", { assistantMessageID, callID, tool: "apply_patch", input: { patchText: input }, provider: { executed: false } })
+    await waitFor(() => !frame().includes("Preparingapply_patch"))
+    expect(frame()).not.toContain("Searchingfor1pattern")
+    projection = [...initial, {
+      id: assistantMessageID, type: "assistant", agent: "general", model,
+      content: [{ type: "tool", id: callID, name: "apply_patch", state: {
+        status: "completed", input: { patchText: "*** Begin Patch\n*** Add File: patched.ts\n+export const patched = true\n*** End Patch" },
+        structured: { files: [{ file: "patched.ts", patch: "--- /dev/null\n+++ patched.ts\n@@ -0,0 +1 @@\n+export const patched = true\n" }] },
+        content: [{ type: "text", text: "Patch applied" }], result: "Patch applied",
+      }, time: { created: timestamp + 3, completed: Date.now() } }], time: { created: timestamp + 3, completed: Date.now() }, finish: "tool-calls", cost: 0, tokens,
+    }]
+    publish("session.next.tool.success", { assistantMessageID, callID, structured: {}, content: [{ type: "text", text: "Patch applied" }], result: "Patch applied", provider: { executed: false } })
+    publish("session.next.step.ended", { assistantMessageID, finish: "tool-calls", cost: 0, tokens })
+    await waitFor(() => frame().includes("patched.ts")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[target]?.at(-1))}`) })
+    expect(frame()).not.toContain("Searchingfor1pattern")
+    expect(frame()).not.toContain("Preparingapply_patch")
+    publish("session.next.tool.input.started", { assistantMessageID: "tool-input-next-turn", callID: "unknown-call", name: "" })
+    await waitFor(() => frame().includes("Preparingtoolcall…"))
+    expect(frontScreen(harness).split("\n").some(line => /^[\s]*[○●⏺][\s]*$/.test(line))).toBe(false)
+    if (view === "child") {
+      clickFrameText(harness, "main")
+      await waitFor(() => frame().includes("Preparingshell…")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
+      expect(frame()).not.toContain("Preparingtoolcall")
+    }
+    busy = false
+    publish("session.status", { status: { type: "idle" } })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("V2 activity reconciliation keeps the Claude spinner while the session remains busy", async () => {
   const current = session("v2-live-activity-busy", "V2 live activity busy")
   const fallback = agentsFetch()
@@ -2798,6 +3740,214 @@ test("V2 activity reconciliation keeps the Claude spinner while the session rema
     await waitFor(() => harness.appState()?.liveActivity[current.id] === undefined, 4_000)
     await waitForFrame(harness, (frame) => !frame.replace(/\s/g, "").includes("esctointerrupt"))
   } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent owner snapshots preserve old queued input without retaining orphan running tasks and ignore failed or stale reads", async () => {
+  const current = session("owner-snapshot-root", "Owner snapshot")
+  const child = session("owner-snapshot-child", "Interrupted task", current.id, {
+    forkTranscript: { querySource: "agent:builtin:general" },
+  })
+  const fallback = agentsFetch()
+  const pendingStatus = Promise.withResolvers<Response>()
+  let mode: "idle" | "busy" | "failed" | "pending" = "idle"
+  let statusReads = 0
+  let reconnect: () => void = () => {}
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async (handler, onReconnect) => {
+      emit = handler
+      reconnect = () => { onReconnect?.() }
+      return () => {}
+    } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === "/session/status") {
+        statusReads++
+        if (mode === "pending") return pendingStatus.promise
+        if (mode === "failed") return Response.json({ message: "OFFLINE" }, { status: 503 })
+        return Response.json(mode === "busy" ? { [child.id]: { type: "busy" } } : {})
+      }
+      if (pathname === `/session/${current.id}/message`) return Response.json([{
+        info: { ...assistantMessage(current.id, "", 0, 0, 0).info, id: "old-task-admission" },
+        parts: [{
+          type: "tool", id: "old-task-part", sessionID: current.id, messageID: "old-task-admission", callID: "old-task-call", tool: "Task",
+          state: {
+            status: "completed", input: { description: child.title, subagent_type: "general" }, title: child.title, output: "",
+            metadata: { agentId: child.id, status: "async_launched", taskID: "old-job" },
+            time: { start: Date.now(), end: Date.now() },
+          },
+        }],
+      }])
+      return fallback(value)
+    },
+  })
+  const admit = (id: string) => emit({ payload: { type: "session.next.prompt.admitted", properties: {
+    sessionID: child.id, messageID: id, timestamp: Date.now(), delivery: "queue",
+  } } })
+  try {
+    await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
+    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(true)
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toEqual([])
+
+    admit("queued-before-reconnect")
+    await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === false)
+    mode = "failed"
+    const beforeFailure = statusReads
+    reconnect()
+    await waitFor(() => statusReads > beforeFailure)
+    await Bun.sleep(100)
+    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+
+    mode = "pending"
+    const beforePending = statusReads
+    reconnect()
+    await waitFor(() => statusReads > beforePending)
+    admit("queued-after-snapshot-start")
+    pendingStatus.resolve(Response.json({}))
+    await Bun.sleep(100)
+    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
+
+    mode = "idle"
+    reconnect()
+    await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
+    expect(harness.appState()?.pendingInputs[child.id]?.map(input => input.id)).toEqual([
+      "queued-before-reconnect", "queued-after-snapshot-start",
+    ])
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toEqual([])
+    for (const event of [
+      permissionAsked("new-owner-permission", child.id, "bun typecheck"),
+      { payload: { type: "question.asked", properties: {
+        id: "new-owner-question", sessionID: child.id,
+        questions: [{ header: "Continue", question: "Continue the task?", options: [{ label: "Continue", description: "Continue work" }] }],
+      } } } as GlobalEvent,
+    ]) {
+      emit(event)
+      await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === false)
+      expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+      reconnect()
+      await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
+    }
+    emit({ payload: { type: "session.status", properties: {
+      sessionID: child.id, status: { type: "retry", attempt: 1, message: "Retrying", next: Date.now() + 1_000 },
+    } } })
+    await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === false)
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+  } finally {
+    pendingStatus.resolve(Response.json({}))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("an in-flight owner snapshot cannot invalidate a new local queue or newly created child", async () => {
+  const current = session("owner-race-root", "Owner race")
+  const child = session("owner-race-child", "Existing child", current.id)
+  const created = session("owner-race-created", "New child", current.id, { forkTranscript: { querySource: "agent:builtin:general" } })
+  const fallback = agentsFetch()
+  const status = Promise.withResolvers<Response>()
+  const prompt = Promise.withResolvers<Response>()
+  let pending = false
+  let requested = false
+  let reconnect: () => void = () => {}
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler, onReconnect) => {
+      emit = handler
+      reconnect = () => { onReconnect?.() }
+      return () => {}
+    } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === "/session/status") {
+        if (!pending) return Response.json({})
+        requested = true
+        return status.promise
+      }
+      if (pathname.endsWith("/prompt")) return prompt.promise
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !harness.appState()?.loading && harness.appState()?.inactiveSessions?.[child.id] === true)
+    pending = true
+    reconnect()
+    await waitFor(() => requested)
+    const sent = harness.appActions()!.send("A new queued continuation", child.id, "queue")
+    await waitFor(() => Boolean(harness.appState()?.pendingInputs[child.id]?.length))
+    emit({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: created } } })
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: created.id, status: { type: "busy" } } } })
+    status.resolve(Response.json({}))
+    await Bun.sleep(100)
+    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
+    expect(harness.appState()?.pendingInputs[child.id]).toHaveLength(1)
+    expect(harness.appState()?.inactiveSessions?.[created.id]).not.toBe(true)
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: created.id, status: "running" }])
+    prompt.resolve(Response.json({}))
+    await sent
+  } finally {
+    status.resolve(Response.json({}))
+    prompt.resolve(Response.json({}))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["reconcile", "bootstrap"] as const)("a delayed %s idle snapshot cannot replace a newer busy owner snapshot without SSE", async (source) => {
+  const current = session("owner-order-root", "Owner ordering")
+  const child = session("owner-order-child", "Child owner", current.id)
+  const older = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  let mode: "idle" | "older" | "newer" = source === "bootstrap" ? "older" : "idle"
+  let reads = 0
+  let reconnect: () => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (_handler, onReconnect) => {
+      reconnect = () => { onReconnect?.() }
+      return () => {}
+    } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === "/session/status") {
+        reads++
+        if (mode === "older") return older.promise.then(response => response.clone())
+        return Response.json(mode === "newer" ? { [child.id]: { type: "busy" } } : {})
+      }
+      if (pathname.endsWith("/interrupt")) return new Response(null, { status: 204 })
+      return fallback(value)
+    },
+  })
+  try {
+    if (source === "bootstrap") await waitFor(() => reads >= 2)
+    else {
+      await waitFor(() => !harness.appState()?.loading && harness.appState()?.inactiveSessions?.[child.id] === true)
+      mode = "older"
+      const before = reads
+      reconnect()
+      await waitFor(() => reads > before)
+    }
+    mode = "newer"
+    await harness.appActions()!.abortSession(child.id)
+    await waitFor(() => harness.appState()?.status[child.id]?.type === "busy")
+    older.resolve(Response.json({}))
+    await waitFor(() => !harness.appState()?.loading)
+    await Bun.sleep(100)
+    expect(harness.appState()?.status[child.id]).toEqual({ type: "busy" })
+    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
+  } finally {
+    older.resolve(Response.json({}))
     harness.instance.unmount()
     harness.instance.cleanup()
   }
@@ -11578,6 +12728,48 @@ for (const fullscreen of ["0", "1"]) {
   }, 15000)
 }
 
+test.each(["1", "0"])("interrupting a viewed Agent clears its spinner after the owner snapshot while preserving queued input: fullscreen=%s", async (fullscreen) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderChildAgentApp(2, true, false, {
+    stopOnInterrupt: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1") && frame.includes("CHILD_FOOTER_2"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("esctointerrupt"))
+    emit({ directory: "D:\\techCode", payload: { type: "session.next.prompt.admitted", properties: {
+      sessionID: harness.children[0]!.id, messageID: "queued-before-interrupt", timestamp: Date.now(), delivery: "queue",
+    } } })
+    for (const character of "PRESERVED_DRAFT") harness.stdin.write(character)
+    await waitForFrame(harness, frame => frame.includes("PRESERVED_DRAFT"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => harness.appState()?.inactiveSessions?.[harness.children[0]!.id] === true)
+    const frame = await waitForFrame(harness, frame => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"))
+    expect(frame).toContain("Viewing@explore")
+    expect(frame).toContain("PRESERVED_DRAFT")
+    expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+    expect(harness.appState()?.sessionID).toBe(harness.root.id)
+    expect(harness.appState()?.liveActivity[harness.children[0]!.id]).toBeUndefined()
+    expect(harness.appState()?.pendingInputs[harness.children[0]!.id]).toEqual([{ id: "queued-before-interrupt", delivery: "queue" }])
+    expect(buildTaskViewModel(harness.appState()!, Date.now(), new Set(), new Set(), harness.children[0]!.id).agents)
+      .toMatchObject([{ id: harness.children[0]!.id, status: "paused" }, { id: harness.children[1]!.id, status: "running" }])
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: {
+      sessionID: harness.children[0]!.id, status: { type: "busy" },
+    } } })
+    await waitForFrame(harness, frame => frame.includes("esctointerrupt"))
+    expect(harness.appState()?.inactiveSessions?.[harness.children[0]!.id]).toBe(false)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+}, 15_000)
+
 test("local Agent count includes a foreground Agent alongside two background Agents", async () => {
   const harness = renderChildAgentApp(3, true, true, { foreground: 2 })
   try {
@@ -11626,11 +12818,20 @@ test("Escape cancels a hanging Agent history read and allows reopening its histo
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
 })
 
-function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, options?: { foreground?: number; history?: (request: Request) => Promise<Response> }) {
+function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, options?: {
+  foreground?: number
+  history?: (request: Request) => Promise<Response>
+  events?: TuiInput["events"]
+  stopOnInterrupt?: boolean
+  compact?: (request: Request) => Promise<Response>
+  requests?: string[]
+  childModel?: NonNullable<AppState["sessions"][number]["model"]>
+}) {
   const now = Date.now()
   const root = { ...session("footer-root", "Footer root", undefined, undefined, "general"), time: { created: now - 10000, updated: now } }
   const children = Array.from({ length: count }, (_, index) => ({
     ...session(`footer-child-${index}`, "@explore subagent", root.id, undefined, "explore"),
+    ...(options?.childModel ? { model: options.childModel } : {}),
     time: { created: now - 5000 + index, updated: now },
   }))
   const fallback = agentsFetch()
@@ -11643,17 +12844,23 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
       state: {
         status: index === options?.foreground ? "running" : "completed", input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
         output: "", title: `CHILD_FOOTER_${index + 1}`,
-        metadata: { background: index !== options?.foreground, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}` },
+        metadata: { background: index !== options?.foreground, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}`,
+          ...(options?.stopOnInterrupt ? { status: "async_launched" } : {}),
+        },
         time: { start: child.time.created, end: now - 1000 },
       },
     }],
   }))
-  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, columns: 120, fetch: async (request, init) => {
+  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, columns: 120, events: options?.events, fetch: async (request, init) => {
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
+    options?.requests?.push(`${value.method} ${pathname}`)
+    if (options?.compact && pathname.endsWith("/compact")) return options.compact(value)
     if (pathname === "/session") return Response.json([root, ...children])
     if (pathname === "/session/status") return Response.json(Object.fromEntries([
-      [root.id, { type: hostBusy ? "busy" : "idle" }], ...children.map(child => [child.id, { type: busy ? "busy" : "idle" }]),
+      [root.id, { type: hostBusy ? "busy" : "idle" }], ...children.map(child => [child.id, {
+        type: busy && !(options?.stopOnInterrupt && interrupts.includes(`/api/session/${child.id}/interrupt`)) ? "busy" : "idle",
+      }]),
     ]))
     if (pathname.endsWith("/shell")) return Response.json({ data: [] })
     if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Start child work"), ...tasks])
@@ -11678,6 +12885,7 @@ function renderTestApp(options?: {
   fetch?: typeof fetch
   trackPermissionMode?: boolean
   trackState?: boolean
+  trackActions?: boolean
   events?: TuiInput["events"] | null
   columns?: number
   rows?: number
@@ -11701,6 +12909,7 @@ function renderTestApp(options?: {
   const chunks: string[] = []
   let permissionMode: PermissionMode = options?.args?.auto ? "auto" : "default"
   let appState: AppState | undefined
+  let appActions: ReturnType<typeof useAppActions> | undefined
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
   const input: TuiInput = {
     url: "http://stodex.test",
@@ -11725,6 +12934,7 @@ function renderTestApp(options?: {
       <AppStateProvider input={input}>
         {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
         {options?.trackState ? <AppStateProbe onChange={(state) => (appState = state)} /> : null}
+        {options?.trackActions ? <AppActionsProbe onChange={(actions) => (appActions = actions)} /> : null}
         <TuiApp input={input} onExit={() => {}} />
       </AppStateProvider>
     </ClaudeAppStateProvider>
@@ -11746,7 +12956,7 @@ function renderTestApp(options?: {
       onFrame: options?.onFrame,
     },
   )
-  return { chunks, stdin, stdout, instance, permissionMode: () => permissionMode, appState: () => appState }
+  return { chunks, stdin, stdout, instance, permissionMode: () => permissionMode, appState: () => appState, appActions: () => appActions }
 }
 
 const loadBindings = () => ({
@@ -11891,6 +13101,11 @@ function PermissionModeProbe({ onChange }: { onChange: (mode: PermissionMode) =>
 function AppStateProbe({ onChange }: { onChange: (state: AppState) => void }) {
   const state = useAppState((current) => current)
   onChange(state)
+  return null
+}
+
+function AppActionsProbe({ onChange }: { onChange: (actions: ReturnType<typeof useAppActions>) => void }) {
+  onChange(useAppActions())
   return null
 }
 
@@ -12201,14 +13416,14 @@ test("compact progress follows Claude phases, system colors and streamed counter
         properties: { timestamp: Date.now(), sessionID: current.id, hookID: hookEvent, hookName: hookEvent, hookEvent },
       },
     })
-  const progressLine = () => frontScreen(harness).split("\n").find((line) => /^\s*[█▏▎▍▌▋▊▉]*\s+\d+%\s*$/.test(line))
+  const progressLine = () => frontScreen(harness).split("\n").find((line) => /^\s*[▰▱]+\s+\d+%\s*$/.test(line))
   try {
     await waitForFrame(harness, (frame) => frame.includes("Preserveprogresscontext"))
     for (const character of "/compact") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
     expect(requests).toBe(1)
-    await waitFor(() => progressLine()?.trim() === "0%")
+    await waitFor(() => progressLine()?.trimEnd().endsWith("0%") === true)
     busy = true
     hook("PreCompact")
     await waitForFrame(harness, (frame) => frame.includes("RunningPreCompacthooks"))
@@ -12269,8 +13484,9 @@ test("compact progress follows Claude phases, system colors and streamed counter
     expect(harness.appState()).toBe(before)
     expect(harness.appState()?.compactionProgress?.[current.id]).toBe(phase)
     expect(harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current).toBe(400)
-    await waitForFrame(harness, (frame) => frame.includes("↓100tokens"))
-    expect(progressLine()).toMatch(/[█▏▎▍▌▋▊▉]+\s+8%\s*$/)
+    await waitFor(() => progressLine()?.trimEnd().endsWith("8%") === true)
+    expect(progressLine()).toMatch(/[▰▱]+\s+8%\s*$/)
+    expect(frontScreen(harness)).not.toContain("100 tokens")
     emit({
       payload: {
         type: "session.next.compaction.delta",
@@ -12283,7 +13499,7 @@ test("compact progress follows Claude phases, system colors and streamed counter
     harness.stdout.columns = 24
     harness.stdout.emit("resize")
     await waitFor(() => frontScreen(harness).includes("Running SessionS…"))
-    expect(progressLine()?.trimEnd()).toMatch(/[█▏▎▍▌▋▊▉]+\s+33%$/)
+    expect(progressLine()?.trimEnd()).toMatch(/[▰▱]+\s+33%$/)
     expect(
       frontScreen(harness)
         .split("\n")
@@ -12306,10 +13522,10 @@ test("compact progress follows Claude phases, system colors and streamed counter
         },
       },
     })
-    await waitFor(() => !harness.appState()?.compactionProgress?.[current.id])
+    expect(harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current).toBe(1920)
     hook("PostCompact")
     await waitForFrame(harness, (frame) => frame.includes("RunningPostCompacthooks"))
-    expect(progressLine()).toBeUndefined()
+    expect(progressLine()?.trimEnd()).toMatch(/[▰▱]+\s+33%$/)
     busy = false
     pending.resolve(new Response(null, { status: 204 }))
     emit({
@@ -12362,7 +13578,7 @@ test("compact progress clears on failure and cancellation without leaking across
     for (const character of "/compact") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
-    await waitFor(() => /^\s+0%\s*$/m.test(frontScreen(harness)))
+    await waitFor(() => /^\s*▱+ 0%\s*$/m.test(frontScreen(harness)))
   }
   try {
     await waitForFrame(harness, (frame) => frame.includes("Preservecleanupcontext"))
@@ -12373,7 +13589,7 @@ test("compact progress clears on failure and cancellation without leaking across
       (frame) => frame.includes("Summaryunavailable") && !frame.includes("Compactingconversation"),
     )
     expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
-    expect(frontScreen(harness)).not.toMatch(/^\s+0%\s*$/m)
+    expect(frontScreen(harness)).not.toMatch(/^\s*▱+ 0%\s*$/m)
     await start()
     harness.stdin.write("\u001b")
     await waitFor(() => interrupted === 1)
@@ -12382,13 +13598,13 @@ test("compact progress clears on failure and cancellation without leaking across
       (frame) => !frame.includes("Compactingconversation") && !frame.includes("Compactionfailed"),
     )
     expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
-    expect(frontScreen(harness)).not.toMatch(/^\s+0%\s*$/m)
+    expect(frontScreen(harness)).not.toMatch(/^\s*▱+ 0%\s*$/m)
     await start()
     for (const character of "/clear") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitFor(() => harness.appState()?.sessionID === undefined)
     await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation"))
-    expect(frontScreen(harness)).not.toMatch(/^\s+0%\s*$/m)
+    expect(frontScreen(harness)).not.toMatch(/^\s*▱+ 0%\s*$/m)
     replies[2]!.reject(new Error("Previous session failed"))
     await waitFor(() => !harness.appState()?.compactionProgress?.[current.id])
     expect(harness.appState()?.error).toBeUndefined()
@@ -12398,6 +13614,378 @@ test("compact progress clears on failure and cancellation without leaking across
     harness.instance.cleanup()
   }
 }, 20_000)
+
+test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "cancelled"].map(terminal => ({ phase, terminal }))))(
+  "manual compact survives idle SSE during $phase and closes on $terminal with HTTP pending", async ({ phase, terminal }) => {
+    const current = session("compact-idle", "Compact idle")
+    const fallback = agentsFetch()
+    const response = Promise.withResolvers<Response>()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let requestID: string | undefined
+    let interrupted = false
+    const harness = renderTestApp({
+      args: { sessionID: current.id }, trackState: true,
+      events: { subscribe: async handler => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const url = new URL(value.url)
+        if (url.pathname === "/session") return Response.json([current])
+        if (url.pathname === "/session/status") return Response.json({})
+        if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
+          { id: "compact-idle-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
+        ], cursor: {} })
+        if (url.pathname === `/api/session/${current.id}/compact`) {
+          requestID = url.searchParams.get("requestID") ?? undefined
+          return response.promise
+        }
+        if (url.pathname === `/api/session/${current.id}/interrupt`) {
+          interrupted = true
+          return new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    const properties = () => ({ sessionID: current.id, requestID, messageID: "compact-idle-attempt", reason: "manual" as const, timestamp: Date.now() })
+    const idle = () => emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    try {
+      await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+      for (const character of "/compact") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => requestID !== undefined)
+      await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
+      if (phase === "streaming") {
+        emit({ payload: { type: "session.next.compaction.started", properties: properties() } })
+        emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties(), text: "x".repeat(400) } } })
+        await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+      }
+      const progress = harness.appState()?.compactionProgress?.[current.id]
+      idle()
+      expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+      await Bun.sleep(150)
+      expect(frontScreen(harness)).toContain("Compacting conversation")
+      expect(frontScreen(harness)).toMatch(phase === "streaming" ? /[▰▱]+\s+8%/ : /▱+\s+0%/)
+      if (phase === "before-started") emit({ payload: { type: "session.next.compaction.started", properties: properties() } })
+      if (terminal === "ended") {
+        emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(), text: "Saved summary", recent: "" } } })
+        emit({ payload: { type: "session.next.hook.started", properties: {
+          sessionID: current.id, timestamp: Date.now(), hookID: "compact-post-hook", hookName: "PostCompact", hookEvent: "PostCompact",
+        } } })
+        await waitForFrame(harness, frame => frame.includes("RunningPostCompacthooks"))
+      }
+      if (terminal === "failed") emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties(), error: "Summary failed" } } })
+      if (terminal === "cancelled") {
+        harness.stdin.write("\u001b")
+        await waitFor(() => interrupted)
+      }
+      idle()
+      await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
+      await waitForFrame(harness, frame => !frame.includes("Compactingconversation") && !frame.includes("RunningPostCompacthooks"))
+      if (terminal === "ended") {
+        expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties().messageID)
+        await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
+      }
+      expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
+      expect(harness.appState()?.error).toBe(terminal === "failed" ? "Compaction failed: Summary failed" : undefined)
+    } finally {
+      response.resolve(new Response(null, { status: 204 }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }, 15_000,
+)
+
+test("older compact Ended and idle cannot finish a newer pending request", async () => {
+  const current = session("compact-idle-overlap", "Compact idle overlap")
+  const fallback = agentsFetch()
+  const responses = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+  const requestIDs: string[] = []
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const url = new URL(value.url)
+      if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
+        { id: "compact-idle-overlap-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
+      ], cursor: {} })
+      if (url.pathname === `/api/session/${current.id}/compact`) {
+        requestIDs.push(url.searchParams.get("requestID")!)
+        return responses[requestIDs.length - 1]!.promise
+      }
+      return fallback(value)
+    },
+  })
+  const properties = (index: number) => ({ sessionID: current.id, requestID: requestIDs[index], messageID: `compact-idle-${index}`, reason: "manual" as const, timestamp: Date.now() })
+  const idle = () => emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+  try {
+    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+    for (const index of [0, 1]) {
+      for (const character of "/compact") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => requestIDs.length === index + 1)
+      if (index === 0) emit({ payload: { type: "session.next.compaction.started", properties: properties(0) } })
+    }
+    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(0), text: "First summary", recent: "" } } })
+    idle()
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBeDefined()
+    emit({ payload: { type: "session.next.compaction.started", properties: properties(1) } })
+    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties(1), text: "x".repeat(400) } } })
+    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    const progress = harness.appState()?.compactionProgress?.[current.id]
+    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(0), text: "First summary", recent: "" } } })
+    idle()
+    responses[0]!.resolve(new Response(null, { status: 204 }))
+    await Bun.sleep(150)
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+    expect(frontScreen(harness)).toMatch(/[▰▱]+\s+8%/)
+    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(1), text: "Second summary", recent: "" } } })
+    idle()
+    await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
+    await waitForFrame(harness, frame => !frame.includes("Compactingconversation"))
+    expect(harness.appState()?.error).toBeUndefined()
+  } finally {
+    responses.forEach(response => response.resolve(new Response(null, { status: 204 })))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test("compact in a paused Agent view targets that child and preserves its model across reconnect", async () => {
+  const response = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  const compacts: Request[] = []
+  const childModel = { providerID: "test", id: "child-model", variant: "high" }
+  let emit: (event: GlobalEvent) => void = () => {}
+  let reconnect: (() => void) | undefined
+  const harness = renderChildAgentApp(1, true, false, {
+    stopOnInterrupt: true, requests, childModel,
+    compact: request => { compacts.push(request); return response.promise },
+    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+  })
+  const child = harness.children[0]!
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+    harness.stdin.write("\u001b")
+    await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
+    await waitForFrame(harness, frame => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"))
+    requests.length = 0
+    for (const character of "/compact") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => compacts.length === 1)
+    expect(new URL(compacts[0]!.url).pathname).toBe(`/api/session/${child.id}/compact`)
+    expect(requests.filter(request => request.endsWith("/model"))).toEqual([])
+    expect(harness.appState()?.sessions.find(session => session.id === child.id)?.model).toEqual(childModel)
+    expect(harness.appState()?.sessionID).toBe(harness.root.id)
+    expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
+    await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
+    reconnect?.()
+    await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
+    expect(harness.appState()?.compactionProgress?.[child.id]).toBeDefined()
+    expect(frontScreen(harness)).toContain("Compacting conversation")
+    const properties = {
+      sessionID: child.id, requestID: new URL(compacts[0]!.url).searchParams.get("requestID")!,
+      messageID: "compact-viewed-child", reason: "manual" as const, timestamp: Date.now(),
+    }
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    harness.stdin.write("\u001b[D")
+    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+    expect(frontScreen(harness)).not.toContain("Compacting conversation")
+    expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
+    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Child summary saved", recent: "" } } })
+    emit({ payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "idle" } } } })
+    await waitFor(() => harness.appState()?.compactionProgress?.[child.id] === undefined)
+    expect(harness.appState()?.compactionCompletion?.[child.id]?.messageID).toBe(properties.messageID)
+    expect(harness.appState()?.compactionCompletion?.[harness.root.id]).toBeUndefined()
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
+    expect(harness.appState()?.sessions.find(session => session.id === child.id)?.model).toEqual(childModel)
+    expect(compacts).toHaveLength(1)
+    expect(harness.appState()?.error).toBeUndefined()
+  } finally {
+    response.resolve(new Response(null, { status: 204 }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["fast", "streamed"])("compact completion %s stays visible without holding input or busy state", async mode => {
+  const harness = renderCompactCompletionApp()
+  try {
+    await harness.start()
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    if (mode === "streamed") {
+      harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+      await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    }
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Saved summary", recent: "" } } })
+    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
+    harness.responses[0]!.resolve(new Response(null, { status: 204 }))
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id] !== undefined && !harness.appState()?.compactionProgress?.[harness.current.id])
+    const completion = harness.appState()!.compactionCompletion![harness.current.id]!
+    expect(completion.messageID).toBe(properties.messageID)
+    expect(completion.responseLengthRef.current).toBe(mode === "streamed" ? 400 : 0)
+    expect(harness.appState()?.status[harness.current.id]?.type).toBe("idle")
+    expect(harness.appState()?.liveActivity[harness.current.id]).toBeUndefined()
+    await waitForFrame(harness, frame => /[▰▱]+\d+%/.test(frame))
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
+    for (const character of "DRAFT_DURING_COMPLETION") harness.stdin.write(character)
+    await waitForFrame(harness, frame => frame.includes("DRAFT_DURING_COMPLETION"))
+    expect(frontScreen(harness)).not.toContain("esc to interrupt")
+    await waitForFrame(harness, frame => /[▰▱]+100%/.test(frame))
+    await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBe(completion)
+    expect(harness.requests).toHaveLength(1)
+  } finally { harness.cleanupCompact() }
+}, 15_000)
+
+test.each(["failed", "cancelled"])("compact %s never creates a successful completion animation", async terminal => {
+  const harness = renderCompactCompletionApp()
+  try {
+    await harness.start()
+    const properties = harness.properties(0)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    if (terminal === "failed") {
+      harness.emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "Expected summary failure" } } })
+      harness.responses[0]!.resolve(Response.json({ message: "Expected HTTP failure" }, { status: 500 }))
+    }
+    if (terminal === "cancelled") harness.stdin.write("\u001b")
+    await waitFor(() => harness.appState()?.compactionProgress?.[harness.current.id] === undefined)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Late summary", recent: "" } } })
+    await Bun.sleep(100)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+  } finally { harness.cleanupCompact() }
+}, 15_000)
+
+test("compact completion belongs to its attempt and never replays after new work", async () => {
+  const harness = renderCompactCompletionApp()
+  try {
+    await harness.start()
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(0) } })
+    await harness.start()
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...harness.properties(0), text: "Old summary", recent: "" } } })
+    await Bun.sleep(100)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(1) } })
+    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...harness.properties(1), text: "x".repeat(400) } } })
+    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+    const ended = { payload: { type: "session.next.compaction.ended" as const, properties: { ...harness.properties(1), text: "Current summary", recent: "" } } }
+    harness.emit(ended)
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(1).messageID)
+    const completion = harness.appState()!.compactionCompletion![harness.current.id]!
+    harness.emit(ended)
+    await Bun.sleep(100)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBe(completion)
+    await harness.start()
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    const next = harness.appState()?.compactionProgress?.[harness.current.id]
+    expect(next?.messageID).toBeUndefined()
+    expect(next?.responseLengthRef.current).toBe(0)
+    expect(next?.responding).toBe(false)
+    await waitForFrame(harness, frame => /▱+0%/.test(frame))
+    await Bun.sleep(200)
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBe(next)
+    expect(next?.responseLengthRef.current).toBe(0)
+    expect(frontScreen(harness)).toMatch(/▱+\s+0%/)
+    harness.emit(ended)
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(1) } })
+    await Bun.sleep(100)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(2) } })
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...harness.properties(2), text: "Newest summary", recent: "" } } })
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(2).messageID)
+    harness.emit({ payload: { type: "session.next.step.started", properties: {
+      sessionID: harness.current.id, assistantMessageID: "completion-next-step", timestamp: Date.now(),
+      agent: "general", model: { providerID: "test", id: "model" },
+    } } })
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id] === undefined)
+    expect(harness.appState()?.liveActivity[harness.current.id]?.assistantMessageID).toBe("completion-next-step")
+    const automatic = { ...harness.properties(2), messageID: "completion-next-auto", requestID: undefined, reason: "auto" as const }
+    harness.emit({ payload: { type: "session.next.compaction.started", properties: automatic } })
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...automatic, text: "Next automatic summary", recent: "" } } })
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === automatic.messageID)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID).toBe(automatic.messageID)
+    expect(harness.requests).toHaveLength(3)
+  } finally { harness.cleanupCompact() }
+}, 15_000)
+
+test("restored compact history and replayed events do not manufacture completion animation", async () => {
+  const harness = renderCompactCompletionApp([{
+    id: "historical-compact", type: "compaction", summary: "Historical summary", recent: "", reason: "manual", time: { created: 2 },
+  }])
+  try {
+    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === "historical-compact") === true)
+    const properties = { sessionID: harness.current.id, messageID: "historical-compact", reason: "manual" as const, timestamp: 2 }
+    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Historical summary", recent: "" } } })
+    await Bun.sleep(150)
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
+    expect(harness.requests).toHaveLength(0)
+  } finally { harness.cleanupCompact() }
+}, 15_000)
+
+function renderCompactCompletionApp(history: unknown[] = []) {
+  const current = session("compact-completion", "Compact completion")
+  const fallback = agentsFetch()
+  const requests: Request[] = []
+  const responses: ReturnType<typeof Promise.withResolvers<Response>>[] = []
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const url = new URL(value.url)
+      if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
+        { id: "completion-user", type: "user", text: "Keep this conversation", time: { created: 1 } }, ...history,
+      ], cursor: {} })
+      if (url.pathname === `/api/session/${current.id}/compact`) {
+        requests.push(value)
+        const response = Promise.withResolvers<Response>()
+        responses.push(response)
+        return response.promise
+      }
+      if (url.pathname === `/api/session/${current.id}/interrupt`) return new Response(null, { status: 204 })
+      return fallback(value)
+    },
+  })
+  return {
+    ...harness, current, requests, responses,
+    emit: (event: GlobalEvent) => emit(event),
+    properties: (index: number) => ({
+      sessionID: current.id, messageID: `completion-${index}`, reason: "manual" as const, timestamp: Date.now(),
+      requestID: new URL(requests[index]!.url).searchParams.get("requestID")!,
+    }),
+    start: async () => {
+      await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[current.id]?.length))
+      const count = requests.length
+      for (const character of "/compact") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => requests.length === count + 1)
+    },
+    cleanupCompact: () => {
+      responses.forEach(response => response.resolve(new Response(null, { status: 204 })))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    },
+  }
+}
 
 test("automatic compact progress resets the spinner counter and preserves normal response activity", async () => {
   const current = session("compact-automatic", "Automatic compaction")
@@ -12453,7 +14041,8 @@ test("automatic compact progress resets the spinner counter and preserves normal
     await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && !frame.includes("1.0ktokens"))
     expect(harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current).toBe(0)
     compactEvent("session.next.compaction.delta", current.id, "x".repeat(40))
-    await waitForFrame(harness, (frame) => frame.includes("↓10tokens"))
+    await waitFor(() => harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current === 40)
+    expect(frontScreen(harness)).not.toContain("10 tokens")
     expect(normal?.responseLengthRef.current).toBe(4000)
     compactEvent("session.next.compaction.started", "other-session")
     compactEvent("session.next.compaction.delta", "other-session", "x".repeat(8000))
@@ -12471,6 +14060,8 @@ test("automatic compact progress resets the spinner counter and preserves normal
     await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation") && frame.includes("1.0ktokens"))
     expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
     expect(harness.appState()?.liveActivity[current.id]).toBe(normal)
+    expect(harness.appState()?.error).toBe("Compaction failed: Automatic compaction failed")
+    expect(frontScreen(harness)).toContain("Compaction failed: Automatic compaction failed")
     emit({ payload: { type: "session.status", properties: { sessionID: "other-session", status: { type: "idle" } } } })
     await waitFor(() => !harness.appState()?.compactionProgress?.["other-session"])
   } finally {
@@ -12479,6 +14070,348 @@ test("automatic compact progress resets the spinner counter and preserves normal
   }
 }, 20_000)
 
+
+for (const fullscreen of ["0", "1"]) test(`automatic compact keeps restore hooks visible until the next turn in fullscreen=${fullscreen}`, async () => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+  const current = session("compact-restore", "Compact restore")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([userMessage(current.id, "Preserve restore context")])
+      return fallback(value)
+    },
+  })
+  const properties = { timestamp: Date.now(), sessionID: current.id, messageID: "restore-summary", reason: "auto" as const }
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Preserverestorecontext"))
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && frame.includes("8%"))
+    const progress = harness.appState()?.compactionProgress?.[current.id]
+    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Restored summary", recent: "" } } })
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+    await Bun.sleep(100)
+    expect(frontScreen(harness)).toContain("Conversation compacted")
+    expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties.messageID)
+    for (const hookEvent of ["SessionStart", "PostCompact"] as const) {
+      emit({ payload: { type: "session.next.hook.started", properties: {
+        timestamp: Date.now(), sessionID: current.id, hookID: hookEvent, hookName: hookEvent, hookEvent,
+      } } })
+      await waitForFrame(harness, (frame) => frame.includes(`Running${hookEvent}hooks`))
+    }
+    emit({ payload: { type: "session.next.step.started", properties: {
+      timestamp: Date.now(), sessionID: current.id, assistantMessageID: "restored-answer",
+      agent: "general", model: { providerID: "test", id: "model" },
+    } } })
+    await waitForFrame(harness, (frame) => !frame.includes("RunningPostCompacthooks") && !frame.includes("Compactingconversation"))
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
+    expect(harness.appState()?.compactionCompletion?.[current.id]).toBeUndefined()
+    expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("requesting")
+    expect(harness.appState()?.error).toBeUndefined()
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+}, 15_000)
+
+test.each([
+  ...["event-first", "response-first", "newer-error", "no-event"].map(order => ({ order, committed: false })),
+  ...["event-first", "response-first", "newer-error"].map(order => ({ order, committed: true })),
+])("compact failure has one notification across SSE and HTTP: $order committed=$committed", async ({ order, committed }) => {
+  const current = session("compact-error-dedup", "Compact error dedup")
+  const fallback = agentsFetch()
+  const response = Promise.withResolvers<Response>()
+  const history = Promise.withResolvers<Response>()
+  const properties = { sessionID: current.id, messageID: "compact-attempt", reason: "manual" as const, timestamp: Date.now() }
+  let emit: (event: GlobalEvent) => void = () => {}
+  let requested = false
+  let failed = false
+  let requestID: string | undefined
+  const prefix = committed ? "Conversation compacted; cleanup failed: " : "Compaction failed: "
+  const detail = committed ? "The summary is saved. You can continue the conversation." : "Conversation history is preserved. Retry with /compact."
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/api/session/${current.id}/message`) return failed
+        ? history.promise
+        : Response.json({ data: [{ id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } }], cursor: {} })
+      if (pathname === `/api/session/${current.id}/compact`) {
+        requested = true
+        requestID = new URL(value.url).searchParams.get("requestID") ?? undefined
+        return response.promise
+      }
+      return fallback(value)
+    },
+  })
+  const fail = () => {
+    failed = true
+    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, requestID, committed, error: "Specific summary provider failure" } } })
+  }
+  try {
+    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+    const compact = harness.appActions()!.compact()
+    await waitFor(() => requested)
+    expect(requestID).toBeString()
+    if (order !== "no-event") emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, requestID } } })
+    if (order === "event-first" || order === "newer-error") {
+      fail()
+      await waitFor(() => harness.appState()?.error === `${prefix}Specific summary provider failure`)
+    }
+    if (order === "newer-error") emit({ payload: { type: "session.error", properties: {
+      sessionID: current.id, error: { name: "UnknownError", data: { message: "New unrelated session failure" } },
+    } } })
+    response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
+    await compact
+    if (order === "no-event") {
+      await waitFor(() => harness.appState()?.error?.includes("Unexpected server error") === true)
+      expect(harness.appState()?.error).toContain("Unexpected server error")
+      expect(frontScreen(harness)).not.toContain("Conversation history is preserved")
+      return
+    }
+    if (order === "response-first") fail()
+    await waitFor(() => harness.appState()?.error === (order === "newer-error"
+      ? "New unrelated session failure"
+      : `${prefix}Specific summary provider failure`))
+    expect(harness.appState()?.error).not.toContain("Unexpected server error")
+    history.resolve(Response.json({ data: [{ id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } }, {
+      id: `${properties.messageID}_failed`, type: "synthetic", sessionID: current.id,
+      text: `${prefix}Specific summary provider failure\n${detail}`,
+      metadata: { modelVisible: false, displayRole: "assistant", compactionFailure: { reason: "manual", committed } },
+      time: { created: Date.now() },
+    }], cursor: {} }))
+    await waitFor(() => frontScreen(harness).includes(committed ? "The summary is saved" : "Conversation history is preserved")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[current.id])}`) })
+    await waitFor(() => harness.appState()?.error === (order === "newer-error" ? "New unrelated session failure" : undefined))
+    expect(frontScreen(harness).split(prefix)).toHaveLength(2)
+    expect(frontScreen(harness)).not.toContain("Unexpected server error")
+    if (committed) expect(frontScreen(harness)).not.toMatch(/Compaction failed:|Retry with \/compact/)
+  } finally {
+    response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
+    history.resolve(Response.json({ data: [], cursor: {} }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test.each(["started-before-retry", "started-after-retry", "http-before-started", "failure-before-retry", "unknown-failure", "legacy-event", "escape-retry", "switch-session", "new-attempt-failure", "new-attempt-without-started"])(
+  "overlapping keyboard compact requests retain their own failures: %s", async (order) => {
+    const current = session("compact-overlap", "Compact overlap")
+    const other = session("compact-overlap-other", "Other compact session")
+    const fallback = agentsFetch()
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    const target = order === "switch-session" ? other.id : current.id
+    let requested = 0
+    const requestIDs: string[] = []
+    let interrupted = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id }, trackState: true, trackActions: true,
+      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current, other])
+        if (pathname === `/api/session/${current.id}/message` || pathname === `/api/session/${other.id}/message`) return Response.json({ data: [
+          { id: `${pathname}-user`, type: "user", text: "Keep this conversation", time: { created: 1 } },
+        ], cursor: {} })
+        if (pathname === `/api/session/${current.id}/interrupt`) { interrupted = true; return new Response(null, { status: 204 }) }
+        if (pathname === `/api/session/${current.id}/compact` || pathname === `/api/session/${other.id}/compact`) {
+          requested++
+          const requestID = new URL(value.url).searchParams.get("requestID")
+          if (!requestID) throw new Error("Compact request is missing its correlation ID")
+          requestIDs.push(requestID)
+          return requested === 1 ? first.promise : second.promise
+        }
+        return fallback(value)
+      },
+    })
+    const properties = { sessionID: current.id, messageID: "compact-A", reason: "manual" as const, timestamp: Date.now(), requestID: undefined as string | undefined }
+    try {
+      await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+      for (const character of "/compact") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => requested === 1)
+      if (order !== "legacy-event") properties.requestID = requestIDs[0]
+      if (order !== "started-after-retry" && order !== "http-before-started" && order !== "failure-before-retry" && order !== "unknown-failure")
+        emit({ payload: { type: "session.next.compaction.started", properties } })
+      if (order === "failure-before-retry") {
+        emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_A_ERROR" } } })
+        first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
+        await waitFor(() => harness.appState()?.error?.includes("OLD_A_ERROR") === true && !harness.appState()?.compactionProgress?.[current.id])
+      }
+      if (order === "http-before-started") {
+        first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
+        await waitFor(() => harness.appState()?.error?.includes("OLD_A_HTTP") === true && !harness.appState()?.compactionProgress?.[current.id])
+      }
+      if (order === "escape-retry") {
+        harness.stdin.write("\u001b")
+        await waitFor(() => interrupted)
+      }
+      if (order === "switch-session") await harness.appActions()!.openSession(other.id)
+      for (const character of "/compact") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => requested === 2)
+      if (order === "started-after-retry" || order === "http-before-started")
+        emit({ payload: { type: "session.next.compaction.started", properties } })
+      if (order === "new-attempt-failure") emit({ payload: { type: "session.next.compaction.started", properties: {
+        ...properties, sessionID: target, messageID: "compact-B", requestID: requestIDs[1],
+      } } })
+      emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_A_ERROR" } } })
+      first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
+      if (order === "new-attempt-failure" || order === "new-attempt-without-started") emit({ payload: { type: "session.next.compaction.failed", properties: {
+        ...properties, sessionID: target, messageID: "compact-B", requestID: requestIDs[1], error: "CURRENT_B_SPECIFIC",
+      } } })
+      second.resolve(Response.json({ message: "CURRENT_B_HTTP" }, { status: 500 }))
+      const expected = order === "new-attempt-failure" || order === "new-attempt-without-started" ? "CURRENT_B_SPECIFIC" : "CURRENT_B_HTTP"
+      await waitFor(() => harness.appState()?.error?.includes(expected) === true).catch(error => {
+        throw new Error(`${error}\n${JSON.stringify({ requested, interrupted, error: harness.appState()?.error ?? null })}\n${frontScreen(harness)}`)
+      })
+      expect(requested).toBe(2)
+      expect(requestIDs[0]).not.toBe(requestIDs[1])
+      expect(harness.appState()?.sessionID).toBe(target)
+      expect(harness.appState()?.error).not.toContain("OLD_A")
+      expect(frontScreen(harness)).toContain(expected)
+      if (order === "new-attempt-failure" || order === "new-attempt-without-started") expect(harness.appState()?.error).not.toContain("CURRENT_B_HTTP")
+    } finally {
+      first.resolve(Response.json({ message: "Cleanup A" }, { status: 500 }))
+      second.resolve(Response.json({ message: "Cleanup B" }, { status: 500 }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }, 15_000,
+)
+
+test("compact failure events report the owning attempt and ignore stale or unrelated events", async () => {
+  const current = session("compact-event-failure", "Compact event failure")
+  const child = { ...session("compact-child-failure", "Compact child failure"), parentID: current.id }
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current, child])
+      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" }, [child.id]: { type: "busy" } })
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([userMessage(current.id, "Preserve failure context")])
+      return fallback(value)
+    },
+  })
+  const properties = { timestamp: Date.now(), sessionID: current.id, messageID: "summary-first", reason: "auto" as const }
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Preservefailurecontext"))
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && frame.includes("8%"))
+    const progress = harness.appState()?.compactionProgress?.[current.id]
+    emit({ payload: { type: "session.next.compaction.started", properties } })
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+    emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, sessionID: child.id } } })
+    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, sessionID: child.id, error: "Child summary unavailable" } } })
+    expect(harness.appState()?.compactionProgress?.[child.id]).toBeUndefined()
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+    expect(harness.appState()?.error).toBeUndefined()
+    emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, messageID: "summary-retry" } } })
+    await waitFor(() => harness.appState()?.compactionProgress?.[current.id]?.messageID === "summary-retry")
+    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "stale summary delta" } } })
+    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "Stale summary error" } } })
+    expect(harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current).toBe(0)
+    expect(harness.appState()?.error).toBeUndefined()
+    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, messageID: "summary-retry", error: "Summary provider unavailable" } } })
+    await waitForFrame(harness, (frame) => frame.includes("Compactionfailed:Summaryproviderunavailable") && !frame.includes("Compactingconversation"))
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
+    expect(harness.appState()?.error).toBe("Compaction failed: Summary provider unavailable")
+    emit({ payload: { type: "session.error", properties: {
+      sessionID: child.id, error: { name: "UnknownError", data: { message: "Unrelated child error" } },
+    } } })
+    emit({ payload: { type: "session.error", properties: {
+      sessionID: current.id, error: { name: "MessageAbortedError", data: { message: "Interrupted" } },
+    } } })
+    await Bun.sleep(100)
+    expect(harness.appState()?.error).toBe("Compaction failed: Summary provider unavailable")
+    emit({ payload: { type: "session.error", properties: {
+      sessionID: current.id, error: { name: "UnknownError", data: { message: "Provider request preparation failed" } },
+    } } })
+    await waitForFrame(harness, (frame) => frame.includes("Providerrequestpreparationfailed"))
+    expect(harness.appState()?.error).toBe("Provider request preparation failed")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
+test("compact reconnect clears missed terminal status but preserves an in-flight manual request", async () => {
+  const current = session("compact-reconnect", "Compact reconnect")
+  const fallback = agentsFetch()
+  const pending = Promise.withResolvers<Response>()
+  let emit: (event: GlobalEvent) => void = () => {}
+  let reconnect: (() => void) | undefined
+  let statusReads = 0
+  let busy = true
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") {
+        statusReads++
+        return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
+      }
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([userMessage(current.id, "Preserve reconnect context")])
+      if (pathname === `/api/session/${current.id}/compact`) return pending.promise
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Preservereconnectcontext"))
+    emit({ payload: { type: "session.next.compaction.started", properties: {
+      timestamp: Date.now(), sessionID: current.id, messageID: "reconnect-summary", reason: "auto",
+    } } })
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
+    busy = false
+    expect(reconnect).toBeDefined()
+    reconnect?.()
+    await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation"))
+    expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
+    expect(harness.appState()?.status[current.id]?.type).toBe("idle")
+    for (const character of "/compact") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
+    const before = statusReads
+    reconnect?.()
+    await waitFor(() => statusReads > before)
+    expect(harness.appState()?.compactionProgress?.[current.id]?.phase).toBe("compact")
+    pending.resolve(new Response(null, { status: 204 }))
+    await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation"))
+  } finally {
+    pending.resolve(new Response(null, { status: 204 }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
 
 for (const fullscreen of ["0", "1"]) test(`loop submits the native recurring prompt in fullscreen=${fullscreen}`, async () => {
   const before = process.env.CLAUDE_CODE_NO_FLICKER

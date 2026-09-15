@@ -34,7 +34,7 @@ export function BackgroundTasksDialog({
 }: {
   tasks: BackgroundTask[]
   onDone: () => void
-  onLoadAgent: (sessionID: string) => void
+  onLoadAgent: (sessionID: string) => void | (() => void)
   onForegroundAgent?: (sessionID: string) => void
   onStopAgent: (task: LocalAgentTask) => void
   onStopWorkflow: (task: LocalWorkflowTask) => void
@@ -102,8 +102,10 @@ export function BackgroundTasksDialog({
   })
 
   useEffect(() => {
-    if (selectedTask?.type === "local_agent") onLoadAgent(selectedTask.id)
-  }, [onLoadAgent, selectedTask])
+    if (selectedTask?.type !== "local_agent") return
+    const cleanup = onLoadAgent(selectedTask.id)
+    if (typeof cleanup === "function") return cleanup
+  }, [onLoadAgent, selectedTask?.type, selectedTask?.id])
 
   useKeybindings(
     {

@@ -12,6 +12,7 @@ import { SessionID } from "./session-id"
 import { Location } from "./location"
 import { SessionMessage } from "./session-message"
 import { Revert } from "./revert"
+import { SessionAgentTask } from "./session-agent-task"
 
 export { FileAttachment }
 
@@ -33,6 +34,7 @@ const PromptFields = {
   messageID: SessionMessage.ID,
   prompt: Prompt,
   delivery: Delivery,
+  metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
 }
 
 const options = {
@@ -120,9 +122,37 @@ export type Prompted = typeof Prompted.Type
 export const PromptAdmitted = Event.define({
   type: "session.next.prompt.admitted",
   ...options,
-  schema: PromptFields,
+  schema: { ...PromptFields, agentTask: SessionAgentTask.Receipt.pipe(optional) },
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
+
+export namespace AgentTask {
+  export const Reserved = Event.define({
+    type: "session.next.agent-task.reserved",
+    ...options,
+    schema: { ...Base, task: SessionAgentTask.Task, receipt: SessionAgentTask.Receipt },
+  })
+  export const Claimed = Event.define({
+    type: "session.next.agent-task.claimed",
+    ...options,
+    schema: { ...Base, taskID: Schema.String, outcome: SessionAgentTask.Outcome },
+  })
+  export const Settled = Event.define({
+    type: "session.next.agent-task.settled",
+    ...options,
+    schema: {
+      ...Base,
+      taskID: Schema.String,
+      childID: SessionID.pipe(optional),
+      notification: SessionAgentTask.Notification.pipe(optional),
+    },
+  })
+  export const DeliveryFailed = Event.define({
+    type: "session.next.agent-task.delivery-failed",
+    ...options,
+    schema: { ...Base, taskID: Schema.String, error: Schema.String },
+  })
+}
 
 export const ContextUpdated = Event.define({
   type: "session.next.context.updated",
@@ -513,6 +543,7 @@ export namespace Compaction {
     schema: {
       ...Base,
       messageID: SessionMessage.ID,
+      requestID: Schema.String.pipe(optional),
       reason: Schema.Union([Schema.Literal("auto"), Schema.Literal("manual")]),
     },
   })
@@ -537,11 +568,27 @@ export namespace Compaction {
       reason: Started.data.fields.reason,
       text: Schema.String,
       recent: Schema.String,
+      tokenEstimate: SessionMessage.Compaction.fields.tokenEstimate,
       transcriptPath: Schema.String.pipe(Schema.optional),
       discoveredTools: Schema.Array(Schema.String).pipe(Schema.optional),
     },
   })
   export type Ended = typeof Ended.Type
+
+  export const Failed = Event.define({
+    type: "session.next.compaction.failed",
+    ...options,
+    schema: {
+      ...Base,
+      messageID: SessionMessage.ID,
+      requestID: Started.data.fields.requestID,
+      reason: Started.data.fields.reason,
+      error: Schema.String,
+      // A committed summary stays active when only subsequent cleanup fails.
+      committed: Schema.Boolean.pipe(optional),
+    },
+  })
+  export type Failed = typeof Failed.Type
 }
 
 export namespace RevertEvent {
@@ -566,6 +613,10 @@ export const DurableDefinitions = Event.inventory(
   TitleUpdated,
   Prompted,
   PromptAdmitted,
+  AgentTask.Reserved,
+  AgentTask.Claimed,
+  AgentTask.Settled,
+  AgentTask.DeliveryFailed,
   ContextUpdated,
   Synthetic,
   ContentReplacement,
@@ -587,6 +638,7 @@ export const DurableDefinitions = Event.inventory(
   Retried,
   Compaction.Started,
   Compaction.Ended,
+  Compaction.Failed,
   RevertEvent.Staged,
   RevertEvent.Cleared,
   RevertEvent.Committed,
@@ -600,6 +652,10 @@ export const Definitions = Event.inventory(
   TitleUpdated,
   Prompted,
   PromptAdmitted,
+  AgentTask.Reserved,
+  AgentTask.Claimed,
+  AgentTask.Settled,
+  AgentTask.DeliveryFailed,
   ContextUpdated,
   Synthetic,
   ContentReplacement,
@@ -629,6 +685,7 @@ export const Definitions = Event.inventory(
   Compaction.Started,
   Compaction.Delta,
   Compaction.Ended,
+  Compaction.Failed,
   RevertEvent.Staged,
   RevertEvent.Cleared,
   RevertEvent.Committed,

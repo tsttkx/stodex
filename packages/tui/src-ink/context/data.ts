@@ -14,10 +14,20 @@ import type {
 
 const AUTOCOMPACT_BUFFER_NAME = "Autocompact buffer"
 const CACHE_THRESHOLD = 70
+const messageEstimates = new WeakMap<MessageBundle[], number>()
+
+export function estimateContextMessages(messages: MessageBundle[]) {
+  const cached = messageEstimates.get(messages)
+  if (cached !== undefined) return cached
+  const tokens = breakdownTotal(analyzeMessages(currentContextMessages(messages)))
+  messageEstimates.set(messages, tokens)
+  return tokens
+}
 
 export async function analyzeContext(input: {
   messages: MessageBundle[]
   request?: SessionContextRequest
+  requestMetadataOnly?: boolean
   model?: Model
   modelName: string
   modelID?: string
@@ -30,7 +40,8 @@ export async function analyzeContext(input: {
   terminalWidth?: number
 }): Promise<ContextData> {
   const messages = currentContextMessages(input.messages)
-  const rawBreakdown = input.request ? analyzeRequestMessages(input.request.messages) : analyzeMessages(messages)
+  const rawBreakdown = input.request && !input.requestMetadataOnly
+    ? analyzeRequestMessages(input.request.messages) : analyzeMessages(messages)
   const rawAgents = input.agents
     .filter((agent) => agent.native !== true && !agent.hidden && agent.mode !== "primary")
     .map(
@@ -91,7 +102,9 @@ export async function analyzeContext(input: {
           .reduce((sum, tool) => sum + estimateToolTokens(tool), 0) -
           rawSkills.reduce((sum, skill) => sum + skill.tokens, 0),
       )
-    : 0
+    : input.tools.filter((tool) => !tool.server).reduce((sum, tool) => sum + estimateTokens(JSON.stringify({
+        name: tool.id, description: tool.description, input_schema: tool.parameters,
+      })), 0)
   const rawDeferredBuiltinTools = input.request
     ? input.request.availableTools
         .filter((tool) => tool.isMcp !== true && tool.deferLoading === true && !loadedToolNames.has(tool.name))
@@ -440,8 +453,10 @@ function analyzeMessages(messages: MessageBundle[]) {
   }
   messages.forEach((message) => {
     if (message.contextSummary !== undefined) totals.userMessageTokens += estimateTokens(message.contextSummary)
+    if (message.contextRecent) totals.userMessageTokens += estimateTokens(message.contextRecent)
     message.parts.forEach((part) => {
       if (part.type === "text" || part.type === "reasoning") {
+        if (part.type === "text" && part.synthetic && part.metadata?.modelVisible === false) return
         const tokens = estimateTokens(part.text)
         if (message.info.role === "assistant") totals.assistantMessageTokens += tokens
         else totals.userMessageTokens += tokens

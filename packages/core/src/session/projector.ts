@@ -1,6 +1,6 @@
 export * as SessionProjector from "./projector"
 
-import { and, desc, eq, gt, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
@@ -11,6 +11,8 @@ import { WorkspaceTable } from "../control-plane/workspace.sql"
 import { SessionMessage } from "./message"
 import { SessionMessageUpdater } from "./message-updater"
 import { SessionInput } from "./input"
+import { SessionAgentTask } from "./agent-task"
+import { Prompt } from "./prompt"
 import { WorkspaceV2 } from "../workspace"
 import { SessionContextEpoch } from "./context-epoch"
 import { MessageTable, PartTable, SessionInputTable, SessionMessageTable, SessionTable } from "./sql"
@@ -261,12 +263,7 @@ const layer = Layer.effectDiscard(
       db
         .update(SessionTable)
         .set({ title: event.data.title })
-        .where(
-          and(
-            eq(SessionTable.id, event.data.sessionID),
-            eq(SessionTable.title, event.data.previousTitle),
-          ),
-        )
+        .where(and(eq(SessionTable.id, event.data.sessionID), eq(SessionTable.title, event.data.previousTitle)))
         .run()
         .pipe(Effect.orDie),
     )
@@ -390,6 +387,17 @@ const layer = Layer.effectDiscard(
     yield* events.project(SessionEvent.PromptAdmitted, (event) =>
       Effect.gen(function* () {
         if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        if (event.data.agentTask) {
+          if (
+            event.data.agentTask.childID !== event.data.sessionID ||
+            event.data.agentTask.inputID !== event.data.messageID ||
+            event.data.agentTask.delivery !== event.data.delivery ||
+            JSON.stringify(Schema.encodeSync(Prompt)(event.data.agentTask.prompt)) !==
+              JSON.stringify(Schema.encodeSync(Prompt)(event.data.prompt))
+          )
+            return yield* Effect.die(new SessionAgentTask.Conflict({ reason: "input-provenance" }))
+          yield* SessionAgentTask.projectAdmitted(db, event.data.agentTask, event.data.timestamp)
+        }
         yield* SessionInput.projectAdmitted(db, {
           admittedSeq: event.durable.seq,
           id: event.data.messageID,
@@ -397,8 +405,43 @@ const layer = Layer.effectDiscard(
           prompt: event.data.prompt,
           delivery: event.data.delivery,
           timeCreated: event.data.timestamp,
+          agentTaskID: event.data.agentTask?.taskID,
         })
       }),
+    )
+    yield* events.project(SessionEvent.AgentTask.Reserved, (event) =>
+      SessionAgentTask.projectReserved(db, event.data.task, event.data.receipt, event.data.sessionID),
+    )
+    yield* events.project(SessionEvent.AgentTask.Claimed, (event) =>
+      event.durable === undefined
+        ? Effect.die("Durable Session event is missing aggregate sequence")
+        : SessionAgentTask.projectClaimed(
+            db,
+            event.data.taskID,
+            event.data.outcome,
+            event.durable.seq,
+            event.data.timestamp,
+            event.data.sessionID,
+          ),
+    )
+    yield* events.project(SessionEvent.AgentTask.Settled, (event) =>
+      event.durable === undefined
+        ? Effect.die("Durable Session event is missing aggregate sequence")
+        : SessionAgentTask.projectSettled(db, event.data.taskID, event.data.timestamp, {
+            sessionID: event.data.sessionID,
+            childID: event.data.childID,
+            notification: event.data.notification,
+            seq: event.durable.seq,
+          }),
+    )
+    yield* events.project(SessionEvent.AgentTask.DeliveryFailed, (event) =>
+      SessionAgentTask.projectDeliveryError(
+        db,
+        event.data.taskID,
+        event.data.error,
+        event.data.timestamp,
+        event.data.sessionID,
+      ),
     )
     yield* events.project(SessionEvent.ContextUpdated, (event) => run(db, event))
     yield* events.project(SessionEvent.Synthetic, (event) => run(db, event))
@@ -429,6 +472,7 @@ const layer = Layer.effectDiscard(
     yield* events.project(SessionEvent.Reasoning.Ended, (event) => run(db, event))
     yield* events.project(SessionEvent.Retried, (event) => run(db, event))
     yield* events.project(SessionEvent.Compaction.Ended, (event) => run(db, event))
+    yield* events.project(SessionEvent.Compaction.Failed, (event) => run(db, event))
     yield* events.project(SessionEvent.RevertEvent.Staged, (event) =>
       db
         .update(SessionTable)
@@ -474,6 +518,7 @@ const layer = Layer.effectDiscard(
           .where(
             and(
               eq(SessionInputTable.session_id, event.data.sessionID),
+              isNull(SessionInputTable.agent_task_id),
               or(gt(SessionInputTable.admitted_seq, boundary.seq), gt(SessionInputTable.promoted_seq, boundary.seq)),
             ),
           )

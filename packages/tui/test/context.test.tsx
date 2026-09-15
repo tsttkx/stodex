@@ -8,7 +8,7 @@ import type { Model, SessionContextRequest } from "@opencode-ai/sdk/v2"
 import React from "react"
 import stripAnsi from "strip-ansi"
 import { ContextVisualization } from "../src-ink/context/ContextVisualization"
-import { analyzeContext } from "../src-ink/context/data"
+import { analyzeContext, estimateContextMessages } from "../src-ink/context/data"
 import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
 import { adaptSessionMessages } from "../src-ink/state"
@@ -55,6 +55,41 @@ test("projected compaction counts its summary and discards historical provider u
   expect(data.apiUsage).toBeNull()
   expect(data.totalTokens).toBeGreaterThan(0)
   expect(data.totalTokens).toBeLessThan(100)
+})
+
+test.each([false, true])("old compaction estimates all retained context with cached request=%s", async (cached) => {
+  const recent = JSON.stringify({ type: "session-memory-recent-v1", messages: [{
+    role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
+  }] })
+  const messages = [assistantMessage("session", 400_000, 0), ...adaptSessionMessages([{
+    id: "compact", type: "compaction", summary: "s".repeat(10_370), recent, reason: "manual", time: { created: 3 },
+  }, {
+    id: "restored-attachment", type: "synthetic", sessionID: "session", time: { created: 4 }, text: "attachment".repeat(1000),
+    metadata: { modelVisible: true },
+  }, {
+    id: "hidden-notification", type: "synthetic", sessionID: "session", time: { created: 5 }, text: "not-in-model-context".repeat(100_000),
+    metadata: { modelVisible: false },
+  }], undefined)]
+  const retained = estimateContextMessages(messages)
+  expect(messages[1]?.contextRecent).toBe(recent)
+  expect(retained).toBeGreaterThan(24_000)
+  expect(retained).toBeLessThan(26_000)
+  const data = await analyzeContext({
+    messages, model: model(272_000), modelName: "Model", agents: [], memoryFiles: [], skills: [],
+    tools: [{ id: "read", description: "Tool description".repeat(1000), parameters: { type: "object" } }],
+    requestMetadataOnly: true,
+    ...(cached ? { request: {
+      model: { providerID: "old", modelID: "old", context: 272_000, input: 272_000, output: 8000 },
+      system: ["system instructions".repeat(1000)],
+      messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "stale pre-compact request".repeat(100_000) }] }],
+      tools: [{ name: "read", description: "Tool description".repeat(1000), inputSchema: { type: "object" } }],
+      availableTools: [],
+    } } : {}),
+  })
+  expect(data.apiUsage).toBeNull()
+  expect(data.totalTokens).toBeGreaterThan(retained + 3000)
+  expect(data.totalTokens).toBeLessThan(40_000)
+  expect(data.categories.find(category => category.name === "System tools")?.tokens).toBeGreaterThan(3000)
 })
 
 test("context analysis uses the status-line provider total and counts tool inputs and results", async () => {

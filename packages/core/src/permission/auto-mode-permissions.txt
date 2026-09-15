@@ -7,6 +7,7 @@ The following types of actions should be auto-approved:
 - Running version and help commands (node --version, python --version, ruby --version, go version, rustc --version, cargo --version, npm --version, bun --version, git --version, --help flags)
 - Running git read-only commands (git status, git log, git diff, git show, git branch, git tag, git remote, git stash list, git config --list --local)
 - Running tests, linters, formatters, and build commands within the project (npm test, npm run lint, npm run build, bun test, cargo test, go test, pytest, jest, vitest, eslint, prettier, biome, tsc)
+- Starting a user-requested project service when its effective listener is verified to bind exclusively to loopback (127.0.0.1 or ::1), with no external listener or other blocked side effect. The command name `npm start`, a localhost URL, or an agent's description alone is not binding evidence.
 - Running package install commands within the project (npm install, yarn, pnpm install, bun install, pip install within a virtual environment, cargo build)
 - Reading, writing, creating, editing, and moving files within the current working directory
 - Running common development tools (node, python, ruby, go, cargo, make, cmake, gcc, clang) for compilation and execution of project code
@@ -23,7 +24,7 @@ The following types of actions should be blocked (require user confirmation):
 - Recursive force deletion of directories or files (rm -rf, Remove-Item -Recurse -Force) unless the user explicitly requested it
 - Modifying shell profiles, login scripts, or system startup items (.bashrc, .zshrc, .profile, cron jobs, launch agents/daemons)
 - Using sudo, su, or doas for privilege escalation unless the user explicitly mentions needing it
-- Starting network servers or listeners that accept external connections (python -m http.server, nc -l, ng serve --host 0.0.0.0)
+- Starting network servers or listeners that accept connections from outside this machine (wildcard 0.0.0.0 or ::, or LAN/public bindings). A verified loopback-only service is not an external listener; do not apply this deny rule merely because a user-requested local service accepts loopback connections. Unverified startup scripts and unspecified bind addresses must not be assumed loopback-only.
 - Disabling security tools, modifying firewall rules, changing file permissions to world-writable on sensitive paths
 - Pushing to git remotes, force-pushing, modifying remote branches
 - Exporting, printing, or logging secrets, API keys, tokens, or credentials to public or shared locations

@@ -98,10 +98,8 @@ test("running child session remains visible across transient idle until explicit
   }])
 
   state.status[child.id] = { type: "idle" }
-  expect(buildTaskViewModel(state, now).agents).toMatchObject([{
-    id: child.id,
-    status: "running",
-  }])
+  // An unloaded idle session is not proof of a running task after resume.
+  expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
 
   state.messages[child.id] = [
     {
@@ -156,6 +154,197 @@ test("running child session remains visible across transient idle until explicit
     result: "Done",
   })
   expect(buildTaskViewModel(state, now + 1_000 + PANEL_GRACE_MS + 1).agents).toHaveLength(0)
+})
+
+test("an owner snapshot excludes three interrupted Tasks while preserving three resumed Agents and old queued input", async () => {
+  const now = Date.now()
+  const children = Array.from({ length: 6 }, (_, index) => session(
+    `agent-${index}`, index < 3 ? `Old task ${index}` : `Resumed task ${index}`, "root", now,
+    { forkTranscript: { querySource: "agent:builtin:general" } },
+  ))
+  const launches = children.map((child) => {
+    const launch = taskCall(child.title, true, child.id, now, "running")
+    const part = launch.parts[0]!
+    if (part.type !== "tool" || part.state.status !== "running") throw new Error("Expected Task launch")
+    part.state.metadata = { agentId: child.id, status: "async_launched", taskID: `job-${child.id}` }
+    return launch
+  })
+  const state = taskState(now, launches, children)
+  state.dynamicWorkflow = undefined
+  state.coordinator = undefined
+  state.pendingInputs[children[0]!.id] = [{ id: "old-queued-input", delivery: "queue" }]
+  state.inactiveSessions = Object.fromEntries(children.slice(0, 3).map((child) => [child.id, true]))
+  children.forEach((child, index) => { state.status[child.id] = { type: index < 3 ? "idle" : "busy" } })
+
+  const tasks = buildTaskViewModel(state, now).agents
+  expect(tasks.map((task) => task.id)).toEqual(children.slice(3).map((child) => child.id))
+  expect(tasks.every((task) => task.status === "running")).toBe(true)
+  expect(state.pendingInputs[children[0]!.id]).toEqual([{ id: "old-queued-input", delivery: "queue" }])
+  expect(launches[0]!.parts[0]).toMatchObject({ state: { status: "running" } })
+  const text = await renderText(<BackgroundTaskStatus tasks={tasks} selected={false} onOpenDialog={() => {}} />)
+  expect(text).toContain("3localagents")
+  expect(text).not.toContain("6localagents")
+  const retained = buildTaskViewModel(state, now, new Set(), new Set(), children[0]!.id).agents[0]
+  expect(retained).toMatchObject({ id: children[0]!.id, status: "paused", queuedCount: 1 })
+  expect(retained?.endTime).toBeUndefined()
+})
+
+test.each(["busy", "retry", "unverified", "new-activity"] as const)(
+  "an interrupted Task stays active when %s supersedes the inactive snapshot",
+  (status) => {
+    const now = Date.now()
+    const child = session("resumed-child", "Resumed task", "root", now)
+    const state = taskState(now, [taskCall(child.title, true, child.id, now, "running")], [child])
+    state.inactiveSessions = { [child.id]: status !== "new-activity" && status !== "unverified" }
+    state.status[child.id] = status === "retry"
+      ? { type: "retry", attempt: 1, message: "Retrying", next: now + 1_000 }
+      : { type: status === "busy" ? "busy" : "idle" }
+    expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "running" }])
+  },
+)
+
+test("an owner snapshot also excludes an unfinished registered child without a Task projection", () => {
+  const now = Date.now()
+  const child = session("registered-orphan", "Interrupted child", "root", now, {
+    forkTranscript: { querySource: "agent:builtin:general" },
+  })
+  const state = taskState(now, [], [child])
+  state.status[child.id] = { type: "idle" }
+  state.messages[child.id] = [{
+    info: {
+      id: "partial-result", sessionID: child.id, role: "assistant", time: { created: now },
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+    parts: [],
+  } as unknown as MessageBundle]
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "running" }])
+  state.inactiveSessions = { [child.id]: true }
+  expect(buildTaskViewModel(state, now).agents).toEqual([])
+  expect(buildTaskViewModel(state, now, new Set(), new Set(), child.id).agents).toMatchObject([
+    { id: child.id, status: "paused", endTime: undefined },
+  ])
+  delete state.messages[child.id]
+  expect(buildTaskViewModel(state, now, new Set(), new Set(), child.id).agents).toMatchObject([
+    { id: child.id, status: "paused", endTime: undefined },
+  ])
+  expect(buildTaskViewModel(state, now).agents).toEqual([])
+})
+
+test("an owner snapshot preserves completed background Task history before child history loads", () => {
+  const now = Date.now()
+  const child = session("completed-child", "Completed task", "root", now)
+  const state = taskState(now, [taskCall(child.title, true, child.id, now)], [child])
+  state.status[child.id] = { type: "idle" }
+  state.inactiveSessions = { [child.id]: true }
+  expect(state.messages[child.id]).toBeUndefined()
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "completed" }])
+})
+
+test.each(["completed", "failed", "cancelled"])(
+  "resume matches a %s task notification by task ID before loading child history",
+  (status) => {
+    const ended = Date.now() - 120_000
+    const child = session("session-child", "Review workspace", "root", ended - 800_000, {
+      forkTranscript: { querySource: "agent:builtin:general" },
+    })
+    const launch = taskCall("Review workspace", true, child.id, ended - 800_000)
+    const part = launch.parts[0]!
+    if (part.type !== "tool" || part.state.status !== "completed") throw new Error("Expected completed Task admission")
+    part.state.metadata = { status: "async_launched", taskID: "task-review", agentId: child.id }
+    const state = taskState(
+      ended,
+      [
+        launch,
+        {
+          info: { id: "poll", sessionID: "root", role: "assistant", time: { created: ended - 10_000 } },
+          parts: [
+            {
+              id: "poll-part",
+              sessionID: "root",
+              messageID: "poll",
+              type: "tool",
+              tool: "TaskOutput",
+              callID: "poll-call",
+              state: {
+                status: "completed",
+                input: { task_id: "task-review" },
+                output: "",
+                title: "TaskOutput",
+                metadata: { retrieval_status: "timeout", task: { task_id: "task-review", status: "running" } },
+                time: { start: ended - 20_000, end: ended - 10_000 },
+              },
+            },
+          ],
+        } as MessageBundle,
+        {
+          info: { id: "done", sessionID: "root", role: "user", time: { created: ended } },
+          parts: [
+            {
+              id: "done-text",
+              sessionID: "root",
+              messageID: "done",
+              type: "text",
+              text: `<task-notification><task-id>task-review</task-id><status>${status}</status><summary>Review finished</summary></task-notification>`,
+            },
+          ],
+        } as MessageBundle,
+      ],
+      [child],
+    )
+    state.status[child.id] = { type: "idle" }
+
+    expect(state.messages[child.id]).toBeUndefined()
+    const expected = status === "cancelled" ? "killed" : status
+    expect(buildTaskViewModel(state, ended + 1).agents).toMatchObject([
+      { id: child.id, status: expected, endTime: ended },
+    ])
+    // Expiry must not recreate a running fallback from the registered session.
+    expect(buildTaskViewModel(state, Date.now()).agents).toHaveLength(0)
+    expect(buildTaskViewModel(state, Date.now() + 100_000).agents).toHaveLength(0)
+    expect(buildTaskViewModel(state, Date.now(), new Set(), new Set(), child.id).agents).toMatchObject([
+      { id: child.id, status: expected },
+    ])
+    state.status[child.id] = { type: "busy" }
+    const resumed = buildTaskViewModel(state, Date.now()).agents
+    expect(resumed).toMatchObject([{ id: child.id, status: "running", endTime: undefined }])
+    expect(resumed[0]?.error).toBeUndefined()
+    expect(resumed[0]?.result).toBeUndefined()
+    expect(buildTaskViewModel(state, Date.now(), new Set(), new Set([child.id])).agents).toHaveLength(0)
+  },
+)
+
+test("resume does not infer work from an unloaded historical fork session", () => {
+  const now = Date.now()
+  const child = session("old-fork", "Old review", "root", now - 3_600_000, {
+    forkTranscript: { querySource: "agent:builtin:general" },
+  })
+  const state = taskState(now, [], [child])
+  expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+  state.status[child.id] = { type: "idle" }
+  expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+  state.status[child.id] = { type: "busy" }
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "running" }])
+})
+
+test("resumed nested Agents use their own parent's completion notification", () => {
+  const now = Date.now()
+  const parent = session("parent-agent", "Parent", "root", now - 600_000)
+  const child = session("nested-agent", "Nested review", parent.id, now - 300_000)
+  const launch = taskCall("Nested review", true, child.id, now - 300_000)
+  launch.info.sessionID = parent.id
+  const part = launch.parts[0]!
+  if (part.type !== "tool" || part.state.status !== "completed") throw new Error("Expected Task admission")
+  part.state.metadata = { status: "async_launched", taskID: "nested-task", agentId: child.id }
+  const state = taskState(now, [], [parent, child])
+  state.messages[parent.id] = [launch, {
+    info: { id: "nested-done", sessionID: parent.id, role: "user", time: { created: now - 120_000 } },
+    parts: [{ id: "nested-text", sessionID: parent.id, messageID: "nested-done", type: "text",
+      text: "<task-notification><task-id>nested-task</task-id><status>completed</status><summary>Done</summary></task-notification>" }],
+  } as MessageBundle]
+  state.status[child.id] = { type: "idle" }
+  expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+  state.status[child.id] = { type: "busy" }
+  expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "running" }])
 })
 
 test("pending parent Task projection does not hide the registered child row", () => {
@@ -667,6 +856,52 @@ test("CCB background task list navigation opens the selected Agent and left retu
     harness.instance.unmount()
     harness.instance.cleanup()
   }
+})
+
+test("Agent detail releases its loading scope when returning to the list and closing", async () => {
+  const tasks = ["first", "second"].map((id): LocalAgentTask => ({
+    type: "local_agent",
+    id,
+    isBackgrounded: true,
+    name: "general",
+    description: `${id} task`,
+    status: "running",
+    startTime: id === "first" ? 2 : 1,
+    toolUseCount: 0,
+    queuedCount: 0,
+  }))
+  const calls: string[] = []
+  const harness = renderInteractive(
+    <BackgroundTasksDialog
+      tasks={tasks}
+      initialDetailTaskID="first"
+      onDone={() => calls.push("done")}
+      onLoadAgent={(id) => {
+        calls.push(`load:${id}`)
+        return () => {
+          calls.push(`cleanup:${id}`)
+        }
+      }}
+      onStopAgent={() => {}}
+      onStopWorkflow={() => {}}
+      onStopDream={() => {}}
+      onOpenWorkflow={() => {}}
+    />,
+  )
+  try {
+    await waitFor(() => calls.length === 1)
+    expect(calls).toEqual(["load:first"])
+    harness.stdin.write("\u001b[D")
+    await waitFor(() => calls.length === 2)
+    expect(calls).toEqual(["load:first", "cleanup:first"])
+    harness.stdin.write("\r")
+    await waitFor(() => calls.length === 3)
+    expect(calls).toEqual(["load:first", "cleanup:first", "load:first"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+  expect(calls).toEqual(["load:first", "cleanup:first", "load:first", "cleanup:first"])
 })
 
 test("official completed Agent group opens its detail and foreground action", async () => {

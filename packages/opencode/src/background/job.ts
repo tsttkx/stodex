@@ -29,6 +29,7 @@ const layer = Layer.effect(
       waitForPromotion: (id) => InstanceState.useEffect(state, (jobs) => jobs.waitForPromotion(id)),
       promote: (id) => InstanceState.useEffect(state, (jobs) => jobs.promote(id)),
       cancel: (id) => InstanceState.useEffect(state, (jobs) => jobs.cancel(id)),
+      retrySettlement: (id) => InstanceState.useEffect(state, (jobs) => jobs.retrySettlement(id)),
       forget: (id) => InstanceState.useEffect(state, (jobs) => jobs.forget(id)),
     })
   }),

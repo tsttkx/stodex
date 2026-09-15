@@ -400,6 +400,7 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/compact`,
+            query: { requestID: input["requestID"] },
             successStatus: 204,
             declaredStatuses: [404, 503, 400, 401],
             empty: true,

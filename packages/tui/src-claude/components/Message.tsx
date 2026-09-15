@@ -12,7 +12,6 @@ import type { Tools } from '../Tool.js';
 import { type ConnectorTextBlock, isConnectorTextBlock } from '../types/connectorText.js';
 import type { NormalizedUserMessage, ProgressMessage } from '../types/message.js';
 import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js';
-import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
 import { logError } from '../utils/log.js';
 import type { buildMessageLookups } from '../utils/uiMessages.js';
 import { CompactSummary } from './CompactSummary.js';
@@ -254,9 +253,6 @@ function MessageImpl(t0: Props): React.ReactNode {
     case "system":
       {
         if (message.subtype === "compact_boundary") {
-          if (isFullscreenEnvEnabled()) {
-            return null;
-          }
           let t2;
           if ($[64] === MEMO_CACHE_SENTINEL) {
             t2 = <CompactBoundaryMessage />;

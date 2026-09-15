@@ -43,6 +43,10 @@ export type MonitorEvent = {
 }
 
 export type SpawnInput = {
+  readonly sourceAgent?: AgentV2.ID
+  readonly assistantMessageID?: SessionMessage.ID
+  readonly followupTo?: SessionSchema.ID
+  readonly authorization?: PermissionV2.TaskAuthorization
   readonly prompt: string
   readonly description: string
   readonly toolCallID?: string
@@ -61,6 +65,8 @@ export type SpawnInput = {
 export type SpawnResult =
   | {
       readonly status: "completed"
+      readonly ordinary?: true
+      readonly inputID?: string
       readonly taskID: string
       readonly agentId: string
       readonly prompt: string
@@ -84,6 +90,8 @@ export type SpawnResult =
     }
   | {
       readonly status: "async_launched"
+      readonly ordinary?: true
+      readonly inputID?: string
       readonly taskID: string
       readonly agentId: string
       readonly description: string

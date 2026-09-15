@@ -23,6 +23,10 @@ export type Event =
   | EventSessionNextTitleUpdated
   | EventSessionNextPrompted
   | EventSessionNextPromptAdmitted
+  | EventSessionNextAgentTaskReserved
+  | EventSessionNextAgentTaskClaimed
+  | EventSessionNextAgentTaskSettled
+  | EventSessionNextAgentTaskDeliveryFailed
   | EventSessionNextContextUpdated
   | EventSessionNextSynthetic
   | EventSessionNextContentReplacement
@@ -52,6 +56,7 @@ export type Event =
   | EventSessionNextCompactionStarted
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
+  | EventSessionNextCompactionFailed
   | EventSessionNextRevertStaged
   | EventSessionNextRevertCleared
   | EventSessionNextRevertCommitted
@@ -925,6 +930,9 @@ export type GlobalEvent = {
           messageID: string
           prompt: Prompt
           delivery: "steer" | "queue"
+          metadata?: {
+            [key: string]: unknown
+          }
         }
       }
     | {
@@ -936,6 +944,142 @@ export type GlobalEvent = {
           messageID: string
           prompt: Prompt
           delivery: "steer" | "queue"
+          metadata?: {
+            [key: string]: unknown
+          }
+          agentTask?: {
+            inputID: string
+            taskID: string
+            childID: string
+            source: {
+              parentSessionID: string
+              assistantMessageID: string
+              toolCallID: string
+            }
+            prompt: Prompt
+            delivery: "steer" | "queue"
+          }
+        }
+      }
+    | {
+        id: string
+        type: "session.next.agent-task.reserved"
+        properties: {
+          timestamp: number
+          sessionID: string
+          task: {
+            taskID: string
+            childID: string
+            source: {
+              parentSessionID: string
+              assistantMessageID: string
+              toolCallID: string
+            }
+            inputID: string
+            authorization: string
+            name: string
+            description: string
+            agent: string
+            parentAgent?: string
+            query: {
+              maxTurns?: number
+              maxOutputTokens?: number
+              model?: ModelRef
+            }
+            state: "preparing" | "running" | "closing" | "settled"
+            outcome?: {
+              status: "completed" | "failed" | "cancelled"
+              reason: string
+              resultMessageID?: string
+              text?: string
+              inputIDs?: Array<string>
+              usage?: {
+                inputTokens: number
+                outputTokens: number
+                reasoningTokens: number
+                cacheReadTokens: number
+                cacheWriteTokens: number
+                toolUses: number
+                durationMs: number
+              }
+            }
+            deliveryError?: string
+            notification?: {
+              id: string
+              parentSessionID: string
+              prompt: Prompt
+              metadata?: {
+                [key: string]: unknown
+              }
+            }
+            timeCreated: number
+            timeUpdated: number
+          }
+          receipt: {
+            inputID: string
+            taskID: string
+            childID: string
+            source: {
+              parentSessionID: string
+              assistantMessageID: string
+              toolCallID: string
+            }
+            prompt: Prompt
+            delivery: "steer" | "queue"
+          }
+        }
+      }
+    | {
+        id: string
+        type: "session.next.agent-task.claimed"
+        properties: {
+          timestamp: number
+          sessionID: string
+          taskID: string
+          outcome: {
+            status: "completed" | "failed" | "cancelled"
+            reason: string
+            resultMessageID?: string
+            text?: string
+            inputIDs?: Array<string>
+            usage?: {
+              inputTokens: number
+              outputTokens: number
+              reasoningTokens: number
+              cacheReadTokens: number
+              cacheWriteTokens: number
+              toolUses: number
+              durationMs: number
+            }
+          }
+        }
+      }
+    | {
+        id: string
+        type: "session.next.agent-task.settled"
+        properties: {
+          timestamp: number
+          sessionID: string
+          taskID: string
+          childID?: string
+          notification?: {
+            id: string
+            parentSessionID: string
+            prompt: Prompt
+            metadata?: {
+              [key: string]: unknown
+            }
+          }
+        }
+      }
+    | {
+        id: string
+        type: "session.next.agent-task.delivery-failed"
+        properties: {
+          timestamp: number
+          sessionID: string
+          taskID: string
+          error: string
         }
       }
     | {
@@ -1285,6 +1429,7 @@ export type GlobalEvent = {
           timestamp: number
           sessionID: string
           messageID: string
+          requestID?: string
           reason: "auto" | "manual"
         }
       }
@@ -1308,8 +1453,25 @@ export type GlobalEvent = {
           reason: "auto" | "manual"
           text: string
           recent: string
+          tokenEstimate?: {
+            before: number
+            after: number
+          }
           transcriptPath?: string
           discoveredTools?: Array<string>
+        }
+      }
+    | {
+        id: string
+        type: "session.next.compaction.failed"
+        properties: {
+          timestamp: number
+          sessionID: string
+          messageID: string
+          requestID?: string
+          reason: "auto" | "manual"
+          error: string
+          committed?: boolean
         }
       }
     | {
@@ -1797,6 +1959,10 @@ export type GlobalEvent = {
     | SyncEventSessionNextTitleUpdated
     | SyncEventSessionNextPrompted
     | SyncEventSessionNextPromptAdmitted
+    | SyncEventSessionNextAgentTaskReserved
+    | SyncEventSessionNextAgentTaskClaimed
+    | SyncEventSessionNextAgentTaskSettled
+    | SyncEventSessionNextAgentTaskDeliveryFailed
     | SyncEventSessionNextContextUpdated
     | SyncEventSessionNextSynthetic
     | SyncEventSessionNextContentReplacement
@@ -1818,6 +1984,7 @@ export type GlobalEvent = {
     | SyncEventSessionNextRetried
     | SyncEventSessionNextCompactionStarted
     | SyncEventSessionNextCompactionEnded
+    | SyncEventSessionNextCompactionFailed
     | SyncEventSessionNextRevertStaged
     | SyncEventSessionNextRevertCleared
     | SyncEventSessionNextRevertCommitted
@@ -3186,6 +3353,10 @@ export type SessionDurableEvent =
   | SessionNextTitleUpdated
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextAgentTaskReserved
+  | SessionNextAgentTaskClaimed
+  | SessionNextAgentTaskSettled
+  | SessionNextAgentTaskDeliveryFailed
   | SessionNextContextUpdated
   | SessionNextSynthetic
   | SessionNextContentReplacement
@@ -3207,6 +3378,7 @@ export type SessionDurableEvent =
   | SessionNextRetried
   | SessionNextCompactionStarted
   | SessionNextCompactionEnded
+  | SessionNextCompactionFailed
   | SessionNextRevertStaged
   | SessionNextRevertCleared
   | SessionNextRevertCommitted
@@ -3328,6 +3500,10 @@ export type V2Event =
   | SessionNextTitleUpdated
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextAgentTaskReserved
+  | SessionNextAgentTaskClaimed
+  | SessionNextAgentTaskSettled
+  | SessionNextAgentTaskDeliveryFailed
   | SessionNextContextUpdated
   | SessionNextSynthetic
   | SessionNextContentReplacement
@@ -3357,6 +3533,7 @@ export type V2Event =
   | SessionNextCompactionStarted
   | SessionNextCompactionDelta
   | SessionNextCompactionEnded
+  | SessionNextCompactionFailed
   | SessionNextRevertStaged
   | SessionNextRevertCleared
   | SessionNextRevertCommitted
@@ -3954,6 +4131,9 @@ export type SyncEventSessionNextPrompted = {
       messageID: string
       prompt: Prompt
       delivery: "steer" | "queue"
+      metadata?: {
+        [key: string]: unknown
+      }
     }
   }
 }
@@ -3972,6 +4152,170 @@ export type SyncEventSessionNextPromptAdmitted = {
       messageID: string
       prompt: Prompt
       delivery: "steer" | "queue"
+      metadata?: {
+        [key: string]: unknown
+      }
+      agentTask?: {
+        inputID: string
+        taskID: string
+        childID: string
+        source: {
+          parentSessionID: string
+          assistantMessageID: string
+          toolCallID: string
+        }
+        prompt: Prompt
+        delivery: "steer" | "queue"
+      }
+    }
+  }
+}
+
+export type SyncEventSessionNextAgentTaskReserved = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.agent-task.reserved.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      task: {
+        taskID: string
+        childID: string
+        source: {
+          parentSessionID: string
+          assistantMessageID: string
+          toolCallID: string
+        }
+        inputID: string
+        authorization: string
+        name: string
+        description: string
+        agent: string
+        parentAgent?: string
+        query: {
+          maxTurns?: number
+          maxOutputTokens?: number
+          model?: ModelRef
+        }
+        state: "preparing" | "running" | "closing" | "settled"
+        outcome?: {
+          status: "completed" | "failed" | "cancelled"
+          reason: string
+          resultMessageID?: string
+          text?: string
+          inputIDs?: Array<string>
+          usage?: {
+            inputTokens: number
+            outputTokens: number
+            reasoningTokens: number
+            cacheReadTokens: number
+            cacheWriteTokens: number
+            toolUses: number
+            durationMs: number
+          }
+        }
+        deliveryError?: string
+        notification?: {
+          id: string
+          parentSessionID: string
+          prompt: Prompt
+          metadata?: {
+            [key: string]: unknown
+          }
+        }
+        timeCreated: number
+        timeUpdated: number
+      }
+      receipt: {
+        inputID: string
+        taskID: string
+        childID: string
+        source: {
+          parentSessionID: string
+          assistantMessageID: string
+          toolCallID: string
+        }
+        prompt: Prompt
+        delivery: "steer" | "queue"
+      }
+    }
+  }
+}
+
+export type SyncEventSessionNextAgentTaskClaimed = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.agent-task.claimed.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      taskID: string
+      outcome: {
+        status: "completed" | "failed" | "cancelled"
+        reason: string
+        resultMessageID?: string
+        text?: string
+        inputIDs?: Array<string>
+        usage?: {
+          inputTokens: number
+          outputTokens: number
+          reasoningTokens: number
+          cacheReadTokens: number
+          cacheWriteTokens: number
+          toolUses: number
+          durationMs: number
+        }
+      }
+    }
+  }
+}
+
+export type SyncEventSessionNextAgentTaskSettled = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.agent-task.settled.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      taskID: string
+      childID?: string
+      notification?: {
+        id: string
+        parentSessionID: string
+        prompt: Prompt
+        metadata?: {
+          [key: string]: unknown
+        }
+      }
+    }
+  }
+}
+
+export type SyncEventSessionNextAgentTaskDeliveryFailed = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.agent-task.delivery-failed.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      taskID: string
+      error: string
     }
   }
 }
@@ -4374,6 +4718,7 @@ export type SyncEventSessionNextCompactionStarted = {
       timestamp: number
       sessionID: string
       messageID: string
+      requestID?: string
       reason: "auto" | "manual"
     }
   }
@@ -4394,8 +4739,32 @@ export type SyncEventSessionNextCompactionEnded = {
       reason: "auto" | "manual"
       text: string
       recent: string
+      tokenEstimate?: {
+        before: number
+        after: number
+      }
       transcriptPath?: string
       discoveredTools?: Array<string>
+    }
+  }
+}
+
+export type SyncEventSessionNextCompactionFailed = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.compaction.failed.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      messageID: string
+      requestID?: string
+      reason: "auto" | "manual"
+      error: string
+      committed?: boolean
     }
   }
 }
@@ -4692,6 +5061,8 @@ export type SessionInputAdmitted = {
   delivery: "steer" | "queue"
   timeCreated: number
   promotedSeq?: number
+  agentTaskID?: string
+  cancelledSeq?: number
 }
 
 export type SessionMessageAgentSwitched = {
@@ -4907,6 +5278,10 @@ export type SessionMessageCompaction = {
   reason: "auto" | "manual"
   summary: string
   recent: string
+  tokenEstimate?: {
+    before: number
+    after: number
+  }
   id: string
   metadata?: {
     [key: string]: unknown
@@ -5135,6 +5510,9 @@ export type SessionNextPrompted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    metadata?: {
+      [key: string]: unknown
+    }
   }
 }
 
@@ -5156,6 +5534,182 @@ export type SessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    metadata?: {
+      [key: string]: unknown
+    }
+    agentTask?: {
+      inputID: string
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      prompt: Prompt
+      delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type SessionNextAgentTaskReserved = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.agent-task.reserved"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    task: {
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      inputID: string
+      authorization: string
+      name: string
+      description: string
+      agent: string
+      parentAgent?: string
+      query: {
+        maxTurns?: number
+        maxOutputTokens?: number
+        model?: ModelRef
+      }
+      state: "preparing" | "running" | "closing" | "settled"
+      outcome?: {
+        status: "completed" | "failed" | "cancelled"
+        reason: string
+        resultMessageID?: string
+        text?: string
+        inputIDs?: Array<string>
+        usage?: {
+          inputTokens: number
+          outputTokens: number
+          reasoningTokens: number
+          cacheReadTokens: number
+          cacheWriteTokens: number
+          toolUses: number
+          durationMs: number
+        }
+      }
+      deliveryError?: string
+      notification?: {
+        id: string
+        parentSessionID: string
+        prompt: Prompt
+        metadata?: {
+          [key: string]: unknown
+        }
+      }
+      timeCreated: number
+      timeUpdated: number
+    }
+    receipt: {
+      inputID: string
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      prompt: Prompt
+      delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type SessionNextAgentTaskClaimed = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.agent-task.claimed"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    outcome: {
+      status: "completed" | "failed" | "cancelled"
+      reason: string
+      resultMessageID?: string
+      text?: string
+      inputIDs?: Array<string>
+      usage?: {
+        inputTokens: number
+        outputTokens: number
+        reasoningTokens: number
+        cacheReadTokens: number
+        cacheWriteTokens: number
+        toolUses: number
+        durationMs: number
+      }
+    }
+  }
+}
+
+export type SessionNextAgentTaskSettled = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.agent-task.settled"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    childID?: string
+    notification?: {
+      id: string
+      parentSessionID: string
+      prompt: Prompt
+      metadata?: {
+        [key: string]: unknown
+      }
+    }
+  }
+}
+
+export type SessionNextAgentTaskDeliveryFailed = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.agent-task.delivery-failed"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    error: string
   }
 }
 
@@ -5618,6 +6172,7 @@ export type SessionNextCompactionStarted = {
     timestamp: number
     sessionID: string
     messageID: string
+    requestID?: string
     reason: "auto" | "manual"
   }
 }
@@ -5641,8 +6196,35 @@ export type SessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    tokenEstimate?: {
+      before: number
+      after: number
+    }
     transcriptPath?: string
     discoveredTools?: Array<string>
+  }
+}
+
+export type SessionNextCompactionFailed = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.compaction.failed"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    requestID?: string
+    reason: "auto" | "manual"
+    error: string
+    committed?: boolean
   }
 }
 
@@ -7450,6 +8032,9 @@ export type EventSessionNextPrompted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    metadata?: {
+      [key: string]: unknown
+    }
   }
 }
 
@@ -7462,6 +8047,146 @@ export type EventSessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    metadata?: {
+      [key: string]: unknown
+    }
+    agentTask?: {
+      inputID: string
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      prompt: Prompt
+      delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type EventSessionNextAgentTaskReserved = {
+  id: string
+  type: "session.next.agent-task.reserved"
+  properties: {
+    timestamp: number
+    sessionID: string
+    task: {
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      inputID: string
+      authorization: string
+      name: string
+      description: string
+      agent: string
+      parentAgent?: string
+      query: {
+        maxTurns?: number
+        maxOutputTokens?: number
+        model?: ModelRef
+      }
+      state: "preparing" | "running" | "closing" | "settled"
+      outcome?: {
+        status: "completed" | "failed" | "cancelled"
+        reason: string
+        resultMessageID?: string
+        text?: string
+        inputIDs?: Array<string>
+        usage?: {
+          inputTokens: number
+          outputTokens: number
+          reasoningTokens: number
+          cacheReadTokens: number
+          cacheWriteTokens: number
+          toolUses: number
+          durationMs: number
+        }
+      }
+      deliveryError?: string
+      notification?: {
+        id: string
+        parentSessionID: string
+        prompt: Prompt
+        metadata?: {
+          [key: string]: unknown
+        }
+      }
+      timeCreated: number
+      timeUpdated: number
+    }
+    receipt: {
+      inputID: string
+      taskID: string
+      childID: string
+      source: {
+        parentSessionID: string
+        assistantMessageID: string
+        toolCallID: string
+      }
+      prompt: Prompt
+      delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type EventSessionNextAgentTaskClaimed = {
+  id: string
+  type: "session.next.agent-task.claimed"
+  properties: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    outcome: {
+      status: "completed" | "failed" | "cancelled"
+      reason: string
+      resultMessageID?: string
+      text?: string
+      inputIDs?: Array<string>
+      usage?: {
+        inputTokens: number
+        outputTokens: number
+        reasoningTokens: number
+        cacheReadTokens: number
+        cacheWriteTokens: number
+        toolUses: number
+        durationMs: number
+      }
+    }
+  }
+}
+
+export type EventSessionNextAgentTaskSettled = {
+  id: string
+  type: "session.next.agent-task.settled"
+  properties: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    childID?: string
+    notification?: {
+      id: string
+      parentSessionID: string
+      prompt: Prompt
+      metadata?: {
+        [key: string]: unknown
+      }
+    }
+  }
+}
+
+export type EventSessionNextAgentTaskDeliveryFailed = {
+  id: string
+  type: "session.next.agent-task.delivery-failed"
+  properties: {
+    timestamp: number
+    sessionID: string
+    taskID: string
+    error: string
   }
 }
 
@@ -7838,6 +8563,7 @@ export type EventSessionNextCompactionStarted = {
     timestamp: number
     sessionID: string
     messageID: string
+    requestID?: string
     reason: "auto" | "manual"
   }
 }
@@ -7863,8 +8589,26 @@ export type EventSessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    tokenEstimate?: {
+      before: number
+      after: number
+    }
     transcriptPath?: string
     discoveredTools?: Array<string>
+  }
+}
+
+export type EventSessionNextCompactionFailed = {
+  id: string
+  type: "session.next.compaction.failed"
+  properties: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    requestID?: string
+    reason: "auto" | "manual"
+    error: string
+    committed?: boolean
   }
 }
 
@@ -13882,7 +14626,9 @@ export type V2SessionCompactData = {
   path: {
     sessionID: string
   }
-  query?: never
+  query?: {
+    requestID?: string
+  }
   url: "/api/session/{sessionID}/compact"
 }
 

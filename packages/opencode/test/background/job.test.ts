@@ -151,6 +151,37 @@ describe("background.job", () => {
     }),
   )
 
+  it.instance("retries core settlement on the same instance without restarting work", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const calls = { work: 0, persist: 0 }
+      const job = yield* jobs.start({
+        id: "task_settlement_adapter",
+        type: "task",
+        run: Effect.sync(() => { calls.work++; return "chosen result" }),
+        settlement: {
+          persist: (chosen) => Effect.gen(function* () {
+            expect(chosen.output).toBe("chosen result")
+            calls.persist++
+            if (calls.persist === 1) return yield* Effect.fail(new Error("save failed"))
+          }),
+        },
+      })
+      const failed = yield* jobs.wait({ id: job.id })
+      expect(failed.info?.status).toBe("running")
+      expect(failed.settlementError).toContain("save failed")
+      expect((yield* jobs.get(job.id))?.settlement?.state).toBe("failed")
+
+      const retried = yield* jobs.retrySettlement(job.id)
+      expect(retried).toMatchObject({ id: job.id, status: "completed", output: "chosen result" })
+      expect(retried?.settlement).toBeUndefined()
+      expect((yield* jobs.wait({ id: job.id })).info).toEqual(retried)
+      expect(yield* jobs.retrySettlement(job.id)).toEqual(retried)
+      expect(yield* jobs.retrySettlement("missing")).toBeUndefined()
+      expect(calls).toEqual({ work: 1, persist: 2 })
+    }),
+  )
+
   it.instance("ignores stale settlements after restarting a failed job", () =>
     Effect.gen(function* () {
       const jobs = yield* BackgroundJob.Service

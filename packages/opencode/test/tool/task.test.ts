@@ -8,6 +8,7 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { TeamStore } from "@opencode-ai/core/team-store"
 import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { SessionEvent } from "@opencode-ai/core/session/event"
@@ -135,6 +136,7 @@ const layer = (flags: Partial<RuntimeFlags.Info> = {}) =>
       AgentV2.node,
       Project.node,
       SessionStore.node,
+      TeamStore.node,
       BackgroundJob.node,
       EventV2Bridge.node,
       Config.node,
@@ -229,7 +231,13 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
     timestamp: DateTime.nowUnsafe(),
   })
   const requests: PermissionV2.AssertInput[] = []
+  const authorizations: Parameters<NonNullable<PermissionV2.Interface["taskAuthorization"]>>[0][] = []
   const permission = PermissionV2.Service.of({
+    taskAuthorization: (input) =>
+      Effect.sync(() => {
+        authorizations.push(input)
+        return { snapshot: "v2-task-fixture", current: () => Effect.succeed("v2-task-fixture") }
+      }),
     assert: (input) =>
       Effect.sync(() => {
         requests.push(input)
@@ -261,6 +269,7 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
     chat,
     execution,
     requests,
+    authorizations,
     directory: instance.directory,
     tool: (prompts: TaskPromptOps, deny = false) =>
       CoordinatorV2Tools.makeStaticTask(
@@ -1672,6 +1681,7 @@ describe("tool.task", () => {
         expect(calls[0]?.variant).toBe("xhigh")
         expect(JSON.stringify(calls[0]?.parts)).toContain(`coordinator-execution:${fixture.execution.id}`)
         expect(fixture.requests[0]?.resources).toEqual(["coordinator"])
+        expect(fixture.authorizations).toHaveLength(0)
         expect((yield* sessions.get(output.metadata.sessionId)).permission).toEqual([
           { permission: "todowrite", pattern: "*", action: "deny" },
         ])
@@ -1735,6 +1745,7 @@ describe("tool.task", () => {
       const spawned: Tool.SpawnInput[] = []
       const launched = {
         status: "async_launched" as const,
+        ordinary: true as const,
         taskID: "child",
         agentId: "child",
         description: "Explore",
@@ -1757,14 +1768,17 @@ describe("tool.task", () => {
       expect(result.structured).toEqual(launched)
       expect(result.content[0]).toMatchObject({
         type: "text",
-        text: expect.stringContaining("Async agent launched successfully"),
+        text: expect.stringContaining("Continue independent work"),
       })
       expect(spawned[0]).toMatchObject({
         agent: "explore",
         name: "explorer",
         runInBackground: true,
         toolCallID: "v2-static-call",
+        sourceAgent: "build",
+        authorization: expect.objectContaining({ snapshot: "v2-task-fixture" }),
       })
+      expect(fixture.authorizations).toHaveLength(1)
       const sessions = yield* Session.Service
       expect(yield* sessions.children(fixture.chat.id)).toHaveLength(0)
     }),

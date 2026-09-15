@@ -17,9 +17,13 @@ export function render(tools: ReadonlyArray<{ readonly name: string }>, deferred
     // Both the legacy todos and native TaskCreate list feed the session checklist.
     names.has("todowrite")
       ? "Break down and manage non-trivial multi-step work with todowrite so the user can track progress. Use it when the user requests a todo list or gives several tasks. Mark the current task in_progress before working on it and mark each completed task immediately; do not batch completions. Maintain the list through the tool instead of only printing a Markdown checklist. Skip tracking for trivial one-step tasks and purely informational replies."
-      : names.has("TaskCreate") && names.has("TaskUpdate")
-        ? "Break down and manage multi-step work with TaskCreate and TaskUpdate. Use them when the user requests a todo list or gives several tasks. Maintain the actual task list through these tools instead of substituting a Markdown checklist in your reply. Mark each task as completed as soon as it is done; do not batch completions. Skip tracking for trivial one-step tasks."
-        : undefined,
+      : undefined,
+    names.has("TaskCreate") && names.has("TaskUpdate")
+      ? "For multi-step work tracked with TaskCreate, maintain that same list with TaskUpdate. Mark a task in_progress before starting or delegating it. When a child report arrives, review its result and update the corresponding task promptly; a child finishing does not establish that the parent task's acceptance checks passed. Mark completed only after its required work and verification succeed. Keep blocked or unfinished work pending or in_progress and explain the blocker. Do not leave every task pending until a batch update at the end or substitute a Markdown checklist for tool updates. Skip creating tasks for trivial one-step work."
+      : undefined,
+    names.has("TaskList") && names.has("TaskUpdate")
+      ? "When resuming tracked work, use TaskList to recover existing task IDs and statuses, then update those tasks instead of creating duplicates. The parent remains responsible for its task list while delegating work."
+      : undefined,
     names.has("question")
       ? "Use question when you need missing information or a user decision to proceed. Investigate what you can first; do not ask about routine implementation choices."
       : undefined,

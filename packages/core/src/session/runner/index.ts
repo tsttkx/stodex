@@ -32,6 +32,11 @@ export type RunError =
   | ContextSnapshotDecodeError
   | SystemContext.InitializationBlocked
   | ToolOutputStore.Error
+  | TaskExecutionError
+
+export class TaskExecutionError extends Schema.TaggedErrorClass<TaskExecutionError>()("SessionRunner.TaskExecutionError", {
+  message: Schema.String,
+}) {}
 
 export class CompactionFailedError extends Schema.TaggedErrorClass<CompactionFailedError>()(
   "SessionRunner.CompactionFailedError",
@@ -63,6 +68,24 @@ export type QueryParams = {
   readonly onStop?: () => string | undefined
   /** Subagent-style queries do not execute the parent Session's Stop hooks. */
   readonly runStopHooks?: boolean
+}
+
+/** Facts produced by this query, never inferred from an earlier Session answer. */
+export type QueryResult = {
+  readonly reason:
+    | "completed"
+    | "no-input"
+    | "failed"
+    | "empty"
+    | "max-turns"
+    | "max-budget"
+    | "output-limit"
+    | "stopped"
+    | "blocked"
+  readonly inputIDs: ReadonlyArray<SessionMessage.ID>
+  readonly assistantMessageID?: SessionMessage.ID
+  readonly messages: ReadonlyArray<SessionMessage.Message>
+  readonly text: string
 }
 
 export type TaskBudget = {
@@ -106,6 +129,8 @@ export type CacheSafeParams = {
 
 /** Runs one local continuation from already-recorded Session history. */
 export interface Interface {
+  /** Ordinary Task work uses the same process-local owner as other Session drains. */
+  readonly task?: (input: { readonly sessionID: SessionSchema.ID; readonly taskID: string }) => Effect.Effect<QueryResult, RunError>
   /** Explicit /summary extraction uses the same V2 memory fork as automatic maintenance. */
   readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, RunError>
   /** Returns the latest request that actually reached the provider boundary in this process. */
@@ -117,10 +142,11 @@ export interface Interface {
   /** Releases an isolated fork's process-local cache-safe state after its query closes. */
   readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Runs the shared Claude query loop against one durable Session boundary. */
-  readonly query: (input: QueryParams) => Effect.Effect<void, RunError>
+  readonly query: (input: QueryParams) => Effect.Effect<QueryResult, RunError>
   /** Runs one Claude-compatible manual compaction without starting a provider continuation. */
   readonly compact: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly requestID?: string
     readonly customInstructions?: string
     readonly model?: ModelV2.Ref
     readonly reason?: "auto" | "manual"

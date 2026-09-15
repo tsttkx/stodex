@@ -13,9 +13,11 @@ import { SessionV2 } from "./session"
 import { SessionPlan } from "./session/plan"
 import { SessionTable } from "./session/sql"
 import { SessionStore } from "./session/store"
+import { SessionAgentTask } from "./session/agent-task"
 import { Wildcard } from "./util/wildcard"
 import { PermissionSaved } from "./permission/saved"
 import { ClaudePermissionUpdate } from "./permission/claude-update"
+import { TaskPermission } from "./permission/task"
 import { Config } from "./config"
 import {
   readDynamicWorkflowSessionPermission,
@@ -121,7 +123,18 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
   return rulesets.flat()
 }
 
+export type TaskAuthorization = {
+  readonly snapshot: string
+  readonly current: () => EffectRuntime.Effect<string>
+}
+
 export interface Interface {
+  readonly taskAuthorization?: (input: {
+    sessionID: SessionV2.ID
+    parentAgent: AgentV2.ID
+    childAgent: AgentV2.ID
+    childSessionID?: SessionV2.ID
+  }) => EffectRuntime.Effect<TaskAuthorization, Error | SessionV2.NotFoundError>
   readonly ask: (input: AssertInput) => EffectRuntime.Effect<AskResult, SessionV2.NotFoundError>
   readonly assert: (input: AssertInput) => EffectRuntime.Effect<void, Error | SessionV2.NotFoundError>
   readonly reply: (input: ReplyInput) => EffectRuntime.Effect<void, NotFoundError>
@@ -256,6 +269,82 @@ const layer = Layer.effect(
       return merge(agent.permissions, planRules, sessionRules)
     })
 
+    // Transaction-safe authorization reads: SessionStore and saved use the
+    // current DB transaction; Agent and permission updates are in memory.
+    const taskSnapshot = EffectRuntime.fn("PermissionV2.taskSnapshot")(function* (
+      input: Parameters<NonNullable<Interface["taskAuthorization"]>>[0],
+    ) {
+      const parent = yield* sessions.get(input.sessionID)
+      if (!parent) return yield* new SessionV2.NotFoundError({ sessionID: input.sessionID })
+      const inherited = yield* sessions.permissions(input.sessionID)
+      const child = input.childSessionID ? yield* sessions.get(input.childSessionID) : undefined
+      if (input.childSessionID && (!child || child.parentID !== input.sessionID || child.agent !== input.childAgent))
+        return yield* new BlockedError({ rules: missingAgentPermissions })
+      const principal = EffectRuntime.fnUntraced(function* (
+        sessionID: SessionV2.ID | undefined,
+        agentID: AgentV2.ID,
+        scope: string,
+      ) {
+        const session = sessionID ? yield* sessions.get(sessionID) : parent
+        if (!session) return yield* new SessionV2.NotFoundError({ sessionID: sessionID ?? input.sessionID })
+        const agent = yield* agents.get(agentID)
+        if (!agent) return yield* new BlockedError({ rules: missingAgentPermissions })
+        const rules = sessionID ? yield* sessions.permissions(sessionID) : inherited
+        return {
+          session: scope,
+          agent: agentID,
+          mode: typeof session.metadata?.permissionMode === "string" ? session.metadata.permissionMode : "",
+          agentRules: agent.permissions,
+          sessionRules: rules,
+          effectiveSessionRules: sessionID ? sessionPermissionRules.get(sessionID) ?? rules : rules,
+        } satisfies TaskPermission.Principal
+      })
+      const principals: TaskPermission.Principal[] = [
+        yield* principal(input.sessionID, input.parentAgent, input.sessionID),
+        yield* principal(input.childSessionID, input.childAgent, "child"),
+      ]
+      const visited = new Set<string>()
+      const ancestors = [input.sessionID]
+      while (ancestors.length) {
+        const sessionID = ancestors.pop()!
+        if (visited.has(sessionID)) return yield* new BlockedError({ rules: missingAgentPermissions })
+        visited.add(sessionID)
+        const task = yield* SessionAgentTask.latest(database.db, sessionID)
+        if (!task) continue
+        const snapshot = TaskPermission.decode(task.authorization).valueOrUndefined
+        if (!snapshot || snapshot.parentSessionID !== task.source.parentSessionID || snapshot.childAgent !== task.agent)
+          return yield* new BlockedError({ rules: missingAgentPermissions })
+        principals.push(...snapshot.principals.map((item) => ({
+          ...item, session: item.session === "child" ? sessionID : item.session,
+        })))
+        principals.push(yield* principal(task.source.parentSessionID, AgentV2.ID.make(snapshot.parentAgent), task.source.parentSessionID))
+        ancestors.push(task.source.parentSessionID)
+      }
+      return {
+        version: 1,
+        parentSessionID: input.sessionID,
+        parentAgent: input.parentAgent,
+        childAgent: input.childAgent,
+        principals: [...new Map(principals.map((item) => [JSON.stringify(item), item])).values()],
+        saved: (yield* savedRules()).toSorted((a, b) => a.action.localeCompare(b.action) || a.resource.localeCompare(b.resource)),
+      } satisfies TaskPermission.Snapshot
+    })
+
+    const taskAuthorization = EffectRuntime.fn("PermissionV2.taskAuthorization")(function* (
+      input: Parameters<NonNullable<Interface["taskAuthorization"]>>[0],
+    ) {
+      const snapshot = JSON.stringify(yield* taskSnapshot(input))
+      return {
+        snapshot,
+        current: () => taskSnapshot(input).pipe(
+          EffectRuntime.map(JSON.stringify),
+          // A vanished/changed source rejects the ledger comparison rather
+          // than turning a permission rejection into an execution defect.
+          EffectRuntime.catch(() => EffectRuntime.succeed("authorization-source-unavailable")),
+        ),
+      } satisfies TaskAuthorization
+    })
+
     const permissionSources = EffectRuntime.fnUntraced(function* (sessionID: SessionV2.ID) {
       const existing = sessionPermissionSources.get(sessionID)
       if (existing) return existing
@@ -362,8 +451,59 @@ const layer = Layer.effect(
       if (result.effect === "deny") return result.rules
     })
 
+    const evaluateTask = EffectRuntime.fnUntraced(function* (input: AssertInput, task: SessionAgentTask.Task) {
+      const initial = TaskPermission.decode(task.authorization).valueOrUndefined
+      if (
+        task.state !== "running" || !initial || !task.parentAgent ||
+        initial.parentSessionID !== task.source.parentSessionID || initial.parentAgent !== task.parentAgent ||
+        initial.childAgent !== task.agent || (input.agent !== undefined && input.agent !== task.agent)
+      ) return { effect: "deny" as const, rules: missingAgentPermissions }
+      const current = yield* taskSnapshot({
+        sessionID: task.source.parentSessionID,
+        parentAgent: AgentV2.ID.make(task.parentAgent),
+        childAgent: AgentV2.ID.make(task.agent),
+        childSessionID: task.childID,
+      }).pipe(EffectRuntime.catch(() => EffectRuntime.succeed(undefined)))
+      if (!current) return { effect: "deny" as const, rules: missingAgentPermissions }
+      const principals = yield* EffectRuntime.forEach([...initial.principals, ...current.principals],
+        EffectRuntime.fnUntraced(function* (principal) {
+          return {
+            principal,
+            plan: principal.agent === "plan"
+              ? yield* planPermissions(SessionV2.ID.make(principal.session === "child" ? task.childID : principal.session))
+              : [],
+          }
+        }),
+      )
+      const rules = principals.flatMap((item) => [
+        ...item.principal.agentRules, ...item.plan, ...item.principal.sessionRules, ...item.principal.effectiveSessionRules,
+      ])
+      const decisions = input.resources.map((resource) => ({
+        resource,
+        checks: principals.map((item) => TaskPermission.evaluate({ action: input.action, resource, ...item })),
+      }))
+      if (decisions.some((item) => item.checks.some((check) => check.effect === "deny")) || principals.some((item) =>
+        [merge(item.principal.agentRules, item.plan), item.principal.sessionRules, item.principal.effectiveSessionRules]
+          .some((rules) => aliasDenied(input, rules)),
+      )) return { effect: "deny" as const, rules }
+      const key = input.source?.type === "tool" ? toolCallKey(input.sessionID, input.source.callID) : undefined
+      if (key && promptToolGrants.has(key)) return { effect: "allow" as const, rules }
+      if (input.metadata?.securityCheck === true || (key && toolHookDecisions.get(key)?.behavior === "ask"))
+        return { effect: "ask" as const, rules }
+      const asks = decisions.filter((item) => item.checks.some((check) => check.effect === "ask") &&
+        evaluate(input.action, item.resource, current.saved).effect !== "allow")
+      if (!asks.length) return { effect: "allow" as const, rules }
+      const explicitAsk = asks.some((item) => item.checks.some((check) => check.explicitAsk))
+      const classified = key ? classifierGrants.get(key) ?? [] : []
+      if (!explicitAsk && asks.every((item) => classified.some((rule) => rule.action === input.action && rule.resource === item.resource)))
+        return { effect: "allow" as const, rules }
+      return { effect: "ask" as const, rules, explicitAsk }
+    })
+
     const evaluateInput = EffectRuntime.fnUntraced(function* (input: AssertInput) {
       const session = yield* sessions.get(input.sessionID)
+      const task = yield* SessionAgentTask.latest(database.db, input.sessionID)
+      if (task) return yield* evaluateTask(input, task)
       const workflow = readDynamicWorkflowSessionPermission(session?.metadata)
       const workflowScope = workflow?.hostSessionID ?? dynamicWorkflowApprovalScope(input.metadata ?? {})
       const grants = workflowScope ? workflowGrants.get(workflowScope) ?? [] : []
@@ -731,6 +871,7 @@ const layer = Layer.effect(
     })
 
     return Service.of({
+      taskAuthorization,
       ask,
       assert,
       reply,

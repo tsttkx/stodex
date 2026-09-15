@@ -14,6 +14,8 @@ import { Timestamps } from "../database/schema.sql"
 import type { SystemContext } from "../system-context/index"
 import { AgentV2 } from "../agent"
 import type { Revert } from "@opencode-ai/schema/revert"
+import type { SessionAgentTask } from "@opencode-ai/schema/session-agent-task"
+import { sql } from "drizzle-orm"
 
 type SessionMessageData = Omit<(typeof SessionMessage.Message)["Encoded"], "type" | "id">
 type V1MessageData = Omit<SessionV1.Info, "id" | "sessionID">
@@ -149,6 +151,8 @@ export const SessionInputTable = sqliteTable(
     delivery: text().$type<SessionInput.Delivery>().notNull(),
     admitted_seq: integer().notNull(),
     promoted_seq: integer(),
+    agent_task_id: text(),
+    cancelled_seq: integer(),
     time_created: integer()
       .notNull()
       .$default(() => Date.now()),
@@ -157,11 +161,56 @@ export const SessionInputTable = sqliteTable(
     index("session_input_session_pending_delivery_seq_idx").on(
       table.session_id,
       table.promoted_seq,
+      table.cancelled_seq,
       table.delivery,
       table.admitted_seq,
     ),
     uniqueIndex("session_input_session_admitted_seq_idx").on(table.session_id, table.admitted_seq),
     uniqueIndex("session_input_session_promoted_seq_idx").on(table.session_id, table.promoted_seq),
+    index("session_input_agent_task_idx").on(table.agent_task_id, table.promoted_seq, table.cancelled_seq),
+  ],
+)
+
+export const SessionAgentTaskTable = sqliteTable(
+  "session_agent_task",
+  {
+    task_id: text().primaryKey(),
+    child_id: text().$type<SessionSchema.ID>().notNull(),
+    parent_session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    state: text().$type<SessionAgentTask.Task["state"]>().notNull(),
+    data: text({ mode: "json" }).$type<SessionAgentTask.Task>().notNull(),
+  },
+  (table) => [
+    index("session_agent_task_parent_idx").on(table.parent_session_id),
+    index("session_agent_task_child_idx").on(table.child_id),
+    uniqueIndex("session_agent_task_active_child_idx")
+      .on(table.child_id)
+      .where(sql`${table.state} != 'settled'`),
+  ],
+)
+
+export const SessionAgentTaskInputTable = sqliteTable(
+  "session_agent_task_input",
+  {
+    input_id: text().$type<SessionMessage.ID>().primaryKey(),
+    task_id: text()
+      .notNull()
+      .references(() => SessionAgentTaskTable.task_id, { onDelete: "cascade" }),
+    parent_session_id: text().$type<SessionSchema.ID>().notNull(),
+    assistant_message_id: text().$type<SessionMessage.ID>().notNull(),
+    tool_call_id: text().notNull(),
+    data: text({ mode: "json" }).$type<SessionAgentTask.Receipt>().notNull(),
+  },
+  (table) => [
+    uniqueIndex("session_agent_task_input_source_idx").on(
+      table.parent_session_id,
+      table.assistant_message_id,
+      table.tool_call_id,
+    ),
+    index("session_agent_task_input_task_idx").on(table.task_id),
   ],
 )
 

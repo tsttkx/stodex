@@ -37,7 +37,7 @@ const layer = Layer.effectDiscard(
     const hooks = yield* Hook.Service
     yield* tools.register({
       [name]: Tool.make({
-        description: "Update a task, its status, metadata, ownership, or dependencies.",
+        description: "Update a task, its status, metadata, ownership, or dependencies. Mark it in_progress before starting or delegating work. Review child Agent reports and update the corresponding task promptly; mark completed only when that task's required work and verification have passed. Keep blocked or unfinished work pending or in_progress. Do not postpone all updates until the final reply. Use the existing task ID from TaskCreate or TaskList.",
         searchHint: "update a task",
         shouldDefer: true,
         input: Input,

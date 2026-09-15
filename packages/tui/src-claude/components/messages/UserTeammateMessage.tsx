@@ -15,7 +15,9 @@ type Props = {
   addMargin: boolean;
   param: TextBlockParam;
   isTranscriptMode?: boolean;
+  ordinaryMessage?: OrdinaryAgentMessage;
 };
+export type OrdinaryAgentMessage = { name: string; message: string; summary?: string };
 type ParsedMessage = {
   teammateId: string;
   content: string;
@@ -57,8 +59,14 @@ export function UserTeammateMessage({
   param: {
     text
   },
-  isTranscriptMode
+  isTranscriptMode,
+  ordinaryMessage
 }: Props): React.ReactNode {
+  // Stodex validates ordinary Task provenance before constructing this value.
+  // Its body is plain text, never Team control JSON or a second XML envelope.
+  if (ordinaryMessage) return <TeammateMessageContent displayName={ordinaryMessage.name}
+    content={ordinaryMessage.message} summary={ordinaryMessage.summary || ordinaryMessage.message}
+    isTranscriptMode={isTranscriptMode} inkColor={undefined} />;
   const messages = parseTeammateMessages(text).filter(msg => {
     // Pre-filter shutdown lifecycle messages to avoid empty wrapper
     // Box elements creating blank lines between model turns

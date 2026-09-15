@@ -1,6 +1,6 @@
 export * as SessionFork from "./fork"
 
-import { DateTime, Effect, Option } from "effect"
+import { DateTime, Effect, Exit, Option, Semaphore } from "effect"
 import { eq } from "drizzle-orm"
 import path from "node:path"
 import type { Permission } from "@opencode-ai/schema/permission"
@@ -18,7 +18,7 @@ import { SessionInput } from "./input"
 import { SessionMessage } from "./message"
 import { SessionEvent } from "./event"
 import { Prompt } from "./prompt"
-import type { CacheSafeParams, QueryParams, RunError } from "./runner"
+import type { CacheSafeParams, QueryParams, QueryResult, RunError } from "./runner"
 import { ToolResultBudget } from "./runner/tool-result-budget"
 import { SessionSchema } from "./schema"
 import { SessionTable } from "./sql"
@@ -27,6 +27,8 @@ import { TeamStore } from "../team-store"
 
 export type Input = {
   readonly id?: SessionSchema.ID
+  /** Start another lifecycle on an existing direct child without copying its parent prefix again. */
+  readonly resume?: boolean
   readonly parent: SessionSchema.Info
   readonly prompt: Prompt
   readonly cacheSafeParams: CacheSafeParams
@@ -62,10 +64,18 @@ export type Result = {
   readonly totalUsage: Pick<SessionSchema.Info, "cost" | "tokens">
 }
 
-export const run = Effect.fn("SessionFork.run")(function* (
+export type Prepared = {
+  readonly session: SessionSchema.Info
+  readonly agentId: string
+  readonly queryParams: QueryParams
+  readonly cleanup: Effect.Effect<void>
+  /** True retains the legacy Team TeammateIdle continuation behavior. */
+  readonly complete: (result: QueryResult) => Effect.Effect<boolean>
+}
+
+export const prepare = Effect.fn("SessionFork.prepare")(function* (
   input: Input,
   runner: {
-    readonly query: (input: QueryParams) => Effect.Effect<void, RunError>
     readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   },
 ) {
@@ -77,6 +87,9 @@ export const run = Effect.fn("SessionFork.run")(function* (
   const store = yield* SessionStore.Service
   const teams = Option.getOrUndefined(yield* Effect.serviceOption(TeamStore.Service))
   const childID = input.id ?? SessionSchema.ID.create()
+  const existing = input.resume ? yield* store.get(childID) : undefined
+  if (input.resume && (!existing || existing.parentID !== input.parent.id))
+    return yield* Effect.die(`Cannot resume a fork outside its direct parent: ${childID}`)
   const now = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis))
   const permissions = input.permissions ?? (yield* store.permissions(input.parent.id))
   // Ordinary agents inherit the mode together with its rules. Workflow and
@@ -123,6 +136,20 @@ export const run = Effect.fn("SessionFork.run")(function* (
         agent: input.agent ?? input.cacheSafeParams.toolUseContext.agent,
         promptCacheKey: input.cacheSafeParams.toolUseContext.promptCacheKey,
         querySource: input.querySource,
+        useExactTools: input.useExactTools ?? input.cacheSafeParams.useExactTools,
+        runtimeOptions: {
+          thinking: input.cacheSafeParams.toolUseContext.thinking,
+          effort: input.cacheSafeParams.toolUseContext.effort,
+        },
+        contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
+          ? {
+              seenIds: Array.from(input.cacheSafeParams.toolUseContext.contentReplacementState.seenIds),
+              replacements: Array.from(
+                input.cacheSafeParams.toolUseContext.contentReplacementState.replacements,
+                ([toolUseID, replacement]) => ({ toolUseID, replacement }),
+              ),
+            }
+          : null,
         contentReplacements: Array.from(
           input.cacheSafeParams.toolUseContext.contentReplacementState?.replacements ?? [],
           ([toolUseID, replacement]) => ({ toolUseID, replacement }),
@@ -131,94 +158,110 @@ export const run = Effect.fn("SessionFork.run")(function* (
     },
     time: { created: now, updated: now },
   })
-  yield* events.publish(SessionV1.Event.Created, { sessionID: childID, info }, { location: input.parent.location })
-  const child = yield* store.get(childID)
+  if (!existing)
+    yield* events.publish(SessionV1.Event.Created, { sessionID: childID, info }, { location: input.parent.location })
+  const child = existing ?? (yield* store.get(childID))
   if (!child) return yield* Effect.die(`Fork Session was not projected: ${childID}`)
   const team = teams ? yield* teams.findBySession(input.parent.id) : undefined
-  const memberName = team && teams && input.teamMemberName
-    ? yield* teams.allocateMemberName({ teamName: team.name, requested: input.teamMemberName })
-    : undefined
+  const memberName =
+    team && teams && input.teamMemberName
+      ? yield* teams.allocateMemberName({ teamName: team.name, requested: input.teamMemberName })
+      : undefined
   const memberAgentId = team && teams ? (memberName ? `${memberName}@${team.name}` : child.id) : undefined
-  if (team && teams) {
-    yield* teams.addMember({
-      teamName: team.name,
-      member: {
-        agentId: memberAgentId!,
-        name: memberName ?? child.id,
-        agentType: input.agent?.toString() ?? "general",
-        sessionID: child.id,
-        cwd: location.directory,
-        joinedAt: Date.now(),
-        status: "active",
-      },
-    })
-  }
-  const agent = input.agent ? yield* agents.get(input.agent) : undefined
-  const subagentStart = hooks.subagentStart
-    ? yield* hooks.subagentStart({
-        sessionID: child.id,
-        agentID: memberAgentId ?? child.id,
-        agentType: input.agent?.toString() ?? "general",
+  const cleaned = new Set<number>()
+  const cleanup = Semaphore.makeUnsafe(1).withPermit(
+    Effect.gen(function* () {
+      // Failed cleanup remains retryable; successful steps must not run twice.
+      // In particular, a hook failure must not keep the provider cache alive.
+      const exits = yield* Effect.forEach(
+        [
+          hooks.clearSession(child.id),
+          team && teams
+            ? teams
+                .setMemberStatus({ teamName: team.name, agentId: memberAgentId!, status: "stopped" })
+                .pipe(Effect.ignore)
+            : Effect.void,
+          runner.releaseCacheSafeParams(child.id),
+          input.skipTranscript
+            ? db
+                .delete(SessionTable)
+                .where(eq(SessionTable.id, child.id))
+                .run()
+                .pipe(Effect.orDie, Effect.andThen(events.remove(child.id)))
+            : Effect.void,
+        ],
+        (step, index) =>
+          cleaned.has(index)
+            ? Effect.succeed(Exit.void)
+            : step.pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    cleaned.add(index)
+                  }),
+                ),
+                Effect.exit,
+              ),
+      )
+      const failure = exits.find(Exit.isFailure)
+      if (failure) return yield* Effect.failCause(failure.cause)
+    }),
+  )
+  return yield* Effect.gen(function* () {
+    if (team && teams) {
+      yield* teams.addMember({
+        teamName: team.name,
+        member: {
+          agentId: memberAgentId!,
+          name: memberName ?? child.id,
+          agentType: input.agent?.toString() ?? "general",
+          sessionID: child.id,
+          cwd: location.directory,
+          joinedAt: Date.now(),
+          status: "active",
+        },
       })
-    : undefined
-  for (const context of subagentStart?.additionalContexts ?? [])
-    yield* events.publish(SessionEvent.Synthetic, {
-      sessionID: child.id,
-      messageID: SessionMessage.ID.create(),
-      timestamp: yield* DateTime.now,
-      text: `<system-reminder>\n${context}\n</system-reminder>`,
-      metadata: { modelVisible: true, hook: { event: "SubagentStart" } },
-    })
-  for (const event of ["Stop", "PreCompact", "PostCompact", "SessionStart"] as const) {
-    for (const matcher of agent?.hooks?.[event] ?? []) {
-      for (const hook of matcher.hooks) {
-        yield* hooks.addSession({ sessionID: child.id, event, matcher: matcher.matcher, hook })
+    }
+    const agent = input.agent ? yield* agents.get(input.agent) : undefined
+    const subagentStart = hooks.subagentStart
+      ? yield* hooks.subagentStart({
+          sessionID: child.id,
+          agentID: memberAgentId ?? child.id,
+          agentType: input.agent?.toString() ?? "general",
+        })
+      : undefined
+    for (const context of subagentStart?.additionalContexts ?? [])
+      yield* events.publish(SessionEvent.Synthetic, {
+        sessionID: child.id,
+        messageID: SessionMessage.ID.create(),
+        timestamp: yield* DateTime.now,
+        text: `<system-reminder>\n${context}\n</system-reminder>`,
+        metadata: { modelVisible: true, hook: { event: "SubagentStart" } },
+      })
+    for (const event of ["Stop", "PreCompact", "PostCompact", "SessionStart"] as const) {
+      for (const matcher of agent?.hooks?.[event] ?? []) {
+        for (const hook of matcher.hooks) {
+          yield* hooks.addSession({ sessionID: child.id, event, matcher: matcher.matcher, hook })
+        }
       }
     }
-  }
-  if (input.prepareChild)
-    yield* input.prepareChild({
-      session: child,
-      legacySession: info,
-      agent: input.agent ?? input.cacheSafeParams.toolUseContext.agent,
-    })
-  const admitted = yield* SessionInput.admit(db, events, {
-    id: SessionMessage.ID.create(),
-    sessionID: child.id,
-    prompt: input.prompt,
-    delivery: "steer",
-  })
-  const cleanup = hooks.clearSession(child.id).pipe(
-    Effect.andThen(
-      team && teams
-        ? teams.setMemberStatus({ teamName: team.name, agentId: memberAgentId!, status: "stopped" }).pipe(Effect.ignore)
-        : Effect.void,
-    ),
-    Effect.andThen(runner.releaseCacheSafeParams(child.id)),
-    Effect.andThen(
-      input.skipTranscript
-        ? db
-            .delete(SessionTable)
-            .where(eq(SessionTable.id, child.id))
-            .run()
-            .pipe(Effect.orDie, Effect.andThen(events.remove(child.id)))
-        : Effect.void,
-    ),
-  )
-  const hiddenMessageIDs = new Set([admitted.id])
-  const forkCacheSafeParams = {
-    ...input.cacheSafeParams,
-    ...(input.useExactTools === undefined ? {} : { useExactTools: input.useExactTools }),
-    forkContextMessages: [],
-    toolUseContext: {
-      ...input.cacheSafeParams.toolUseContext,
-      contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
-        ? ToolResultBudget.clone(input.cacheSafeParams.toolUseContext.contentReplacementState)
-        : undefined,
-    },
-  }
-  const runChild = Effect.fnUntraced(function* (initial: boolean): Effect.fn.Return<Result, RunError> {
-    yield* runner.query({
+    if (input.prepareChild)
+      yield* input.prepareChild({
+        session: child,
+        legacySession: info,
+        agent: input.agent ?? input.cacheSafeParams.toolUseContext.agent,
+      })
+    const forkCacheSafeParams = {
+      ...input.cacheSafeParams,
+      ...(input.useExactTools === undefined ? {} : { useExactTools: input.useExactTools }),
+      forkContextMessages: [],
+      toolUseContext: {
+        ...input.cacheSafeParams.toolUseContext,
+        contentReplacementState: input.cacheSafeParams.toolUseContext.contentReplacementState
+          ? ToolResultBudget.clone(input.cacheSafeParams.toolUseContext.contentReplacementState)
+          : undefined,
+      },
+    }
+    const queryParams: QueryParams = {
       sessionID: child.id,
       force: true,
       querySource: input.querySource,
@@ -226,79 +269,129 @@ export const run = Effect.fn("SessionFork.run")(function* (
       maxTurns: input.maxTurns,
       fallbackModel: input.fallbackModel,
       skipCacheWrite: input.skipCacheWrite,
-      cacheSafeParams: initial ? forkCacheSafeParams : undefined,
+      cacheSafeParams: input.resume ? undefined : forkCacheSafeParams,
       canUseTool: input.canUseTool,
-      onMessage:
-        input.onMessage === undefined
-          ? undefined
-          : (message) => (hiddenMessageIDs.has(message.id) ? Effect.void : input.onMessage!(message)),
+      onMessage: input.onMessage,
       shouldStop: input.shouldStop,
       onStop: input.onStop,
       runStopHooks: input.runStopHooks,
-    })
-    const completed = yield* store.get(child.id)
-    if (!completed) return yield* Effect.die(`Fork Session disappeared: ${child.id}`)
-    const messages = (yield* store.context(child.id)).filter((message) => !hiddenMessageIDs.has(message.id))
-    const totalUsage = messages.reduce(
-      (total, message) =>
-        message.type === "assistant"
-          ? {
-              cost: total.cost + (message.cost ?? 0),
-              tokens: {
-                input: total.tokens.input + (message.tokens?.input ?? 0),
-                output: total.tokens.output + (message.tokens?.output ?? 0),
-                reasoning: total.tokens.reasoning + (message.tokens?.reasoning ?? 0),
-                cache: {
-                  read: total.tokens.cache.read + (message.tokens?.cache.read ?? 0),
-                  write: total.tokens.cache.write + (message.tokens?.cache.write ?? 0),
-                },
-              },
-            }
-          : total,
-      {
-        cost: 0,
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      },
-    )
-    if (hooks.subagentStop)
-      yield* hooks.subagentStop({
-        sessionID: child.id,
-        agentID: memberAgentId ?? child.id,
-        agentTranscriptPath: "",
-        agentType: input.agent?.toString() ?? "general",
-        stopHookActive: false,
-        lastAssistantMessage: messages
-          .findLast((message) => message.type === "assistant")
-          ?.content.filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n")
-          .trim() || undefined,
-      })
-    if (team && teams && hooks.teammateIdle) {
-      const idle = yield* hooks.teammateIdle({
-        sessionID: child.id,
-        teammateName: memberName ?? child.id,
-        teamName: team.name,
-      })
-      if (idle.blockingErrors.length > 0) {
-        for (const blockingError of idle.blockingErrors)
-          yield* events.publish(SessionEvent.Synthetic, {
-            sessionID: child.id,
-            messageID: SessionMessage.ID.create(),
-            timestamp: yield* DateTime.now,
-            text: `<system-reminder>\nTeammateIdle hook feedback:\n${blockingError}\n</system-reminder>`,
-            metadata: { modelVisible: true, hook: { event: "TeammateIdle" } },
-          })
-        return yield* runChild(false)
-      }
     }
-    return { session: completed, agentId: memberAgentId ?? child.id, messages, totalUsage }
-  })
-  yield* events.publish(SessionStatusEvent.Status, { sessionID: child.id, status: { type: "busy" } }, { location: child.location })
-  return yield* runChild(true).pipe(
-    Effect.ensuring(cleanup),
+    const complete = Effect.fnUntraced(function* (result: QueryResult) {
+      if (hooks.subagentStop)
+        yield* hooks.subagentStop({
+          sessionID: child.id,
+          agentID: memberAgentId ?? child.id,
+          agentTranscriptPath: "",
+          agentType: input.agent?.toString() ?? "general",
+          stopHookActive: false,
+          lastAssistantMessage: result.text || undefined,
+        })
+      if (team && teams && hooks.teammateIdle) {
+        const idle = yield* hooks.teammateIdle({
+          sessionID: child.id,
+          teammateName: memberName ?? child.id,
+          teamName: team.name,
+        })
+        if (idle.blockingErrors.length > 0) {
+          for (const blockingError of idle.blockingErrors)
+            yield* events.publish(SessionEvent.Synthetic, {
+              sessionID: child.id,
+              messageID: SessionMessage.ID.create(),
+              timestamp: yield* DateTime.now,
+              text: `<system-reminder>\nTeammateIdle hook feedback:\n${blockingError}\n</system-reminder>`,
+              metadata: { modelVisible: true, hook: { event: "TeammateIdle" } },
+            })
+          return true
+        }
+      }
+      return false
+    })
+    return { session: child, agentId: memberAgentId ?? child.id, queryParams, cleanup, complete }
+  }).pipe(Effect.onError(() => cleanup))
+})
+
+export const run = Effect.fn("SessionFork.run")(function* (
+  input: Input,
+  runner: {
+    readonly query: (input: QueryParams) => Effect.Effect<unknown, RunError>
+    readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  },
+) {
+  const db = (yield* Database.Service).db
+  const events = yield* EventV2.Service
+  const store = yield* SessionStore.Service
+  const prepared = yield* prepare(input, runner)
+  return yield* Effect.gen(function* () {
+    const admitted = yield* SessionInput.admit(db, events, {
+      id: SessionMessage.ID.create(),
+      sessionID: prepared.session.id,
+      prompt: input.prompt,
+      delivery: "steer",
+    })
+    yield* events.publish(
+      SessionStatusEvent.Status,
+      { sessionID: prepared.session.id, status: { type: "busy" } },
+      { location: prepared.session.location },
+    )
+    let initial = true
+    while (true) {
+      yield* runner.query({
+        ...prepared.queryParams,
+        cacheSafeParams: initial ? prepared.queryParams.cacheSafeParams : undefined,
+        onMessage:
+          input.onMessage === undefined
+            ? undefined
+            : (message) => (message.id === admitted.id ? Effect.void : input.onMessage!(message)),
+      })
+      const completed = yield* store.get(prepared.session.id)
+      if (!completed) return yield* Effect.die(`Fork Session disappeared: ${prepared.session.id}`)
+      const messages = (yield* store.context(completed.id)).filter((message) => message.id !== admitted.id)
+      const assistant = messages.findLast((message) => message.type === "assistant")
+      const continued = yield* prepared.complete({
+        reason: "completed",
+        inputIDs: [admitted.id],
+        messages,
+        assistantMessageID: assistant?.id,
+        text:
+          assistant?.type === "assistant"
+            ? assistant.content
+                .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                .join("\n")
+                .trim()
+            : "",
+      })
+      if (continued) {
+        initial = false
+        continue
+      }
+      const totalUsage = messages.reduce(
+        (total, message) =>
+          message.type === "assistant"
+            ? {
+                cost: total.cost + (message.cost ?? 0),
+                tokens: {
+                  input: total.tokens.input + (message.tokens?.input ?? 0),
+                  output: total.tokens.output + (message.tokens?.output ?? 0),
+                  reasoning: total.tokens.reasoning + (message.tokens?.reasoning ?? 0),
+                  cache: {
+                    read: total.tokens.cache.read + (message.tokens?.cache.read ?? 0),
+                    write: total.tokens.cache.write + (message.tokens?.cache.write ?? 0),
+                  },
+                },
+              }
+            : total,
+        { cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+      )
+      return { session: completed, agentId: prepared.agentId, messages, totalUsage }
+    }
+  }).pipe(
+    Effect.ensuring(prepared.cleanup),
     Effect.ensuring(
-      events.publish(SessionStatusEvent.Status, { sessionID: child.id, status: { type: "idle" } }, { location: child.location }),
+      events.publish(
+        SessionStatusEvent.Status,
+        { sessionID: prepared.session.id, status: { type: "idle" } },
+        { location: prepared.session.location },
+      ),
     ),
   )
 })

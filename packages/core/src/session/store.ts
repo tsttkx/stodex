@@ -1,7 +1,7 @@
 export * as SessionStore from "./store"
 
 import { eq } from "drizzle-orm"
-import { Message, QuerySource, SystemPart } from "@opencode-ai/llm"
+import { EffortValue, Message, QuerySource, SystemPart, ThinkingConfig } from "@opencode-ai/llm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
@@ -17,10 +17,7 @@ import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
 export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info | undefined>
   readonly permissions: (sessionID: SessionSchema.ID) => Effect.Effect<PermissionV2.Ruleset>
-  readonly setPermissions?: (
-    sessionID: SessionSchema.ID,
-    permissions: PermissionV2.Ruleset,
-  ) => Effect.Effect<void>
+  readonly setPermissions?: (sessionID: SessionSchema.ID, permissions: PermissionV2.Ruleset) => Effect.Effect<void>
   readonly context: (sessionID: SessionSchema.ID) => Effect.Effect<SessionMessage.Message[], MessageDecodeError>
   readonly runnerContext: (
     sessionID: SessionSchema.ID,
@@ -46,6 +43,21 @@ export const ForkTranscript = Schema.Struct({
   agent: Schema.String,
   promptCacheKey: Schema.String,
   querySource: QuerySource,
+  useExactTools: Schema.optional(Schema.Boolean),
+  runtimeOptions: Schema.optional(
+    Schema.Struct({
+      thinking: Schema.optional(ThinkingConfig),
+      effort: Schema.optional(EffortValue),
+    }),
+  ),
+  contentReplacementState: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        seenIds: Schema.Array(Schema.String),
+        replacements: Schema.Array(Schema.Struct({ toolUseID: Schema.String, replacement: Schema.String })),
+      }),
+    ),
+  ),
   contentReplacements: Schema.Array(
     Schema.Struct({
       toolUseID: Schema.String,
@@ -84,7 +96,9 @@ const layer = Layer.effect(
           effect: rule.action,
           ...(rule.origin ? { origin: rule.origin } : {}),
         }))
-        return row?.metadata?.permissionMode === "auto" && row.metadata.staticWorkflow === undefined && row.metadata.dynamicWorkflow === undefined
+        return row?.metadata?.permissionMode === "auto" &&
+          row.metadata.staticWorkflow === undefined &&
+          row.metadata.dynamicWorkflow === undefined
           ? PermissionModeRules.restoreAutoOrigins(rules)
           : rules
       }),

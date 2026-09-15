@@ -16,7 +16,7 @@ import {
 import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
 import { SessionContext } from "@opencode-ai/schema/session-context"
 import { Cause, DateTime, Effect, FiberSet, Layer, Option, Schema, Scope, Semaphore, Stream } from "effect"
-import { and, asc, eq } from "drizzle-orm"
+import { and, asc, eq, gt } from "drizzle-orm"
 import path from "node:path"
 import { AgentV2 } from "../../agent"
 import { BackgroundJob } from "../../background-job"
@@ -58,12 +58,14 @@ import { SessionPlan } from "../plan"
 import { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
 import { SessionExecution } from "../execution"
-import { SessionTable } from "../sql"
+import { SessionInputTable, SessionTable } from "../sql"
 import {
   CompactionFailedError,
+  TaskExecutionError,
   SummaryFailedError,
   type CacheSafeParams,
   type QueryParams,
+  type QueryResult,
   type RunError,
   type TaskBudget,
   Service,
@@ -90,6 +92,9 @@ import { ReadState } from "../../tool/read-state"
 import { Hook } from "../../hook"
 import { SessionTranscript } from "../transcript"
 import { SessionFork } from "../fork"
+import { OrdinaryTask } from "../ordinary-task"
+import { SessionAgentTask } from "../agent-task"
+import { TeamStore } from "../../team-store"
 import { TaskNotification } from "../task-notification"
 import { StructuredOutput } from "../structured-output"
 import { NestedMemory } from "./nested-memory"
@@ -545,6 +550,7 @@ const layer = Layer.effect(
       sessionID: SessionSchema.ID,
       messages: ReadonlyArray<Message>,
       inheritedReplacements?: ReadonlyMap<string, string>,
+      inheritedState?: ToolResultBudget.ContentReplacementState,
     ) {
       const rows = yield* db
         .select({ data: EventTable.data })
@@ -569,7 +575,12 @@ const layer = Layer.effect(
             ]
           : [],
       )
-      return ToolResultBudget.reconstruct(messages, records, inheritedReplacements)
+      const state = ToolResultBudget.reconstruct(messages, records, inheritedReplacements)
+      if (!inheritedState) return state
+      return {
+        seenIds: new Set([...inheritedState.seenIds, ...state.seenIds]),
+        replacements: new Map([...inheritedState.replacements, ...state.replacements]),
+      }
     })
     const failInterruptedTools = Effect.fn("SessionRunner.failInterruptedTools")(function* (
       sessionID: SessionSchema.ID,
@@ -818,15 +829,19 @@ const layer = Layer.effect(
           Array.from(available.values()),
         )
       }
-      const cacheSafeParams: CacheSafeParams = {
-        systemPrompt: forkTranscript?.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)) ?? [
+      const systemPrompt = forkTranscript?.systemPrompt.filter((part) => !AgentMemory.isPrompt(part.text)) ?? [
           ...(agent.info?.system
             ? [SystemPart.make(agent.info.system)]
             : models.baseInstructions(model).map(SystemPart.make)),
           ...(ConfigOutputStyle.systemPrompt(outputStyle)
             ? [SystemPart.make(ConfigOutputStyle.systemPrompt(outputStyle)!)]
             : []),
-        ],
+        ]
+      const cacheSafeParams: CacheSafeParams = {
+        useExactTools: forkTranscript?.useExactTools,
+        systemPrompt: forkTranscript?.querySource.startsWith("agent:") && (yield* SessionAgentTask.active(db, session.id))
+          ? OrdinaryTask.withAssignmentContext(systemPrompt)
+          : systemPrompt,
         userContext: forkTranscript?.userContext ?? {},
         systemContext: additionalSystemContext,
         additionalDirectoryContext,
@@ -834,20 +849,29 @@ const layer = Layer.effect(
           agent: agent.id,
           model,
           toolMaterialization,
-          thinking: runtimeOptions.thinking,
-          effort: runtimeOptions.effort,
+          thinking: forkTranscript?.runtimeOptions ? forkTranscript.runtimeOptions.thinking : runtimeOptions.thinking,
+          effort: forkTranscript?.runtimeOptions ? forkTranscript.runtimeOptions.effort : runtimeOptions.effort,
           promptCacheKey:
             forkTranscript?.promptCacheKey ??
             (/^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id),
           contentReplacementState:
             latestCacheSafeParams.get(session.id)?.toolUseContext.contentReplacementState ??
-            (yield* replacementState(
-              session.id,
-              [...inheritedMessages, ...messages],
-              forkTranscript
-                ? new Map(forkTranscript.contentReplacements.map((record) => [record.toolUseID, record.replacement]))
-                : undefined,
-            )),
+            (forkTranscript?.contentReplacementState === null
+              ? undefined
+              : forkTranscript?.contentReplacementState
+                ? yield* replacementState(session.id, messages, undefined, {
+                    seenIds: new Set(forkTranscript.contentReplacementState.seenIds),
+                    replacements: new Map(
+                      forkTranscript.contentReplacementState.replacements.map((record) => [record.toolUseID, record.replacement]),
+                    ),
+                  })
+                : yield* replacementState(
+                    session.id,
+                    [...inheritedMessages, ...messages],
+                    forkTranscript
+                      ? new Map(forkTranscript.contentReplacements.map((record) => [record.toolUseID, record.replacement]))
+                      : undefined,
+                  )),
         },
         forkContextMessages: [...inheritedMessages, ...messages],
       }
@@ -880,6 +904,7 @@ const layer = Layer.effect(
       fallbackState: FallbackState,
       recoverOverflow?: typeof compaction.compactAfterOverflow,
       manualCompact?: {
+        readonly requestID?: string
         readonly customInstructions?: string
         readonly model?: ModelV2.Ref
         readonly reason?: "auto" | "manual"
@@ -976,6 +1001,8 @@ const layer = Layer.effect(
           step: currentStep,
           maxTurns: observedAgent.info?.steps,
           taskBudget,
+          inputIDs: promotedInputs.map((input) => input.id),
+          blocked: true,
         }
       const prepared = yield* prepareCacheSafeParams(
         sessionID,
@@ -1033,6 +1060,13 @@ const layer = Layer.effect(
       const spawnAgent = (spawn: Tool.SpawnInput): Effect.Effect<Tool.SpawnResult, unknown> =>
         Effect.gen(function* () {
           const childAgent = spawn.agent ?? AgentV2.ID.make("general")
+          const teams = Option.getOrUndefined(yield* Effect.serviceOption(TeamStore.Service))
+          const team = teams ? yield* teams.findBySession(session.id) : undefined
+          if (spawn.assistantMessageID && !team && session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined) {
+            if (Option.isNone(execution))
+              return yield* new TaskExecutionError({ message: "Session execution is unavailable for ordinary Task" })
+            return yield* ordinaryTasks.start({ parent: session, cacheSafeParams, spawn, execution: execution.value })
+          }
           const childID = SessionSchema.ID.create()
           const startedAt = Date.now()
           const agentResultContent = (messages: ReadonlyArray<SessionMessage.Message>) => {
@@ -1257,6 +1291,9 @@ const layer = Layer.effect(
           step: currentStep,
           maxTurns: agent.info?.steps,
           taskBudget,
+          inputIDs: promotedInputs.map((input) => input.id),
+          assistantMessageID,
+          failed: true,
         }
       }
       const structuredState = {
@@ -1622,28 +1659,34 @@ const layer = Layer.effect(
                 jobs.filter(
                   (job) =>
                     job.type === "task" &&
-                    job.id !== session.id &&
                     job.metadata?.parentSessionId === session.id &&
-                    job.metadata?.background === true,
+                    job.metadata?.background === true &&
+                    job.metadata?.retrieved !== true,
                 ),
               ),
+              Effect.map((jobs) => jobs.flatMap((job) => {
+                // Ordinary Task IDs identify a run; only sessionId identifies its transcript.
+                // Older background jobs used the child session ID as their job ID.
+                const childID = job.metadata?.sessionId ?? job.id
+                return Schema.is(SessionSchema.ID)(childID) && childID !== session.id ? [{ job, childID }] : []
+              })),
               Effect.flatMap((jobs) =>
-                Effect.forEach(jobs, (job) =>
-                  transcripts.path(SessionSchema.ID.make(job.id)).pipe(
+                Effect.forEach(jobs, (entry) =>
+                  transcripts.path(entry.childID).pipe(
                     Effect.map((outputFilePath) => ({
-                      agentID: job.id,
-                      description: job.title ?? job.id,
+                      agentID: entry.job.id,
+                      description: entry.job.title ?? entry.job.id,
                       status:
-                        job.status === "error"
+                        entry.job.status === "error"
                           ? ("failed" as const)
-                          : job.status === "cancelled"
+                          : entry.job.status === "cancelled"
                             ? ("killed" as const)
-                            : job.status,
-                      retrieved: job.metadata?.retrieved === true,
+                            : entry.job.status,
+                      retrieved: entry.job.metadata?.retrieved === true,
                       deltaSummary:
-                        job.status === "running" && typeof job.metadata?.progressSummary === "string"
-                          ? job.metadata.progressSummary
-                          : (job.error ?? null),
+                        entry.job.status === "running" && typeof entry.job.metadata?.progressSummary === "string"
+                          ? entry.job.metadata.progressSummary
+                          : (entry.job.error ?? null),
                       outputFilePath,
                     })),
                   ),
@@ -1704,6 +1747,7 @@ const layer = Layer.effect(
       if (manualCompact) {
         const compacted = yield* compaction.compactNow({
           sessionID: session.id,
+          requestID: manualCompact.requestID,
           entries,
           prefix: prepared.inheritedMessages,
           model,
@@ -1736,6 +1780,7 @@ const layer = Layer.effect(
           step: currentStep,
           maxTurns: agent.info?.steps,
           taskBudget,
+          inputIDs: promotedInputs.map((input) => input.id),
         }
       }
       const proactivelyCompacted = yield* compaction.compactIfNeeded({
@@ -1833,6 +1878,9 @@ const layer = Layer.effect(
           step: currentStep,
           maxTurns: agent.info?.steps,
           taskBudget,
+          inputIDs: promotedInputs.map((input) => input.id),
+          assistantMessageID: publisher.messageID(),
+          failed: true,
         }
       }
       latestContextRequests.set(session.id, contextRequestView(request, toolMaterialization?.definitions ?? []))
@@ -2258,6 +2306,9 @@ const layer = Layer.effect(
             step: currentStep,
             maxTurns: agent.info?.steps,
             taskBudget,
+            inputIDs: promotedInputs.map((input) => input.id),
+            assistantMessageID: publisher.messageID(),
+            failed: structuredFailure || publisher.hasProviderError(),
           }
         }),
       )
@@ -2278,6 +2329,10 @@ const layer = Layer.effect(
       {
         readonly needsContinuation: boolean
         readonly finish: string | undefined
+        readonly inputIDs: ReadonlyArray<SessionMessage.ID>
+        readonly assistantMessageID?: SessionMessage.ID
+        readonly failed?: boolean
+        readonly blocked?: boolean
         readonly promoted: boolean
         readonly step: number
         readonly maxTurns: number | undefined
@@ -2425,7 +2480,7 @@ const layer = Layer.effect(
       },
     )
 
-    const query: (input: QueryParams) => Effect.Effect<void, RunError> = Effect.fn("SessionRunner.query")(function* (
+    const query: (input: QueryParams) => Effect.Effect<QueryResult, RunError> = Effect.fn("SessionRunner.query")(function* (
       input: QueryParams,
     ) {
       const hasSteer = yield* SessionInput.hasPending(db, input.sessionID, "steer")
@@ -2478,7 +2533,8 @@ const layer = Layer.effect(
       let maxTurns = input.maxTurns ?? execution?.maxTurns
       let maxBudgetUsd = input.maxBudgetUsd ?? execution?.maxBudgetUsd
       yield* validateFallbackModel(fallbackModel)
-      if (!input.force && !hasSteer && !hasQueue) return
+      if (!input.force && !hasSteer && !hasQueue)
+        return { reason: "no-input", inputIDs: [], messages: [], text: "" }
       yield* failInterruptedTools(input.sessionID)
       let promotion: SessionInput.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
       let shouldRun = input.force || hasSteer || hasQueue
@@ -2489,7 +2545,36 @@ const layer = Layer.effect(
       const fallbackState: FallbackState = { consecutiveCapacityFailures: 0, used: false }
       let initialCost = (yield* getSession(input.sessionID)).cost
       const forkPrefix = input.cacheSafeParams?.forkContextMessages ?? []
-      const emittedMessageIDs = new Set((yield* getContext(input.sessionID)).map((message) => message.id))
+      const inputSequence = yield* EventV2.latestSequence(db, input.sessionID)
+      const emittedMessageIDs = new Set(input.onMessage
+        ? (yield* getContext(input.sessionID)).map((message) => message.id)
+        : [])
+      const inputIDs = new Set<SessionMessage.ID>()
+      const messages = new Map<SessionMessage.ID, SessionMessage.Message>()
+      let assistantMessageID: SessionMessage.ID | undefined
+      let reason: QueryResult["reason"] = "empty"
+      const outcome = Effect.fnUntraced(function* (): Effect.fn.Return<QueryResult> {
+        // Overflow compaction retries can replace a runTurn result after it promoted inputs.
+        // Read the durable promotion boundary so those inputs remain attributed to this query.
+        const promoted = yield* db.select({ id: SessionInputTable.id }).from(SessionInputTable)
+          .where(and(eq(SessionInputTable.session_id, input.sessionID), gt(SessionInputTable.promoted_seq, inputSequence)))
+          .orderBy(asc(SessionInputTable.promoted_seq), asc(SessionInputTable.admitted_seq)).all().pipe(Effect.orDie)
+        promoted.forEach((row) => inputIDs.add(SessionMessage.ID.make(row.id)))
+        const assistant = assistantMessageID === undefined ? undefined : messages.get(assistantMessageID)
+        const text = assistant?.type === "assistant"
+          ? assistant.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")
+          : ""
+        return {
+          reason: reason !== "completed" ? reason
+            : !text.trim() ? "empty"
+              : assistant?.type !== "assistant" || assistant.error || assistant.finish !== "stop" ||
+                  assistant.content.some((part) => part.type === "tool") ? "failed" : "completed",
+          inputIDs: Array.from(inputIDs),
+          assistantMessageID,
+          messages: Array.from(messages.values()),
+          text,
+        }
+      })
       while (shouldRun) {
         let needsContinuation = true
         let completedNormally = false
@@ -2513,7 +2598,8 @@ const layer = Layer.effect(
                 message: `Workflow agent output token budget exhausted (${budget} tokens) before completing its response.`,
               },
             })
-            return
+            reason = "output-limit"
+            return yield* outcome()
           }
           const result = yield* runTurn(
             input.sessionID,
@@ -2532,6 +2618,16 @@ const layer = Layer.effect(
           )
           taskBudget = result.taskBudget
           completedNormally = result.finish === "stop"
+          result.inputIDs.forEach((id) => inputIDs.add(id))
+          assistantMessageID = result.assistantMessageID
+          reason = result.failed ? "failed"
+            : result.blocked ? "blocked"
+              : result.finish === "stop" ? "completed"
+                : result.finish === "length" ? "output-limit" : "empty"
+          if (result.assistantMessageID !== undefined) {
+            const message = yield* store.message(result.assistantMessageID)
+            if (message?.sessionID === input.sessionID) messages.set(message.message.id, message.message)
+          }
           if (input.onMessage) {
             for (const message of yield* getContext(input.sessionID)) {
               if (emittedMessageIDs.has(message.id)) continue
@@ -2548,13 +2644,14 @@ const layer = Layer.effect(
                   parent: yield* getSession(input.sessionID),
                   messages: yield* getContext(input.sessionID),
                   cacheSafeParams,
-                  runner: { query, releaseCacheSafeParams },
+                  runner: { query: legacyQuery, releaseCacheSafeParams },
                 })
                 .pipe(Effect.forkIn(layerScope))
           }
           if (input.shouldStop?.()) {
             yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
-            return
+            reason = "stopped"
+            return yield* outcome()
           }
           const recoverMaxOutputTokens =
             !result.needsContinuation &&
@@ -2586,6 +2683,7 @@ const layer = Layer.effect(
           const maxBudgetReached = maxBudgetUsd !== undefined && spent >= maxBudgetUsd
           if (maxBudgetReached) {
             completedNormally = false
+            reason = "max-budget"
             yield* events.publish(SessionEvent.Synthetic, {
               sessionID: input.sessionID,
               messageID: SessionMessage.ID.create(),
@@ -2616,6 +2714,7 @@ const layer = Layer.effect(
               : undefined)
           if (maxTurnsReached) {
             completedNormally = false
+            reason = "max-turns"
             yield* events.publish(SessionEvent.Synthetic, {
               sessionID: input.sessionID,
               messageID: SessionMessage.ID.create(),
@@ -2642,12 +2741,12 @@ const layer = Layer.effect(
                   parent,
                   messages: yield* getContext(input.sessionID),
                   cacheSafeParams,
-                  runner: { query, releaseCacheSafeParams },
+                  runner: { query: legacyQuery, releaseCacheSafeParams },
                 })
                 .pipe(FiberSet.run(memoryExtractions))
             if (cacheSafeParams)
               yield* autoDreamMaintenance
-                .run({ parent, cacheSafeParams, runner: { query, releaseCacheSafeParams } })
+                .run({ parent, cacheSafeParams, runner: { query: legacyQuery, releaseCacheSafeParams } })
                 .pipe(Effect.forkIn(layerScope))
           }
           if (
@@ -2847,7 +2946,8 @@ const layer = Layer.effect(
             }
             if (hookResult.preventContinuation) {
               yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
-              return
+              reason = "blocked"
+              return yield* outcome()
             }
             for (const blockingError of hookResult.blockingErrors) {
               yield* events.publish(SessionEvent.Synthetic, {
@@ -2884,7 +2984,7 @@ const layer = Layer.effect(
         const queued = yield* SessionInput.nextPending(db, input.sessionID, "queue")
         if (!queued) {
           yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
-          return
+          return yield* outcome()
         }
         const execution = queued.prompt.execution
         fallbackModel = input.fallbackModel ?? execution?.fallbackModel
@@ -2901,7 +3001,10 @@ const layer = Layer.effect(
         promotion = "queue"
       }
       yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+      return yield* outcome()
     })
+
+    const legacyQuery = (input: QueryParams) => query(input).pipe(Effect.asVoid)
 
     const cacheSafeParams = Effect.fn("SessionRunner.cacheSafeParams")(function* (sessionID: SessionSchema.ID) {
       const cached = latestCacheSafeParams.get(sessionID)
@@ -2919,8 +3022,11 @@ const layer = Layer.effect(
         instructionsLoadedReasons.delete(sessionID)
       })
 
+    const ordinaryTasks = yield* OrdinaryTask.make({ query, releaseCacheSafeParams })
+
     const compact = Effect.fn("SessionRunner.compact")(function* (input: {
       readonly sessionID: SessionSchema.ID
+      readonly requestID?: string
       readonly customInstructions?: string
       readonly model?: ModelV2.Ref
       readonly reason?: "auto" | "manual"
@@ -2938,7 +3044,7 @@ const layer = Layer.effect(
         undefined,
         { consecutiveCapacityFailures: 0, used: false },
         undefined,
-        { customInstructions: input.customInstructions, model: input.model, reason: input.reason },
+        { requestID: input.requestID, customInstructions: input.customInstructions, model: input.model, reason: input.reason },
       )
     })
 
@@ -2946,6 +3052,12 @@ const layer = Layer.effect(
       readonly sessionID: SessionSchema.ID
       readonly force: boolean
     }) {
+      if (yield* SessionAgentTask.latest(database.db, input.sessionID)) {
+        // Manual operations may drain after Task cleanup. Their advisory continuation
+        // must not start another provider turn outside the task admission boundary.
+        if (!input.force) return
+        return yield* new TaskExecutionError({ message: "Ordinary Task requires its registered execution owner" })
+      }
       const context = yield* store.context(input.sessionID)
       if (!titleInitializedSessions.has(input.sessionID)) {
         titleInitializedSessions.add(input.sessionID)
@@ -2982,6 +3094,7 @@ const layer = Layer.effect(
       FiberSet.awaitEmpty(memoryExtractions).pipe(Effect.timeoutOption(timeoutMs), Effect.asVoid)
 
     return Service.of({
+      task: ordinaryTasks.run,
       cacheSafeParams,
       contextRequest,
       drainMemoryExtraction,
@@ -2995,7 +3108,7 @@ const layer = Layer.effect(
         const prepared = yield* prepareCacheSafeParams(sessionID)
         yield* sessionMemoryMaintenance.summarize({
           parent, messages, cacheSafeParams: prepared.cacheSafeParams,
-          runner: { query, releaseCacheSafeParams },
+          runner: { query: legacyQuery, releaseCacheSafeParams },
         })
       }).pipe(Effect.mapError((error) => new SummaryFailedError({ message: String(error) }))),
       run,

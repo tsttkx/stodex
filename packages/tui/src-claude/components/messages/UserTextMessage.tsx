@@ -18,10 +18,10 @@ import { UserMemoryInputMessage } from './UserMemoryInputMessage.js';
 import { UserPlanMessage } from './UserPlanMessage.js';
 import { UserPromptMessage } from './UserPromptMessage.js';
 import { UserResourceUpdateMessage } from './UserResourceUpdateMessage.js';
-import { UserTeammateMessage } from './UserTeammateMessage.js';
+import { UserTeammateMessage, type OrdinaryAgentMessage } from './UserTeammateMessage.js';
 type Props = {
   addMargin: boolean;
-  param: TextBlockParam;
+  param: TextBlockParam & { stodexAgentMessage?: OrdinaryAgentMessage };
   verbose: boolean;
   planContent?: string;
   isTranscriptMode?: boolean;
@@ -53,6 +53,8 @@ export function UserTextMessage(t0: Props): React.ReactNode {
     isTranscriptMode,
     timestamp
   } = t0;
+  if (param.stodexAgentMessage) return <UserTeammateMessage addMargin={addMargin} param={param}
+    ordinaryMessage={param.stodexAgentMessage} isTranscriptMode={isTranscriptMode} />;
   if (param.text.trim() === NO_CONTENT_MESSAGE) {
     return null;
   }

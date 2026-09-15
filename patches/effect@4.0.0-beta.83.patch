@@ -55,3 +55,84 @@ index f2920365cf0328146523ce2e2dba04d6a8809a4a..5482d635cdf01a72063ff683d244fab8
  /**
   * Creates a streaming `Uint8Array` success response schema.
   *
+diff --git a/dist/unstable/encoding/Sse.js b/dist/unstable/encoding/Sse.js
+index 59729074..4a8d720e 100644
+--- a/dist/unstable/encoding/Sse.js
++++ b/dist/unstable/encoding/Sse.js
+@@ -98,6 +98,7 @@ export function makeParser(onParse) {
+   let buffer;
+   let startingPosition;
+   let startingFieldLength;
++  let discardTrailingNewline;
+   // Event state
+   let eventId;
+   let lastEventId;
+@@ -113,6 +114,7 @@ export function makeParser(onParse) {
+     buffer = "";
+     startingPosition = 0;
+     startingFieldLength = -1;
++    discardTrailingNewline = false;
+     eventId = undefined;
+     eventName = undefined;
+     data = "";
+@@ -129,7 +131,6 @@ export function makeParser(onParse) {
+     // Set up chunk-specific processing state
+     const length = buffer.length;
+     let position = 0;
+-    let discardTrailingNewline = false;
+     // Read the current buffer byte by byte
+     while (position < length) {
+       // EventSource allows for carriage return + line feed, which means we
+@@ -146,7 +147,7 @@ export function makeParser(onParse) {
+       let lineLength = -1;
+       let fieldLength = startingFieldLength;
+       let character;
+-      for (let index = startingPosition; lineLength < 0 && index < length; ++index) {
++      for (let index = position + startingPosition; lineLength < 0 && index < length; ++index) {
+         character = buffer[index];
+         if (character === ":" && fieldLength < 0) {
+           fieldLength = index - position;
+@@ -369,4 +370,4 @@ export const encoder = {
+     }
+   }
+ };
+-//# sourceMappingURL=Sse.js.map
+\ No newline at end of file
++//# sourceMappingURL=Sse.js.map
+diff --git a/src/unstable/encoding/Sse.ts b/src/unstable/encoding/Sse.ts
+index cc7f5dd5..c81c572a 100644
+--- a/src/unstable/encoding/Sse.ts
++++ b/src/unstable/encoding/Sse.ts
+@@ -181,6 +181,7 @@ export function makeParser(onParse: (event: AnyEvent) => void): Parser {
+   let buffer: string
+   let startingPosition: number
+   let startingFieldLength: number
++  let discardTrailingNewline: boolean
+ 
+   // Event state
+   let eventId: string | undefined
+@@ -196,6 +197,7 @@ export function makeParser(onParse: (event: AnyEvent) => void): Parser {
+     buffer = ""
+     startingPosition = 0
+     startingFieldLength = -1
++    discardTrailingNewline = false
+ 
+     eventId = undefined
+     eventName = undefined
+@@ -217,7 +219,6 @@ export function makeParser(onParse: (event: AnyEvent) => void): Parser {
+     // Set up chunk-specific processing state
+     const length = buffer.length
+     let position = 0
+-    let discardTrailingNewline = false
+ 
+     // Read the current buffer byte by byte
+     while (position < length) {
+@@ -237,7 +238,7 @@ export function makeParser(onParse: (event: AnyEvent) => void): Parser {
+       let fieldLength = startingFieldLength
+       let character: string
+ 
+-      for (let index = startingPosition; lineLength < 0 && index < length; ++index) {
++      for (let index = position + startingPosition; lineLength < 0 && index < length; ++index) {
+         character = buffer[index]
+         if (character === ":" && fieldLength < 0) {
+           fieldLength = index - position

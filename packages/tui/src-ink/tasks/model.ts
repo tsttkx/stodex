@@ -40,6 +40,23 @@ export function buildTaskViewModel(
         ),
       )
     : []
+  // A completed Task row may have aged out of the panel. Its child must not
+  // reappear through the session-only fallback while history is unloaded.
+  const projectedAgentIDs = new Set(
+    Object.values(state.messages).flatMap((messages) =>
+      messages.flatMap((message) =>
+        rootID && isRelated(message.info.sessionID, rootID, sessionByID)
+          ? message.parts.flatMap((part) => {
+              if (part.type !== "tool" || normalizeTool(part.tool) !== "task" || part.state.status === "pending")
+                return []
+              const metadata = "metadata" in part.state ? part.state.metadata : undefined
+              const id = isRecord(metadata) ? taskAgentID(metadata) : undefined
+              return id ? [id] : []
+            })
+          : [],
+      ),
+    ),
+  )
   const agents = rootID
     ? [
         ...projectedAgents,
@@ -48,10 +65,11 @@ export function buildTaskViewModel(
           rootID,
           sessionByID,
           workflowSessionIDs,
-          new Set(projectedAgents.map((agent) => agent.id)),
+          projectedAgentIDs,
           now,
           stoppedAgentIDs,
           dismissedAgentIDs,
+          retainedAgentID,
         ),
       ]
         .filter(uniqueTask())
@@ -78,6 +96,7 @@ function registeredSessionAgents(
   now: number,
   stoppedAgentIDs: ReadonlySet<string>,
   dismissedAgentIDs: ReadonlySet<string>,
+  retainedAgentID?: string,
 ): LocalAgentTask[] {
   return state.sessions.flatMap((session): LocalAgentTask[] => {
     if (session.id === rootID || !isRelated(session.id, rootID, sessionByID)) return []
@@ -88,19 +107,26 @@ function registeredSessionAgents(
     const querySource = stringValue(forkTranscript?.querySource)
     if (!querySource?.startsWith("agent:builtin:")) return []
     const messages = state.messages[session.id] ?? []
+    if (messages.length === 0 && !isSessionRunning(state.status[session.id]) &&
+      !(session.id === retainedAgentID && state.inactiveSessions?.[session.id])) return []
     const tools = messages.flatMap((message) => message.parts.filter((part) => part.type === "tool"))
     const prompt = sessionPrompt(messages)
     const error = messageError(messages)
     const result = agentResult(messages)
-    const running = isSessionRunning(state.status[session.id]) || (!error && !agentFinished(messages))
+    const live = isSessionRunning(state.status[session.id])
+    const inactive = !live && !error && !agentFinished(messages) && state.inactiveSessions?.[session.id] === true
+    if (inactive && session.id !== retainedAgentID) return []
+    const running = live || (!inactive && !error && !agentFinished(messages))
     const status: TaskStatus = stoppedAgentIDs.has(session.id)
       ? "killed"
       : error
         ? "failed"
-        : running
-          ? "running"
-          : "completed"
-    const endTime = status === "running"
+        : inactive
+          ? "paused"
+          : running
+            ? "running"
+            : "completed"
+    const endTime = status === "running" || status === "paused"
       ? undefined
       : latestActivityTime(messages, finiteTime(session.time.updated) ?? session.time.created)
     if (endTime && now - endTime > PANEL_GRACE_MS) return []
@@ -222,63 +248,64 @@ function localAgent(
     const tools = messages.flatMap((item) =>
       item.parts.filter((childPart) => childPart.type === "tool"),
     )
-    const output = taskOutput(state.messages[rootID] ?? [], id)
+    const taskIDs = new Set(
+      [id, metadata.taskID, metadata.task_id, metadata.jobId].filter(
+        (value): value is string => typeof value === "string",
+      ),
+    )
+    const parentMessages = state.messages[message.info.sessionID] ?? []
+    const output = taskOutput(parentMessages, taskIDs)
     const prompt =
-      stringValue(metadata.prompt) ??
-      stringValue(part.state.input.prompt) ??
-      output?.prompt ??
-      sessionPrompt(messages)
+      stringValue(metadata.prompt) ?? stringValue(part.state.input.prompt) ?? output?.prompt ?? sessionPrompt(messages)
     const childResult = agentResult(messages)
     const childFinished = agentFinished(messages)
-    const notification = taskNotification(state.messages[rootID] ?? [], id)
-    const error =
-      output?.error ??
-      messageError(messages) ??
-      (notification?.status === "failed" ? notification.summary : undefined)
-    // An async Task tool call completes when the background job is admitted,
-    // not when the child agent finishes.  Keep that child visible until the
-    // parent receives the CCB task-notification completion event.  Relying on
-    // the child session status alone loses the row during the short window
-    // before the status SSE event is delivered.
-    // A background Task tool call is completed as soon as the job is admitted.
-    // The child session/status (or an explicit notification) is the source of
-    // truth for whether the Agent is still running.  Treating every
-    // background call without a notification as running keeps already-finished
-    // rows forever and prevents the CCB grace eviction from working.
+    const notification = taskNotification(parentMessages, taskIDs)
+    const live = isSessionRunning(state.status[id])
+    const error = live
+      ? undefined
+      : (output?.error ??
+        messageError(messages) ??
+        (notification?.status === "failed" ? notification.summary : undefined))
+    // Task admission and earlier TaskOutput polls are historical snapshots.
+    // Completion evidence overrides them; a live child can still be resumed.
     const hasTerminalChildEvidence = Boolean(
       childFinished ||
-      error ||
-      output?.status === "completed" ||
-      output?.status === "failed" ||
-      output?.status === "killed" ||
-      notification?.status === "completed" ||
-      notification?.status === "failed" ||
-      notification?.status === "killed" ||
-      notification?.status === "cancelled",
+        error ||
+        output?.status === "completed" ||
+        output?.status === "failed" ||
+        output?.status === "killed" ||
+        notification?.status === "completed" ||
+        notification?.status === "failed" ||
+        notification?.status === "killed" ||
+        notification?.status === "cancelled",
     )
+    // This is a current owner observation, not a durable cancellation. Keep
+    // queued inputs and history intact, and retain the view when it is open.
+    const historicalRunning = part.state.status === "running" || output?.status === "running" ||
+      notification?.status === "running" || asyncLaunched
+    const inactive = !live && !hasTerminalChildEvidence && historicalRunning && state.inactiveSessions?.[id] === true
+    if (inactive && id !== retainedAgentID) return []
     const running =
-      part.state.status === "running" ||
-      isSessionRunning(state.status[id]) ||
-      output?.status === "running" ||
-      notification?.status === "running" ||
-      // V2 reports an async Task as completed when it has only admitted the
-      // child job.  Keep the row alive until the child emits a result or a
-      // terminal notification; otherwise the main Agent tree briefly loses
-      // the child and the CCB spinner disappears while it is still working.
-      (asyncLaunched && !hasTerminalChildEvidence)
-    if (!isBackgrounded && !running) return []
+      live ||
+      (!inactive && !hasTerminalChildEvidence && historicalRunning)
+    if (!isBackgrounded && !running && !inactive) return []
     const status: TaskStatus = stoppedAgentIDs.has(id)
       ? "killed"
-      : error || output?.status === "failed" || notification?.status === "failed"
-        ? "failed"
-        : output?.status === "killed" || notification?.status === "killed" || notification?.status === "cancelled"
-          ? "killed"
-          : running
-            ? "running"
-            : "completed"
-    const result = status === "running"
-      ? undefined
-      : output?.result ?? (notification?.status === "completed" ? notification.summary : undefined) ?? childResult
+      : live
+        ? "running"
+        : error || output?.status === "failed" || notification?.status === "failed"
+          ? "failed"
+          : output?.status === "killed" || notification?.status === "killed" || notification?.status === "cancelled"
+            ? "killed"
+            : inactive
+              ? "paused"
+              : running
+                ? "running"
+                : "completed"
+    const result =
+      status === "running" || status === "paused"
+        ? undefined
+        : (output?.result ?? (notification?.status === "completed" ? notification.summary : undefined) ?? childResult)
     const startTime =
       finiteTime(recordProperty(metadata, "startTime")) ??
       finiteTime(recordProperty(metadata, "startedAt")) ??
@@ -287,9 +314,11 @@ function localAgent(
       finiteTime(recordProperty(message.info.time, "created")) ??
       now
     const endTime =
-      status === "running"
+      status === "running" || status === "paused"
         ? undefined
-        : output?.time ?? notification?.time ?? latestActivityTime(messages, finiteTime(session?.time.updated) ?? startTime)
+        : ((output && ["completed", "failed", "killed"].includes(output.status ?? "") ? output.time : undefined) ??
+          notification?.time ??
+          latestActivityTime(messages, finiteTime(session?.time.updated) ?? startTime))
     if (id !== retainedAgentID && endTime && now - endTime > PANEL_GRACE_MS) return []
     return [
       {
@@ -338,14 +367,15 @@ function localAgent(
   })
 }
 
-function taskOutput(messages: MessageBundle[], taskID: string) {
+function taskOutput(messages: MessageBundle[], taskIDs: ReadonlySet<string>) {
   const part = messages
     .flatMap((message) => message.parts)
     .findLast((candidate) => {
       if (candidate.type !== "tool" || normalizeTool(candidate.tool) !== "taskoutput") return false
       const metadata = "metadata" in candidate.state ? recordValue(candidate.state.metadata) : undefined
       const task = recordValue(metadata?.task)
-      return stringValue(task?.task_id) === taskID
+      const id = stringValue(task?.task_id)
+      return id !== undefined && taskIDs.has(id)
     })
   if (!part || part.type !== "tool" || !("metadata" in part.state)) return
   const metadata = recordValue(part.state.metadata)
@@ -368,20 +398,20 @@ function taskOutput(messages: MessageBundle[], taskID: string) {
   }
 }
 
-function taskNotification(messages: MessageBundle[], taskID: string) {
+function taskNotification(messages: MessageBundle[], taskIDs: ReadonlySet<string>) {
   const message = messages.findLast((candidate) =>
     candidate.parts.some(
       (part) =>
         part.type === "text" &&
         part.text.includes("<task-notification>") &&
-        part.text.includes(`<task-id>${taskID}</task-id>`),
+        taskIDs.has(part.text.match(/<task-id>([^<]+)<\/task-id>/)?.[1] ?? ""),
     ),
   )
   const latest = message?.parts.find(
     (part) =>
       part.type === "text" &&
       part.text.includes("<task-notification>") &&
-      part.text.includes(`<task-id>${taskID}</task-id>`),
+      taskIDs.has(part.text.match(/<task-id>([^<]+)<\/task-id>/)?.[1] ?? ""),
   )
   if (!latest || latest.type !== "text") return
   const status = latest.text.match(/<status>([^<]+)<\/status>/)?.[1]

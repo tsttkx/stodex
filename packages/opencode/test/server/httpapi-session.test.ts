@@ -29,6 +29,11 @@ import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/se
 import { Session } from "@/session/session"
 import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from "../../src/session/schema"
 import { Database } from "@opencode-ai/core/database/database"
+import { EventV2 } from "@opencode-ai/core/event"
+import { EventTable } from "@opencode-ai/core/event/sql"
+import { SessionEvent } from "@opencode-ai/core/session/event"
+import { SessionProjector } from "@opencode-ai/core/session/projector"
+import { Prompt } from "@opencode-ai/core/session/prompt"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Global } from "@opencode-ai/core/global"
@@ -1840,47 +1845,59 @@ describe("session HttpApi", () => {
     { git: true, config: { formatter: false, lsp: false } },
   )
 
-  it.live(
-    "compacts a v2 session through the public HttpApi",
-    () =>
-      Effect.gen(function* () {
-        const llm = yield* TestLLMServer
-        yield* llm.text("assistant response", { usage: { input: 2, output: 2 } })
-        yield* llm.text("durable compact summary", { usage: { input: 4, output: 3 } })
+  for (const requestID of [undefined, "compact-http-correlation"] as const) {
+    it.live(
+      `compacts a v2 session through the public HttpApi (request ID: ${requestID ?? "omitted"})`,
+      () =>
+        Effect.gen(function* () {
+          const llm = yield* TestLLMServer
+          yield* llm.text("durable compact summary", { usage: { input: 4, output: 3 } })
 
-        const directory = yield* tmpdirScoped({ git: true })
-        yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
-        const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
-        const session = yield* createSession({
-          title: "v2 compact",
-          agent: "build",
-          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
-        }).pipe(provideInstanceEffect(directory))
+          const directory = yield* tmpdirScoped({ git: true })
+          yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+          const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+          const session = yield* createSession({
+            title: "v2 compact",
+            agent: "build",
+            model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+          }).pipe(provideInstanceEffect(directory))
 
-        const prompt = yield* request(`/api/session/${session.id}/prompt`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ prompt: { text: "preserve this context" } }),
-        })
-        expect(prompt.status).toBe(200)
-        yield* responseJson(prompt)
-        yield* waitForCompletedAssistant(session.id, headers)
+          const eventService = yield* EventV2.Service
+          yield* eventService.publish(SessionEvent.Prompted, {
+            sessionID: session.id,
+            messageID: SessionMessage.ID.create(),
+            timestamp: yield* DateTime.now,
+            prompt: Prompt.make({ text: "preserve this context" }),
+            delivery: "steer",
+          })
 
-        const compact = yield* request(`/api/session/${session.id}/compact`, { method: "POST", headers })
-        expect(compact.status).toBe(204)
+          const query = requestID ? `?requestID=${encodeURIComponent(requestID)}` : ""
+          const compact = yield* request(`/api/session/${session.id}/compact${query}`, { method: "POST", headers })
+          expect(compact.status).toBe(204)
 
-        const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
-          headers,
-        })
-        expect(messages.data.find((message) => message.type === "compaction")).toMatchObject({
-          type: "compaction",
-          reason: "manual",
-          summary: "durable compact summary",
-        })
-        expect(yield* llm.calls).toBe(2)
-      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
-    { timeout: 20_000 },
-  )
+          const database = yield* Database.Service
+          const events = yield* database.db.select().from(EventTable)
+            .where(eq(EventTable.aggregate_id, session.id)).all().pipe(Effect.orDie)
+          const started = events.filter(event => event.type === "session.next.compaction.started.1")
+          expect(started).toHaveLength(1)
+          expect(started[0]?.data.requestID).toBe(requestID)
+
+          const messages = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, {
+            headers,
+          })
+          expect(messages.data.find((message) => message.type === "compaction")).toMatchObject({
+            type: "compaction",
+            reason: "manual",
+            summary: "durable compact summary",
+          })
+          expect(yield* llm.calls).toBe(1)
+        }).pipe(
+          Effect.provide(TestLLMServer.layer),
+          Effect.provide(AppNodeBuilder.build(LayerNode.group([CrossSpawnSpawner.node, EventV2.node, SessionProjector.node]))),
+        ),
+      { timeout: 20_000 },
+    )
+  }
 
   it.live(
     "routes legacy summarize through v2 compaction without starting the legacy loop",

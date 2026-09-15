@@ -31,6 +31,8 @@ const taskPermissions: PermissionV2.AssertInput[] = []
 const permission = Layer.succeed(
   PermissionV2.Service,
   PermissionV2.Service.of({
+    taskAuthorization: () =>
+      Effect.succeed({ snapshot: "test-task-permission", current: () => Effect.succeed("test-task-permission") }),
     assert: (input) => Effect.sync(() => taskPermissions.push(input)),
     ask: () => Effect.die("unused"),
     reply: () => Effect.die("unused"),
@@ -65,13 +67,10 @@ describe("Claude Task tools", () => {
 
   test("resolves an exact available agent before dispatch and requests the matching permission", async () => {
     taskPermissions.length = 0
-    const layer = AppNodeBuilder.build(
-      LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]),
-      [
-        [PermissionV2.node, permission],
-        [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
-      ],
-    )
+    const layer = AppNodeBuilder.build(LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]), [
+      [PermissionV2.node, permission],
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
     await Effect.runPromise(
       Effect.gen(function* () {
         const agents = yield* AgentV2.Service
@@ -144,15 +143,12 @@ describe("Claude Task tools", () => {
     )
   })
 
-  test("returns Claude's async Agent launch instructions and forwards the tool-use ID", async () => {
+  test("returns task identity and independent-work guidance and forwards the durable source", async () => {
     taskPermissions.length = 0
-    const layer = AppNodeBuilder.build(
-      LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]),
-      [
-        [PermissionV2.node, permission],
-        [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
-      ],
-    )
+    const layer = AppNodeBuilder.build(LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]), [
+      [PermissionV2.node, permission],
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
     await Effect.runPromise(
       Effect.gen(function* () {
         const agents = yield* AgentV2.Service
@@ -162,7 +158,7 @@ describe("Claude Task tools", () => {
           }),
         )
         const registry = yield* ToolRegistry.Service
-        const calls: Array<{ readonly toolCallID?: string }> = []
+        const calls: Array<{ readonly toolCallID?: string; readonly sourceAgent?: AgentV2.ID }> = []
         const launched = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
@@ -171,6 +167,7 @@ describe("Claude Task tools", () => {
               calls.push(input)
               return {
                 status: "async_launched" as const,
+                ordinary: true as const,
                 taskID: "ses_child",
                 agentId: "ses_child",
                 description: "Inspect parser",
@@ -193,15 +190,23 @@ describe("Claude Task tools", () => {
           },
         })
 
-        expect(calls).toEqual([expect.objectContaining({ toolCallID: "call-task-background" })])
+        expect(calls).toEqual([
+          expect.objectContaining({
+            toolCallID: "call-task-background",
+            assistantMessageID: toolIdentity.assistantMessageID,
+            sourceAgent: toolIdentity.agent,
+            authorization: expect.objectContaining({ snapshot: "test-task-permission" }),
+          }),
+        ])
         expect(launched.result).toEqual({
           type: "text",
-          value:
-            'Agent "parser-review" launched successfully.\n' +
-            "agentId: ses_child (internal ID - do not mention to user. Use SendMessage with to: 'ses_child' to continue this agent.)\n" +
-            "The agent is working in the background. You will be notified automatically when it completes.\n" +
-            "Refer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.",
+          value: expect.stringContaining("taskID: ses_child"),
         })
+        if (launched.result.type === "text") {
+          expect(launched.result.value).toContain("Continue independent work")
+          expect(launched.result.value).toContain("SendMessage with to: 'ses_child'")
+          expect(launched.result.value).not.toContain("end your response")
+        }
       }).pipe(Effect.scoped, Effect.provide(layer)),
     )
   })
@@ -231,10 +236,9 @@ describe("Claude Task tools", () => {
   })
 
   test("returns Claude TaskOutput retrieval states and model-visible results without interrupting normal timeouts", async () => {
-    const layer = AppNodeBuilder.build(
-      LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node]),
-      [[ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig]],
-    )
+    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node]), [
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
     await Effect.runPromise(
       Effect.gen(function* () {
         const jobs = yield* BackgroundJob.Service
@@ -318,22 +322,207 @@ describe("Claude Task tools", () => {
   })
 
   test("Monitor TaskOutput retains shell status and TaskStop returns the actual script", async () => {
-    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),
-      [[ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig]])
-    await Effect.runPromise(Effect.gen(function* () {
-      const jobs = yield* BackgroundJob.Service
-      const registry = yield* ToolRegistry.Service
-      const command = "printf started; sleep 10"
-      const active = yield* jobs.start({ type: "monitor", metadata: { sessionID, command }, run: Effect.never })
-      const stopped = yield* settleTool(registry, { sessionID, ...toolIdentity,
-        call: { type: "tool-call", id: "stop-monitor", name: "TaskStop", input: { task_id: active.id } } })
-      expect(stopped.output?.structured).toMatchObject({ stopped: true, command })
-      const failed = yield* jobs.start({ type: "monitor", metadata: { sessionID },
-        run: Effect.succeed({ output: "started\nintentional failure", exitCode: 2, failed: true }) })
-      const output = yield* settleTool(registry, { sessionID, ...toolIdentity,
-        call: { type: "tool-call", id: "monitor-output", name: "TaskOutput", input: { task_id: failed.id, block: true } } })
-      expect(output.output?.structured).toMatchObject({ retrieval_status: "success", task: { task_type: "local_bash", status: "failed", exitCode: 2, output: "started\nintentional failure" } })
-    }).pipe(Effect.provide(layer), Effect.scoped))
+    const layer = AppNodeBuilder.build(
+      LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),
+      [[ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig]],
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const registry = yield* ToolRegistry.Service
+        const command = "printf started; sleep 10"
+        const active = yield* jobs.start({ type: "monitor", metadata: { sessionID, command }, run: Effect.never })
+        const stopped = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "stop-monitor", name: "TaskStop", input: { task_id: active.id } },
+        })
+        expect(stopped.output?.structured).toMatchObject({ stopped: true, command })
+        expect(stopped.result).toEqual({ type: "text", value: `Stopped task ${active.id}.\nCommand: ${command}` })
+        const failed = yield* jobs.start({
+          type: "monitor",
+          metadata: { sessionID },
+          run: Effect.succeed({ output: "started\nintentional failure", exitCode: 2, failed: true }),
+        })
+        const output = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "monitor-output",
+            name: "TaskOutput",
+            input: { task_id: failed.id, block: true },
+          },
+        })
+        expect(output.output?.structured).toMatchObject({
+          retrieval_status: "success",
+          task: { task_type: "local_bash", status: "failed", exitCode: 2, output: "started\nintentional failure" },
+        })
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    )
+  })
+
+  test("TaskOutput reports settlement failure and retries persistence once without repeating work", async () => {
+    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node]), [
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const registry = yield* ToolRegistry.Service
+        const state = { runs: 0, saves: 0, fail: true }
+        const job = yield* jobs.start({
+          type: "task",
+          metadata: { parentSessionId: sessionID },
+          run: Effect.sync(() => {
+            state.runs++
+            return "chosen result"
+          }),
+          settlement: {
+            persist: () =>
+              Effect.suspend(() => {
+                state.saves++
+                return state.fail ? Effect.fail(new Error("injected save failure")) : Effect.void
+              }),
+          },
+        })
+        yield* jobs.wait({ id: job.id })
+        const poll = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "poll-failed-settlement",
+            name: "TaskOutput",
+            input: { task_id: job.id, block: false },
+          },
+        })
+        expect(poll.output?.structured).toMatchObject({
+          retrieval_status: "not_ready",
+          task: { status: "settlement_failed", error: "injected save failure" },
+        })
+        expect((poll.output?.structured as { task: object }).task).not.toHaveProperty("result")
+        expect(state.saves).toBe(1)
+        const blocked = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "retry-failed-settlement",
+            name: "TaskOutput",
+            input: { task_id: job.id, block: true },
+          },
+        })
+        expect(blocked.result).toEqual({ type: "error", value: expect.stringContaining("remains unsettled") })
+        expect(state.saves).toBe(2)
+        expect((yield* jobs.get(job.id))?.metadata?.retrieved).not.toBe(true)
+        state.fail = false
+        const recovered = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "recover-settlement",
+            name: "TaskOutput",
+            input: { task_id: job.id, block: true },
+          },
+        })
+        expect(recovered.output?.structured).toMatchObject({
+          retrieval_status: "success",
+          task: { status: "completed", result: "chosen result" },
+        })
+        expect(state).toEqual({ runs: 1, saves: 3, fail: false })
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    )
+  })
+
+  test("TaskStop does not claim a stop during pending completion persistence", async () => {
+    const layer = AppNodeBuilder.build(
+      LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),
+      [[ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig]],
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const registry = yield* ToolRegistry.Service
+        const entered = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const job = yield* jobs.start({
+          type: "task",
+          metadata: { parentSessionId: sessionID },
+          run: Effect.succeed("done"),
+          settlement: {
+            persist: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          },
+        })
+        yield* Deferred.await(entered)
+        const output = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "output-settling",
+            name: "TaskOutput",
+            input: { task_id: job.id, block: false },
+          },
+        })
+        expect(output.output?.structured).toMatchObject({ retrieval_status: "not_ready", task: { status: "settling" } })
+        const stop = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "stop-settling", name: "TaskStop", input: { task_id: job.id } },
+        })
+        expect(stop.result).toEqual({ type: "error", value: expect.stringContaining("remains unsettled") })
+        yield* Deferred.succeed(release, undefined)
+        expect((yield* jobs.wait({ id: job.id })).info?.status).toBe("completed")
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    )
+  })
+
+  test("TaskStop reports failed stop persistence and retries the same cancellation", async () => {
+    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskStopTool.node]), [
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const registry = yield* ToolRegistry.Service
+        const started = yield* Deferred.make<void>()
+        const state = { cleanups: 0, saves: 0, fail: true }
+        const job = yield* jobs.start({
+          type: "task",
+          metadata: { parentSessionId: sessionID },
+          run: Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          settlement: {
+            cleanup: () =>
+              Effect.sync(() => {
+                state.cleanups++
+              }),
+            persist: () =>
+              Effect.suspend(() => {
+                state.saves++
+                return state.fail ? Effect.fail(new Error("stop not saved")) : Effect.void
+              }),
+          },
+        })
+        yield* Deferred.await(started)
+        const first = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "stop-save-failed", name: "TaskStop", input: { task_id: job.id } },
+        })
+        expect(first.result).toEqual({ type: "error", value: expect.stringContaining("stop not saved") })
+        expect((yield* jobs.get(job.id))?.status).toBe("running")
+        state.fail = false
+        const retry = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "stop-save-retry", name: "TaskStop", input: { task_id: job.id } },
+        })
+        expect(retry.output?.structured).toMatchObject({ stopped: true })
+        expect(state).toEqual({ cleanups: 1, saves: 2, fail: false })
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    )
   })
 
   test("fails closed when TaskOutput or TaskStop cannot prove task ownership", async () => {
@@ -381,7 +570,8 @@ describe("Claude Task tools", () => {
               input: { task_id: taskID },
             },
           })
-          expect(stopped.output?.structured).toEqual({ task_id: taskID, stopped: false })
+          expect(stopped.result).toEqual({ type: "error", value: `Unknown task: ${taskID}` })
+          expect(stopped.output).toBeUndefined()
           expect((yield* jobs.get(taskID))?.status).toBe("running")
         }
       }).pipe(Effect.provide(layer)),
