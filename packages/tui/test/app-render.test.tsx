@@ -99,6 +99,7 @@ test.each(["send", "queue", "command", "help", "switch", "clear"])("temporary fo
       }], cursor: {} })
       if ((pathname === `/api/session/${current.id}/prompt` || pathname === `/session/${current.id}/command`) && value.method === "POST") {
         submitted = true
+        if (entry === "command") expect(value.headers.get("x-stodex-interactive")).toBe("true")
         if (entry === "queue") expect((await value.json() as { delivery: string }).delivery).toBe("queue")
         return Response.json({})
       }
@@ -1997,6 +1998,7 @@ test.each([false, true])("model picker switches back to the original model witho
       return new Response(null, { status: 204 })
     }
     if (pathname === `/api/session/${current.id}/prompt`) {
+      expect((await value.clone().json()).prompt.execution).toMatchObject({ interactive: true })
       sent.push(selected)
       return new Response(null, { status: 204 })
     }

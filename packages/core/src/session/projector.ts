@@ -387,6 +387,12 @@ const layer = Layer.effectDiscard(
     yield* events.project(SessionEvent.PromptAdmitted, (event) =>
       Effect.gen(function* () {
         if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        // Persist the invoking client's mode with admission, including replay.
+        // Synthetic task notifications have no client mode and cannot reset it.
+        if (typeof event.data.interactive === "boolean")
+          yield* db.update(SessionTable).set({
+            metadata: sql`json_set(coalesce(${SessionTable.metadata}, '{}'), '$.interactive', json(${event.data.interactive ? "true" : "false"}))`,
+          }).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
         if (event.data.agentTask) {
           if (
             event.data.agentTask.childID !== event.data.sessionID ||

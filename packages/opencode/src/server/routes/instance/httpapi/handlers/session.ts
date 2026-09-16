@@ -340,11 +340,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
       yield* requireSession(ctx.params.sessionID)
       return yield* promptSvc
         .command({ ...ctx.payload, sessionID: ctx.params.sessionID }, ctx.payload.runtime === "v2" ? {
           model: (sessionID) => SessionCommandV2.model(sessionID, sessionV2, locations),
-          prompt: (input) => SessionCommandV2.prompt(input, { current: sessionV2 }),
+          prompt: (input) => SessionCommandV2.prompt(input, { current: sessionV2, interactive: request.headers["x-stodex-interactive"] === "true" }),
           result: (input) => SessionCommandV2.result(input, { events, current: sessionV2 }).pipe(
             Effect.tap(() => session.touch(input.sessionID)),
           ),

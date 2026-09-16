@@ -37,6 +37,7 @@ import { Snapshot } from "@opencode-ai/core/snapshot"
 import { ContextSnapshotDecodeError } from "@opencode-ai/core/session/error"
 import { SessionEvent } from "@opencode-ai/core/session/event"
 import { SessionInput } from "@opencode-ai/core/session/input"
+import { SessionAgentTask } from "@opencode-ai/core/session/agent-task"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Prompt } from "@opencode-ai/core/session/prompt"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
@@ -54,6 +55,7 @@ import { Token } from "@opencode-ai/core/util/token"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { ApplicationTools } from "@opencode-ai/core/tool/application-tools"
+import { Tools } from "@opencode-ai/core/tool/tools"
 import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { Config } from "@opencode-ai/core/config"
@@ -559,6 +561,7 @@ const it = testEffect(
       Database.node,
       FSUtil.node,
       Global.node,
+      TeamStore.node,
       Location.node,
       BackgroundJob.node,
       EventV2.node,
@@ -3593,34 +3596,14 @@ describe("SessionRunnerLLM", () => {
               : { executions: [], blockingErrors: [] },
           ),
         )
-      const statuses: string[] = []
-      const team: TeamStore.Info = {
-        name: "review",
-        createdAt: Date.now(),
-        leadAgentId: "team-lead@review",
-        leadSessionID: sessionID,
-        members: [
-          {
-            agentId: "team-lead@review",
-            name: "team-lead",
-            agentType: "team-lead",
-            sessionID,
-            cwd: "/project",
-            joinedAt: Date.now(),
-            status: "active",
-          },
-        ],
-      }
-      const teams = Layer.mock(TeamStore.Service, {
-        findBySession: () => Effect.succeed(team),
-        allocateMemberName: (input) => Effect.succeed(input.requested),
-        addMember: (input) => Effect.succeed({ ...team, members: [...team.members, input.member] }),
-        setMemberStatus: (input) =>
-          Effect.sync(() => {
-            statuses.push(`${input.agentId}:${input.status}`)
-            return team
-          }),
-      })
+      const teams = yield* TeamStore.Service
+      yield* teams.create({ name: "review", leadAgentId: "team-lead@review", leadSessionID: sessionID,
+        leadAgentType: "team-lead", cwd: "/project" })
+      yield* Effect.addFinalizer(() => Effect.gen(function* () {
+        const team = yield* teams.get("review")
+        yield* Effect.forEach(team?.members ?? [], (member) => teams.setMemberStatus({ teamName: "review", agentId: member.agentId, status: "stopped" }))
+        yield* teams.delete("review")
+      }))
 
       const forked = yield* SessionFork.run(
         {
@@ -3634,7 +3617,7 @@ describe("SessionRunnerLLM", () => {
           runStopHooks: false,
         },
         runner,
-      ).pipe(Effect.provide(teams))
+      )
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[1]!).join("\n")).toContain(
@@ -3655,7 +3638,8 @@ describe("SessionRunnerLLM", () => {
             : [],
         ),
       ).toEqual(["First attempt", "Second attempt"])
-      expect(statuses).toEqual(["worker@review:stopped"])
+      expect((yield* teams.get("review"))?.members.find((member) => member.sessionID === forked.session.id))
+        .toMatchObject({ name: "worker", agentId: "worker@review" })
     }),
   )
 
@@ -6046,12 +6030,46 @@ describe("SessionRunnerLLM", () => {
   // These contracts use the production Local coordinator, Location map, permissions and tools.
   // The provider boundary remains controlled; the older taskIt fixture is unchanged.
   const taskAcceptance = taskAcceptanceIt.effect
+  taskAcceptance("ordinary client mode survives durable replay and ignores task notifications", () => Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    const database = yield* Database.Service
+    const events = yield* EventV2.Service
+    const initial = yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Interactive request", execution: { interactive: true } }), resume: false })
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(true)
+    yield* SessionInput.admit(database.db, events, {
+      id: SessionMessage.ID.create(), sessionID, prompt: Prompt.make({ text: "Background notification" }), delivery: "steer",
+      metadata: { origin: { kind: "task-notification" } },
+    })
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(true)
+    yield* database.db.update(SessionTable).set({ metadata: {} }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+    yield* replaySessionProjection(sessionID)
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(true)
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Headless request" }), resume: false })
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(false)
+    yield* session.prompt({ id: initial.id, sessionID, prompt: initial.prompt, resume: false })
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(false)
+    yield* database.db.update(SessionTable).set({ metadata: {} }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+    yield* replaySessionProjection(sessionID)
+    expect((yield* session.get(sessionID)).metadata?.interactive).toBe(false)
+  }))
   for (const contextMode of ["fresh", "fork"] as const) {
+    for (const thinking of [{ type: "disabled" }, { type: "enabled", budgetTokens: 2048 }] as const) {
     for (const compact of [false, true]) {
       taskAcceptance(
-        `ordinary Task context ${contextMode}: ${compact ? "compacted" : "restored"} follow-up`,
+        `ordinary Task context ${contextMode}: ${compact ? "compacted" : "restored"} follow-up, thinking ${thinking.type}`,
         () =>
           Effect.gen(function* () {
+            const previousFork = process.env.STODEX_FORK_SUBAGENT
+            const previousBackground = process.env.STODEX_DISABLE_BACKGROUND_TASKS
+            process.env.STODEX_FORK_SUBAGENT = "1"
+            process.env.STODEX_DISABLE_BACKGROUND_TASKS = "1"
+            yield* Effect.addFinalizer(() => Effect.sync(() => {
+              if (previousFork === undefined) delete process.env.STODEX_FORK_SUBAGENT
+              else process.env.STODEX_FORK_SUBAGENT = previousFork
+              if (previousBackground === undefined) delete process.env.STODEX_DISABLE_BACKGROUND_TASKS
+              else process.env.STODEX_DISABLE_BACKGROUND_TASKS = previousBackground
+            }))
             yield* setup
             const session = yield* SessionV2.Service
             const database = yield* Database.Service
@@ -6094,6 +6112,12 @@ describe("SessionRunnerLLM", () => {
                 output: Schema.String,
                 execute: (input) =>
                   (input.wait ? Deferred.await(releaseProbe) : Effect.void).pipe(Effect.as("REAL_PARENT_TOOL_RESULT")),
+              }),
+              ForbiddenContextProbe: Tool.make({
+                description: "Verify parent tool restrictions survive delegation and resume",
+                input: Schema.Struct({}),
+                output: Schema.String,
+                execute: () => Effect.succeed("FORBIDDEN_PARENT_TOOL_RESULT"),
               }),
             })
             const events = yield* EventV2.Service
@@ -6153,7 +6177,6 @@ describe("SessionRunnerLLM", () => {
                                 description: "Inspect parser",
                                 prompt: "ASSIGNED_TASK_ONLY: inspect src/parser.ts",
                                 subagent_type: contextMode === "fresh" ? "general" : "fork",
-                                run_in_background: false,
                               },
                             }),
                           ]),
@@ -6189,7 +6212,8 @@ describe("SessionRunnerLLM", () => {
               sessionID,
               prompt: Prompt.make({
                 text: "PARENT_PRIVATE_HISTORY: coordinate unrelated work, then delegate the parser task.",
-                execution: { thinking: { type: "disabled" }, effort: "low" },
+                execution: { thinking, effort: "low" },
+                tools: { ForbiddenContextProbe: false },
               }),
               resume: false,
             })
@@ -6203,6 +6227,13 @@ describe("SessionRunnerLLM", () => {
             yield* execution.wait(sessionID)
             const child = requests.find((request) => request.querySource === childSource)
             if (!child) return yield* Effect.die("No child provider request")
+            const parent = requests.find((request) => request.querySource === "repl_main_thread")!
+            expect(parent.tools.map((tool) => tool.name)).toContain("ContextProbe")
+            expect(parent.tools.map((tool) => tool.name)).not.toContain("ForbiddenContextProbe")
+            expect(child.tools.map((tool) => tool.name)).toContain("ContextProbe")
+            expect(child.tools.map((tool) => tool.name)).not.toContain("ForbiddenContextProbe")
+            expect(child.tools.find((tool) => tool.name === "Task")!.inputSchema.properties)
+              .not.toHaveProperty("run_in_background")
             expect(String(child.model.id)).toBe(contextMode === "fresh" ? "replacement" : "fake-model")
             expect(child.system.map((part) => part.text).join("\n")).toContain(
               contextMode === "fresh" ? "CHILD_ROLE_ONLY" : "PARENT_ROLE_ONLY",
@@ -6211,6 +6242,10 @@ describe("SessionRunnerLLM", () => {
               contextMode === "fresh" ? "PARENT_ROLE_ONLY" : "CHILD_ROLE_ONLY",
             )
             expect(child.effort).toBe(contextMode === "fresh" ? undefined : "low")
+            expect(child.thinking).toEqual(requests.find((request) => request.querySource === "repl_main_thread")!.thinking)
+            if (contextMode === "fork")
+              expect(child.tools.map((tool) => tool.name).sort()).toEqual(
+                requests.find((request) => request.querySource === "repl_main_thread")!.tools.map((tool) => tool.name).sort())
             expect(userTexts(child).join("\n")).toContain("ASSIGNED_TASK_ONLY")
             expect(JSON.stringify(child.messages).includes("PARENT_PRIVATE_HISTORY")).toBe(contextMode === "fork")
             expect(JSON.stringify(child.messages).includes("CURRENT_PARENT_TEXT")).toBe(contextMode === "fork")
@@ -6279,11 +6314,21 @@ describe("SessionRunnerLLM", () => {
             yield* session.resume(sessionID)
             const next = (yield* jobs.list()).find((item) => item.id !== job.id && item.metadata?.sessionId === childID)
             if (!next) return yield* Effect.die("Follow-up did not retain the child")
+            expect(next.metadata?.background).toBe(true)
             expect((yield* jobs.wait({ id: next.id })).info?.status).toBe("completed")
             yield* execution.wait(sessionID)
             const continued = requests.findLast((request) => request.querySource === childSource)
             if (!continued) return yield* Effect.die("No continued child request")
             expect(continued.model.id).toBe(child.model.id)
+            expect(continued.thinking).toEqual(child.thinking)
+            expect(continued.tools.map((tool) => tool.name)).toContain("ContextProbe")
+            expect(continued.tools.map((tool) => tool.name)).not.toContain("ForbiddenContextProbe")
+            expect(continued.tools.map((tool) => tool.name).sort()).toEqual(child.tools.map((tool) => tool.name).sort())
+            expect(continued.tools.find((tool) => tool.name === "Task")!.inputSchema)
+              .toEqual(child.tools.find((tool) => tool.name === "Task")!.inputSchema)
+            expect(continued.tools.find((tool) => tool.name === "Task")!.inputSchema.properties)
+              .not.toHaveProperty("run_in_background")
+            expect((yield* store.forkTranscript(childID))?.background).toBe(false)
             expect(continued.system.map((part) => part.text).join("\n")).toContain(
               contextMode === "fresh" ? "CHILD_ROLE_ONLY" : "PARENT_ROLE_ONLY",
             )
@@ -6298,8 +6343,9 @@ describe("SessionRunnerLLM", () => {
       )
     }
   }
+  }
 
-  for (const scenario of ["followup", "ownership", "active-followup", "cancel-steers", "provider-error", "empty-result", "sync-success", "sync-provider-error", "sync-empty-result"] as const) {
+  for (const scenario of ["followup", "named-followup", "followup-retry", "ownership", "active-followup", "cancel-steers", "model-stop-resume", "user-stop-resume", "provider-error", "empty-result", "sync-success", "sync-provider-error", "sync-empty-result"] as const) {
     taskAcceptance(`ordinary Task v3 acceptance: ${scenario}`, () => Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
@@ -6318,7 +6364,7 @@ describe("SessionRunnerLLM", () => {
         agent.mode = "subagent"
       }))
       runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
-      if (scenario === "ownership" || scenario === "active-followup" || scenario === "cancel-steers") {
+      if (scenario === "ownership" || scenario === "active-followup" || scenario === "cancel-steers" || scenario === "model-stop-resume" || scenario === "user-stop-resume") {
         streamGate = yield* Deferred.make<void>()
         streamStarted = yield* Deferred.make<void>()
         streamGateQuerySource = "agent:builtin:general"
@@ -6350,7 +6396,7 @@ describe("SessionRunnerLLM", () => {
       const job = yield* waitForTaskJob(jobs, sessionID)
       expect(typeof job.metadata?.sessionId).toBe("string")
       const childID = SessionV2.ID.make(String(job.metadata?.sessionId))
-      if (scenario === "active-followup" || scenario === "cancel-steers") {
+      if (scenario === "active-followup" || scenario === "cancel-steers" || scenario === "model-stop-resume" || scenario === "user-stop-resume") {
         yield* Deferred.await(streamStarted!)
         routedResponses = new Map([
           ["repl_main_thread", [[
@@ -6373,7 +6419,9 @@ describe("SessionRunnerLLM", () => {
         const inputID = SessionMessage.ID.make(String(followup.state.structured.inputID))
         expect((yield* SessionInput.find(database.db, inputID))?.promotedSeq).toBeUndefined()
         expect((yield* jobs.list()).filter((item) => item.metadata?.sessionId === childID)).toHaveLength(1)
-        if (scenario === "cancel-steers") {
+        if (scenario === "cancel-steers" || scenario === "model-stop-resume" || scenario === "user-stop-resume") {
+          if (scenario === "user-stop-resume") yield* jobs.cancel(job.id)
+          if (scenario !== "user-stop-resume") {
           routedResponses.set("repl_main_thread", [[
             LLMEvent.stepStart({ index: 0 }),
             LLMEvent.toolCall({ id: "cancel-active-task", name: "TaskStop", input: { task_id: job.id } }),
@@ -6381,12 +6429,39 @@ describe("SessionRunnerLLM", () => {
           ], fragmentFixture("text", "cancel-task-parent", ["Stopped the task."]).completeEvents])
           yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Stop this task" }), resume: false })
           yield* session.resume(sessionID)
+          }
           expect((yield* jobs.wait({ id: job.id })).info?.status).toBe("cancelled")
           expect((yield* SessionInput.find(database.db, inputID))?.cancelledSeq).toBeDefined()
           expect((yield* SessionInput.find(database.db, inputID))?.promotedSeq).toBeUndefined()
           expect((yield* execution.active).has(childID)).toBe(false)
           expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
           yield* Deferred.succeed(streamGate!, undefined)
+          expect((yield* SessionAgentTask.get(database.db, job.id))?.outcome?.cancellationSource)
+            .toBe(scenario === "user-stop-resume" ? "user" : "agent")
+          if (scenario !== "cancel-steers") {
+            yield* execution.wait(sessionID)
+            routedResponses.set("repl_main_thread", [[
+              LLMEvent.stepStart({ index: 0 }),
+              LLMEvent.toolCall({ id: "stop-resume", name: "SendMessage", input: {
+                to: childID, message: "Continue the stopped task", summary: "Continue stopped work",
+              } }),
+              LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
+            ], fragmentFixture("text", "stop-resume-parent", ["Processed continuation request."]).completeEvents])
+            yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the same agent" }), resume: false })
+            yield* session.resume(sessionID)
+            const resumed = (yield* session.context(sessionID)).flatMap((message) => message.type === "assistant" ? message.content : [])
+              .find((part) => part.type === "tool" && part.id === "stop-resume")
+            if (scenario === "user-stop-resume") {
+              expect(resumed).toMatchObject({ state: { status: "error" } })
+              expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
+              expect((yield* jobs.list()).filter((item) => item.metadata?.sessionId === childID)).toHaveLength(1)
+              return
+            }
+            expect(resumed).toMatchObject({ state: { status: "completed", structured: { success: true, agentId: childID } } })
+            const next = (yield* jobs.list()).find((item) => item.id !== job.id && item.metadata?.sessionId === childID)!
+            expect((yield* jobs.wait({ id: next.id })).info?.status).toBe("completed")
+            expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(2)
+          }
           return
         }
         yield* Deferred.succeed(streamGate!, undefined)
@@ -6427,7 +6502,7 @@ describe("SessionRunnerLLM", () => {
         expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
         return
       }
-      if (scenario === "followup") {
+      if (scenario === "followup" || scenario === "named-followup" || scenario === "followup-retry") {
         const child = yield* session.get(childID)
         expect(settled?.status).toBe("completed")
         expect(child.parentID).toBe(sessionID)
@@ -6438,7 +6513,7 @@ describe("SessionRunnerLLM", () => {
           ["repl_main_thread", [[
             LLMEvent.stepStart({ index: 0 }),
             LLMEvent.toolCall({ id: "acceptance-followup", name: "SendMessage", input: {
-              to: childID, summary: "Check parser callers", message: "Now verify the callers of that entry point.",
+              to: scenario === "named-followup" ? "parser-review" : childID, summary: "Check parser callers", message: "Now verify the callers of that entry point.",
             } }),
             LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
           ], fragmentFixture("text", "followup-parent", ["Requested caller verification."]).completeEvents]],
@@ -6480,9 +6555,24 @@ describe("SessionRunnerLLM", () => {
         expect(resumedText).toContain("Now verify the callers of that entry point.")
         expect((yield* jobs.get(job.id))?.output).toBe("The entry point is src/parser.ts.")
         yield* execution.wait(sessionID)
+        if (scenario === "followup-retry") {
+          const applicationTools = yield* Tools.Service.pipe(Effect.provide(locations.get(location)))
+          const receipt = (yield* SessionAgentTask.inputs(database.db, next.id))[0]!
+          yield* applicationTools.register({ ReplayMessage: Tool.make({
+            description: "Replay the recorded SendMessage transport request", input: Schema.Struct({}),
+            output: Schema.Struct({ status: Schema.String }),
+            execute: (_input, context) => context.sendAgentMessage!({
+              targetSessionID: childID, message: receipt.prompt.text,
+              sender: { sessionID, assistantMessageID: receipt.source.assistantMessageID,
+                toolCallID: receipt.source.toolCallID, agent: context.agent },
+            }).pipe(Effect.map((result) => ({ status: result.status })),
+              Effect.mapError((error) => new Tool.Failure({ message: String(error) }))),
+          }) })
+        }
         routedResponses.set("repl_main_thread", [[
           LLMEvent.stepStart({ index: 0 }),
           LLMEvent.toolCall({ id: "read-followup-task", name: "TaskOutput", input: { task_id: next.id, block: true } }),
+          ...(scenario === "followup-retry" ? [LLMEvent.toolCall({ id: "replay-followup", name: "ReplayMessage", input: {} })] : []),
           LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
         ], fragmentFixture("text", "new-result-parent", ["Caller verification is complete."]).completeEvents])
         yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Read the follow-up result" }), resume: false })
@@ -6493,6 +6583,12 @@ describe("SessionRunnerLLM", () => {
             retrieval_status: "success", task: { task_id: next.id, status: "completed", output: "Verified parser callers." },
           } } })
         expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(2)
+        if (scenario === "followup-retry") {
+          expect((yield* session.context(sessionID)).flatMap((message) => message.type === "assistant" ? message.content : [])
+            .find((part) => part.type === "tool" && part.id === "replay-followup"))
+            .toMatchObject({ state: { status: "completed", structured: { status: "delivered" } } })
+          expect((yield* jobs.list()).filter((item) => item.metadata?.sessionId === childID)).toHaveLength(2)
+        }
         return
       }
       const childMessages = yield* session.context(childID)
@@ -6516,6 +6612,149 @@ describe("SessionRunnerLLM", () => {
       if (!synchronous) expect(observed.notifiedCompleted).toBe(false)
     }), 20_000)
   }
+
+  for (const reporting of ["completed", "delivery-failed", "cancelled"] as const)
+  taskAcceptance(`ordinary named agents wait for a resumed sibling's result: ${reporting}`, () => Effect.gen(function* () {
+    const previousFork = process.env.STODEX_FORK_SUBAGENT
+    process.env.STODEX_FORK_SUBAGENT = "0"
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      if (previousFork === undefined) delete process.env.STODEX_FORK_SUBAGENT
+      else process.env.STODEX_FORK_SUBAGENT = previousFork
+    }))
+    yield* setup
+    const session = yield* SessionV2.Service
+    const jobs = yield* BackgroundJob.Service
+    const database = yield* Database.Service
+    const execution = yield* SessionExecution.Service
+    const locations = yield* LocationServiceMap.Service
+    const location = Location.Ref.make({ directory: AbsolutePath.make(path.resolve("/project")) })
+    yield* database.db.update(SessionTable).set({ directory: location.directory })
+      .where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+    const agents = yield* AgentV2.Service.pipe(Effect.provide(locations.get(location)))
+    yield* agents.transform((draft) => {
+      for (const name of ["general", "peer-reviewer"])
+        draft.update(AgentV2.ID.make(name), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+        })
+    })
+    runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+    const verificationStarted = yield* Deferred.make<void>()
+    const releaseVerification = yield* Deferred.make<void>()
+    const handingBack = yield* Deferred.make<void>()
+    routedResponses = new Map([
+      ["repl_main_thread", [
+        [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "named-review", name: "Task", input: {
+          name: "parser-review", description: "Inspect parser", subagent_type: "general", prompt: "Find the parser entry point",
+        } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })],
+        [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "named-caller", name: "Task", input: {
+          name: "caller-checker", description: "Check callers", subagent_type: "peer-reviewer", prompt: "Ask parser-review to verify its callers",
+        } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })],
+        fragmentFixture("text", "named-main-report", ["Parser and callers verified."]).completeEvents,
+        fragmentFixture("text", "named-main-notified", ["The parser review includes caller verification."]).completeEvents,
+      ]],
+      ["agent:builtin:general", [
+        fragmentFixture("text", "named-parser-result", ["The entry point is src/parser.ts."]).completeEvents,
+        fragmentFixture("text", "named-parser-resumed", ["Verified parser callers from the sibling request."]).completeEvents,
+      ]],
+      ["agent:builtin:peer-reviewer", [
+        [LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "sibling-message", name: "SendMessage", input: {
+          to: "parser-review", message: "Verify parser callers from this sibling request.", summary: "Verify callers",
+        } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })],
+        fragmentFixture("text", "named-sibling-result", ["Requested verification from parser-review."]).completeEvents,
+        fragmentFixture("text", "named-sibling-final", ["Parser callers verified; the review is complete."]).completeEvents,
+      ]],
+    ])
+    routedResponseStreams = new Map([
+      ["agent:builtin:general", [
+        Stream.fromIterable(fragmentFixture("text", "named-parser-result", ["The entry point is src/parser.ts."]).completeEvents),
+        Stream.fromEffect(Deferred.succeed(verificationStarted, undefined)).pipe(
+          Stream.flatMap(() => Stream.fromEffect(Deferred.await(releaseVerification))),
+          Stream.flatMap(() => Stream.fromIterable(fragmentFixture("text", "named-parser-resumed", ["Verified parser callers from the sibling request."]).completeEvents)),
+        ),
+      ]],
+      ["agent:builtin:peer-reviewer", [
+        Stream.fromIterable(routedResponses.get("agent:builtin:peer-reviewer")![0]!),
+        Stream.fromIterable(routedResponses.get("agent:builtin:peer-reviewer")![1]!).pipe(Stream.ensuring(Deferred.succeed(handingBack, undefined))),
+        Stream.fromIterable(routedResponses.get("agent:builtin:peer-reviewer")![2]!),
+      ]],
+    ])
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Delegate parser review and caller verification", execution: { interactive: true } }), resume: false })
+    const parentRun = yield* session.resume(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(verificationStarted)
+    yield* Deferred.await(handingBack)
+    const waiting = (yield* jobs.list()).find((job) => job.metadata?.agent === "peer-reviewer")!
+    expect(waiting.status).toBe("running")
+    expect(requests.filter((request) => request.querySource === "repl_main_thread")).toHaveLength(2)
+    if (reporting === "delivery-failed") yield* database.db.run(
+      `CREATE TRIGGER fail_sibling_report BEFORE INSERT ON session_input WHEN NEW.session_id = '${waiting.metadata!.sessionId}' AND NEW.agent_task_id IS NULL BEGIN SELECT RAISE(ABORT, 'sibling-report-unavailable'); END`,
+    )
+    if (reporting === "cancelled") {
+      yield* jobs.cancel(waiting.id)
+      yield* execution.wait(SessionV2.ID.make(String(waiting.metadata?.sessionId)))
+    }
+    yield* Deferred.succeed(releaseVerification, undefined)
+    yield* Fiber.join(parentRun)
+    const all = yield* jobs.list()
+    const sibling = all.find((job) => job.metadata?.agent === "peer-reviewer")
+    const reviews = all.filter((job) => job.metadata?.agent === "general")
+    expect(sibling).toBeDefined()
+    if (sibling) {
+      const history = yield* session.context(SessionV2.ID.make(String(sibling.metadata?.sessionId)))
+      const sent = history.flatMap((message) => message.type === "assistant" ? message.content : [])
+        .find((part) => part.type === "tool" && part.id === "sibling-message")
+      expect(sent).toMatchObject({ state: { status: "completed", structured: { success: true } } })
+    }
+    expect(reviews).toHaveLength(2)
+    if (!sibling || reviews.length !== 2) return yield* Effect.die("Sibling message did not resume the original agent")
+    const childID = SessionV2.ID.make(String(reviews[0]!.metadata?.sessionId))
+    expect(reviews[1]!.metadata?.sessionId).toBe(childID)
+    const source = yield* SessionAgentTask.get(database.db, reviews[1]!.id)
+    expect(source?.source.parentSessionID).toBe(sessionID)
+    expect(source?.source.senderSessionID).toBe(SessionV2.ID.make(String(sibling.metadata?.sessionId)))
+    expect(source?.reportTo).toEqual({ sessionID: SessionV2.ID.make(String(sibling.metadata?.sessionId)), taskID: sibling.id })
+    expect((yield* jobs.wait({ id: reviews[1]!.id })).info?.status).toBe("completed")
+    if (reporting === "delivery-failed") {
+      expect(sibling.status).toBe("error")
+      expect((yield* SessionAgentTask.get(database.db, sibling.id))?.outcome?.reason).toContain("sibling-report-unavailable")
+      expect((yield* SessionAgentTask.get(database.db, reviews[1]!.id))?.deliveryError).toContain("sibling-report-unavailable")
+      yield* database.db.run("DROP TRIGGER fail_sibling_report")
+      yield* execution.wait(sessionID)
+      expect(requests.filter((request) => request.querySource === "agent:builtin:peer-reviewer")).toHaveLength(2)
+      return
+    }
+    const notified = yield* waitForTaskNotification(reviews[1]!.id)
+    expect(notified.sessionID).toBe(SessionV2.ID.make(String(sibling.metadata?.sessionId)))
+    expect(notified.prompt.text).toContain("Verified parser callers from the sibling request.")
+    yield* execution.wait(sessionID)
+    if (reporting === "cancelled") {
+      yield* execution.wait(SessionV2.ID.make(String(sibling.metadata?.sessionId)))
+      expect(sibling.status).toBe("cancelled")
+      expect((yield* SessionAgentTask.get(database.db, sibling.id))?.outcome?.cancellationSource).toBe("user")
+      expect(requests.filter((request) => request.querySource === "agent:builtin:peer-reviewer")).toHaveLength(2)
+      return
+    }
+    expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(2)
+    expect(userTexts(requests.findLast((request) => request.querySource === "agent:builtin:general")!).join("\n"))
+      .toContain("Verify parser callers from this sibling request.")
+    const checker = requests.find((request) => request.querySource === "agent:builtin:peer-reviewer")!
+    expect(userTexts(checker).join("\n")).toContain("parser-review")
+    expect(checker.system.map((part) => part.text).join("\n")).toContain("- main:")
+    expect(checker.system.map((part) => part.text).join("\n")).toContain("- parser-review:")
+    expect(sibling.output).toBe("Parser callers verified; the review is complete.")
+    expect(userTexts(requests.findLast((request) => request.querySource === "agent:builtin:peer-reviewer")!).join("\n"))
+      .toContain("Verified parser callers from the sibling request.")
+  }), 20_000)
+
+  const waitForTaskNotification = (taskID: string) => Effect.gen(function* () {
+    const database = yield* Database.Service
+    for (let attempts = 0; attempts < 10_000; attempts++) {
+      const input = yield* SessionInput.find(database.db, SessionMessage.ID.make(`msg_task_notification_${taskID}`))
+      if (input) return input
+      yield* Effect.yieldNow
+    }
+    return yield* Effect.die("Task completed without delivering its notification")
+  })
 
   taskAcceptanceIt.effect("durably delivers a completed Claude background Agent result to the next parent turn", () =>
     Effect.gen(function* () {
@@ -6583,10 +6822,7 @@ describe("SessionRunnerLLM", () => {
       yield* Fiber.join(parentRun)
       expect((yield* jobs.wait({ id: job.id })).info?.status).toBe("completed")
 
-      const admitted = yield* SessionInput.find(
-        (yield* Database.Service).db,
-        SessionMessage.ID.make(`msg_task_notification_${job.id}`),
-      )
+      const admitted = yield* waitForTaskNotification(job.id)
       expect(admitted?.prompt.text).toContain("<status>completed</status>")
       yield* execution.wait(sessionID)
       expect(requests).toHaveLength(5)
@@ -6658,10 +6894,7 @@ describe("SessionRunnerLLM", () => {
       const job = yield* waitForTaskJob(jobs, sessionID)
       expect((yield* jobs.wait({ id: job.id })).info?.status).toBe("error")
 
-      const admitted = yield* SessionInput.find(
-        (yield* Database.Service).db,
-        SessionMessage.ID.make(`msg_task_notification_${job.id}`),
-      )
+      const admitted = yield* waitForTaskNotification(job.id)
       expect(admitted?.prompt.text).toContain("<status>failed</status>")
       expect(admitted?.prompt.text).toContain('<summary>Agent "Inspect parser" failed:')
       expect(admitted?.prompt.text).toContain("test.stream: Provider unavailable</summary>")
@@ -6753,10 +6986,7 @@ describe("SessionRunnerLLM", () => {
       expect((yield* jobs.get(independentMonitor.id))?.status).toBe("running")
       expect((yield* jobs.cancel(job.id))?.status).toBe("cancelled")
 
-      const admitted = yield* SessionInput.find(
-        (yield* Database.Service).db,
-        SessionMessage.ID.make(`msg_task_notification_${job.id}`),
-      )
+      const admitted = yield* waitForTaskNotification(job.id)
       expect(admitted?.prompt.text).toContain("<status>killed</status>")
       expect(admitted?.prompt.text).toContain('<summary>Agent "Inspect parser" cancelled: stopped</summary>')
       expect(admitted?.prompt.text).toContain("<tool-use-id>call-background-agent-killed</tool-use-id>")

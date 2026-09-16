@@ -43,11 +43,13 @@ const layer = Layer.effectDiscard(
           if (output.task.blocks.length > 0) lines.push(`Blocks: ${output.task.blocks.map((id) => `#${id}`).join(", ")}`)
           return [{ type: "text", text: lines.join("\n") }]
         },
-        execute: (input, context) =>
-          tasks.get({ listID: TaskStore.listID(context.sessionID), taskID: input.taskId }).pipe(
+        execute: (input, context) => Effect.gen(function* () {
+          const scope = yield* tasks.forSession(context.sessionID)
+          return yield* tasks.get({ listID: scope.listID, taskID: input.taskId }).pipe(
             Effect.map((task) => ({ task: task ? { id: task.id, subject: task.subject, description: task.description, status: task.status, blocks: task.blocks, blockedBy: task.blockedBy } : null })),
             Effect.mapError((error) => new ToolFailure({ message: String(error) })),
-          ),
+          )
+        }),
       }),
     }).pipe(Effect.orDie)
   }),

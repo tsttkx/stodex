@@ -16,6 +16,7 @@ import type { ModelV2 } from "../../model"
 import type { ToolRegistry } from "../../tool/registry"
 import type { ToolResultBudget } from "./tool-result-budget"
 import type { SessionMessage } from "../message"
+import type { SubagentPolicy } from "../subagent-policy"
 import { SessionSchema } from "../schema"
 import type { ContextSnapshotDecodeError, MessageDecodeError } from "../error"
 import { SessionRunnerModel } from "./model"
@@ -122,6 +123,7 @@ export type CacheSafeParams = {
     readonly thinking?: ThinkingConfig
     readonly effort?: EffortValue
     readonly promptCacheKey: string
+    readonly subagentPolicy?: SubagentPolicy.Info
     readonly contentReplacementState?: ToolResultBudget.ContentReplacementState
   }
   readonly forkContextMessages: ReadonlyArray<Message>

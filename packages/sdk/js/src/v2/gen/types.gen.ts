@@ -953,12 +953,14 @@ export type GlobalEvent = {
             childID: string
             source: {
               parentSessionID: string
+              senderSessionID?: string
               assistantMessageID: string
               toolCallID: string
             }
             prompt: Prompt
             delivery: "steer" | "queue"
           }
+          interactive?: boolean
         }
       }
     | {
@@ -972,6 +974,7 @@ export type GlobalEvent = {
             childID: string
             source: {
               parentSessionID: string
+              senderSessionID?: string
               assistantMessageID: string
               toolCallID: string
             }
@@ -981,7 +984,14 @@ export type GlobalEvent = {
             description: string
             agent: string
             parentAgent?: string
+            reportTo?: {
+              sessionID: string
+              taskID?: string
+            }
             query: {
+              interactive?: boolean
+              background?: boolean
+              name?: string
               contextMode?: "fresh" | "fork"
               maxTurns?: number
               maxOutputTokens?: number
@@ -990,6 +1000,7 @@ export type GlobalEvent = {
             state: "preparing" | "running" | "closing" | "settled"
             outcome?: {
               status: "completed" | "failed" | "cancelled"
+              cancellationSource?: "agent" | "user"
               reason: string
               resultMessageID?: string
               text?: string
@@ -1022,6 +1033,7 @@ export type GlobalEvent = {
             childID: string
             source: {
               parentSessionID: string
+              senderSessionID?: string
               assistantMessageID: string
               toolCallID: string
             }
@@ -1039,6 +1051,7 @@ export type GlobalEvent = {
           taskID: string
           outcome: {
             status: "completed" | "failed" | "cancelled"
+            cancellationSource?: "agent" | "user"
             reason: string
             resultMessageID?: string
             text?: string
@@ -2047,6 +2060,7 @@ export type AgentConfig = {
     [key: string]: boolean
   }
   disable?: boolean
+  background?: boolean
   description?: string
   mode?: "subagent" | "primary" | "all"
   hidden?: boolean
@@ -3749,6 +3763,7 @@ export type PromptThinking =
     }
 
 export type PromptExecution = {
+  interactive?: boolean
   maxTurns?: number
   maxBudgetUsd?: number
   taskBudget?: number
@@ -4163,12 +4178,14 @@ export type SyncEventSessionNextPromptAdmitted = {
         childID: string
         source: {
           parentSessionID: string
+          senderSessionID?: string
           assistantMessageID: string
           toolCallID: string
         }
         prompt: Prompt
         delivery: "steer" | "queue"
       }
+      interactive?: boolean
     }
   }
 }
@@ -4189,6 +4206,7 @@ export type SyncEventSessionNextAgentTaskReserved = {
         childID: string
         source: {
           parentSessionID: string
+          senderSessionID?: string
           assistantMessageID: string
           toolCallID: string
         }
@@ -4198,7 +4216,14 @@ export type SyncEventSessionNextAgentTaskReserved = {
         description: string
         agent: string
         parentAgent?: string
+        reportTo?: {
+          sessionID: string
+          taskID?: string
+        }
         query: {
+          interactive?: boolean
+          background?: boolean
+          name?: string
           contextMode?: "fresh" | "fork"
           maxTurns?: number
           maxOutputTokens?: number
@@ -4207,6 +4232,7 @@ export type SyncEventSessionNextAgentTaskReserved = {
         state: "preparing" | "running" | "closing" | "settled"
         outcome?: {
           status: "completed" | "failed" | "cancelled"
+          cancellationSource?: "agent" | "user"
           reason: string
           resultMessageID?: string
           text?: string
@@ -4239,6 +4265,7 @@ export type SyncEventSessionNextAgentTaskReserved = {
         childID: string
         source: {
           parentSessionID: string
+          senderSessionID?: string
           assistantMessageID: string
           toolCallID: string
         }
@@ -4263,6 +4290,7 @@ export type SyncEventSessionNextAgentTaskClaimed = {
       taskID: string
       outcome: {
         status: "completed" | "failed" | "cancelled"
+        cancellationSource?: "agent" | "user"
         reason: string
         resultMessageID?: string
         text?: string
@@ -4988,6 +5016,7 @@ export type AgentV2Info = {
   color?: AgentColor
   steps?: number
   memory?: "user" | "project" | "local"
+  background?: boolean
   permissions: PermissionV2Ruleset
   hooks?: {
     PreToolUse?: Array<HookMatcher>
@@ -5547,12 +5576,14 @@ export type SessionNextPromptAdmitted = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
       prompt: Prompt
       delivery: "steer" | "queue"
     }
+    interactive?: boolean
   }
 }
 
@@ -5576,6 +5607,7 @@ export type SessionNextAgentTaskReserved = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
@@ -5585,7 +5617,14 @@ export type SessionNextAgentTaskReserved = {
       description: string
       agent: string
       parentAgent?: string
+      reportTo?: {
+        sessionID: string
+        taskID?: string
+      }
       query: {
+        interactive?: boolean
+        background?: boolean
+        name?: string
         contextMode?: "fresh" | "fork"
         maxTurns?: number
         maxOutputTokens?: number
@@ -5594,6 +5633,7 @@ export type SessionNextAgentTaskReserved = {
       state: "preparing" | "running" | "closing" | "settled"
       outcome?: {
         status: "completed" | "failed" | "cancelled"
+        cancellationSource?: "agent" | "user"
         reason: string
         resultMessageID?: string
         text?: string
@@ -5626,6 +5666,7 @@ export type SessionNextAgentTaskReserved = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
@@ -5653,6 +5694,7 @@ export type SessionNextAgentTaskClaimed = {
     taskID: string
     outcome: {
       status: "completed" | "failed" | "cancelled"
+      cancellationSource?: "agent" | "user"
       reason: string
       resultMessageID?: string
       text?: string
@@ -8062,12 +8104,14 @@ export type EventSessionNextPromptAdmitted = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
       prompt: Prompt
       delivery: "steer" | "queue"
     }
+    interactive?: boolean
   }
 }
 
@@ -8082,6 +8126,7 @@ export type EventSessionNextAgentTaskReserved = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
@@ -8091,7 +8136,14 @@ export type EventSessionNextAgentTaskReserved = {
       description: string
       agent: string
       parentAgent?: string
+      reportTo?: {
+        sessionID: string
+        taskID?: string
+      }
       query: {
+        interactive?: boolean
+        background?: boolean
+        name?: string
         contextMode?: "fresh" | "fork"
         maxTurns?: number
         maxOutputTokens?: number
@@ -8100,6 +8152,7 @@ export type EventSessionNextAgentTaskReserved = {
       state: "preparing" | "running" | "closing" | "settled"
       outcome?: {
         status: "completed" | "failed" | "cancelled"
+        cancellationSource?: "agent" | "user"
         reason: string
         resultMessageID?: string
         text?: string
@@ -8132,6 +8185,7 @@ export type EventSessionNextAgentTaskReserved = {
       childID: string
       source: {
         parentSessionID: string
+        senderSessionID?: string
         assistantMessageID: string
         toolCallID: string
       }
@@ -8150,6 +8204,7 @@ export type EventSessionNextAgentTaskClaimed = {
     taskID: string
     outcome: {
       status: "completed" | "failed" | "cancelled"
+      cancellationSource?: "agent" | "user"
       reason: string
       resultMessageID?: string
       text?: string

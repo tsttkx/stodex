@@ -69,9 +69,11 @@ const layer = Layer.effectDiscard(
                 const saved = yield* SessionAgentTask.get(database.db, input.task_id)
                 if (!saved || saved.source.parentSessionID !== context.sessionID)
                   return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
-                const ready = saved.state === "settled" && saved.outcome !== undefined && !saved.deliveryError
+                const ready = saved.outcome !== undefined
                 const error = ready
-                  ? saved.outcome?.status === "failed" ? saved.outcome.reason : undefined
+                  ? [saved.outcome?.status === "failed" ? saved.outcome.reason : undefined,
+                    saved.deliveryError ? `Result notification could not be delivered: ${saved.deliveryError}` : undefined]
+                    .filter(Boolean).join("\n") || undefined
                   : saved.deliveryError ?? `No live execution owner in this process; saved Task state is ${saved.state}. TaskOutput does not resume work.`
                 if (!ready && (input.block ?? true))
                   return yield* Effect.fail(new ToolFailure({ message: `Task ${input.task_id} remains unsettled: ${error}` }))
@@ -82,8 +84,7 @@ const layer = Layer.effectDiscard(
                   task: {
                     task_id: saved.taskID,
                     task_type: "local_agent",
-                    status: saved.deliveryError ? "settlement_failed"
-                      : !ready ? saved.state === "closing" ? "settling" : saved.state
+                    status: !ready ? saved.state === "closing" ? "settling" : saved.state
                         : saved.outcome!.status === "cancelled" ? "killed" : saved.outcome!.status,
                     description: saved.description,
                     output: saved.outcome?.text ?? "",
@@ -98,7 +99,8 @@ const layer = Layer.effectDiscard(
                 return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
               const block = input.block ?? true
               const retried =
-                block && current.settlement?.state === "failed" ? yield* jobs.retrySettlement(input.task_id) : undefined
+                block && current.status === "running" && current.settlement?.state === "failed"
+                  ? yield* jobs.retrySettlement(input.task_id) : undefined
               const observed = retried ?? current
               const waited =
                 block && observed.status === "running"
@@ -130,12 +132,11 @@ const layer = Layer.effectDiscard(
                 (result.settlement?.state === "failed"
                   ? (result.settlement.error ?? "Task settlement could not be saved")
                   : undefined)
-              if (block && settlementError !== undefined)
+              if (block && result.status === "running" && settlementError !== undefined)
                 return yield* Effect.fail(
                   new ToolFailure({ message: `Task ${input.task_id} remains unsettled: ${settlementError}` }),
                 )
-              const running =
-                result.status === "running" || result.settlement !== undefined || settlementError !== undefined
+              const running = result.status === "running"
               const retrieval_status =
                 waited?.timedOut === true
                   ? ("timeout" as const)
@@ -159,9 +160,9 @@ const layer = Layer.effectDiscard(
                         ? "mcp"
                         : "local_agent",
                   status:
-                    settlementError !== undefined
+                    running && settlementError !== undefined
                       ? "settlement_failed"
-                      : result.settlement !== undefined
+                      : running && result.settlement !== undefined
                         ? "settling"
                         : result.status === "error"
                           ? "failed"
@@ -172,12 +173,12 @@ const layer = Layer.effectDiscard(
                   output,
                   ...(result.type === "bash" || result.type === "monitor" ? { exitCode: result.exitCode ?? null } : {}),
                   ...(settlementError !== undefined
-                    ? { error: settlementError }
+                    ? { error: running ? settlementError : `Result notification could not be delivered: ${settlementError}` }
                     : result.error
                       ? { error: result.error }
                       : {}),
                   ...(typeof result.metadata?.prompt === "string" ? { prompt: result.metadata.prompt } : {}),
-                  ...(result.type === "task" && !result.settlement && settlementError === undefined
+                  ...(result.type === "task" && !running
                     ? { result: output }
                     : {}),
                 },

@@ -22,6 +22,7 @@ const AgentSchema = Schema.StructWithRest(
       description: "@deprecated Use 'permission' field instead",
     }),
     disable: Schema.optional(Schema.Boolean),
+    background: Schema.optional(Schema.Boolean),
     description: Schema.optional(Schema.String).annotate({ description: "Description of when to use the agent" }),
     mode: Schema.optional(Schema.Literals(["subagent", "primary", "all"])),
     hidden: Schema.optional(Schema.Boolean).annotate({
@@ -60,6 +61,7 @@ const KNOWN_KEYS = new Set([
   "options",
   "permission",
   "disable",
+  "background",
   "tools",
 ])
 

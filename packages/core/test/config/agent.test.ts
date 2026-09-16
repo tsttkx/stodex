@@ -250,6 +250,7 @@ describe("ConfigAgentPlugin.Plugin", () => {
               `---
 model: openrouter/openai/gpt-5
 description: Markdown description
+background: true
 temperature: 0.5
 tools:
   write: false
@@ -300,6 +301,7 @@ Use native v2 fields.`,
             model: { providerID: "openrouter", id: "openai/gpt-5" },
             system: "Review carefully.",
             description: "Markdown description",
+            background: true,
             request: { body: { temperature: 0.5 } },
             permissions: [{ action: "edit", resource: "*", effect: "deny" }],
           })

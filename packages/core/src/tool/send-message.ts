@@ -1,15 +1,11 @@
 export * as SendMessageTool from "./send-message"
 
-import { Effect, Layer, Schema } from "effect"
+import { DateTime, Effect, Layer, Schema } from "effect"
 import { SessionExecution } from "../session/execution"
-import { SessionStore } from "../session/store"
 import { SessionSchema } from "../session/schema"
-import { SessionAgentTask } from "../session/agent-task"
+import { SessionStore } from "../session/store"
 import { Database } from "../database/database"
-import { BackgroundJob } from "../background-job"
-import { EventV2 } from "../event"
-import { OrdinaryMessage } from "../session/ordinary-message"
-import { AgentV2 } from "../agent"
+import { AgentMessage } from "../session/agent-message"
 import { PermissionV2 } from "../permission"
 import { TeamStore } from "../team-store"
 import { makeLocationNode } from "../effect/app-node"
@@ -55,14 +51,11 @@ const makeLayer = (captureExecution: boolean) =>
       const teams = yield* TeamStore.Service
       const sessions = yield* SessionStore.Service
       const database = yield* Database.Service
-      const jobs = yield* BackgroundJob.Service
-      const events = yield* EventV2.Service
-      const permission = yield* PermissionV2.Service
       const capturedExecution = captureExecution ? yield* Effect.serviceOption(SessionExecution.Service) : undefined
       yield* tools.register({
         SendMessage: Tool.make({
           description:
-            "Send progress from an ordinary Task child to its direct parent using 'parent', '..', or the parent's session ID. Send follow-up instructions to your own child using the agentId returned by Task in this session. Ordinary messaging does not address siblings or unrelated sessions. In a Team, recipient names keep their Team meaning; send a durable message to a teammate or broadcast with '*'. Progress messages do not finish your Task; your final answer is delivered automatically to your parent.",
+            "Send a message to main or to an ordinary agent in this conversation using its registered name or agent ID. Running agents receive messages at the next tool round. Completed or failed agents resume in the background with their existing context; user-cancelled agents are not resumed. Agent messages do not finish your task: final answers are delivered automatically. In a Team, use teammate names or '*' for a broadcast; structured Team messages retain their Team meaning.",
           searchHint: "send messages to agent teammates",
           shouldDefer: true,
           input: Input,
@@ -79,114 +72,38 @@ const makeLayer = (captureExecution: boolean) =>
               if (!team) {
                 if (typeof input.message !== "string")
                   return yield* Effect.fail(new Tool.Failure({ message: "Structured messages require a Team context" }))
-                if (input.to === "parent" || input.to === ".." || input.to === session.parentID) {
-                  if (!session.parentID)
-                    return yield* Effect.fail(
-                      new Tool.Failure({ message: "This session has no parent Task to message" }),
-                    )
-                  return yield* OrdinaryMessage.sendToParent(database.db, events, jobs, {
-                    sessionID: context.sessionID,
-                    parentID: session.parentID,
-                    agent: context.agent,
-                    assistantMessageID: context.assistantMessageID,
-                    toolCallID: context.toolCallID,
-                    message: input.message,
-                    summary: input.summary,
-                  })
-                }
-                if (!context.spawnAgent || !permission.taskAuthorization)
-                  return yield* Effect.fail(
-                    new Tool.Failure({ message: "Ordinary agent follow-up is unavailable in this runner" }),
-                  )
-                const childID = yield* Schema.decodeUnknownEffect(SessionSchema.ID)(input.to).pipe(
-                  Effect.mapError(
-                    () =>
-                      new Tool.Failure({
-                        message:
-                          "Ordinary SendMessage accepts 'parent', '..', your direct parent's session ID, or a child agentId returned by Task in your current session. Other recipient names and '*' broadcast require a Team context.",
-                      }),
-                  ),
-                )
-                const child = yield* sessions.get(childID)
-                const latest = yield* SessionAgentTask.latest(database.db, childID)
-                const source = yield* SessionAgentTask.findSource(database.db, {
-                  parentSessionID: context.sessionID,
+                if (!input.to.trim() || !input.message.trim())
+                  return yield* new Tool.Failure({ message: "Recipient and message must not be empty" })
+                if (!context.sendAgentMessage)
+                  return yield* new Tool.Failure({ message: "Agent messaging is unavailable in this runner" })
+                const resolved = yield* AgentMessage.resolve(database.db, context.sessionID, input.to)
+                if (yield* teams.findBySession(resolved.target.id))
+                  return yield* new Tool.Failure({ message: "Team recipients require their Team messaging context" })
+                const sender = {
+                  sessionID: context.sessionID,
                   assistantMessageID: context.assistantMessageID,
                   toolCallID: context.toolCallID,
-                })
-                if (source && source.childID !== childID)
-                  return yield* Effect.fail(
-                    new Tool.Failure({ message: "This follow-up source already belongs to a different child agent" }),
-                  )
-                const task = source ? yield* SessionAgentTask.get(database.db, source.taskID) : latest
-                if (
-                  !child ||
-                  child.parentID !== context.sessionID ||
-                  !latest ||
-                  !task ||
-                  task.source.parentSessionID !== context.sessionID
-                )
-                  return yield* Effect.fail(
-                    new Tool.Failure({
-                      message:
-                        childID === context.sessionID
-                          ? "This is your current session, not a child agent. Continue your current task directly; ordinary SendMessage only accepts agentIds returned by Task in your own session."
-                          : childID === session.parentID
-                            ? "This is your parent session, not a child agent. Your final answer is delivered automatically to your parent; ordinary SendMessage only accepts agentIds returned by Task in your own session."
-                            : session.parentID && child?.parentID === session.parentID
-                              ? "This is a sibling session, not a child agent you launched. AgentIds inherited from your parent's history are not your child agents. Continue your assigned task and include this information in your final answer; it is delivered automatically to your parent."
-                              : "Unknown ordinary child agent for this session",
-                    }),
-                  )
-                const childAgent = AgentV2.ID.make(task.agent)
-                if (child.agent !== undefined && child.agent !== childAgent)
-                  return yield* Effect.fail(
-                    new Tool.Failure({
-                      message:
-                        "The child agent configuration has changed; ordinary follow-up cannot use its previous task authorization",
-                    }),
-                  )
-                const authorization = yield* permission.taskAuthorization({
-                  sessionID: context.sessionID,
-                  parentAgent: context.agent,
-                  childAgent,
-                  childSessionID: childID,
-                })
-                yield* permission.assert({
-                  action: "task",
-                  resources: [childAgent],
-                  save: ["*"],
-                  sessionID: context.sessionID,
                   agent: context.agent,
-                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-                  metadata: {
-                    description: input.summary ?? task.description,
-                    subagent_type: childAgent,
-                    followupTo: childID,
-                  },
-                })
-                const result = yield* context.spawnAgent({
-                  followupTo: childID,
-                  prompt: input.message,
-                  description: input.summary ?? task.description,
-                  toolCallID: context.toolCallID,
-                  assistantMessageID: context.assistantMessageID,
-                  sourceAgent: context.agent,
-                  authorization,
-                  name: task.name,
-                  agent: childAgent,
-                  runInBackground: true,
+                }
+                yield* AgentMessage.validateSender(database.db, sender)
+                const result = yield* context.sendAgentMessage({
+                  targetSessionID: resolved.target.id,
+                  message: input.message,
+                  ...(input.summary === undefined ? {} : { summary: input.summary }),
+                  sender,
                 })
                 return {
                   success: true,
                   message:
-                    result.status === "completed"
-                      ? `Saved result from ${task.name}: ${result.output}`
-                      : `Follow-up accepted by ${task.name}; its final answer will be delivered automatically`,
-                  target: childID,
-                  taskID: result.taskID,
+                    result.status === "queued"
+                      ? "Message queued; the recipient will receive it at the next tool round"
+                      : result.status === "delivered"
+                        ? "This message was already delivered to the agent"
+                      : "Agent resumed in the background with your message",
+                  target: resolved.target.id,
                   agentId: result.agentId,
-                  ...(result.inputID ? { inputID: result.inputID } : {}),
+                  inputID: result.inputID,
+                  ...(result.taskID ? { taskID: result.taskID } : {}),
                 }
               }
               if (typeof input.message === "string" && !input.summary?.trim())
@@ -207,10 +124,13 @@ const makeLayer = (captureExecution: boolean) =>
                   new Tool.Failure({ message: "reason is required when rejecting a shutdown request" }),
                 )
               const type = structured?.type
-              const sender = team.members.find((member) => member.sessionID === context.sessionID)?.name ?? "team-lead"
+              const sender = team.members.find((member) => member.sessionID === context.sessionID)?.name
+              if (!sender) return yield* new Tool.Failure({ message: "Sender is not a Team member" })
+              const source = structured ? yield* sessions.message(context.assistantMessageID) : undefined
+              const timestamp = source ? DateTime.formatIso(source.message.time.created) : undefined
               const requestID =
                 structured?.type === "shutdown_request"
-                  ? `shutdown-${Date.now()}@${input.to}`
+                  ? `shutdown-${context.assistantMessageID}-${context.toolCallID}@${input.to}`
                   : structured && "request_id" in structured
                     ? structured.request_id
                     : undefined
@@ -221,7 +141,7 @@ const makeLayer = (captureExecution: boolean) =>
                       requestId: requestID,
                       from: sender,
                       ...(structured.reason ? { reason: structured.reason } : {}),
-                      timestamp: new Date().toISOString(),
+                      timestamp,
                     }
                   : structured?.type === "shutdown_response"
                     ? structured.approve
@@ -229,14 +149,14 @@ const makeLayer = (captureExecution: boolean) =>
                           type: "shutdown_approved",
                           requestId: structured.request_id,
                           from: sender,
-                          timestamp: new Date().toISOString(),
+                          timestamp,
                         }
                       : {
                           type: "shutdown_rejected",
                           requestId: structured.request_id,
                           from: sender,
                           reason: structured.reason,
-                          timestamp: new Date().toISOString(),
+                          timestamp,
                         }
                     : structured?.type === "plan_approval_response"
                       ? {
@@ -244,29 +164,31 @@ const makeLayer = (captureExecution: boolean) =>
                           requestId: structured.request_id,
                           approved: structured.approve,
                           ...(structured.feedback ? { feedback: structured.feedback } : {}),
-                          timestamp: new Date().toISOString(),
+                          timestamp,
                         }
                       : structured
               const text = typeof input.message === "string" ? input.message : JSON.stringify(outbound)
+              const matches = team.members.filter((member) => member.name === input.to || member.agentId === input.to || member.sessionID === input.to)
               const recipients =
                 input.to === "*"
-                  ? team.members.filter((member) => member.name !== sender).map((member) => member.name)
-                  : [input.to]
+                  ? team.members.filter((member) => member.name !== sender && member.status !== "stopped")
+                  : matches
+              if (input.to !== "*" && matches.length !== 1)
+                return yield* new Tool.Failure({ message: matches.length ? "Team recipient is ambiguous" : `Unknown teammate: ${input.to}` })
+              if (recipients.some((recipient) => !Schema.is(SessionSchema.ID)(recipient.sessionID)))
+                return yield* new Tool.Failure({ message: "Team recipient has no local Session" })
+              if (!context.sendTeamMessage)
+                return yield* new Tool.Failure({ message: "Team message execution is unavailable" })
               if (structured && input.to === "*")
                 return yield* Effect.fail(new Tool.Failure({ message: "structured messages cannot be broadcast" }))
               if (recipients.length === 0)
                 return { success: true, message: "No teammates to broadcast to", recipients: [] }
               yield* Effect.forEach(
                 recipients,
-                (recipient) =>
-                  teams.send({
-                    teamName: team.name,
-                    to: recipient,
-                    from: sender,
-                    text,
-                    summary: input.summary,
-                    type,
-                  }),
+                (recipient) => context.sendTeamMessage!({ targetSessionID: SessionSchema.ID.make(recipient.sessionID!),
+                    message: text, summary: input.summary, type, sender: { sessionID: context.sessionID,
+                      assistantMessageID: context.assistantMessageID, toolCallID: context.toolCallID, agent: context.agent },
+                }),
                 { discard: true },
               )
               if (structured?.type === "shutdown_response" && structured.approve) {
@@ -281,7 +203,7 @@ const makeLayer = (captureExecution: boolean) =>
                     ? `Message broadcast to ${recipients.length} teammate(s)`
                     : `Message sent to ${input.to}'s inbox`,
                 ...(requestID ? { request_id: requestID } : {}),
-                ...(input.to === "*" ? { recipients } : { target: input.to }),
+                ...(input.to === "*" ? { recipients: recipients.map((recipient) => recipient.name) } : { target: recipients[0]!.name }),
               }
             }).pipe(
               Effect.mapError((error) =>
@@ -301,29 +223,12 @@ const makeLayer = (captureExecution: boolean) =>
 export const node = makeLocationNode({
   name: "tool/send-message",
   layer: makeLayer(true),
-  deps: [
-    ToolRegistry.node,
-    TeamStore.node,
-    SessionStore.node,
-    SessionExecution.node,
-    Database.node,
-    PermissionV2.node,
-    BackgroundJob.node,
-    EventV2.node,
-  ],
+  deps: [ToolRegistry.node, TeamStore.node, SessionStore.node, SessionExecution.node, Database.node, PermissionV2.node],
 })
 
 /** Location-map variant: the process-global interrupt callback is supplied per runner invocation. */
 export const locationNode = makeLocationNode({
   name: "tool/send-message/location",
   layer: makeLayer(false),
-  deps: [
-    ToolRegistry.node,
-    TeamStore.node,
-    SessionStore.node,
-    Database.node,
-    PermissionV2.node,
-    BackgroundJob.node,
-    EventV2.node,
-  ],
+  deps: [ToolRegistry.node, TeamStore.node, SessionStore.node, Database.node, PermissionV2.node],
 })

@@ -42,7 +42,7 @@ const layer = Layer.effectDiscard(
                 const saved = yield* SessionAgentTask.get(database.db, input.task_id)
                 if (!saved || saved.source.parentSessionID !== context.sessionID)
                   return yield* Effect.fail(new Tool.Failure({ message: `Unknown task: ${input.task_id}` }))
-                if (saved.state !== "settled" || !saved.outcome || saved.deliveryError)
+                if (!saved.outcome)
                   return yield* Effect.fail(new Tool.Failure({
                     message: `Task ${input.task_id} has no live execution owner in this process. No execution was stopped; saved Task state is ${saved.state} and remains unsettled.${saved.deliveryError ? ` Settlement error: ${saved.deliveryError}` : ""}`,
                   }))
@@ -51,13 +51,13 @@ const layer = Layer.effectDiscard(
               const owner = current.metadata?.sessionID ?? current.metadata?.parentSessionId
               if (typeof owner !== "string" || owner !== context.sessionID)
                 return yield* Effect.fail(new Tool.Failure({ message: `Unknown task: ${input.task_id}` }))
-              if (current.status !== "running" && current.settlement === undefined)
+              if (current.status !== "running")
                 return { task_id: input.task_id, stopped: false }
               const result =
                 current.settlement?.state === "failed"
                   ? yield* jobs.retrySettlement(input.task_id)
-                  : yield* jobs.cancel(input.task_id)
-              if (result?.settlement)
+                  : yield* jobs.cancel(input.task_id, "agent")
+              if (result?.status === "running" && result.settlement)
                 return yield* Effect.fail(
                   new Tool.Failure({
                     message: `Task ${input.task_id} remains unsettled: ${result.settlement.error ?? "task cleanup or persistence is still pending"}`,

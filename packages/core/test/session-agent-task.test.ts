@@ -391,6 +391,13 @@ describe("Session-owned ordinary Agent task ledger", () => {
           outcome: { ...outcome, inputIDs: [] },
         })).claimed,
       ).toBe(false)
+      const reportID = SessionMessage.ID.create()
+      yield* SessionInput.admit(ctx.db, ctx.events, {
+        id: reportID, sessionID: ctx.task.childID, delivery: "steer",
+        prompt: Prompt.make({ text: "Late report: verify the parser caller" }),
+      })
+      expect((yield* SessionAgentTask.claim(ctx.db, ctx.events, { taskID: ctx.task.taskID, outcome })).claimed).toBe(false)
+      yield* SessionInput.promoteSteerInputs(ctx.db, ctx.events, ctx.task.childID, Number.MAX_SAFE_INTEGER)
       expect((yield* SessionAgentTask.claim(ctx.db, ctx.events, { taskID: ctx.task.taskID, outcome })).claimed).toBe(
         true,
       )
@@ -558,6 +565,45 @@ describe("Session-owned ordinary Agent task ledger", () => {
     }),
   )
 
+  it.effect("acknowledges completion before delivery and isolates a resumed child from old notification retries", () =>
+    Effect.gen(function* () {
+      const ctx = yield* running
+      yield* SessionAgentTask.claim(ctx.db, ctx.events, {
+        taskID: ctx.task.taskID, outcome: { status: "failed", reason: "controlled-error", text: "Partial answer" },
+      })
+      expect((yield* SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID })).state).toBe("settled")
+      expect(yield* SessionAgentTask.active(ctx.db, ctx.task.childID)).toBeUndefined()
+      const notification: SessionAgentTask.Notification = {
+        id: SessionMessage.ID.make(`msg_task_notification_${ctx.task.taskID}`),
+        parentSessionID: ctx.task.source.parentSessionID,
+        prompt: Prompt.make({ text: "Child failed: controlled-error" }),
+      }
+      yield* ctx.db.run("CREATE TRIGGER fail_late_notification BEFORE INSERT ON session_input WHEN NEW.agent_task_id IS NULL BEGIN SELECT RAISE(ABORT, 'notification-unavailable'); END")
+      expect(failureReason(yield* SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID, notification }).pipe(Effect.exit)))
+        .toContain("notification-unavailable")
+      yield* SessionAgentTask.recordDeliveryError(ctx.db, ctx.events, { taskID: ctx.task.taskID, error: "notification-unavailable" })
+      const resumed = yield* SessionAgentTask.reserve(ctx.db, ctx.events, {
+        ...ctx.input, childID: ctx.task.childID,
+        source: { ...ctx.input.source, toolCallID: "resume-during-notification" },
+        prompt: Prompt.make({ text: "Continue with the same child" }),
+      })
+      expect(resumed.task.taskID).not.toBe(ctx.task.taskID)
+      yield* ctx.db.run("DROP TRIGGER fail_late_notification")
+      yield* Effect.all([
+        SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID, notification }),
+        SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID, notification }),
+      ], { concurrency: "unbounded" })
+      expect((yield* SessionAgentTask.get(ctx.db, ctx.task.taskID))?.deliveryError).toBeUndefined()
+      expect((yield* SessionAgentTask.latest(ctx.db, ctx.task.childID))?.taskID).toBe(resumed.task.taskID)
+      expect((yield* SessionAgentTask.active(ctx.db, ctx.task.childID))?.taskID).toBe(resumed.task.taskID)
+      expect(yield* ctx.db.select().from(SessionInputTable).where(eq(SessionInputTable.id, notification.id)).all()).toHaveLength(1)
+      expect((yield* SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID })).notification).toEqual(notification)
+      expect(failureReason(yield* SessionAgentTask.settle(ctx.db, ctx.events, {
+        taskID: ctx.task.taskID, notification: { ...notification, prompt: Prompt.make({ text: "Conflicting result" }) },
+      }).pipe(Effect.exit))).toContain("notification-conflict")
+    }),
+  )
+
   for (const failedWrite of ["settlement", "notification"] as const)
     it.effect(`atomically rolls back ${failedWrite} failure and publishes only the complete settlement pair`, () =>
       Effect.gen(function* () {
@@ -669,7 +715,8 @@ describe("Session-owned ordinary Agent task ledger", () => {
     }),
   )
 
-  it.effect("replays atomic settlement and promotes its notification using the parent sequence", () =>
+  for (const staged of [false, true])
+  it.effect(`replays ${staged ? "separate completion and notification" : "atomic settlement"} using the parent sequence`, () =>
     Effect.gen(function* () {
       const ctx = yield* running
       yield* SessionAgentTask.claim(ctx.db, ctx.events, {
@@ -681,6 +728,7 @@ describe("Session-owned ordinary Agent task ledger", () => {
         parentSessionID: ctx.task.source.parentSessionID,
         prompt: Prompt.make({ text: "Stopped" }),
       }
+      if (staged) yield* SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID })
       const saved = yield* SessionAgentTask.settle(ctx.db, ctx.events, { taskID: ctx.task.taskID, notification })
       const savedInput = yield* SessionInput.find(ctx.db, notification.id)
       const records = (yield* ctx.db

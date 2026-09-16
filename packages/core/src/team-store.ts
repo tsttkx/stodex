@@ -3,6 +3,8 @@ export * as TeamStore from "./team-store"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { Context, Effect, Layer, Option, Schema } from "effect"
+import { TaskList } from "@opencode-ai/schema/task-list"
+import { EventV2 } from "./event"
 import { Global } from "./global"
 import { FSUtil } from "./fs-util"
 import { EffectFlock } from "./util/effect-flock"
@@ -46,6 +48,14 @@ export const Message = Schema.Struct({
 })
 export type Message = typeof Message.Type
 
+export class MembershipConflict extends Schema.TaggedErrorClass<MembershipConflict>()("TeamStore.MembershipConflict", {
+  message: Schema.String,
+}) {}
+
+export class MessageConflict extends Schema.TaggedErrorClass<MessageConflict>()("TeamStore.MessageConflict", {
+  message: Schema.String,
+}) {}
+
 export interface Interface {
   readonly create: (input: {
     readonly name: string
@@ -55,7 +65,7 @@ export interface Interface {
     readonly leadAgentType: string
     readonly model?: string
     readonly cwd: string
-  }) => Effect.Effect<{ readonly info: Info; readonly path: string }>
+  }) => Effect.Effect<{ readonly info: Info; readonly path: string }, MembershipConflict>
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly findByLeadSession: (sessionID: string) => Effect.Effect<Info | undefined>
   readonly findBySession: (sessionID: string) => Effect.Effect<Info | undefined>
@@ -63,8 +73,16 @@ export interface Interface {
   readonly delete: (
     name: string,
   ) => Effect.Effect<{ readonly deleted: boolean; readonly activeMembers: ReadonlyArray<string> }>
-  readonly addMember: (input: { readonly teamName: string; readonly member: Member }) => Effect.Effect<Info | undefined>
-  readonly allocateMemberName: (input: { readonly teamName: string; readonly requested: string }) => Effect.Effect<string>
+  readonly addMember: (input: {
+    readonly teamName: string
+    readonly member: Member
+    /** Allocate and register the requested identity atomically instead of replacing a named member. */
+    readonly requestedName?: string
+  }) => Effect.Effect<Info | undefined>
+  readonly allocateMemberName: (input: {
+    readonly teamName: string
+    readonly requested: string
+  }) => Effect.Effect<string>
   readonly setMemberStatus: (input: {
     readonly teamName: string
     readonly agentId: string
@@ -72,12 +90,13 @@ export interface Interface {
   }) => Effect.Effect<Info | undefined>
   readonly send: (input: {
     readonly teamName: string
+    readonly id?: string
     readonly to: string
     readonly from: string
     readonly text: string
     readonly summary?: string
     readonly type?: Message["type"]
-  }) => Effect.Effect<Message>
+  }) => Effect.Effect<Message, MessageConflict>
   readonly listMessages: (input: {
     readonly teamName: string
     readonly recipient: string
@@ -92,6 +111,7 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const flock = yield* EffectFlock.Service
+    const events = yield* EventV2.Service
     const root = path.join(global.data, "teams")
     const sanitize = (value: string) => value.trim().replace(/[^A-Za-z0-9_-]/g, "-")
     const teamDirectory = (name: string) => path.join(root, sanitize(name))
@@ -100,6 +120,8 @@ const layer = Layer.effect(
       path.join(teamDirectory(name), "inbox", sanitize(recipient))
     const withLock = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
       flock.withLock(effect, `team:${sanitize(name)}`).pipe(Effect.orDie)
+    const invalidateTaskLists = (listIDs: readonly string[]) =>
+      Effect.forEach([...new Set(listIDs)], (listID) => events.publish(TaskList.Updated, { listID }), { discard: true })
 
     const read = Effect.fn("TeamStore.read")(function* (name: string) {
       const raw = yield* fs.readJson(teamFile(name)).pipe(Effect.option)
@@ -117,36 +139,51 @@ const layer = Layer.effect(
     })
 
     const create: Interface["create"] = Effect.fn("TeamStore.create")(function* (input) {
-      return yield* withLock(
-        input.name,
+      return yield* Effect.scoped(
         Effect.gen(function* () {
-          const requested = sanitize(input.name)
-          const existing = yield* read(requested)
-          const name = existing ? Slug.create() : requested
-          if (!name) return yield* Effect.die(new Error("Team name must not be empty"))
-          const now = Date.now()
-          const info: Info = {
-            name,
-            ...(input.description ? { description: input.description } : {}),
-            createdAt: now,
-            leadAgentId: input.leadAgentId,
-            leadSessionID: input.leadSessionID,
-            members: [
-              {
-                agentId: input.leadAgentId,
-                name: "team-lead",
-                agentType: input.leadAgentType,
-                ...(input.model ? { model: input.model } : {}),
-                sessionID: input.leadSessionID,
-                cwd: input.cwd,
-                joinedAt: now,
-                status: "active",
-              },
-            ],
-          }
-          yield* fs.ensureDir(teamDirectory(name)).pipe(Effect.orDie)
-          yield* fs.writeJson(teamFile(name), info).pipe(Effect.orDie)
-          return { info, path: teamFile(name) }
+          // Different requested names must still serialize creation for the same Session.
+          yield* flock.acquire(`team-session:${input.leadSessionID}`).pipe(Effect.orDie)
+          const membership = (yield* list()).find((team) =>
+            team.members.some((member) => member.sessionID === input.leadSessionID),
+          )
+          if (membership)
+            return yield* new MembershipConflict({
+              message: `Session already belongs to team "${membership.name}" and cannot create another team`,
+            })
+          return yield* withLock(
+            input.name,
+            Effect.gen(function* () {
+              const requested = sanitize(input.name)
+              const existing = yield* read(requested)
+              const name = existing ? Slug.create() : requested
+              if (!name) return yield* Effect.die(new Error("Team name must not be empty"))
+              const now = Date.now()
+              const info: Info = {
+                name,
+                ...(input.description ? { description: input.description } : {}),
+                createdAt: now,
+                leadAgentId: input.leadAgentId,
+                leadSessionID: input.leadSessionID,
+                members: [
+                  {
+                    agentId: input.leadAgentId,
+                    name: "team-lead",
+                    agentType: input.leadAgentType,
+                    ...(input.model ? { model: input.model } : {}),
+                    sessionID: input.leadSessionID,
+                    cwd: input.cwd,
+                    joinedAt: now,
+                    status: "active",
+                  },
+                ],
+              }
+              yield* fs.ensureDir(teamDirectory(name)).pipe(Effect.orDie)
+              yield* fs.writeJson(teamFile(name), info).pipe(Effect.orDie)
+              // Cached task lists still use the pre-membership Session identity.
+              yield* invalidateTaskLists([input.leadSessionID, name])
+              return { info, path: teamFile(name) }
+            }),
+          )
         }),
       )
     })
@@ -173,24 +210,41 @@ const layer = Layer.effect(
     })
 
     const addMember = Effect.fn("TeamStore.addMember")(function* (input: Parameters<Interface["addMember"]>[0]) {
-      return yield* update(input.teamName, (current) => ({
-        ...current,
-        members: [...current.members.filter((member) => member.agentId !== input.member.agentId), input.member],
-      }))
+      const team = yield* update(input.teamName, (current) => {
+        const previous = current.members.find((member) =>
+          input.requestedName === undefined
+            ? member.agentId === input.member.agentId
+            : input.member.sessionID !== undefined && member.sessionID === input.member.sessionID,
+        )
+        if (previous && previous.sessionID !== input.member.sessionID)
+          throw new Error(`Teammate "${previous.name}" already belongs to another session`)
+        const name =
+          previous?.name ??
+          (input.requestedName === undefined ? input.member.name : availableMemberName(current, input.requestedName))
+        const agentId =
+          previous?.agentId ?? (input.requestedName === undefined ? input.member.agentId : `${name}@${current.name}`)
+        if (
+          current.members.some(
+            (member) => member.agentId !== agentId && member.name.toLowerCase() === name.toLowerCase(),
+          )
+        )
+          throw new Error(`Teammate name "${name}" is already registered`)
+        return {
+          ...current,
+          members: [
+            ...current.members.filter((member) => member.agentId !== agentId),
+            { ...input.member, name, agentId },
+          ],
+        }
+      })
+      if (team) yield* invalidateTaskLists([...(input.member.sessionID ? [input.member.sessionID] : []), team.name])
+      return team
     })
 
     const allocateMemberName = Effect.fn("TeamStore.allocateMemberName")(function* (input) {
       const team = yield* read(input.teamName)
       if (!team) return yield* Effect.die(new Error(`Team "${input.teamName}" does not exist`))
-      const base = input.requested.trim().replaceAll("@", "-")
-      if (!base) return yield* Effect.die(new Error("Teammate name must not be empty"))
-      const existing = new Set(team.members.map((member) => member.name.toLowerCase()))
-      if (!existing.has(base.toLowerCase())) return base
-      const next = Array.from({ length: team.members.length + 1 }, (_, index) => `${base}-${index + 2}`).find(
-        (candidate) => !existing.has(candidate.toLowerCase()),
-      )
-      if (!next) return yield* Effect.die(new Error("Unable to allocate teammate name"))
-      return next
+      return availableMemberName(team, input.requested)
     })
 
     const setMemberStatus = Effect.fn("TeamStore.setMemberStatus")(function* (
@@ -215,31 +269,56 @@ const layer = Layer.effect(
             .map((member) => member.name)
           if (activeMembers.length > 0) return { deleted: false, activeMembers }
           yield* fs.remove(teamDirectory(name), { recursive: true }).pipe(Effect.orDie)
+          yield* invalidateTaskLists([
+            current.name,
+            ...current.members.flatMap((member) => (member.sessionID ? [member.sessionID] : [])),
+          ])
           return { deleted: true, activeMembers: [] }
         }),
       )
     })
 
     const send: Interface["send"] = Effect.fn("TeamStore.send")(function* (input) {
-      const team = yield* read(input.teamName)
-      if (!team) return yield* Effect.die(new Error(`Team "${input.teamName}" does not exist`))
-      const message: Message = {
-        id: randomUUID(),
-        teamName: team.name,
-        from: input.from,
-        to: input.to,
-        text: input.text,
-        ...(input.summary ? { summary: input.summary } : {}),
-        timestamp: new Date().toISOString(),
-        type: input.type ?? "message",
-      }
-      yield* fs
-        .writeWithDirs(
-          path.join(mailboxDirectory(team.name, input.to), `${message.id}.json`),
-          JSON.stringify(message, null, 2),
-        )
-        .pipe(Effect.orDie)
-      return message
+      const id = input.id ?? randomUUID()
+      if (!/^[A-Za-z0-9_-]+$/.test(id)) return yield* new MessageConflict({ message: "Invalid Team message ID" })
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* flock.acquire(`team:${sanitize(input.teamName)}`).pipe(Effect.orDie)
+          const team = yield* read(input.teamName)
+          if (!team) return yield* Effect.die(new Error(`Team "${input.teamName}" does not exist`))
+          const message: Message = {
+            id,
+            teamName: team.name,
+            from: input.from,
+            to: input.to,
+            text: input.text,
+            ...(input.summary ? { summary: input.summary } : {}),
+            timestamp: new Date().toISOString(),
+            type: input.type ?? "message",
+          }
+          const file = path.join(mailboxDirectory(team.name, input.to), `${id}.json`)
+          const saved = yield* fs.readJson(file).pipe(Effect.option)
+          if (Option.isSome(saved)) {
+            const previous = Option.getOrUndefined(Schema.decodeUnknownOption(Message)(saved.value))
+            if (
+              !previous ||
+              previous.id !== id ||
+              previous.teamName !== message.teamName ||
+              previous.from !== message.from ||
+              previous.to !== message.to ||
+              previous.text !== message.text ||
+              previous.summary !== message.summary ||
+              previous.type !== message.type
+            )
+              return yield* new MessageConflict({
+                message: `Team message "${id}" was already sent with different content`,
+              })
+            return previous
+          }
+          yield* fs.writeWithDirs(file, JSON.stringify(message, null, 2)).pipe(Effect.orDie)
+          return message
+        }),
+      )
     })
 
     const listMessages: Interface["listMessages"] = Effect.fn("TeamStore.listMessages")(function* (input) {
@@ -277,4 +356,20 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [Global.node, FSUtil.node, EffectFlock.node, EventV2.node],
+})
+
+function availableMemberName(team: Info, requested: string) {
+  const base = requested.trim().replaceAll("@", "-")
+  if (!base) throw new Error("Teammate name must not be empty")
+  const existing = new Set(team.members.map((member) => member.name.toLowerCase()))
+  if (!existing.has(base.toLowerCase())) return base
+  const next = Array.from({ length: team.members.length + 1 }, (_, index) => `${base}-${index + 2}`).find(
+    (candidate) => !existing.has(candidate.toLowerCase()),
+  )
+  if (!next) throw new Error("Unable to allocate teammate name")
+  return next
+}

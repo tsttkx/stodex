@@ -184,7 +184,7 @@ test.each(["fresh", "fork", undefined] as const)(
           expect(transcript?.systemPrompt).toEqual([])
           expect(transcript?.systemContext).toEqual({})
           expect(transcript?.userContext).toEqual({})
-          expect(transcript?.runtimeOptions).toBeUndefined()
+          expect(transcript?.runtimeOptions).toEqual({ thinking: ctx.cache.toolUseContext.thinking })
           expect(transcript?.contentReplacementState).toBeNull()
           expect(transcript?.contentReplacements).toEqual([])
           expect(transcript?.promptCacheKey).toBe(prepared.session.id)

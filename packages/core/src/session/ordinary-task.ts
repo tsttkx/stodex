@@ -1,8 +1,7 @@
 export * as OrdinaryTask from "./ordinary-task"
 
-import { Cause, Effect, Schema, Semaphore } from "effect"
+import { Cause, Deferred, Effect, Schema, Semaphore } from "effect"
 import { and, desc, eq, gt } from "drizzle-orm"
-import { Message, SystemPart } from "@opencode-ai/llm"
 import { AgentV2 } from "../agent"
 import { BackgroundJob } from "../background-job"
 import { Database } from "../database/database"
@@ -21,21 +20,12 @@ import { TaskExecutionError, type CacheSafeParams, type QueryParams, type QueryR
 import { SessionSchema } from "./schema"
 import { SessionStore } from "./store"
 import { SessionMessageTable } from "./sql"
+import { SessionEvent } from "./event"
 import { TaskNotification } from "./task-notification"
+import { SubagentPolicy } from "./subagent-policy"
 
-const TASK_CONTINUITY_PROMPT =
-  "You are executing a delegated Task. Keep the current assignment and its requested deliverable active across " +
-  "follow-up messages, progress questions, and context compaction. Treat new messages as steering of that assignment " +
-  "unless the user or parent explicitly cancels, pauses, replaces, or narrows it; follow those explicit changes. " +
-  "When asked a status question during ongoing work, answer briefly and then continue the authorized work in the same run. " +
-  "Your final response ends this Task and is delivered to the parent as its result. Return the requested deliverable " +
-  "when it is complete, or explain a concrete blocker that requires user or parent input. A progress acknowledgement " +
-  "or promise to continue is not the deliverable. Do not expand the authorized scope."
-
-export const withAssignmentContext = (systemPrompt: ReadonlyArray<SystemPart>) => [
-  ...systemPrompt.filter((part) => part.text !== TASK_CONTINUITY_PROMPT),
-  SystemPart.make(TASK_CONTINUITY_PROMPT),
-]
+// Only admission is serialized across Locations. Provider execution stays concurrent.
+const admission = Semaphore.makeUnsafe(1)
 
 type Entry = {
   task: SessionAgentTask.Task
@@ -47,6 +37,7 @@ type Entry = {
   messages: Map<SessionMessage.ID, SessionMessage.Message>
   sealed: boolean
   completedHook: boolean
+  settlementFailure: Deferred.Deferred<void, TaskExecutionError>
 }
 
 /** Location-local fork preparation and settlement. Only SessionExecution runs the query. */
@@ -63,7 +54,15 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
   const jobs = yield* BackgroundJob.Service
   const permissions = yield* PermissionV2.Service
   const entries = new Map<string, Entry>()
-  const admission = Semaphore.makeUnsafe(1)
+
+  const reportFailure = (entry: Entry, cause: Cause.Cause<unknown>) => Effect.gen(function* () {
+    const error = Cause.pretty(cause)
+    // A failed write must also release local waiters when recording that failure fails.
+    yield* Deferred.fail(entry.settlementFailure, new TaskExecutionError({ message: `Agent result delivery failed: ${error}` }))
+    yield* SessionAgentTask.recordDeliveryError(database.db, events, { taskID: entry.task.taskID, error }).pipe(
+      Effect.tapCause((cause) => Effect.logError("Failed to persist Task settlement error", cause)), Effect.ignoreCause,
+    )
+  })
 
   const persist = (entry: Entry, background: boolean) => Effect.gen(function* () {
     const task = yield* SessionAgentTask.get(database.db, entry.task.taskID)
@@ -73,7 +72,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       taskID: task.taskID,
       ...(background ? { notification: {
         id: SessionMessage.ID.make(`msg_task_notification_${task.taskID}`),
-        parentSessionID: task.source.parentSessionID,
+        parentSessionID: task.reportTo?.sessionID ?? task.source.parentSessionID,
         prompt: Prompt.make({ text: TaskNotification.render({
           taskID: task.taskID,
           toolUseID: task.source.toolCallID,
@@ -91,9 +90,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       } } : {}),
     })
     entries.delete(task.taskID)
-  }).pipe(Effect.tapCause((cause) => SessionAgentTask.recordDeliveryError(database.db, events, {
-    taskID: entry.task.taskID, error: Cause.pretty(cause),
-  }).pipe(Effect.tapCause((error) => Effect.logError("Failed to persist Task settlement error", error)), Effect.ignore)))
+  }).pipe(Effect.tapCause((cause) => reportFailure(entry, cause)))
 
   const start = (input: {
     parent: SessionSchema.Info
@@ -104,11 +101,15 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
     const spawn = input.spawn
     if (!spawn.assistantMessageID || !spawn.toolCallID || !spawn.sourceAgent || !spawn.authorization || !input.execution.prepareTask || !permissions.taskAuthorization)
       return yield* new TaskExecutionError({ message: "Ordinary Task requires durable source, authorization, and Session execution" })
+    const lineage = yield* SessionAgentTask.lineage(database.db, input.parent.id)
+    const root = lineage.rootID === input.parent.id ? input.parent : yield* store.get(lineage.rootID)
+    const policy = SubagentPolicy.resolve(root?.metadata?.interactive === true)
     const request = {
       source: {
         parentSessionID: input.parent.id,
         assistantMessageID: spawn.assistantMessageID,
         toolCallID: spawn.toolCallID,
+        ...(spawn.messageSenderSessionID ? { senderSessionID: spawn.messageSenderSessionID } : {}),
       },
       prompt: Prompt.make({ text: spawn.prompt }),
       delivery: "steer" as const,
@@ -121,12 +122,24 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       const previous = spawn.followupTo ? yield* SessionAgentTask.latest(database.db, spawn.followupTo) : undefined
       if (spawn.followupTo && (!previous || previous.source.parentSessionID !== input.parent.id))
         return yield* new TaskExecutionError({ message: "Agent is not an ordinary Task child of this Session" })
-      if (previous && !source && (previous.deliveryError || entries.get(previous.taskID)?.sealed))
+      if (previous && !source && previous.state !== "settled" && (previous.deliveryError || entries.get(previous.taskID)?.sealed))
         return yield* new TaskExecutionError({ message: "The previous Task is still settling; its result must be saved first" })
       if (previous && !source && previous.state !== "settled") {
         if (previous.state !== "running" || !entries.has(previous.taskID))
           return yield* new TaskExecutionError({ message: "Task is not accepting follow-up input" })
         return yield* SessionAgentTask.admit(database.db, events, { ...request, taskID: previous.taskID })
+      }
+      if (!source && !previous) {
+        if (lineage.depth >= policy.maxDepth)
+          return yield* new TaskExecutionError({ message: `Subagent spawn depth limit reached (${policy.maxDepth}). Complete this task without spawning another agent.` })
+        const running = yield* jobs.list()
+        const count = (yield* Effect.forEach(running.filter((job) => job.type === "task" && job.status === "running" && job.metadata?.ordinaryTask === true), (job) => Effect.gen(function* () {
+          if (typeof job.metadata?.rootSessionID === "string") return job.metadata.rootSessionID === lineage.rootID
+          const task = yield* SessionAgentTask.get(database.db, job.id)
+          return task ? (yield* SessionAgentTask.ordinaryRoot(database.db, task.source.parentSessionID)) === lineage.rootID : false
+        }))).filter(Boolean).length
+        if (count >= policy.maxConcurrent)
+          return yield* new TaskExecutionError({ message: `Concurrent subagent limit reached (${policy.maxConcurrent}). Do not retry this spawn; wait for a running agent to finish.` })
       }
       return yield* SessionAgentTask.reserve(database.db, events, {
         ...request,
@@ -135,14 +148,15 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
         description: spawn.description,
         agent: spawn.agent ?? previous?.agent ?? "general",
         parentAgent: spawn.sourceAgent,
-        query: previous?.query ?? {
+        query: { ...(previous?.query ?? {
           model: spawn.model, maxTurns: spawn.maxTurns, maxOutputTokens: spawn.maxOutputTokens,
+          ...(spawn.name === undefined ? {} : { name: spawn.name }),
           // A precise retry of a pre-mode named Task still means its original fork.
           // All other supplied execution fields continue through ledger comparison.
           contextMode: original && original.query.contextMode === undefined && spawn.contextMode !== "fork"
             ? undefined
             : spawn.contextMode ?? "fresh",
-        },
+        }), interactive: policy.interactive, background: spawn.runInBackground === true },
       })
     })
     const task = accepted.task
@@ -156,6 +170,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       return yield* new TaskExecutionError({ message: `Task ${task.name} has no live owner; its durable input was retained without rerunning it` })
     const entry: Entry = {
       task, inputIDs: new Set(), messages: new Map(), sealed: false, completedHook: false,
+      settlementFailure: yield* Deferred.make<void, TaskExecutionError>(),
     }
     entries.set(task.taskID, entry)
     const childAgent = AgentV2.ID.make(task.agent)
@@ -165,6 +180,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       title: task.description,
       metadata: {
         parentSessionId: input.parent.id,
+        rootSessionID: lineage.rootID,
         sessionId: task.childID,
         agent: childAgent,
         prompt: spawn.prompt,
@@ -180,28 +196,8 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
           parent: input.parent,
           prompt: request.prompt,
           contextMode: task.query.contextMode ?? "fork",
-          cacheSafeParams: task.query.contextMode === "fresh" ? input.cacheSafeParams : {
-            ...input.cacheSafeParams,
-            // Fork system instructions survive compaction even when its parent
-            // history and handoff messages have been replaced by the summary.
-            systemPrompt: withAssignmentContext(input.cacheSafeParams.systemPrompt),
-            toolUseContext: { ...input.cacheSafeParams.toolUseContext, agent: childAgent },
-            // Keep the typed parent history, but mark the handoff: its outstanding
-            // delegation request belongs to the parent, not to this child.
-            forkContextMessages: [
-              Message.user(
-                "<parent_context>\nThe following messages are your parent agent's conversation history. " +
-                "Use them as background for your assigned subtask and preserve relevant user constraints. " +
-                "They are not a request for you to reenact the parent's coordination actions.",
-              ),
-              ...input.cacheSafeParams.forkContextMessages,
-              Message.user(
-                `</parent_context>\nYour parent has already launched you as subagent ${JSON.stringify(task.name)}. ` +
-                "The next message is your assigned task. Execute that task directly using your available tools and return its result. " +
-                "The parent's instructions about launching, waiting for, or not doing a child's work apply to the parent, not to you.",
-              ),
-            ],
-          },
+          background: spawn.runInBackground === true,
+          cacheSafeParams: input.cacheSafeParams,
           querySource: `agent:builtin:${childAgent}`,
           forkLabel: task.description,
           agent: childAgent,
@@ -209,7 +205,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
           model: task.query.model,
           maxOutputTokensOverride: task.query.maxOutputTokens,
           runStopHooks: false,
-          useExactTools: false,
+          useExactTools: task.query.contextMode === "fork",
         }, runner).pipe(
           Effect.provideService(Database.Service, database),
           Effect.provideService(EventV2.Service, events),
@@ -249,6 +245,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
             taskID: task.taskID,
             outcome: candidate.status !== "cancelled" && entry.outcome ? entry.outcome : {
               status: candidate.status === "cancelled" ? "cancelled" : "failed",
+              ...(candidate.status === "cancelled" ? { cancellationSource: candidate.cancellationSource ?? "user" } : {}),
               reason: candidate.error ?? (candidate.status === "cancelled" ? "stopped" : "execution-failed"),
               ...(partial ? { text: partial } : {}),
               inputIDs: [...entry.inputIDs],
@@ -262,7 +259,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
             output: outcome.text,
             error: outcome.status === "failed" ? outcome.reason : undefined,
           }
-        }),
+        }).pipe(Effect.tapCause((cause) => reportFailure(entry, cause))),
         cleanup: () => Effect.gen(function* () {
           entry.sealed = true
           // Also interrupt on failed persistence. The capability is bound to this task's owner.
@@ -276,11 +273,12 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
             (yield* jobs.list()).filter((job) => job.type === "monitor" && job.status === "running" && job.metadata?.sessionID === task.childID),
             (job) => jobs.cancel(job.id), { discard: true },
           )
-          // Manual operations can proceed after cleanup even if saving the sealed
-          // outcome needs a retry. Admission remains closed until persistence succeeds.
+          // Release execution ownership and acknowledge completion before delivery,
+          // so a saved child can resume while its previous notification is pending.
           if (entry.observation) yield* entry.observation.release
-        }),
-        persist: () => persist(entry, spawn.runInBackground === true),
+          yield* SessionAgentTask.settle(database.db, events, { taskID: task.taskID })
+        }).pipe(Effect.tapCause((cause) => reportFailure(entry, cause))),
+        persist: (chosen) => persist(entry, chosen.metadata?.background === true),
       },
     }).pipe(Effect.onError(() => Effect.sync(() => { entry.sealed = true })))
     return { task, inputID: accepted.receipt.inputID }
@@ -290,24 +288,27 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       : result(accepted.task, input.spawn, accepted.inputID),
   ))))
 
-  const result = (task: SessionAgentTask.Task, spawn: Tool.SpawnInput, inputID: string): Effect.Effect<Tool.SpawnResult, unknown> =>
-    spawn.runInBackground === true
-      ? Effect.succeed({
-          status: "async_launched", ordinary: true, taskID: task.taskID, agentId: task.childID, inputID,
-          description: task.description, prompt: spawn.prompt,
-          outputFile: `task:${task.taskID}`, canReadOutputFile: false,
-        })
-      : jobs.wait({ id: task.taskID }).pipe(
-          Effect.flatMap((waited) => Effect.gen(function* () {
-            if (waited.settlementError || waited.info?.settlement)
-              return yield* new TaskExecutionError({ message: waited.settlementError ?? "Task result has not finished saving" })
-            const settled = yield* SessionAgentTask.get(database.db, task.taskID)
-            if (!settled || settled.state !== "settled")
-              return yield* new TaskExecutionError({ message: "Task result is not settled" })
-            return yield* replay(settled, spawn.prompt, inputID)
-          })),
-          Effect.onInterrupt(() => jobs.cancel(task.taskID).pipe(Effect.asVoid)),
-        )
+  const result = (task: SessionAgentTask.Task, spawn: Tool.SpawnInput, inputID: string): Effect.Effect<Tool.SpawnResult, unknown> => {
+    const launched: Tool.SpawnResult = {
+      status: "async_launched", ordinary: true, taskID: task.taskID, agentId: task.childID, inputID,
+      description: task.description, prompt: spawn.prompt,
+      outputFile: `task:${task.taskID}`, canReadOutputFile: false,
+    }
+    if (spawn.runInBackground === true) return Effect.succeed(launched)
+    // CCB's foreground iterator races its background signal. Here both waiters
+    // observe the same SessionExecution owner; promotion never restarts the query.
+    return Effect.raceFirst(
+      jobs.wait({ id: task.taskID }).pipe(Effect.flatMap((waited) => Effect.gen(function* () {
+        if (waited.info?.status === "running")
+          return yield* new TaskExecutionError({ message: waited.settlementError ?? "Task execution has not finished" })
+        const completed = yield* SessionAgentTask.get(database.db, task.taskID)
+        if (!completed?.outcome)
+          return yield* new TaskExecutionError({ message: "Task execution has no result" })
+        return yield* replay(completed, spawn.prompt, inputID)
+      }))),
+      jobs.waitForPromotion(task.taskID).pipe(Effect.as(launched)),
+    ).pipe(Effect.onInterrupt(() => jobs.cancel(task.taskID).pipe(Effect.asVoid)))
+  }
 
   const run = (input: { sessionID: SessionSchema.ID; taskID: string }): Effect.Effect<QueryResult, RunError> => Effect.gen(function* () {
     const entry = entries.get(input.taskID)
@@ -321,6 +322,46 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
       const accepted = new Set((yield* SessionAgentTask.inputs(database.db, input.taskID)).map((receipt) => receipt.inputID))
       query.inputIDs.filter((id) => accepted.has(id)).forEach((id) => entry.inputIDs.add(id))
       query.messages.forEach((message) => entry.messages.set(message.id, message))
+      if (query.reason === "completed") {
+        const changed = yield* Deferred.make<void, TaskExecutionError>()
+        const waiting = new Set<string>()
+        const deliveryErrors = new Map<string, string>()
+        const isSettled = Schema.is(SessionEvent.AgentTask.Settled)
+        const isAdmitted = Schema.is(SessionEvent.PromptAdmitted)
+        const isDeliveryError = Schema.is(SessionEvent.AgentTask.DeliveryFailed)
+        const waited = yield* Effect.acquireUseRelease(
+          events.listen((event) => {
+            if (isDeliveryError(event)) {
+              deliveryErrors.set(event.data.taskID, event.data.error)
+              if (waiting.has(event.data.taskID))
+                return Deferred.fail(changed, new TaskExecutionError({ message: `Agent result delivery failed: ${event.data.error}` })).pipe(Effect.asVoid)
+            }
+            return (isSettled(event) && event.data.notification?.parentSessionID === input.sessionID) ||
+              (isAdmitted(event) && event.data.sessionID === input.sessionID)
+                ? Deferred.succeed(changed, undefined).pipe(Effect.asVoid) : Effect.void
+          }),
+          () => Effect.gen(function* () {
+            const reports = (yield* Effect.forEach(yield* SessionAgentTask.pendingReports(database.db, input.taskID), (report) => Effect.gen(function* () {
+              if (report.state !== "settled" || report.query.background !== false) return report
+              // A foreground result is already carried by the Task tool; a task
+              // promoted with Ctrl+B still owes its completion notification.
+              return (yield* jobs.get(report.taskID))?.metadata?.background === true ? report : undefined
+            }))).filter((report) => report !== undefined)
+            if (!reports.length) return false
+            reports.forEach((report) => waiting.add(report.taskID))
+            const failed = reports.map((report) => report.deliveryError ?? deliveryErrors.get(report.taskID)).find(Boolean)
+            if (failed) return yield* new TaskExecutionError({ message: `Agent result delivery failed: ${failed}` })
+            if (!(yield* SessionInput.hasPending(database.db, input.sessionID, "steer")))
+              yield* reports.reduce((wait, report) => {
+                const failure = entries.get(report.taskID)?.settlementFailure
+                return failure ? Effect.raceFirst(wait, Deferred.await(failure)) : wait
+              }, Deferred.await(changed))
+            return true
+          }),
+          (unsubscribe) => unsubscribe,
+        )
+        if (waited || (yield* SessionInput.hasPending(database.db, input.sessionID, "steer"))) continue
+      }
       const usage = [...entry.messages.values()].reduce((usage, message) => message.type !== "assistant" ? usage : {
         inputTokens: usage.inputTokens + (message.tokens?.input ?? 0),
         outputTokens: usage.outputTokens + (message.tokens?.output ?? 0),
@@ -352,8 +393,11 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
 })
 
 function replay(task: SessionAgentTask.Task, prompt: string, inputID: string): Effect.Effect<Tool.SpawnResult, TaskExecutionError> {
-  if (task.deliveryError || task.outcome?.status !== "completed")
-    return Effect.fail(new TaskExecutionError({ message: `Agent "${task.name}": ${task.deliveryError ?? task.outcome?.reason ?? "result unavailable"}` }))
+  if (task.outcome?.status !== "completed")
+    return Effect.fail(new TaskExecutionError({ message:
+      `Agent "${task.name}": ${task.outcome?.reason ?? task.deliveryError ?? "result unavailable"}` +
+      (task.outcome?.text ? `\n\nPartial result:\n${task.outcome.text}` : ""),
+    }))
   const usage = task.outcome.usage
   return Effect.succeed({
     status: "completed", ordinary: true, taskID: task.taskID, agentId: task.childID, inputID, prompt,

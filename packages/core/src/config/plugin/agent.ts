@@ -41,6 +41,7 @@ const agentKeys = new Set([
   "color",
   "steps",
   "memory",
+  "background",
   "disabled",
   "permissions",
   "hooks",
@@ -109,6 +110,7 @@ export const Plugin = define({
               if (item.color !== undefined) agent.color = item.color
               if (item.steps !== undefined) agent.steps = item.steps
               if (item.memory !== undefined) agent.memory = item.memory
+              if (item.background !== undefined) agent.background = item.background
               if (item.permissions !== undefined) {
                 agent.permissions.push(...expandPermissions(item.permissions, global.home))
               }

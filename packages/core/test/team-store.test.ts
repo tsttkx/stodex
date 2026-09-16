@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
+import { Database } from "../src/database/database"
 import { EffectFlock } from "../src/util/effect-flock"
 import { FSUtil } from "../src/fs-util"
 import { Global } from "../src/global"
@@ -17,6 +18,7 @@ describe("Claude team store", () => {
       Effect.promise(() => tmpdir()),
       (tmp) => {
         const layer = AppNodeBuilder.build(LayerNode.group([TeamStore.node, FSUtil.node, EffectFlock.node]), [
+          [Database.node, Database.layerFromPath(":memory:")],
           [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
         ])
         return Effect.gen(function* () {

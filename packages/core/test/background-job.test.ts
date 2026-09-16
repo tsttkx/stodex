@@ -165,7 +165,7 @@ describe("BackgroundJob", () => {
 })
 
 describe("BackgroundJob committed settlement", () => {
-  it.live("seals a successful winner until cleanup and persistence finish", () => Effect.gen(function* () {
+  it.live("publishes the durable winner after cleanup while notification delivery is still pending", () => Effect.gen(function* () {
     const jobs = yield* BackgroundJob.Service
     const cleanupEntered = yield* Deferred.make<void>()
     const releaseCleanup = yield* Deferred.make<void>()
@@ -200,11 +200,15 @@ describe("BackgroundJob committed settlement", () => {
     expect(yield* jobs.get(job.id)).toBeDefined()
     yield* Deferred.succeed(releaseCleanup, undefined)
     yield* Deferred.await(persistEntered)
-    expect(yield* jobs.wait({ id: job.id, timeout: 0 })).toMatchObject({ timedOut: true, info: { status: "running" } })
+    expect(yield* jobs.wait({ id: job.id, timeout: 0 })).toMatchObject({ timedOut: false,
+      info: { status: "completed", output: "answer", settlement: { state: "pending" } } })
+    expect(yield* jobs.cancel(job.id)).toMatchObject({ status: "completed", output: "answer" })
+    yield* jobs.updateMetadata(job.id, { retrieved: true })
     yield* Deferred.succeed(releasePersist, undefined)
     expect(yield* jobs.wait({ id: job.id })).toMatchObject({ timedOut: false, info: { status: "completed", output: "answer" } })
     expect(yield* Deferred.await(notified)).toMatchObject({ status: "completed", output: "answer" })
     expect((yield* jobs.get(job.id))?.settlement).toBeUndefined()
+    expect((yield* jobs.get(job.id))?.metadata?.retrieved).toBe(true)
     expect(order).toEqual(["cleanup", "persist:completed:answer"])
     yield* jobs.forget(job.id)
     expect(yield* jobs.start({ id: job.id, type: "task", run: Effect.die("must not restart") }))
@@ -233,19 +237,20 @@ describe("BackgroundJob committed settlement", () => {
         }),
       },
     })
-    expect(yield* jobs.wait({ id: job.id })).toMatchObject({ timedOut: false, settlementError: "disk unavailable",
-      info: { status: "running", settlement: { state: "failed", chosenStatus: "completed", error: "disk unavailable" } } })
+    expect(yield* jobs.wait({ id: job.id }).pipe(Effect.tap(() => Effect.yieldNow),
+      Effect.repeat({ until: result => result.settlementError !== undefined }))).toMatchObject({ timedOut: false, settlementError: "disk unavailable",
+      info: { status: "completed", settlement: { state: "failed", chosenStatus: "completed", error: "disk unavailable" } } })
     expect(yield* jobs.wait({ id: job.id, timeout: 0 })).toMatchObject({ timedOut: false, settlementError: "disk unavailable" })
     expect(yield* jobs.cancel(job.id)).toMatchObject({ settlement: { state: "failed", chosenStatus: "completed" } })
     yield* jobs.forget(job.id)
-    expect((yield* jobs.start({ id: job.id, type: "task", run: Effect.die("must not restart") })).status).toBe("running")
+    expect((yield* jobs.start({ id: job.id, type: "task", run: Effect.die("must not restart") })).status).toBe("completed")
     expect(calls).toEqual(["run", "resolve", "cleanup"])
     const first = yield* jobs.retrySettlement(job.id).pipe(Effect.forkIn(scope))
     yield* Deferred.await(retryEntered)
     const second = yield* jobs.retrySettlement(job.id).pipe(Effect.forkIn(scope))
     yield* Effect.yieldNow
     expect(persisted).toHaveLength(2)
-    expect(yield* jobs.wait({ id: job.id, timeout: 0 })).toMatchObject({ timedOut: true, info: { settlement: { state: "pending" } } })
+    expect(yield* jobs.wait({ id: job.id, timeout: 0 })).toMatchObject({ timedOut: false, info: { status: "completed", settlement: { state: "pending" } } })
     yield* Deferred.succeed(releaseRetry, undefined)
     expect(yield* Fiber.join(first)).toMatchObject({ status: "completed", output: "original answer" })
     expect(yield* Fiber.join(second)).toMatchObject({ status: "completed", output: "original answer" })
@@ -286,6 +291,7 @@ describe("BackgroundJob committed settlement", () => {
     yield* Deferred.succeed(releaseResolve, undefined)
     expect(yield* Fiber.join(cancelling)).toMatchObject({ status: "cancelled" })
     expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "cancelled" } })
+    yield* jobs.retrySettlement(job.id)
     expect(persisted).toEqual(["cancelled"])
     expect((yield* jobs.get(job.id))?.output).toBeUndefined()
   }).pipe(Effect.provide(jobsLayer)))
@@ -310,6 +316,7 @@ describe("BackgroundJob committed settlement", () => {
     yield* Deferred.await(started)
     expect(yield* jobs.cancel(job.id)).toMatchObject({ status: "completed", output: "durable answer" })
     expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "completed", output: "durable answer" } })
+    yield* jobs.retrySettlement(job.id)
     expect(calls).toEqual(["candidate:cancelled", "cleanup:completed", "persist:completed:durable answer"])
   }).pipe(Effect.provide(jobsLayer)))
 
@@ -403,7 +410,7 @@ describe("BackgroundJob committed settlement", () => {
     expect(calls).toEqual([])
   }))
 
-  it.live("does not deadlock or publish success when the owner closes during persistence", () => Effect.gen(function* () {
+  it.live("retains the completed result and delivery failure when the owner closes during persistence", () => Effect.gen(function* () {
     const scope = yield* Scope.make()
     const jobs = yield* BackgroundJob.make.pipe(Scope.provide(scope))
     const persistEntered = yield* Deferred.make<void>()
@@ -415,7 +422,7 @@ describe("BackgroundJob committed settlement", () => {
     yield* Deferred.await(persistEntered)
     yield* Scope.close(scope, Exit.void).pipe(Effect.timeout("1 second"))
     expect(yield* jobs.wait({ id: job.id })).toMatchObject({ settlementError: "BackgroundJob owner scope closed before settlement completed",
-      info: { status: "running", settlement: { state: "failed", chosenStatus: "completed" } } })
+      info: { status: "completed", output: "answer", settlement: { state: "failed", chosenStatus: "completed" } } })
   }))
 
   it.live("keeps settlement alive when a cancelling caller stops waiting", () => Effect.gen(function* () {
@@ -433,7 +440,7 @@ describe("BackgroundJob committed settlement", () => {
     const cancelling = yield* jobs.cancel(job.id).pipe(Effect.forkIn(scope))
     yield* Deferred.await(persistEntered)
     yield* Fiber.interrupt(cancelling)
-    expect(yield* jobs.get(job.id)).toMatchObject({ status: "running", settlement: { state: "pending" } })
+    expect(yield* jobs.get(job.id)).toMatchObject({ status: "cancelled", settlement: { state: "pending" } })
     yield* Deferred.succeed(releasePersist, undefined)
     expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "cancelled" } })
   }).pipe(Effect.provide(jobsLayer)))
@@ -450,7 +457,8 @@ describe("BackgroundJob committed settlement", () => {
         return Effect.void
       } },
     })
-    expect(yield* jobs.wait({ id: job.id })).toMatchObject({ settlementError: "persistence callback threw", info: { status: "running" } })
+    expect(yield* jobs.wait({ id: job.id }).pipe(Effect.tap(() => Effect.yieldNow),
+      Effect.repeat({ until: result => result.settlementError !== undefined }))).toMatchObject({ settlementError: "persistence callback threw", info: { status: "completed" } })
     expect(yield* jobs.retrySettlement(job.id)).toMatchObject({ status: "completed", output: "answer" })
     expect(attempts).toHaveLength(2)
   }).pipe(Effect.provide(jobsLayer)))

@@ -143,7 +143,7 @@ describe("Claude Task tools", () => {
     )
   })
 
-  test("returns task identity and independent-work guidance and forwards the durable source", async () => {
+  test("returns agent identity and automatic background delivery guidance and forwards the durable source", async () => {
     taskPermissions.length = 0
     const layer = AppNodeBuilder.build(LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]), [
       [PermissionV2.node, permission],
@@ -200,11 +200,16 @@ describe("Claude Task tools", () => {
         ])
         expect(launched.result).toEqual({
           type: "text",
-          value: expect.stringContaining("taskID: ses_child"),
+          value: expect.stringContaining("agentId: ses_child"),
         })
+        expect(launched.output?.structured).toMatchObject({ taskID: "ses_child", agentId: "ses_child" })
         if (launched.result.type === "text") {
-          expect(launched.result.value).toContain("Continue independent work")
+          expect(launched.result.value).toContain("Continue with other work or respond to the user instead")
+          expect(launched.result.value).toContain("You will be notified automatically when it completes")
+          expect(launched.result.value).toContain("Do not duplicate this agent's work")
           expect(launched.result.value).toContain("SendMessage with to: 'ses_child'")
+          expect(launched.result.value).not.toContain("TaskOutput")
+          expect(launched.result.value).not.toContain("block=true")
           expect(launched.result.value).not.toContain("end your response")
         }
       }).pipe(Effect.scoped, Effect.provide(layer)),
@@ -362,7 +367,7 @@ describe("Claude Task tools", () => {
     )
   })
 
-  test("TaskOutput reports settlement failure and retries persistence once without repeating work", async () => {
+  test("TaskOutput returns completed work even when its notification fails", async () => {
     const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node]), [
       [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
     ])
@@ -387,6 +392,9 @@ describe("Claude Task tools", () => {
           },
         })
         yield* jobs.wait({ id: job.id })
+        yield* Effect.gen(function* () {
+          while ((yield* jobs.get(job.id))?.settlement?.state !== "failed") yield* Effect.yieldNow
+        }).pipe(Effect.timeout("5 seconds"))
         const poll = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
@@ -398,10 +406,9 @@ describe("Claude Task tools", () => {
           },
         })
         expect(poll.output?.structured).toMatchObject({
-          retrieval_status: "not_ready",
-          task: { status: "settlement_failed", error: "injected save failure" },
+          retrieval_status: "success",
+          task: { status: "completed", result: "chosen result", error: expect.stringContaining("injected save failure") },
         })
-        expect((poll.output?.structured as { task: object }).task).not.toHaveProperty("result")
         expect(state.saves).toBe(1)
         const blocked = yield* settleTool(registry, {
           sessionID,
@@ -413,10 +420,11 @@ describe("Claude Task tools", () => {
             input: { task_id: job.id, block: true },
           },
         })
-        expect(blocked.result).toEqual({ type: "error", value: expect.stringContaining("remains unsettled") })
-        expect(state.saves).toBe(2)
-        expect((yield* jobs.get(job.id))?.metadata?.retrieved).not.toBe(true)
+        expect(blocked.output?.structured).toMatchObject({ retrieval_status: "success", task: { status: "completed" } })
+        expect(state.saves).toBe(1)
+        expect((yield* jobs.get(job.id))?.metadata?.retrieved).toBe(true)
         state.fail = false
+        yield* jobs.retrySettlement(job.id)
         const recovered = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
@@ -431,7 +439,7 @@ describe("Claude Task tools", () => {
           retrieval_status: "success",
           task: { status: "completed", result: "chosen result" },
         })
-        expect(state).toEqual({ runs: 1, saves: 3, fail: false })
+        expect(state).toEqual({ runs: 1, saves: 2, fail: false })
       }).pipe(Effect.provide(layer), Effect.scoped),
     )
   })
@@ -466,20 +474,20 @@ describe("Claude Task tools", () => {
             input: { task_id: job.id, block: false },
           },
         })
-        expect(output.output?.structured).toMatchObject({ retrieval_status: "not_ready", task: { status: "settling" } })
+        expect(output.output?.structured).toMatchObject({ retrieval_status: "success", task: { status: "completed", result: "done" } })
         const stop = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
           call: { type: "tool-call", id: "stop-settling", name: "TaskStop", input: { task_id: job.id } },
         })
-        expect(stop.result).toEqual({ type: "error", value: expect.stringContaining("remains unsettled") })
+        expect(stop.output?.structured).toMatchObject({ stopped: false })
         yield* Deferred.succeed(release, undefined)
         expect((yield* jobs.wait({ id: job.id })).info?.status).toBe("completed")
       }).pipe(Effect.provide(layer), Effect.scoped),
     )
   })
 
-  test("TaskStop reports failed stop persistence and retries the same cancellation", async () => {
+  test("TaskStop reports actual cancellation even if its notification fails", async () => {
     const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskStopTool.node]), [
       [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
     ])
@@ -511,15 +519,19 @@ describe("Claude Task tools", () => {
           ...toolIdentity,
           call: { type: "tool-call", id: "stop-save-failed", name: "TaskStop", input: { task_id: job.id } },
         })
-        expect(first.result).toEqual({ type: "error", value: expect.stringContaining("stop not saved") })
-        expect((yield* jobs.get(job.id))?.status).toBe("running")
+        expect(first.output?.structured).toMatchObject({ stopped: true })
+        expect((yield* jobs.get(job.id))?.status).toBe("cancelled")
+        yield* Effect.gen(function* () {
+          while ((yield* jobs.get(job.id))?.settlement?.state !== "failed") yield* Effect.yieldNow
+        }).pipe(Effect.timeout("5 seconds"))
         state.fail = false
         const retry = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
           call: { type: "tool-call", id: "stop-save-retry", name: "TaskStop", input: { task_id: job.id } },
         })
-        expect(retry.output?.structured).toMatchObject({ stopped: true })
+        expect(retry.output?.structured).toMatchObject({ stopped: false })
+        yield* jobs.retrySettlement(job.id)
         expect(state).toEqual({ cleanups: 1, saves: 2, fail: false })
       }).pipe(Effect.provide(layer), Effect.scoped),
     )

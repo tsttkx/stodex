@@ -29,6 +29,7 @@ export const Info = Schema.Struct({
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
   memory: Schema.Literals(["user", "project", "local"]).pipe(optional),
+  background: Schema.Boolean.pipe(optional),
   permissions: Permission.Ruleset,
   hooks: Hook.Info.pipe(optional),
 })

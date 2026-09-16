@@ -45,9 +45,47 @@ const layer = Layer.effectDiscard(
         toModelOutput: ({ output }) => [{ type: "text", text: output.success ? `Task #${output.taskId} updated${output.updatedFields.length > 0 ? `: ${output.updatedFields.join(", ")}` : ""}` : `${output.error ?? "Unable to update task"}` }],
         execute: (input, context) =>
           Effect.gen(function* () {
-            const listID = TaskStore.listID(context.sessionID)
+            const scope = yield* tasks.forSession(context.sessionID)
+            const listID = scope.listID
             const current = yield* tasks.get({ listID, taskID: input.taskId })
             if (!current) return { success: false, taskId: input.taskId, updatedFields: [], error: "Task not found" }
+            if (scope.team) {
+              const member = scope.team.members.find((member) => member.sessionID === context.sessionID)
+              if (!member) return { success: false, taskId: input.taskId, updatedFields: [], error: "Team member not found" }
+              if (input.owner && !scope.team.members.some((member) => member.name === input.owner))
+                return { success: false, taskId: input.taskId, updatedFields: [], error: `Unknown team task owner: ${input.owner}` }
+              const lead = scope.team.leadSessionID === context.sessionID
+              if (!lead && current.owner && current.owner !== member.name)
+                return { success: false, taskId: input.taskId, updatedFields: [], error: `Task is already claimed by owner ${current.owner}` }
+              if (input.status === "completed" && current.status !== "completed") {
+                const checked = yield* hooks.taskCompleted({ sessionID: context.sessionID, taskID: current.id,
+                  taskSubject: input.subject ?? current.subject, taskDescription: input.description ?? current.description,
+                  teamName: scope.team.name, teammateName: member.name })
+                if (checked.blockingErrors.length)
+                  return { success: false, taskId: input.taskId, updatedFields: [], error: checked.blockingErrors.map((error) => `TaskCompleted hook feedback:\n${error}`).join("\n") }
+              }
+              const changed = yield* tasks.updateTeam({
+                listID, taskID: input.taskId, actor: member.name, lead,
+                remove: input.status === "deleted",
+                expected: input.status === "completed" ? current : undefined,
+                updates: {
+                  ...(input.subject !== undefined ? { subject: input.subject } : {}),
+                  ...(input.description !== undefined ? { description: input.description } : {}),
+                  ...(input.activeForm !== undefined ? { activeForm: input.activeForm } : {}),
+                  ...(input.status !== undefined && input.status !== "deleted" ? { status: input.status } : {}),
+                  ...(input.owner !== undefined ? { owner: input.owner } : !lead && input.status === "in_progress" ? { owner: member.name } : {}),
+                },
+                metadata: input.metadata, addBlocks: input.addBlocks, addBlockedBy: input.addBlockedBy,
+              })
+              if (changed.error) return { success: false, taskId: input.taskId, updatedFields: [], error: changed.error }
+              if (changed.deleted) return { success: true, taskId: input.taskId, updatedFields: ["deleted"], statusChange: { from: changed.previous!.status, to: "deleted" } }
+              const updatedFields = ["subject", "description", "activeForm", "status", "owner", "metadata", "blocks", "blockedBy"].filter((key) =>
+                JSON.stringify(changed.previous?.[key as keyof TaskStore.Info]) !== JSON.stringify(changed.task?.[key as keyof TaskStore.Info]),
+              )
+              return { success: true, taskId: input.taskId, updatedFields,
+                ...(changed.previous!.status !== changed.task!.status ? { statusChange: { from: changed.previous!.status, to: changed.task!.status } } : {}),
+              }
+            }
             if (input.status === "deleted") {
               const deleted = yield* tasks.remove({ listID, taskID: input.taskId })
               return { success: deleted, taskId: input.taskId, updatedFields: deleted ? ["deleted"] : [], ...(deleted ? { statusChange: { from: current.status, to: "deleted" } } : { error: "Failed to delete task" }) }

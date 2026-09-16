@@ -7,36 +7,50 @@ const jobsLayer = LayerNode.compile(BackgroundJob.node)
 // These exercise the production opt-in boundary, not a copied task scheduler.
 // Full Task/SessionExecution integration has its own end-to-end acceptance tests.
 describe("BackgroundJob ordinary Task settlement acceptance", () => {
-  test("a persistence failure remains observable instead of publishing completed", async () => {
+  test("notification failure preserves completion and retries delivery without reexecuting work", async () => {
     const observed = await Effect.gen(function* () {
       const jobs = yield* BackgroundJob.Service
-      const persistenceFinished = yield* Deferred.make<void>()
+      const releasePersistence = yield* Deferred.make<void>()
       const attempts: string[] = []
       const job = yield* jobs.start({
         type: "task",
-        run: Effect.succeed("the chosen result"),
+        run: Effect.sync(() => attempts.push("work")).pipe(Effect.as("the chosen result")),
         settlement: {
+          cleanup: () => Effect.sync(() => { attempts.push("cleanup") }),
           persist: () => Effect.sync(() => attempts.push("persist")).pipe(
-            Effect.andThen(Effect.fail(new Error("injected persistence failure"))),
-            Effect.ensuring(Deferred.succeed(persistenceFinished, undefined)),
+            Effect.andThen(Deferred.await(releasePersistence)),
+            Effect.andThen(() => attempts.filter((attempt) => attempt === "persist").length === 1
+              ? Effect.fail(new Error("injected persistence failure")) : Effect.void),
           ),
         },
       })
       const waited = yield* jobs.wait({ id: job.id }).pipe(Effect.exit)
-      yield* Deferred.await(persistenceFinished)
+      expect(Exit.isSuccess(waited) && waited.value.info).toMatchObject({ status: "completed", output: "the chosen result" })
+      yield* Deferred.succeed(releasePersistence, undefined)
+      yield* Effect.gen(function* () {
+        for (let attempt = 0; attempt < 1000; attempt++) {
+          if ((yield* jobs.get(job.id))?.settlement?.state === "failed") return
+          yield* Effect.yieldNow
+        }
+        return yield* Effect.die("Notification failure was not published")
+      })
       const current = yield* jobs.get(job.id)
+      const failed = yield* jobs.wait({ id: job.id })
+      const retried = yield* jobs.retrySettlement(job.id)
       return {
-        persistenceAttempts: attempts.length,
-        waitReturnedSuccess: Exit.isSuccess(waited),
+        attempts,
         waitStatus: Exit.isSuccess(waited) ? waited.value.info?.status : undefined,
         publishedStatus: current?.status,
         observableError: current?.settlement?.error ?? null,
-        settlementError: Exit.isSuccess(waited) ? waited.value.settlementError : undefined,
+        settlementError: failed.settlementError,
+        retried,
       }
     }).pipe(Effect.provide(jobsLayer), Effect.scoped, Effect.runPromise)
 
-    expect(observed.persistenceAttempts).toBe(1)
-    expect(observed).toMatchObject({ publishedStatus: "running", waitStatus: "running",
+    expect(observed.attempts).toEqual(["work", "cleanup", "persist", "persist"])
+    expect(observed.retried).toMatchObject({ status: "completed", output: "the chosen result" })
+    expect(observed.retried?.settlement).toBeUndefined()
+    expect(observed).toMatchObject({ publishedStatus: "completed", waitStatus: "completed",
       observableError: "injected persistence failure", settlementError: "injected persistence failure" })
   })
 

@@ -70,7 +70,7 @@ for (const name of ["Task", "task"]) {
           })
           expect(result.result).toEqual({ type: "error", value: expect.stringContaining("Invalid tool input") })
           expect(result.result.value).toContain("Task creates new agents")
-          expect(result.result.value).toContain("no live execution owner")
+          expect(result.result.value).toContain("use SendMessage with the agent's ID or name")
           expect(calls).toEqual([])
         }
         expect(yield* database.db.select({ id: SessionTable.id }).from(SessionTable).all()).toEqual(sessionsBefore)

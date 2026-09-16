@@ -122,7 +122,7 @@ export type Prompted = typeof Prompted.Type
 export const PromptAdmitted = Event.define({
   type: "session.next.prompt.admitted",
   ...options,
-  schema: { ...PromptFields, agentTask: SessionAgentTask.Receipt.pipe(optional) },
+  schema: { ...PromptFields, agentTask: SessionAgentTask.Receipt.pipe(optional), interactive: Schema.Boolean.pipe(optional) },
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
 

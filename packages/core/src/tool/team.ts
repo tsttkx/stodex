@@ -40,11 +40,14 @@ const layer = Layer.effectDiscard(
           Effect.gen(function* () {
             const session = yield* sessions.get(context.sessionID)
             if (!session) return yield* Effect.fail(new Tool.Failure({ message: "Session not found" }))
-            const existing = yield* teams.findByLeadSession(context.sessionID)
+            const existing = yield* teams.findBySession(context.sessionID)
             if (existing)
               return yield* Effect.fail(
                 new Tool.Failure({
-                  message: `Already leading team "${existing.name}". Use TeamDelete before creating another team.`,
+                  message:
+                    existing.leadSessionID === context.sessionID
+                      ? `Already leading team "${existing.name}". Use TeamDelete before creating another team.`
+                      : `Session is already a member of team "${existing.name}". Teammates cannot create nested teams.`,
                 }),
               )
             const requested = input.team_name.trim()

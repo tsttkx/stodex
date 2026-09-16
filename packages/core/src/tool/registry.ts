@@ -10,7 +10,7 @@ import { SessionSchema } from "../session/schema"
 import { ToolOutputStore } from "../tool-output-store"
 import { Wildcard } from "../util/wildcard"
 import { ApplicationTools } from "./application-tools"
-import { definition, permission, settle, validateName, type AnyTool, type MonitorEvent, type Progress, type RegistrationError, type SpawnInput, type SpawnResult } from "./tool"
+import { Tool, definition, permission, settle, validateName, type AnyTool, type MonitorEvent, type Progress, type RegistrationError, type SpawnInput, type SpawnResult } from "./tool"
 import { Tools } from "./tools"
 import { makeLocationNode } from "../effect/app-node"
 import type { SkillV2 } from "../skill"
@@ -27,7 +27,10 @@ export type ExecuteInput = {
   readonly onBackgroundTask?: (info: BackgroundJob.Info) => Effect.Effect<void>
   readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
   readonly isMainConversation?: boolean
+  readonly subagentPolicy?: Tool.Context["subagentPolicy"]
   readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
+  readonly sendAgentMessage?: Tool.Context["sendAgentMessage"]
+  readonly sendTeamMessage?: Tool.Context["sendTeamMessage"]
   readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }
 
@@ -103,7 +106,10 @@ const registryLayer = Layer.effect(
           onMonitorEvent: input.onMonitorEvent,
         isMainConversation: input.isMainConversation,
         spawnAgent: input.spawnAgent,
+        sendAgentMessage: input.sendAgentMessage,
+        sendTeamMessage: input.sendTeamMessage,
         interruptSession: input.interruptSession,
+        subagentPolicy: input.subagentPolicy,
       }).pipe(
         Effect.map((output) => ({ output })),
         Effect.catchTag("LLM.ToolFailure", (failure) =>

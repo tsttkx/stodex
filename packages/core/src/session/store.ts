@@ -1,7 +1,7 @@
 export * as SessionStore from "./store"
 
 import { eq } from "drizzle-orm"
-import { EffortValue, Message, QuerySource, SystemPart, ThinkingConfig } from "@opencode-ai/llm"
+import { EffortValue, Message, QuerySource, SystemPart, ThinkingConfig, ToolDefinition } from "@opencode-ai/llm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
@@ -46,6 +46,9 @@ export const ForkTranscript = Schema.Struct({
   promptCacheKey: Schema.String,
   querySource: QuerySource,
   useExactTools: Schema.optional(Schema.Boolean),
+  toolNames: Schema.Array(Schema.String).pipe(Schema.optional),
+  toolDefinitions: Schema.Array(ToolDefinition).pipe(Schema.optional),
+  background: Schema.Boolean.pipe(Schema.optional),
   runtimeOptions: Schema.optional(
     Schema.Struct({
       thinking: Schema.optional(ThinkingConfig),

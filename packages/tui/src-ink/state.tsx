@@ -2717,7 +2717,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             agent: agent.name,
             model: `${model.providerID}/${model.modelID}`,
             variant,
-          }, { throwOnError: true })
+          }, { throwOnError: true, headers: { "x-stodex-interactive": "true" } })
           void permission
             .then(async () => {
               if (!explicitTarget && current.sessionID)
@@ -2783,7 +2783,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               {
                 sessionID: target,
                 id: messageID,
-                prompt: { text, ...(system ? { system } : {}) },
+                prompt: { text, execution: { interactive: true }, ...(system ? { system } : {}) },
                 delivery,
               },
               { throwOnError: true },

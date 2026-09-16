@@ -6,6 +6,7 @@ import type { AgentV2 } from "../agent"
 import type { SkillV2 } from "../skill"
 import type { SessionMessage } from "../session/message"
 import type { SessionSchema } from "../session/schema"
+import type { SubagentPolicy } from "../session/subagent-policy"
 import { PermissionV2 } from "../permission"
 import type { BackgroundJob } from "../background-job"
 import type { ModelV2 } from "../model"
@@ -24,10 +25,40 @@ export interface Context {
   readonly onBackgroundTask?: (info: BackgroundJob.Info) => Effect.Effect<void>
   readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
   readonly isMainConversation?: boolean
+  readonly subagentPolicy?: SubagentPolicy.Info
   /** Process-local Claude teammate shutdown boundary supplied by the runner. */
   readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Claude Agent/Task boundary. The runner owns fork construction and permissions. */
   readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
+  /** Claude SendMessage routing within the current conversation's agent tree. */
+  readonly sendAgentMessage?: (input: {
+    readonly targetSessionID: SessionSchema.ID
+    readonly message: string
+    readonly summary?: string
+    readonly sender: {
+      readonly sessionID: SessionSchema.ID
+      readonly assistantMessageID: SessionMessage.ID
+      readonly toolCallID: string
+      readonly agent: AgentV2.ID
+    }
+  }) => Effect.Effect<{
+    readonly status: "queued" | "resumed" | "delivered"
+    readonly agentId: string
+    readonly inputID: string
+    readonly taskID?: string
+  }, unknown>
+  readonly sendTeamMessage?: (input: {
+    readonly targetSessionID: SessionSchema.ID
+    readonly message: string
+    readonly summary?: string
+    readonly type?: "shutdown_request" | "shutdown_response" | "plan_approval_response"
+    readonly sender: {
+      readonly sessionID: SessionSchema.ID
+      readonly assistantMessageID: SessionMessage.ID
+      readonly toolCallID: string
+      readonly agent: AgentV2.ID
+    }
+  }) => Effect.Effect<{ readonly inputID: string; readonly taskID?: string }, unknown>
 }
 
 export type Progress = {
@@ -46,6 +77,8 @@ export type SpawnInput = {
   readonly sourceAgent?: AgentV2.ID
   readonly assistantMessageID?: SessionMessage.ID
   readonly followupTo?: SessionSchema.ID
+  /** Real message author when a named agent resumes another agent in the same conversation. */
+  readonly messageSenderSessionID?: SessionSchema.ID
   readonly authorization?: PermissionV2.TaskAuthorization
   readonly prompt: string
   readonly description: string

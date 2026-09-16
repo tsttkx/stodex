@@ -479,12 +479,12 @@ ${input.question}`,
       }),
       tasks: Effect.fn("V2Session.tasks")(function* (sessionID) {
         yield* result.get(sessionID)
-        const listID = TaskStore.listID(sessionID)
-        return { listID, tasks: yield* tasks.list(listID) }
+        const scope = yield* tasks.forSession(sessionID)
+        return { listID: scope.listID, tasks: yield* tasks.list(scope.listID) }
       }),
       clearCompletedTasks: Effect.fn("V2Session.clearCompletedTasks")(function* (sessionID, listID) {
         yield* result.get(sessionID)
-        if (TaskStore.listID(sessionID) !== listID) return false
+        if ((yield* tasks.forSession(sessionID)).listID !== listID) return false
         return yield* tasks.clearCompleted(listID)
       }),
       messages: Effect.fn("V2Session.messages")(function* (input) {
@@ -579,6 +579,7 @@ ${input.question}`,
               sessionID: input.sessionID,
               prompt,
               delivery,
+              interactive: prompt.execution?.interactive === true,
             }).pipe(
               Effect.catchDefect((defect) =>
                 defect instanceof SessionInput.LifecycleConflict

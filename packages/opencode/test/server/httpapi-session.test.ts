@@ -1142,8 +1142,9 @@ describe("session HttpApi", () => {
   )
 
   for (const subtask of [false, true])
+    for (const interactive of [false, true])
     it.live(
-      `executes ${subtask ? "subagent" : "ordinary"} slash commands through V2`,
+      `executes ${subtask ? "subagent" : "ordinary"} slash commands through V2 (interactive=${interactive})`,
       () =>
         Effect.gen(function* () {
           const llm = yield* TestLLMServer
@@ -1184,7 +1185,7 @@ describe("session HttpApi", () => {
             },
             permission: [{ permission: "task", pattern: "*", action: "allow" }],
           }).pipe(provideInstanceEffect(directory))
-          const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+          const headers = { "x-opencode-directory": directory, "content-type": "application/json", ...(interactive ? { "x-stodex-interactive": "true" } : {}) }
           const result = yield* request(`/session/${session.id}/command`, {
             method: "POST",
             headers,
@@ -1203,6 +1204,7 @@ describe("session HttpApi", () => {
             .pipe(Effect.orDie)
           expect(inputs).toHaveLength(1)
           expect(inputs[0]?.promoted_seq).not.toBeNull()
+          expect(inputs[0]?.prompt.execution?.interactive).toBe(interactive)
           const requests = yield* llm.inputs
           expect(JSON.stringify(requests)).toContain("Audit first file then second third")
           expect(requests[0]?.model).toBe(subtask ? "child-model" : "test-model")

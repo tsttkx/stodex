@@ -3,6 +3,7 @@ export * as SessionAgentTask from "./agent-task"
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { isDeepStrictEqual } from "node:util"
+import { createHash } from "node:crypto"
 import { Source, Task, Receipt, Outcome, Notification } from "@opencode-ai/schema/session-agent-task"
 import type { Database } from "../database/database"
 import { EventV2 } from "../event"
@@ -80,13 +81,40 @@ export const latest = Effect.fn("SessionAgentTask.latest")(function* (db: DB, ch
     .pipe(Effect.orDie))?.data
 })
 
+export const members = Effect.fn("SessionAgentTask.members")(function* (db: DB, rootID: SessionSchema.ID) {
+  const rows = yield* db
+    .select({ task: SessionAgentTaskTable.data })
+    .from(SessionAgentTaskTable)
+    .where(
+      sql`${SessionAgentTaskTable.parent_session_id} in (
+      with recursive ordinary(id) as (
+        select ${SessionTable.id} from ${SessionTable} where ${SessionTable.id} = ${rootID}
+        union
+        select child.id from session child join ordinary on child.parent_id = ordinary.id
+        where json_type(child.metadata, '$.staticWorkflow') is null
+          and json_type(child.metadata, '$.dynamicWorkflow') is null
+          and exists (select 1 from session_agent_task task where task.child_id = child.id and task.parent_session_id = child.parent_id)
+      ) select id from ordinary
+    ) and not exists (select 1 from session child where child.id = ${SessionAgentTaskTable.child_id}
+      and (json_type(child.metadata, '$.staticWorkflow') is not null or json_type(child.metadata, '$.dynamicWorkflow') is not null))`,
+    )
+    .orderBy(desc(sql`rowid`))
+    .all()
+    .pipe(Effect.orDie)
+  const latest = new Map<SessionSchema.ID, Task>()
+  for (const row of rows) if (!latest.has(row.task.childID)) latest.set(row.task.childID, row.task)
+  return Array.from(latest.values())
+})
+
 export const findSource = Effect.fn("SessionAgentTask.findSource")(function* (db: DB, source: Source) {
   return (yield* db
     .select()
     .from(SessionAgentTaskInputTable)
     .where(
       and(
-        eq(SessionAgentTaskInputTable.parent_session_id, source.parentSessionID),
+        source.senderSessionID === undefined
+          ? eq(SessionAgentTaskInputTable.parent_session_id, source.parentSessionID)
+          : undefined,
         eq(SessionAgentTaskInputTable.assistant_message_id, source.assistantMessageID),
         eq(SessionAgentTaskInputTable.tool_call_id, source.toolCallID),
       ),
@@ -115,6 +143,11 @@ export const reserve = Effect.fn("SessionAgentTask.reserve")(function* (
   const childID = input.childID ?? SessionSchema.ID.create()
   const taskID = input.taskID ?? `task_${SessionMessage.ID.create()}`
   const inputID = input.inputID ?? SessionMessage.ID.create()
+  const sender = input.source.senderSessionID
+  const receiver = sender ?? (input.query.interactive === true ? input.source.parentSessionID : undefined)
+  const reportTo = input.query.interactive !== false && receiver && !(yield* isAncestor(db, childID, receiver))
+    ? { sessionID: receiver, taskID: (yield* active(db, receiver))?.taskID }
+    : undefined
   const task: Task = {
     taskID,
     childID,
@@ -125,6 +158,7 @@ export const reserve = Effect.fn("SessionAgentTask.reserve")(function* (
     description: input.description,
     agent: input.agent,
     parentAgent: input.parentAgent,
+    ...(reportTo ? { reportTo } : {}),
     query: input.query,
     state: "preparing",
     timeCreated: DateTime.toEpochMillis(timestamp),
@@ -227,38 +261,63 @@ export const settle = Effect.fn("SessionAgentTask.settle")(function* (
   events: EventV2.Interface,
   input: { readonly taskID: string; readonly notification?: Notification },
 ) {
-  const task = yield* requireTask(db, input.taskID)
-  if (task.state === "settled") {
-    if (!isDeepStrictEqual(task.notification, input.notification))
-      return yield* Effect.fail(new Conflict({ reason: "notification-conflict" }))
-    return task
+  while (true) {
+    const task = yield* requireTask(db, input.taskID)
+    const notification = input.notification && task.query.interactive === false
+      ? { ...input.notification, parentSessionID: yield* notificationReceiver(db, task, input.notification) }
+      : input.notification
+    if (task.state === "settled" && (!notification || task.notification)) {
+      if (notification && !isDeepStrictEqual(task.notification, notification))
+        return yield* Effect.fail(new Conflict({ reason: "notification-conflict" }))
+      return task
+    }
+    const settled = yield* events
+      .publish(
+        SessionEvent.AgentTask.Settled,
+        {
+          // Admission must use the receiver's sequence for steer ordering and safe-boundary cutoffs.
+          sessionID: notification?.parentSessionID ?? task.childID,
+          timestamp: yield* DateTime.now,
+          taskID: task.taskID,
+          ...(notification ? { childID: task.childID, notification } : {}),
+        },
+        {
+          id: EventV2.ID.make(`evt_task_${notification ? "settlement" : "completion"}_${task.taskID}`),
+          metadata: notification?.metadata,
+          ...(notification && task.query.interactive === false ? { commit: () => Effect.gen(function* () {
+            // The launcher may finish after routing but before admission. Roll back
+            // and choose again so the event and prompt keep the same aggregate.
+            if ((yield* notificationReceiver(db, task, notification).pipe(Effect.orDie)) !== notification.parentSessionID)
+              return yield* Effect.die(new Conflict({ reason: "notification-receiver-changed" }))
+          }) } : {}),
+        },
+      )
+      .pipe(
+        Effect.flatMap(() => requireTask(db, task.taskID)),
+        Effect.catchDefect((error) =>
+          Effect.gen(function* () {
+            if (error instanceof Conflict && error.reason === "notification-receiver-changed") return
+            const stored = yield* requireTask(db, task.taskID)
+            if (stored.state === "settled" && (!notification || stored.notification)) {
+              if (notification && !isDeepStrictEqual(stored.notification, notification))
+                return yield* Effect.fail(new Conflict({ reason: "notification-conflict" }))
+              return stored
+            }
+            return yield* error instanceof Conflict ? Effect.fail(error) : Effect.die(error)
+          }),
+        ),
+      )
+    if (settled) return settled
   }
-  return yield* events
-    .publish(
-      SessionEvent.AgentTask.Settled,
-      {
-        // Admission must use the parent's sequence for steer ordering and safe-boundary cutoffs.
-        sessionID: input.notification?.parentSessionID ?? task.childID,
-        timestamp: yield* DateTime.now,
-        taskID: task.taskID,
-        ...(input.notification ? { childID: task.childID, notification: input.notification } : {}),
-      },
-      { id: EventV2.ID.make(`evt_task_settlement_${task.taskID}`), metadata: input.notification?.metadata },
-    )
-    .pipe(
-      Effect.flatMap(() => requireTask(db, task.taskID)),
-      Effect.catchDefect((error) =>
-        Effect.gen(function* () {
-          const stored = yield* requireTask(db, task.taskID)
-          if (stored.state === "settled") {
-            if (!isDeepStrictEqual(stored.notification, input.notification))
-              return yield* Effect.fail(new Conflict({ reason: "notification-conflict" }))
-            return stored
-          }
-          return yield* error instanceof Conflict ? Effect.fail(error) : Effect.die(error)
-        }),
-      ),
-    )
+})
+
+const notificationReceiver = Effect.fn("SessionAgentTask.notificationReceiver")(function* (db: DB, task: Task, notification: Notification) {
+  const rootID = yield* ordinaryRoot(db, task.source.parentSessionID)
+  if (notification.parentSessionID !== task.source.parentSessionID && notification.parentSessionID !== rootID)
+    return yield* new Conflict({ reason: "notification-provenance" })
+  if (task.notification) return task.notification.parentSessionID
+  const parent = yield* latest(db, task.source.parentSessionID)
+  return parent && parent.state !== "running" ? rootID : task.source.parentSessionID
 })
 
 export const recordDeliveryError = Effect.fn("SessionAgentTask.recordDeliveryError")(function* (
@@ -298,6 +357,10 @@ export const projectReserved = Effect.fn("SessionAgentTask.projectReserved")(fun
     return yield* Effect.die(new Conflict({ reason: "reservation-provenance" }))
   if (yield* findSource(db, receipt.source)) return yield* Effect.die(new Conflict({ reason: "source-exists" }))
   if (yield* active(db, task.childID)) return yield* Effect.die(new Conflict({ reason: "child-active" }))
+  if (task.reportTo && (task.reportTo.sessionID !== (task.source.senderSessionID ?? task.source.parentSessionID) ||
+      (yield* isAncestor(db, task.childID, task.reportTo.sessionID)) ||
+      (task.reportTo.taskID && (yield* get(db, task.reportTo.taskID))?.childID !== task.reportTo.sessionID)))
+    return yield* Effect.die(new Conflict({ reason: "reporting-provenance" }))
   const parent = yield* db
     .select()
     .from(SessionTable)
@@ -308,6 +371,16 @@ export const projectReserved = Effect.fn("SessionAgentTask.projectReserved")(fun
   const child = yield* db.select().from(SessionTable).where(eq(SessionTable.id, task.childID)).get().pipe(Effect.orDie)
   if (child && (child.parent_id !== task.source.parentSessionID || !(yield* latest(db, task.childID))))
     return yield* Effect.die(new Conflict({ reason: "child-provenance" }))
+  if (task.query.name !== undefined) {
+    if (!task.query.name.trim() || task.query.name === "main")
+      return yield* Effect.die(new Conflict({ reason: "Agent name must be nonempty and cannot be main" }))
+    const rootID = yield* ordinaryRoot(db, task.source.parentSessionID).pipe(Effect.orDie)
+    const registered = yield* members(db, rootID)
+    if (registered.some((other) => other.childID !== task.childID && other.query.name === task.query.name))
+      return yield* Effect.die(
+        new Conflict({ reason: `Agent name '${task.query.name}' is already registered in this conversation` }),
+      )
+  }
   yield* validateSource(db, receipt.source)
   yield* db
     .insert(SessionAgentTaskTable)
@@ -370,6 +443,8 @@ export const projectClaimed = Effect.fn("SessionAgentTask.projectClaimed")(funct
     .pipe(Effect.orDie)
   if (outcome.status === "completed") {
     if (pending.length) return yield* Effect.die(new Conflict({ reason: "pending-input" }))
+    if (yield* SessionInput.hasPending(db, task.childID, "steer"))
+      return yield* Effect.die(new Conflict({ reason: "pending-input" }))
     if (task.state !== "running" || !outcome.resultMessageID || !outcome.text?.trim())
       return yield* Effect.die(new Conflict({ reason: "missing-final-result" }))
     const result = yield* db
@@ -435,16 +510,23 @@ export const projectSettled = Effect.fn("SessionAgentTask.projectSettled")(funct
     input.notification &&
     (input.childID !== task.childID ||
       input.notification.parentSessionID !== input.sessionID ||
-      input.sessionID !== task.source.parentSessionID ||
+      (input.sessionID !== (task.reportTo?.sessionID ?? task.source.parentSessionID) &&
+        !(task.query.interactive === false && input.sessionID === (yield* ordinaryRoot(db, task.source.parentSessionID).pipe(Effect.orDie)))) ||
       input.notification.id !== `msg_task_notification_${taskID}`)
   )
     return yield* Effect.die(new Conflict({ reason: "notification-provenance" }))
   if (!input.notification && (input.childID !== undefined || input.sessionID !== task.childID))
     return yield* Effect.die(new Conflict({ reason: "notification-provenance" }))
-  if (task.state === "settled" && !isDeepStrictEqual(task.notification, input.notification))
+  if (
+    task.state === "settled" &&
+    task.notification &&
+    input.notification &&
+    !isDeepStrictEqual(task.notification, input.notification)
+  )
     return yield* Effect.die(new Conflict({ reason: "notification-conflict" }))
-  if (task.state !== "settled") {
-    if (task.state !== "closing" || !task.outcome) return yield* Effect.die(new Conflict({ reason: "not-claimed" }))
+  if (task.state !== "settled" || (!task.notification && input.notification)) {
+    if (!["closing", "settled"].includes(task.state) || !task.outcome)
+      return yield* Effect.die(new Conflict({ reason: "not-claimed" }))
     yield* storeTask(db, {
       ...task,
       state: "settled",
@@ -486,7 +568,8 @@ export const projectDeliveryError = Effect.fn("SessionAgentTask.projectDeliveryE
   childID: SessionSchema.ID,
 ) {
   const task = yield* requireTask(db, taskID, childID).pipe(Effect.orDie)
-  if (task.state !== "closing") return yield* Effect.die(new Conflict({ reason: "not-claimed" }))
+  if (!["closing", "settled"].includes(task.state) || !task.outcome)
+    return yield* Effect.die(new Conflict({ reason: "not-claimed" }))
   yield* storeTask(db, { ...task, deliveryError: error, timeUpdated: DateTime.toEpochMillis(timestamp) })
 })
 
@@ -518,6 +601,7 @@ const acknowledge = Effect.fn("SessionAgentTask.acknowledge")(function* (
   reservation?: Reservation,
 ) {
   if (
+    !sameSource(receipt.source, input.source) ||
     (input.childID !== undefined && input.childID !== receipt.childID) ||
     (input.taskID !== undefined && input.taskID !== receipt.taskID) ||
     (input.inputID !== undefined && input.inputID !== receipt.inputID) ||
@@ -536,6 +620,7 @@ const acknowledge = Effect.fn("SessionAgentTask.acknowledge")(function* (
       task.description !== reservation.description ||
       task.parentAgent !== reservation.parentAgent ||
       (task.query.contextMode ?? "fork") !== (reservation.query.contextMode ?? "fork") ||
+      task.query.name !== reservation.query.name ||
       task.query.maxTurns !== reservation.query.maxTurns ||
       task.query.maxOutputTokens !== reservation.query.maxOutputTokens ||
       task.query.model?.id !== reservation.query.model?.id ||
@@ -567,6 +652,7 @@ const classify = Effect.catchDefect((error: unknown) =>
 
 function sameReceipt(a: Receipt, b: Receipt) {
   return (
+    sameSource(a.source, b.source) &&
     a.inputID === b.inputID &&
     a.taskID === b.taskID &&
     a.childID === b.childID &&
@@ -575,19 +661,102 @@ function sameReceipt(a: Receipt, b: Receipt) {
   )
 }
 
+export function messageInputID(
+  source: Pick<Source, "assistantMessageID" | "toolCallID"> & { readonly sessionID: SessionSchema.ID },
+) {
+  return SessionMessage.ID.make(
+    `msg_agent_progress_${createHash("sha256")
+      .update(JSON.stringify([source.sessionID, source.assistantMessageID, source.toolCallID]))
+      .digest("hex")}`,
+  )
+}
+
+function sameSource(a: Source, b: Source) {
+  return (
+    a.parentSessionID === b.parentSessionID &&
+    (a.senderSessionID ?? a.parentSessionID) === (b.senderSessionID ?? b.parentSessionID) &&
+    a.assistantMessageID === b.assistantMessageID &&
+    a.toolCallID === b.toolCallID
+  )
+}
+
+export const pendingReports = Effect.fn("SessionAgentTask.pendingReports")(function* (db: DB, taskID: string) {
+  return (yield* db.select({ task: SessionAgentTaskTable.data }).from(SessionAgentTaskTable)
+    .where(sql`json_extract(${SessionAgentTaskTable.data}, '$.reportTo.taskID') = ${taskID}
+      and json_type(${SessionAgentTaskTable.data}, '$.notification') is null`)
+    .all().pipe(Effect.orDie)).map((row) => row.task)
+})
+
+const isAncestor = Effect.fn("SessionAgentTask.isAncestor")(function* (db: DB, ancestor: SessionSchema.ID, child: SessionSchema.ID) {
+  const visited = new Set<SessionSchema.ID>()
+  let current: SessionSchema.ID | null = child
+  while (current && !visited.has(current)) {
+    if (current === ancestor) return true
+    visited.add(current)
+    current = (yield* db.select({ parentID: SessionTable.parent_id }).from(SessionTable)
+      .where(eq(SessionTable.id, current)).get().pipe(Effect.orDie))?.parentID ?? null
+  }
+  return false
+})
+
+/** A conversation contains only ordinary Task edges, never internal or Workflow forks. */
+export const ordinaryRoot = Effect.fn("SessionAgentTask.ordinaryRoot")(function* (db: DB, sessionID: SessionSchema.ID) {
+  return (yield* lineage(db, sessionID)).rootID
+})
+
+export const lineage = Effect.fn("SessionAgentTask.lineage")(function* (db: DB, sessionID: SessionSchema.ID) {
+  const visited = new Set<SessionSchema.ID>()
+  let current = sessionID
+  while (!visited.has(current)) {
+    visited.add(current)
+    const row = yield* db
+      .select({
+        parentID: SessionTable.parent_id,
+        agent: SessionTable.agent,
+        workflow: sql<boolean>`json_type(${SessionTable.metadata}, '$.staticWorkflow') is not null or json_type(${SessionTable.metadata}, '$.dynamicWorkflow') is not null`,
+      })
+      .from(SessionTable)
+      .where(eq(SessionTable.id, current))
+      .get()
+      .pipe(Effect.orDie)
+    if (!row || row.workflow) return yield* new Conflict({ reason: "Messaging requires an ordinary conversation" })
+    if (!row.parentID) return { rootID: current, depth: visited.size - 1 }
+    const task = yield* latest(db, current)
+    if (!task || task.source.parentSessionID !== row.parentID || (row.agent !== null && row.agent !== task.agent))
+      return yield* new Conflict({ reason: "Messaging requires an ordinary Task with its original owner" })
+    current = row.parentID
+  }
+  return yield* new Conflict({ reason: "Invalid ordinary conversation ancestry" })
+})
+
 const validateSource = Effect.fn("SessionAgentTask.validateSource")(function* (db: DB, source: Source) {
   const message = yield* db
-    .select()
+    .select({
+      type: SessionMessageTable.type,
+      sendMessage: sql<boolean>`exists (
+      select 1 from json_each(${SessionMessageTable.data}, '$.content') part
+      where json_extract(part.value, '$.type') = 'tool'
+        and json_extract(part.value, '$.name') = 'SendMessage'
+        and json_extract(part.value, '$.id') = ${source.toolCallID})`,
+    })
     .from(SessionMessageTable)
     .where(
       and(
         eq(SessionMessageTable.id, source.assistantMessageID),
-        eq(SessionMessageTable.session_id, source.parentSessionID),
+        eq(SessionMessageTable.session_id, source.senderSessionID ?? source.parentSessionID),
       ),
     )
     .get()
     .pipe(Effect.orDie)
   if (!message || message.type !== "assistant") return yield* Effect.die(new Conflict({ reason: "source-provenance" }))
+  if (source.senderSessionID !== undefined) {
+    if (yield* SessionInput.find(db, messageInputID({ ...source, sessionID: source.senderSessionID })))
+      return yield* Effect.die(new Conflict({ reason: "Message source was already delivered to main" }))
+    const sender = yield* ordinaryRoot(db, source.senderSessionID).pipe(Effect.orDie)
+    const owner = yield* ordinaryRoot(db, source.parentSessionID).pipe(Effect.orDie)
+    if (sender !== owner || !message.sendMessage)
+      return yield* Effect.die(new Conflict({ reason: "sender-provenance" }))
+  }
 })
 
 const insertReceipt = (db: DB, receipt: Receipt) =>

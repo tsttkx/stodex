@@ -34,6 +34,7 @@ export type Input = {
   readonly cacheSafeParams: CacheSafeParams
   /** Omitted preserves existing internal and persisted fork behavior. */
   readonly contextMode?: "fresh" | "fork"
+  readonly background?: boolean
   readonly querySource: QueryParams["querySource"]
   readonly forkLabel: string
   readonly teamMemberName?: string
@@ -92,7 +93,14 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
   const existing = input.resume ? yield* store.get(childID) : undefined
   if (input.resume && (!existing || existing.parentID !== input.parent.id))
     return yield* Effect.die(`Cannot resume a fork outside its direct parent: ${childID}`)
-  const fresh = input.contextMode === "fresh"
+  const parentTeam = teams ? yield* teams.findBySession(input.parent.id) : undefined
+  const ordinaryAgent = input.querySource.startsWith("agent:") &&
+    input.parent.metadata?.staticWorkflow === undefined && input.parent.metadata?.dynamicWorkflow === undefined &&
+    input.metadata?.staticWorkflow === undefined && input.metadata?.dynamicWorkflow === undefined
+  const team = ordinaryAgent && parentTeam?.leadSessionID !== input.parent.id ? undefined : parentTeam
+  const teamMember = team && ordinaryAgent
+  const contextMode = teamMember ? "fresh" : input.contextMode
+  const fresh = contextMode === "fresh"
   const agent = input.agent ? yield* agents.get(input.agent) : undefined
   const now = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis))
   const permissions = input.permissions ?? (yield* store.permissions(input.parent.id))
@@ -132,7 +140,8 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         : {}),
       ...input.metadata,
       forkTranscript: SessionStore.ForkTranscript.make({
-        contextMode: input.contextMode,
+        contextMode,
+        background: input.background,
         messages: fresh ? [] : input.cacheSafeParams.forkContextMessages,
         systemPrompt: fresh ? [] : input.cacheSafeParams.systemPrompt,
         userContext: fresh ? {} : input.cacheSafeParams.userContext,
@@ -142,8 +151,10 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         promptCacheKey: fresh ? childID : input.cacheSafeParams.toolUseContext.promptCacheKey,
         querySource: input.querySource,
         useExactTools: fresh ? false : (input.useExactTools ?? input.cacheSafeParams.useExactTools),
+        toolNames: input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions.map((tool) => tool.name),
+        toolDefinitions: input.contextMode === "fork" ? input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions : undefined,
         runtimeOptions: fresh
-          ? undefined
+          ? { thinking: input.cacheSafeParams.toolUseContext.thinking }
           : {
               thinking: input.cacheSafeParams.toolUseContext.thinking,
               effort: input.cacheSafeParams.toolUseContext.effort,
@@ -172,12 +183,30 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     yield* events.publish(SessionV1.Event.Created, { sessionID: childID, info }, { location: input.parent.location })
   const child = existing ?? (yield* store.get(childID))
   if (!child) return yield* Effect.die(`Fork Session was not projected: ${childID}`)
-  const team = teams ? yield* teams.findBySession(input.parent.id) : undefined
-  const memberName =
+  const allocatedName =
+    !teamMember &&
     team && teams && input.teamMemberName
       ? yield* teams.allocateMemberName({ teamName: team.name, requested: input.teamMemberName })
       : undefined
-  const memberAgentId = team && teams ? (memberName ? `${memberName}@${team.name}` : child.id) : undefined
+  const member = team && teams
+    ? (yield* teams.addMember({
+        teamName: team.name,
+        ...(teamMember ? { requestedName: input.teamMemberName ?? child.id } : {}),
+        member: {
+          agentId: allocatedName ? `${allocatedName}@${team.name}` : child.id,
+          name: allocatedName ?? child.id,
+          agentType: input.agent?.toString() ?? "general",
+          sessionID: child.id,
+          ...(teamMember && child.model ? { model: `${child.model.providerID}/${child.model.id}` } : {}),
+          cwd: location.directory,
+          joinedAt: Date.now(),
+          status: "active",
+        },
+      }))?.members.find((member) => member.sessionID === child.id)
+    : undefined
+  if (team && !member) return yield* Effect.die(`Team "${team.name}" disappeared during member registration`)
+  const memberName = member?.name
+  const memberAgentId = member?.agentId
   const cleaned = new Set<number>()
   const cleanup = Semaphore.makeUnsafe(1).withPermit(
     Effect.gen(function* () {
@@ -186,7 +215,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
       const exits = yield* Effect.forEach(
         [
           hooks.clearSession(child.id),
-          team && teams
+          !teamMember && team && teams
             ? teams
                 .setMemberStatus({ teamName: team.name, agentId: memberAgentId!, status: "stopped" })
                 .pipe(Effect.ignore)
@@ -217,20 +246,6 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     }),
   )
   return yield* Effect.gen(function* () {
-    if (team && teams) {
-      yield* teams.addMember({
-        teamName: team.name,
-        member: {
-          agentId: memberAgentId!,
-          name: memberName ?? child.id,
-          agentType: input.agent?.toString() ?? "general",
-          sessionID: child.id,
-          cwd: location.directory,
-          joinedAt: Date.now(),
-          status: "active",
-        },
-      })
-    }
     const subagentStart = hooks.subagentStart
       ? yield* hooks.subagentStart({
           sessionID: child.id,

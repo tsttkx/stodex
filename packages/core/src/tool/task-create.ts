@@ -32,10 +32,24 @@ const layer = Layer.effectDiscard(
         input: Input,
         output: Output,
         toModelOutput: ({ output }) => [{ type: "text", text: `Task #${output.task.id} created successfully: ${output.task.subject}` }],
-        execute: (input, context) =>
-          tasks
+        execute: (input, context) => Effect.gen(function* () {
+          const scope = yield* tasks.forSession(context.sessionID)
+          if (scope.team) {
+            const team = scope.team
+            const result = yield* tasks.createTeam({
+              listID: scope.listID, subject: input.subject, description: input.description,
+              activeForm: input.activeForm, status: "pending", blocks: [], blockedBy: [], metadata: input.metadata,
+            }, (task) => hooks.taskCreated({
+              sessionID: context.sessionID, taskID: task.id, taskSubject: task.subject, taskDescription: task.description,
+              teamName: team.name, teammateName: team.members.find((member) => member.sessionID === context.sessionID)?.name,
+            }).pipe(Effect.map((checked) => checked.blockingErrors.length
+              ? checked.blockingErrors.map((error) => `TaskCreated hook feedback:\n${error}`).join("\n") : undefined)))
+            if (result.error) return yield* new ToolFailure({ message: result.error })
+            return { task: { id: result.task!.id, subject: result.task!.subject } }
+          }
+          return yield* tasks
             .create({
-              listID: TaskStore.listID(context.sessionID),
+              listID: scope.listID,
               subject: input.subject,
               description: input.description,
               activeForm: input.activeForm,
@@ -58,7 +72,7 @@ const layer = Layer.effectDiscard(
                     Effect.flatMap((result) => {
                       if (result.blockingErrors.length === 0)
                         return Effect.succeed({ task: { id: task.id, subject: task.subject } })
-                      return tasks.remove({ listID: TaskStore.listID(context.sessionID), taskID: task.id }).pipe(
+                      return tasks.remove({ listID: scope.listID, taskID: task.id }).pipe(
                         Effect.flatMap(() =>
                           Effect.fail(new ToolFailure({
                             message: result.blockingErrors
@@ -71,7 +85,8 @@ const layer = Layer.effectDiscard(
                   ),
               ),
               Effect.mapError((error) => (error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) }))),
-            ),
+            )
+        }),
       }),
     }).pipe(Effect.orDie)
   }),

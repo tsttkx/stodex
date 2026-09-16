@@ -141,6 +141,7 @@ export type AgentsListOutput = {
     readonly color?: string | "primary" | "secondary" | "accent" | "success" | "warning" | "error" | "info"
     readonly steps?: number
     readonly memory?: "user" | "project" | "local"
+    readonly background?: boolean
     readonly permissions: ReadonlyArray<{
       readonly action: string
       readonly resource: string
@@ -1611,6 +1612,7 @@ export type SessionsPromptInput = {
       readonly system?: string
       readonly tools?: { readonly [x: string]: boolean }
       readonly execution?: {
+        readonly interactive?: boolean
         readonly maxTurns?: number
         readonly maxBudgetUsd?: number
         readonly taskBudget?: number
@@ -1658,6 +1660,7 @@ export type SessionsPromptInput = {
       readonly system?: string
       readonly tools?: { readonly [x: string]: boolean }
       readonly execution?: {
+        readonly interactive?: boolean
         readonly maxTurns?: number
         readonly maxBudgetUsd?: number
         readonly taskBudget?: number
@@ -1705,6 +1708,7 @@ export type SessionsPromptInput = {
       readonly system?: string
       readonly tools?: { readonly [x: string]: boolean }
       readonly execution?: {
+        readonly interactive?: boolean
         readonly maxTurns?: number
         readonly maxBudgetUsd?: number
         readonly taskBudget?: number
@@ -1752,6 +1756,7 @@ export type SessionsPromptInput = {
       readonly system?: string
       readonly tools?: { readonly [x: string]: boolean }
       readonly execution?: {
+        readonly interactive?: boolean
         readonly maxTurns?: number
         readonly maxBudgetUsd?: number
         readonly taskBudget?: number
@@ -1809,6 +1814,7 @@ export type SessionsPromptOutput = {
       readonly system?: string
       readonly tools?: { readonly [x: string]: boolean }
       readonly execution?: {
+        readonly interactive?: boolean
         readonly maxTurns?: number
         readonly maxBudgetUsd?: number
         readonly taskBudget?: number
@@ -1930,6 +1936,7 @@ export type SessionsContextOutput = {
         readonly system?: string
         readonly tools?: { readonly [x: string]: boolean }
         readonly execution?: {
+          readonly interactive?: boolean
           readonly maxTurns?: number
           readonly maxBudgetUsd?: number
           readonly taskBudget?: number
@@ -2313,6 +2320,7 @@ export type SessionsHistoryOutput = {
             readonly system?: string
             readonly tools?: { readonly [x: string]: boolean }
             readonly execution?: {
+              readonly interactive?: boolean
               readonly maxTurns?: number
               readonly maxBudgetUsd?: number
               readonly taskBudget?: number
@@ -2374,6 +2382,7 @@ export type SessionsHistoryOutput = {
             readonly system?: string
             readonly tools?: { readonly [x: string]: boolean }
             readonly execution?: {
+              readonly interactive?: boolean
               readonly maxTurns?: number
               readonly maxBudgetUsd?: number
               readonly taskBudget?: number
@@ -2393,6 +2402,7 @@ export type SessionsHistoryOutput = {
             readonly childID: string
             readonly source: {
               readonly parentSessionID: string
+              readonly senderSessionID?: string
               readonly assistantMessageID: string
               readonly toolCallID: string
             }
@@ -2432,6 +2442,7 @@ export type SessionsHistoryOutput = {
               readonly system?: string
               readonly tools?: { readonly [x: string]: boolean }
               readonly execution?: {
+                readonly interactive?: boolean
                 readonly maxTurns?: number
                 readonly maxBudgetUsd?: number
                 readonly taskBudget?: number
@@ -2445,6 +2456,7 @@ export type SessionsHistoryOutput = {
             }
             readonly delivery: "steer" | "queue"
           }
+          readonly interactive?: boolean
         }
       }
     | {
@@ -2461,6 +2473,7 @@ export type SessionsHistoryOutput = {
             readonly childID: string
             readonly source: {
               readonly parentSessionID: string
+              readonly senderSessionID?: string
               readonly assistantMessageID: string
               readonly toolCallID: string
             }
@@ -2470,7 +2483,11 @@ export type SessionsHistoryOutput = {
             readonly description: string
             readonly agent: string
             readonly parentAgent?: string
+            readonly reportTo?: { readonly sessionID: string; readonly taskID?: string }
             readonly query: {
+              readonly interactive?: boolean
+              readonly background?: boolean
+              readonly name?: string
               readonly contextMode?: "fresh" | "fork"
               readonly maxTurns?: number
               readonly maxOutputTokens?: number
@@ -2479,6 +2496,7 @@ export type SessionsHistoryOutput = {
             readonly state: "preparing" | "running" | "closing" | "settled"
             readonly outcome?: {
               readonly status: "completed" | "failed" | "cancelled"
+              readonly cancellationSource?: "agent" | "user"
               readonly reason: string
               readonly resultMessageID?: string
               readonly text?: string
@@ -2533,6 +2551,7 @@ export type SessionsHistoryOutput = {
                 readonly system?: string
                 readonly tools?: { readonly [x: string]: boolean }
                 readonly execution?: {
+                  readonly interactive?: boolean
                   readonly maxTurns?: number
                   readonly maxBudgetUsd?: number
                   readonly taskBudget?: number
@@ -2559,6 +2578,7 @@ export type SessionsHistoryOutput = {
             readonly childID: string
             readonly source: {
               readonly parentSessionID: string
+              readonly senderSessionID?: string
               readonly assistantMessageID: string
               readonly toolCallID: string
             }
@@ -2598,6 +2618,7 @@ export type SessionsHistoryOutput = {
               readonly system?: string
               readonly tools?: { readonly [x: string]: boolean }
               readonly execution?: {
+                readonly interactive?: boolean
                 readonly maxTurns?: number
                 readonly maxBudgetUsd?: number
                 readonly taskBudget?: number
@@ -2625,6 +2646,7 @@ export type SessionsHistoryOutput = {
           readonly taskID: string
           readonly outcome: {
             readonly status: "completed" | "failed" | "cancelled"
+            readonly cancellationSource?: "agent" | "user"
             readonly reason: string
             readonly resultMessageID?: string
             readonly text?: string
@@ -2691,6 +2713,7 @@ export type SessionsHistoryOutput = {
               readonly system?: string
               readonly tools?: { readonly [x: string]: boolean }
               readonly execution?: {
+                readonly interactive?: boolean
                 readonly maxTurns?: number
                 readonly maxBudgetUsd?: number
                 readonly taskBudget?: number
@@ -3241,6 +3264,7 @@ export type SessionsEventsOutput =
           readonly system?: string
           readonly tools?: { readonly [x: string]: boolean }
           readonly execution?: {
+            readonly interactive?: boolean
             readonly maxTurns?: number
             readonly maxBudgetUsd?: number
             readonly taskBudget?: number
@@ -3302,6 +3326,7 @@ export type SessionsEventsOutput =
           readonly system?: string
           readonly tools?: { readonly [x: string]: boolean }
           readonly execution?: {
+            readonly interactive?: boolean
             readonly maxTurns?: number
             readonly maxBudgetUsd?: number
             readonly taskBudget?: number
@@ -3321,6 +3346,7 @@ export type SessionsEventsOutput =
           readonly childID: string
           readonly source: {
             readonly parentSessionID: string
+            readonly senderSessionID?: string
             readonly assistantMessageID: string
             readonly toolCallID: string
           }
@@ -3360,6 +3386,7 @@ export type SessionsEventsOutput =
             readonly system?: string
             readonly tools?: { readonly [x: string]: boolean }
             readonly execution?: {
+              readonly interactive?: boolean
               readonly maxTurns?: number
               readonly maxBudgetUsd?: number
               readonly taskBudget?: number
@@ -3373,6 +3400,7 @@ export type SessionsEventsOutput =
           }
           readonly delivery: "steer" | "queue"
         }
+        readonly interactive?: boolean
       }
     }
   | {
@@ -3389,6 +3417,7 @@ export type SessionsEventsOutput =
           readonly childID: string
           readonly source: {
             readonly parentSessionID: string
+            readonly senderSessionID?: string
             readonly assistantMessageID: string
             readonly toolCallID: string
           }
@@ -3398,7 +3427,11 @@ export type SessionsEventsOutput =
           readonly description: string
           readonly agent: string
           readonly parentAgent?: string
+          readonly reportTo?: { readonly sessionID: string; readonly taskID?: string }
           readonly query: {
+            readonly interactive?: boolean
+            readonly background?: boolean
+            readonly name?: string
             readonly contextMode?: "fresh" | "fork"
             readonly maxTurns?: number
             readonly maxOutputTokens?: number
@@ -3407,6 +3440,7 @@ export type SessionsEventsOutput =
           readonly state: "preparing" | "running" | "closing" | "settled"
           readonly outcome?: {
             readonly status: "completed" | "failed" | "cancelled"
+            readonly cancellationSource?: "agent" | "user"
             readonly reason: string
             readonly resultMessageID?: string
             readonly text?: string
@@ -3461,6 +3495,7 @@ export type SessionsEventsOutput =
               readonly system?: string
               readonly tools?: { readonly [x: string]: boolean }
               readonly execution?: {
+                readonly interactive?: boolean
                 readonly maxTurns?: number
                 readonly maxBudgetUsd?: number
                 readonly taskBudget?: number
@@ -3483,6 +3518,7 @@ export type SessionsEventsOutput =
           readonly childID: string
           readonly source: {
             readonly parentSessionID: string
+            readonly senderSessionID?: string
             readonly assistantMessageID: string
             readonly toolCallID: string
           }
@@ -3522,6 +3558,7 @@ export type SessionsEventsOutput =
             readonly system?: string
             readonly tools?: { readonly [x: string]: boolean }
             readonly execution?: {
+              readonly interactive?: boolean
               readonly maxTurns?: number
               readonly maxBudgetUsd?: number
               readonly taskBudget?: number
@@ -3549,6 +3586,7 @@ export type SessionsEventsOutput =
         readonly taskID: string
         readonly outcome: {
           readonly status: "completed" | "failed" | "cancelled"
+          readonly cancellationSource?: "agent" | "user"
           readonly reason: string
           readonly resultMessageID?: string
           readonly text?: string
@@ -3615,6 +3653,7 @@ export type SessionsEventsOutput =
             readonly system?: string
             readonly tools?: { readonly [x: string]: boolean }
             readonly execution?: {
+              readonly interactive?: boolean
               readonly maxTurns?: number
               readonly maxBudgetUsd?: number
               readonly taskBudget?: number
@@ -4113,6 +4152,7 @@ export type SessionsMessageOutput = {
         readonly system?: string
         readonly tools?: { readonly [x: string]: boolean }
         readonly execution?: {
+          readonly interactive?: boolean
           readonly maxTurns?: number
           readonly maxBudgetUsd?: number
           readonly taskBudget?: number
@@ -4335,6 +4375,7 @@ export type MessagesListOutput = {
         readonly system?: string
         readonly tools?: { readonly [x: string]: boolean }
         readonly execution?: {
+          readonly interactive?: boolean
           readonly maxTurns?: number
           readonly maxBudgetUsd?: number
           readonly taskBudget?: number

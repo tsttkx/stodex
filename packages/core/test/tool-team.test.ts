@@ -11,6 +11,7 @@ import { SessionStore } from "../src/session/store"
 import { TeamStore } from "../src/team-store"
 import { TaskStore } from "../src/task-store"
 import { ToolRegistry } from "../src/tool/registry"
+import { Tool } from "../src/tool/tool"
 import { TeamCreateTool } from "../src/tool/team"
 import { TeamDeleteTool } from "../src/tool/team-delete"
 import { SendMessageTool } from "../src/tool/send-message"
@@ -35,9 +36,14 @@ const sessionStore = Layer.succeed(
 )
 
 describe("Claude Team tools", () => {
-  test("creates one team, writes SendMessage mailbox records, and rejects duplicate leadership", async () => {
+  test("creates one team, dispatches SendMessage callbacks, and rejects duplicate leadership", async () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+    const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
+      deliveries.push(input)
+      return { inputID: `message-${deliveries.length}` }
+    })
     const layer = AppNodeBuilder.build(
       LayerNode.group([
         ToolRegistry.node,
@@ -62,6 +68,7 @@ describe("Claude Team tools", () => {
         const created = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-create", name: "TeamCreate", input: { team_name: "alpha" } },
         })
         expect(Schema.decodeUnknownSync(TeamCreateTool.Output)(created.output?.structured).team_name).toBe("alpha")
@@ -71,7 +78,7 @@ describe("Claude Team tools", () => {
             agentId: "worker-1",
             name: "worker-1",
             agentType: "general",
-            sessionID: "worker-1",
+            sessionID: workerSessionID,
             cwd: tmp.path,
             joinedAt: Date.now(),
             status: "active",
@@ -80,6 +87,7 @@ describe("Claude Team tools", () => {
         const sent = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: {
             type: "tool-call",
             id: "send-message",
@@ -88,10 +96,11 @@ describe("Claude Team tools", () => {
           },
         })
         expect(Schema.decodeUnknownSync(SendMessageTool.Output)(sent.output?.structured).target).toBe("worker-1")
-        expect(yield* teams.listMessages({ teamName: "alpha", recipient: "worker-1" })).toHaveLength(1)
+        expect(deliveries).toMatchObject([{ targetSessionID: workerSessionID, message: "Please inspect the parser" }])
         const shutdown = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: {
             type: "tool-call",
             id: "shutdown-request",
@@ -101,8 +110,8 @@ describe("Claude Team tools", () => {
         })
         const shutdownOutput = Schema.decodeUnknownSync(SendMessageTool.Output)(shutdown.output?.structured)
         expect(shutdownOutput.request_id).toMatch(/^shutdown-/)
-        const mailbox = yield* teams.listMessages({ teamName: "alpha", recipient: "worker-1" })
-        expect(JSON.parse(mailbox[1]!.text)).toMatchObject({
+        expect(deliveries[1]?.type).toBe("shutdown_request")
+        expect(JSON.parse(deliveries[1]!.message)).toMatchObject({
           type: "shutdown_request",
           requestId: shutdownOutput.request_id,
         })
@@ -110,6 +119,7 @@ describe("Claude Team tools", () => {
         const duplicate = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-create-2", name: "TeamCreate", input: { team_name: "beta" } },
         })
         expect(duplicate.result.type).toBe("error")
@@ -120,6 +130,11 @@ describe("Claude Team tools", () => {
   test("broadcast excludes sender and TeamDelete waits for stopped members", async () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+    const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
+      deliveries.push(input)
+      return { inputID: `message-${deliveries.length}` }
+    })
     const layer = AppNodeBuilder.build(
       LayerNode.group([
         ToolRegistry.node,
@@ -146,6 +161,7 @@ describe("Claude Team tools", () => {
         yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-create", name: "TeamCreate", input: { team_name: "alpha" } },
         })
         yield* teams.addMember({
@@ -154,7 +170,7 @@ describe("Claude Team tools", () => {
             agentId: "worker-1",
             name: "worker-1",
             agentType: "general",
-            sessionID: "worker-1",
+            sessionID: workerSessionID,
             cwd: tmp.path,
             joinedAt: Date.now(),
             status: "stopped",
@@ -174,7 +190,7 @@ describe("Claude Team tools", () => {
             agentId: "worker-2",
             name: "worker-2",
             agentType: "general",
-            sessionID: "worker-2",
+            sessionID: "ses_team_worker_2",
             cwd: tmp.path,
             joinedAt: Date.now(),
             status: "active",
@@ -183,6 +199,7 @@ describe("Claude Team tools", () => {
         const broadcast = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: {
             type: "tool-call",
             id: "broadcast",
@@ -191,13 +208,13 @@ describe("Claude Team tools", () => {
           },
         })
         expect(Schema.decodeUnknownSync(SendMessageTool.Output)(broadcast.output?.structured).recipients).toEqual([
-          "worker-1",
           "worker-2",
         ])
-        expect(yield* teams.listMessages({ teamName: "alpha", recipient: "team-lead" })).toEqual([])
+        expect(deliveries.map((delivery) => delivery.targetSessionID)).toEqual([SessionSchema.ID.make("ses_team_worker_2")])
         const deleted = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-delete", name: "TeamDelete", input: {} },
         })
         expect(Schema.decodeUnknownSync(TeamDeleteTool.Output)(deleted.output?.structured).success).toBe(false)
@@ -205,6 +222,7 @@ describe("Claude Team tools", () => {
         const removed = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-delete-2", name: "TeamDelete", input: {} },
         })
         expect(Schema.decodeUnknownSync(TeamDeleteTool.Output)(removed.output?.structured).success).toBe(true)
@@ -214,9 +232,14 @@ describe("Claude Team tools", () => {
     )
   })
 
-  test("approved shutdown interrupts the approving child session after mailbox delivery", async () => {
+  test("approved shutdown interrupts the approving child session after the message callback accepts delivery", async () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+    const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
+      deliveries.push(input)
+      return { inputID: `message-${deliveries.length}` }
+    })
     const interrupted: SessionSchema.ID[] = []
     const execution = SessionExecution.Service.of({
       summarize: () => Effect.die("unused"),
@@ -245,6 +268,7 @@ describe("Claude Team tools", () => {
         yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: { type: "tool-call", id: "team-create", name: "TeamCreate", input: { team_name: "alpha" } },
         })
         yield* teams.addMember({
@@ -262,6 +286,7 @@ describe("Claude Team tools", () => {
         const result = yield* settleTool(registry, {
           sessionID: workerSessionID,
           ...toolIdentity,
+          sendTeamMessage,
           call: {
             type: "tool-call",
             id: "shutdown-response",
@@ -275,7 +300,7 @@ describe("Claude Team tools", () => {
         expect(Schema.decodeUnknownSync(SendMessageTool.Output)(result.output?.structured).success).toBe(true)
         yield* Effect.sleep("10 millis")
         expect(interrupted).toEqual([workerSessionID])
-        expect(yield* teams.listMessages({ teamName: "alpha", recipient: "team-lead" })).toHaveLength(1)
+        expect(deliveries).toMatchObject([{ targetSessionID: sessionID, type: "shutdown_response" }])
       }).pipe(Effect.provide(layer)),
     )
   })

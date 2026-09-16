@@ -50,6 +50,9 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     readonly prompt: Prompt
     readonly delivery: Delivery
     readonly metadata?: Record<string, unknown>
+    /** Trusted internal input provenance, persisted with admission and restored on promotion. */
+    readonly provenance?: Record<string, unknown>
+    readonly interactive?: boolean
   },
 ) {
   const existing = yield* find(db, input.id)
@@ -64,6 +67,8 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
         timestamp,
         prompt: input.prompt,
         delivery: input.delivery,
+        ...(input.provenance ? { metadata: input.provenance } : {}),
+        ...(input.interactive === undefined ? {} : { interactive: input.interactive }),
       },
       { metadata: input.metadata },
     )
@@ -283,9 +288,9 @@ const publish = Effect.fn("SessionInput.publish")(function* (
 ) {
   for (const row of rows) {
     const id = SessionMessage.ID.make(row.id)
-    // Only ordinary progress admissions carry trusted sender metadata. Read the
+    // Agent and Team admissions carry trusted sender metadata. Read the
     // durable event; prompt text and process-local event metadata are not provenance.
-    const admission = id.startsWith("msg_agent_progress_")
+    const admission = id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_")
       ? yield* db
           .select({ data: EventTable.data })
           .from(EventTable)
@@ -305,9 +310,13 @@ const publish = Effect.fn("SessionInput.publish")(function* (
     const metadata =
       admission?.data.messageID === id &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata) &&
-      admission.data.metadata.ordinaryTaskProgress === true &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.origin) &&
-      admission.data.metadata.origin.kind === "agent-message"
+      ((admission.data.metadata.ordinaryTaskProgress === true && admission.data.metadata.origin.kind === "agent-message") ||
+        (id.startsWith("msg_team_") &&
+          ((admission.data.metadata.origin.kind === "team-message" &&
+            Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.teamMessage)) ||
+            (["team-task", "task-notification"].includes(String(admission.data.metadata.origin.kind)) &&
+              Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.teamTask)))))
         ? admission.data.metadata
         : undefined
     yield* events

@@ -16,10 +16,11 @@ export type Info = {
   output?: string
   exitCode?: number
   error?: string
+  cancellationSource?: "agent" | "user"
   metadata?: Record<string, unknown>
   settlement?: {
     state: "pending" | "failed"
-    /** Local candidate until resolve succeeds; status remains running until commit. */
+    /** The reconciled outcome; delivery can remain pending after work is terminal. */
     chosenStatus: Exclude<Status, "running">
     error?: string
   }
@@ -30,7 +31,7 @@ export type Settlement = {
   resolve?: (candidate: Readonly<Info>) => Effect.Effect<Readonly<Info>, unknown>
   /** Also runs after failed resolution; successful cleanup is not repeated. */
   cleanup?: (chosen: Readonly<Info>) => Effect.Effect<void, unknown>
-  /** Must be idempotent: retries commit the same resolved result, never new work. */
+  /** Runs after terminal status is published. Retries deliver the same result, never new work. */
   persist: (chosen: Readonly<Info>) => Effect.Effect<void, unknown>
 }
 
@@ -105,7 +106,7 @@ export type StartInput = {
   onPromote?: Effect.Effect<void>
   onCancel?: Effect.Effect<void>
   onComplete?: (info: Info) => Effect.Effect<void>
-  /** Opt-in commit barrier; ordinary jobs retain their existing completion order. */
+  /** Durable task reconciliation and required cleanup precede terminal status; delivery follows it. */
   settlement?: Settlement
   run: Effect.Effect<Result, unknown>
 }
@@ -138,7 +139,7 @@ export interface Interface {
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly waitForPromotion: (id: string) => Effect.Effect<Info>
   readonly promote: (id: string) => Effect.Effect<Info | undefined>
-  readonly cancel: (id: string) => Effect.Effect<Info | undefined>
+  readonly cancel: (id: string, source?: "agent" | "user") => Effect.Effect<Info | undefined>
   /** Retries settlement of the same chosen result without restarting work. */
   readonly retrySettlement: (id: string) => Effect.Effect<Info | undefined>
   readonly forget: (id: string) => Effect.Effect<void>
@@ -224,6 +225,17 @@ export const make = Effect.gen(function* () {
         yield* mark("cleaned")
       }
     }).pipe(Effect.interruptible, Effect.exit)
+    if (Exit.isSuccess(resolution) && Exit.isSuccess(cleanup)) {
+      // CCB LocalAgentTask completes before enqueueAgentNotification. Keep the
+      // durable winner and required cleanup, but do not report delivery as work.
+      const terminal = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
+        const current = jobs.get(id)
+        if (current?.token !== token || current.settlement?.observed !== settlement.observed) return [{}, jobs]
+        const next = { ...current, info: { ...chosen, metadata: current.info.metadata }, onCancel: undefined }
+        return [{ info: snapshot(next), done: current.done }, new Map(jobs).set(id, next)]
+      })
+      if (terminal.info && terminal.done) yield* Deferred.succeed(terminal.done, terminal.info)
+    }
     const exit = Exit.isFailure(resolution) ? resolution : Exit.isFailure(cleanup) ? cleanup
       : yield* Effect.suspend(() => handlers.persist({ ...chosen })).pipe(Effect.interruptible, Effect.exit)
     const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
@@ -240,7 +252,7 @@ export const make = Effect.gen(function* () {
       }
       const next = {
         ...current,
-        info: chosen,
+        info: { ...chosen, metadata: current.info.metadata },
         onCancel: undefined,
         onComplete: undefined,
         // Keep the identity marker while releasing callbacks and the chosen copy.
@@ -503,17 +515,19 @@ export const make = Effect.gen(function* () {
   const wait: Interface["wait"] = Effect.fn("BackgroundJob.wait")(function* (input) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(input.id)
     if (!job) return { timedOut: false }
-    if (job.info.status !== "running") return { info: snapshot(job), timedOut: false }
     const result = (info: Info | undefined, timedOut: boolean): WaitResult => ({
       info,
       timedOut,
       ...(info?.settlement?.state === "failed" ? { settlementError: info.settlement.error } : {}),
     })
+    if (job.info.status !== "running") return result(snapshot(job), false)
     if (job.settlement?.error !== undefined) return result(snapshot(job), false)
-    const done = job.settlement?.observed ?? job.done
-    if (input.timeout === undefined) return result(yield* Deferred.await(done), false)
+    const done = job.settlement
+      ? Effect.raceFirst(Deferred.await(job.done), Deferred.await(job.settlement.observed))
+      : Deferred.await(job.done)
+    if (input.timeout === undefined) return result(yield* done, false)
     if (input.timeout <= 0) return { info: snapshot(job), timedOut: true }
-    const info = yield* Deferred.await(done).pipe(Effect.timeoutOption(input.timeout))
+    const info = yield* done.pipe(Effect.timeoutOption(input.timeout))
     if (info._tag === "Some") return result(info.value, false)
     return result(yield* get(input.id), true)
   })
@@ -552,7 +566,7 @@ export const make = Effect.gen(function* () {
     return result.info
   })
 
-  const cancelSettlement = Effect.fn("BackgroundJob.cancelSettlement")((id: string) =>
+  const cancelSettlement = Effect.fn("BackgroundJob.cancelSettlement")((id: string, source: "agent" | "user") =>
     Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
       const completed_at = yield* Clock.currentTimeMillis
       const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
@@ -567,15 +581,18 @@ export const make = Effect.gen(function* () {
           settlement: { ...job.settlement, processing: true, chosen: {
             ...job.info,
             status: "cancelled" as const,
+            cancellationSource: source,
             completed_at,
             ...(job.output ? { output: job.output.text } : {}),
           } },
         }
-        return [{ info: snapshot(next), settlement: { token: job.token, observed: job.settlement.observed } }, new Map(jobs).set(id, next)]
+        return [{ info: snapshot(next), done: job.done, settlement: { token: job.token, observed: job.settlement.observed } }, new Map(jobs).set(id, next)]
       })
       if (!result.settlement) return result.info
       yield* launchSettlement(id, result.settlement.token)
-      return yield* restore(Deferred.await(result.settlement.observed))
+      return yield* restore(result.done
+        ? Effect.raceFirst(Deferred.await(result.done), Deferred.await(result.settlement.observed))
+        : Deferred.await(result.settlement.observed))
     })),
   )
 
@@ -600,7 +617,7 @@ export const make = Effect.gen(function* () {
     })),
   )
 
-  const cancel: Interface["cancel"] = Effect.fn("BackgroundJob.cancel")(function* (id) {
+  const cancel: Interface["cancel"] = Effect.fn("BackgroundJob.cancel")(function* (id, source = "user") {
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
       const job = jobs.get(id)
@@ -615,6 +632,7 @@ export const make = Effect.gen(function* () {
         info: {
           ...job.info,
           status: "cancelled" as const,
+          cancellationSource: source,
           completed_at,
         },
       }
@@ -624,7 +642,7 @@ export const make = Effect.gen(function* () {
         new Map(jobs).set(id, next),
       ]
     })
-    if (result.guarded) return yield* cancelSettlement(id)
+    if (result.guarded) return yield* cancelSettlement(id, source)
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     if (result.scope) yield* Scope.close(result.scope, Exit.void)
     if (result.onCancel) yield* result.onCancel

@@ -33,15 +33,17 @@ const layer = Layer.effectDiscard(
         input: Input,
         output: Output,
         toModelOutput: ({ output }) => [{ type: "text", text: output.tasks.length === 0 ? "No tasks found" : output.tasks.map((task) => `#${task.id} [${task.status}] ${task.subject}${task.owner ? ` (${task.owner})` : ""}${task.blockedBy.length > 0 ? ` [blocked by ${task.blockedBy.map((id) => `#${id}`).join(", ")}]` : ""}`).join("\n") }],
-        execute: (_input, context) =>
-          tasks.list(TaskStore.listID(context.sessionID)).pipe(
+        execute: (_input, context) => Effect.gen(function* () {
+          const scope = yield* tasks.forSession(context.sessionID)
+          return yield* tasks.list(scope.listID).pipe(
             Effect.map((all) => {
               const visible = all.filter((task) => !task.metadata?._internal)
               const completed = new Set(visible.filter((task) => task.status === "completed").map((task) => task.id))
               return { tasks: visible.map((task) => ({ id: task.id, subject: task.subject, status: task.status, owner: task.owner, blockedBy: task.blockedBy.filter((id) => !completed.has(id)) })) }
             }),
             Effect.mapError((error) => new ToolFailure({ message: String(error) })),
-          ),
+          )
+        }),
       }),
     }).pipe(Effect.orDie)
   }),

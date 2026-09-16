@@ -2,12 +2,17 @@ export * as TaskStore from "./task-store"
 
 import path from "node:path"
 import { Context, Effect, Layer, Option, Schema } from "effect"
+import { eq } from "drizzle-orm"
+import { Database } from "./database/database"
 import { Global } from "./global"
 import { FSUtil } from "./fs-util"
 import { makeGlobalNode } from "./effect/app-node"
 import { EffectFlock } from "./util/effect-flock"
 import { TaskList } from "@opencode-ai/schema/task-list"
 import { EventV2 } from "./event"
+import { TeamStore } from "./team-store"
+import { SessionSchema } from "./session/schema"
+import { SessionTable } from "./session/sql"
 
 export const Status = TaskList.Status
 export type Status = typeof Status.Type
@@ -15,12 +20,17 @@ export type Status = typeof Status.Type
 export const Info = TaskList.Task
 export type Info = typeof Info.Type
 
-export function listID(sessionID: string) {
-  return process.env.CLAUDE_CODE_TASK_LIST_ID ?? sessionID
+export function listID(sessionID: string, teamName?: string) {
+  return process.env.CLAUDE_CODE_TASK_LIST_ID ?? teamName ?? sessionID
 }
 
 export interface Interface {
+  readonly forSession: (sessionID: string) => Effect.Effect<{ readonly listID: string; readonly team?: TeamStore.Info }>
   readonly create: (input: Omit<Info, "id"> & { readonly listID: string }) => Effect.Effect<Info>
+  readonly createTeam: (
+    input: Omit<Info, "id"> & { readonly listID: string },
+    check: (task: Info) => Effect.Effect<string | undefined>,
+  ) => Effect.Effect<{ readonly task?: Info; readonly error?: string }>
   readonly get: (input: { readonly listID: string; readonly taskID: string }) => Effect.Effect<Info | undefined>
   readonly list: (listID: string) => Effect.Effect<ReadonlyArray<Info>>
   readonly update: (input: {
@@ -28,6 +38,18 @@ export interface Interface {
     readonly taskID: string
     readonly updates: Partial<Omit<Info, "id">>
   }) => Effect.Effect<Info | undefined>
+  readonly updateTeam: (input: {
+    readonly listID: string
+    readonly taskID: string
+    readonly actor: string
+    readonly lead: boolean
+    readonly updates: Partial<Omit<Info, "id">>
+    readonly metadata?: Record<string, unknown>
+    readonly addBlocks?: readonly string[]
+    readonly addBlockedBy?: readonly string[]
+    readonly remove?: boolean
+    readonly expected?: Info
+  }) => Effect.Effect<{ readonly task?: Info; readonly previous?: Info; readonly error?: string; readonly deleted?: boolean }>
   readonly remove: (input: { readonly listID: string; readonly taskID: string }) => Effect.Effect<boolean>
   readonly removeList: (listID: string) => Effect.Effect<boolean>
   readonly clearCompleted: (listID: string) => Effect.Effect<boolean>
@@ -48,6 +70,18 @@ const layer = Layer.effect(
     const global = yield* Global.Service
     const flock = yield* EffectFlock.Service
     const events = yield* EventV2.Service
+    const teams = yield* TeamStore.Service
+    const database = yield* Database.Service
+    const forSession: Interface["forSession"] = Effect.fn("TaskStore.forSession")(function* (sessionID) {
+      const session = yield* database.db.select({ metadata: SessionTable.metadata }).from(SessionTable)
+        .where(eq(SessionTable.id, SessionSchema.ID.make(sessionID))).get().pipe(Effect.orDie)
+      // Legacy workflow children can be registered in a Team. Their task list
+      // and coordinator ownership rules must retain the existing session scope.
+      if (session?.metadata?.staticWorkflow !== undefined || session?.metadata?.dynamicWorkflow !== undefined)
+        return { listID: listID(sessionID) }
+      const team = yield* teams.findBySession(sessionID)
+      return { listID: listID(sessionID, team?.name), ...(team ? { team } : {}) }
+    })
     const withListLock = <A>(listID: string, effect: Effect.Effect<A>) =>
       flock.withLock(effect, `task-list:${sanitize(listID)}`).pipe(Effect.orDie)
 
@@ -90,6 +124,24 @@ const layer = Layer.effect(
       )
     })
 
+    const createTeam: Interface["createTeam"] = Effect.fn("TaskStore.createTeam")(function* (input, check) {
+      const task = yield* withListLock(input.listID, Effect.gen(function* () {
+        const current = yield* list(input.listID)
+        const highest = Math.max(yield* readHighWater(input.listID), current.reduce((value, task) => Math.max(value, Number(task.id) || 0), 0))
+        yield* fs.writeWithDirs(highWaterPath(global.data, input.listID), JSON.stringify(highest + 1)).pipe(Effect.orDie)
+        return { ...input, id: String(highest + 1) }
+      }))
+      // Reserve the ID, then run external hooks without holding the shared list
+      // lock. Other members must not claim work whose creation is still gated.
+      const error = yield* check(task)
+      if (error) return { error }
+      return yield* withListLock(input.listID, Effect.gen(function* () {
+        yield* fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify(task, null, 2)).pipe(Effect.orDie)
+        yield* events.publish(TaskList.Updated, { listID: input.listID })
+        return { task }
+      }))
+    })
+
     const update: Interface["update"] = Effect.fn("TaskStore.update")(function* (input) {
       return yield* withListLock(input.listID,
         Effect.gen(function* () {
@@ -101,6 +153,57 @@ const layer = Layer.effect(
           return next
         }),
       )
+    })
+
+    const updateTeam: Interface["updateTeam"] = Effect.fn("TaskStore.updateTeam")(function* (input) {
+      return yield* withListLock(input.listID, Effect.gen(function* () {
+        const current = yield* readRaw(input.listID, input.taskID)
+        if (!current) return { error: "Task not found" }
+        if (input.expected && JSON.stringify(current) !== JSON.stringify(input.expected))
+          return { error: "Task changed during completion validation; read it again before completing" }
+        // Check ownership and dependencies in the same critical section as the
+        // write: checking the tool's earlier snapshot permits two winners.
+        if (!input.lead && current.owner && current.owner !== input.actor)
+          return { error: `Task is already claimed by owner ${current.owner}` }
+        if (!input.lead && input.updates.owner && input.updates.owner !== input.actor)
+          return { error: "Only the team lead can assign a task to another owner" }
+        const claiming = (!!input.updates.owner && input.updates.owner !== current.owner) ||
+          (input.updates.status === "in_progress" && current.status !== "in_progress")
+        if (!input.lead && current.status === "completed" && claiming)
+          return { error: "Task is already completed and cannot be claimed" }
+        const all = yield* list(input.listID)
+        const blockedBy = [...new Set([...current.blockedBy, ...(input.addBlockedBy ?? [])])]
+        if (claiming && (!input.lead || input.updates.status === "in_progress")) {
+          const unresolved = blockedBy.filter((id) => all.some((task) => task.id === id && task.status !== "completed"))
+          if (unresolved.length) return { error: `Task is blocked by dependencies: ${unresolved.join(", ")}` }
+        }
+        if (input.remove) {
+          yield* fs.remove(taskPath(global.data, input.listID, current.id)).pipe(Effect.orDie)
+          yield* Effect.forEach(all.filter((task) => task.id !== current.id), (task) => {
+            const next = { ...task, blocks: task.blocks.filter((id) => id !== current.id), blockedBy: task.blockedBy.filter((id) => id !== current.id) }
+            if (next.blocks.length === task.blocks.length && next.blockedBy.length === task.blockedBy.length) return Effect.void
+            return fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify(next, null, 2)).pipe(Effect.orDie)
+          }, { discard: true })
+          yield* events.publish(TaskList.Updated, { listID: input.listID })
+          return { previous: current, deleted: true }
+        }
+        const missing = [...(input.addBlocks ?? []), ...(input.addBlockedBy ?? [])].find((id) => !all.some((task) => task.id === id))
+        if (missing) return { error: `Task dependency not found: ${missing}` }
+        if (input.addBlocks?.includes(current.id) || input.addBlockedBy?.includes(current.id))
+          return { error: "A task cannot depend on itself" }
+        const metadata = input.metadata ? { ...(current.metadata ?? {}), ...input.metadata } : undefined
+        if (metadata) Object.keys(metadata).filter((key) => metadata[key] === null).forEach((key) => delete metadata[key])
+        const next = { ...current, ...input.updates, ...(metadata ? { metadata } : {}), id: current.id, blocks: [...new Set([...current.blocks, ...(input.addBlocks ?? [])])], blockedBy }
+        yield* fs.writeWithDirs(taskPath(global.data, input.listID, current.id), JSON.stringify(next, null, 2)).pipe(Effect.orDie)
+        yield* Effect.forEach(all.filter((task) => task.id !== current.id), (task) => {
+          const blocks = input.addBlockedBy?.includes(task.id) ? [...new Set([...task.blocks, current.id])] : task.blocks
+          const blockers = input.addBlocks?.includes(task.id) ? [...new Set([...task.blockedBy, current.id])] : task.blockedBy
+          if (blocks === task.blocks && blockers === task.blockedBy) return Effect.void
+          return fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify({ ...task, blocks, blockedBy: blockers }, null, 2)).pipe(Effect.orDie)
+        }, { discard: true })
+        yield* events.publish(TaskList.Updated, { listID: input.listID })
+        return { previous: current, task: next }
+      }))
     })
 
     const remove: Interface["remove"] = Effect.fn("TaskStore.remove")(function* (input) {
@@ -160,8 +263,8 @@ const layer = Layer.effect(
     })
 
     const get: Interface["get"] = (input) => readRaw(input.listID, input.taskID)
-    return Service.of({ create, get, list, update, remove, removeList, clearCompleted, block })
+    return Service.of({ forSession, create, createTeam, get, list, update, updateTeam, remove, removeList, clearCompleted, block })
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node, EventV2.node] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, FSUtil.node, EffectFlock.node, EventV2.node, TeamStore.node, Database.node] })

@@ -16,6 +16,7 @@ export const Thinking = Schema.Union([
 export type Thinking = typeof Thinking.Type
 
 export const Execution = Schema.Struct({
+  interactive: Schema.Boolean.pipe(optional),
   maxTurns: NonNegativeInt.pipe(optional),
   maxBudgetUsd: Schema.Finite.check(Schema.isGreaterThan(0)).pipe(optional),
   taskBudget: Schema.Int.check(Schema.isGreaterThan(0)).pipe(optional),

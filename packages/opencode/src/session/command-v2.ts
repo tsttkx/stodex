@@ -70,7 +70,7 @@ export function result(
 }
 
 /** Reuse command expansion; only durable admission and execution cross into V2. */
-export function prompt(input: SessionPrompt.PromptInput, services: { current: SessionV2.Interface }) {
+export function prompt(input: SessionPrompt.PromptInput, services: { current: SessionV2.Interface; interactive?: boolean }) {
   return Effect.gen(function* () {
     const sessionID = SessionV2.ID.make(input.sessionID)
     const session = yield* services.current.get(sessionID)
@@ -92,6 +92,7 @@ export function prompt(input: SessionPrompt.PromptInput, services: { current: Se
       })
     const subtask = input.parts.find((part) => part.type === "subtask")
     const prompt: PromptInput.Prompt = {
+      ...(services.interactive === undefined ? {} : { execution: { interactive: services.interactive } }),
       text:
         input.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n") ||
         (subtask ? `/${subtask.command ?? subtask.agent}` : ""),

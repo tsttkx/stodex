@@ -128,13 +128,12 @@ describe("TaskOutput durable ordinary Task recovery", () => {
         sessionID: first.task.source.parentSessionID, ...toolIdentity,
         call: { type: "tool-call", id: "stop-saved-task", name: "TaskStop", input: { task_id: first.task.taskID } },
       })
-      if (first.task.state === "settled") {
+      if (first.task.outcome) {
         expect(result.output?.structured).toEqual({ task_id: first.task.taskID, stopped: false })
         expect(result.result).toEqual({ type: "text", value: expect.stringContaining("No live execution was stopped") })
       } else {
         expect(result.result).toEqual({ type: "error", value: expect.stringContaining("no live execution owner") })
         expect(result.result.value).toContain("remains unsettled")
-        if (state === "settlement_failed") expect(result.result.value).toContain("Saved settlement failed")
         expect(result.output).toBeUndefined()
       }
       expect(yield* ctx.jobs.list()).toEqual([])
@@ -182,23 +181,24 @@ describe("TaskOutput durable ordinary Task recovery", () => {
           sessionID: first.task.source.parentSessionID, ...toolIdentity,
           call: { type: "tool-call", id: `recovered-${block}`, name: "TaskOutput", input: { task_id: first.task.taskID, block, timeout: 1 } },
         })
-        if (first.task.state === "settled") {
+        if (first.task.outcome) {
           expect(result.output?.structured).toMatchObject({
             retrieval_status: "success", task: { task_id: first.task.taskID, task_type: "local_agent",
-              status: state === "cancelled" ? "killed" : state, description: "Review parser", output: "Saved parser report",
+              status: first.task.outcome.status === "cancelled" ? "killed" : first.task.outcome.status, description: "Review parser", output: "Saved parser report",
               result: "Saved parser report", prompt: "Inspect the parser and return its report.",
-              ...(state === "failed" ? { error: "provider-failed" } : {}) },
+              ...(state === "failed" ? { error: "provider-failed" } : {}),
+              ...(state === "settlement_failed" ? { error: expect.stringContaining("Saved settlement failed") } : {}) },
           })
           expect(result.result).toEqual({ type: "text", value: expect.stringContaining("Saved parser report") })
         }
-        if (first.task.state !== "settled" && !block) {
+        if (!first.task.outcome && !block) {
           expect(result.output?.structured).toMatchObject({ retrieval_status: "not_ready", task: {
             status: state === "closing" ? "settling" : state,
             error: state === "settlement_failed" ? "Saved settlement failed" : expect.stringContaining("No live execution owner"),
           } })
           expect((result.output?.structured as { task: object }).task).not.toHaveProperty("result")
         }
-        if (first.task.state !== "settled" && block)
+        if (!first.task.outcome && block)
           expect(result.result).toEqual({ type: "error", value: expect.stringContaining("remains unsettled") })
       }
       expect(yield* ctx.jobs.list()).toEqual([])

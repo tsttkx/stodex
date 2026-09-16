@@ -128,6 +128,7 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
     color: info.color,
     steps: info.steps,
     memory: info.memory,
+    background: info.background,
     disabled: info.disable,
     permissions: permissions(info.permission),
   }
