@@ -1,0 +1,466 @@
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { mkdir } from "node:fs/promises"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { LLMClient, LLMEvent, LLMResponse, Model } from "@opencode-ai/llm"
+import { route } from "@opencode-ai/llm/protocols/openai-chat"
+import { AgentV2 } from "../src/agent"
+import { AppNodeBuilder } from "../src/effect/app-node-builder"
+import { LayerNodePlatform } from "../src/effect/app-node-platform"
+import { LayerNode } from "../src/effect/layer-node"
+import { Global } from "../src/global"
+import { Git } from "../src/git"
+import { Database } from "../src/database/database"
+import { EventV2 } from "../src/event"
+import { LocationServiceMap } from "../src/location-service-map"
+import { ModelV2 } from "../src/model"
+import { ProviderV2 } from "../src/provider"
+import { QuestionV2 } from "../src/question"
+import { AbsolutePath } from "../src/schema"
+import { SessionV2 } from "../src/session"
+import { AgentView } from "../src/session/agent-view"
+import { AgentHost } from "../src/session/agent-host"
+import { SessionCopy } from "../src/session/copy"
+import { SessionEvent } from "../src/session/event"
+import { SessionMessage } from "../src/session/message"
+import { SessionInput } from "../src/session/input"
+import { Prompt } from "../src/session/prompt"
+import { SessionSchema } from "../src/session/schema"
+import { SessionStore } from "../src/session/store"
+import { SessionExecution } from "../src/session/execution"
+import { SessionExecutionLocal } from "../src/session/execution/local"
+import { SessionRunnerModel } from "../src/session/runner/model"
+import { Snapshot } from "../src/snapshot"
+import { SystemContextBuiltIns } from "../src/system-context/builtins"
+import { tmpdir } from "./fixture/tmpdir"
+
+const final: LLMEvent[] = [
+  LLMEvent.stepStart({ index: 0 }),
+  LLMEvent.textStart({ id: "answer" }),
+  LLMEvent.textDelta({ id: "answer", text: "ACTUAL_FINISHED" }),
+  LLMEvent.textEnd({ id: "answer" }),
+  LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+  LLMEvent.finish({ reason: "stop" }),
+]
+
+test("Agent View uses the live runner and questions, survives detach, and preserves history when hidden", async () => {
+  await using temp = await tmpdir()
+  const config = path.join(temp.path, "config")
+  await mkdir(config)
+  await Bun.write(
+    path.join(config, "stodex.json"),
+    JSON.stringify({ autoMemoryEnabled: false, autoDreamEnabled: false }),
+  )
+  const started = Deferred.makeUnsafe<void>()
+  const release = Deferred.makeUnsafe<void>()
+  const calls: string[] = []
+  const hostState = {
+    connections: [] as AgentHost.Connection[],
+    failStop: false,
+    stopped: [] as string[],
+    retained: [] as boolean[],
+    url: undefined as string | undefined,
+  }
+  const model = Model.make({ id: "agent-view-test", provider: "controlled", route })
+  await Effect.gen(function* () {
+    const sessions = yield* SessionV2.Service
+    const view = yield* AgentView.Service
+    const locations = yield* LocationServiceMap.Service
+    const events = yield* EventV2.Service
+    const session = yield* sessions.create({
+      title: "background-one",
+      agent: AgentV2.ID.make("build"),
+      location: { directory: AbsolutePath.make(temp.path) },
+      metadata: {
+        keepMe: 123,
+        agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false },
+      },
+    })
+    expect((yield* view.status(session.id)).status).toBe("idle")
+    yield* sessions.prompt({ sessionID: session.id, prompt: { text: "run once" } })
+    yield* Deferred.await(started)
+    expect((yield* view.status(session.id)).status).toBe("working")
+    yield* sessions.closeRuntime(session.id)
+    expect((yield* sessions.active).has(session.id)).toBe(true)
+    expect(calls).toHaveLength(1)
+    const questions = yield* Effect.gen(function* () {
+      return yield* QuestionV2.Service
+    }).pipe(Effect.provide(locations.get(session.location).pipe(Layer.orDie)))
+    const ask = yield* questions
+      .ask({
+        sessionID: session.id,
+        questions: [
+          {
+            header: "Review",
+            question: "Continue?",
+            options: [{ label: "Continue", description: "Continue the task" }],
+          },
+        ],
+      })
+      .pipe(Effect.forkScoped)
+    const pending = yield* Effect.gen(function* () {
+      const values = yield* questions.list()
+      if (!values[0]) {
+        yield* Effect.yieldNow
+        return undefined
+      }
+      return values[0]
+    }).pipe(Effect.repeat({ until: (value) => value !== undefined }))
+    expect((yield* view.status(session.id)).status).toBe("needs_input")
+    expect((yield* view.requests(session.id)).questions[0]?.id).toBe(pending!.id)
+    yield* view.answer(session.id, { kind: "question", requestID: pending!.id, answers: [["Continue"]] })
+    yield* Fiber.join(ask)
+    expect(
+      (yield* view
+        .answer(session.id, { kind: "question", requestID: pending!.id, answers: [["Continue"]] })
+        .pipe(Effect.flip)).message,
+    ).toContain("no longer pending")
+    for (const force of [false, true]) {
+      const closing = yield* sessions.create({
+        agent: AgentV2.ID.make("build"),
+        location: session.location,
+        metadata: force
+          ? { agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false } }
+          : {},
+      })
+      const before = calls.length
+      yield* sessions.prompt({ sessionID: closing.id, prompt: { text: "stop this request" } })
+      yield* Effect.yieldNow.pipe(Effect.repeat({ until: () => calls.length > before }))
+      if (force)
+        hostState.connections = [
+          {
+            sessionID: closing.id,
+            hostID: "self",
+            pid: process.pid,
+            url: "http://127.0.0.1:1",
+            headers: {},
+            directory: temp.path,
+            version: "test",
+            background: true,
+          },
+        ]
+      if (force) yield* view.update({ sessionID: closing.id, removed: true })
+      if (!force) yield* sessions.closeRuntime(closing.id, { force })
+      expect((yield* sessions.active).has(closing.id)).toBe(false)
+      expect((yield* sessions.active).has(session.id)).toBe(true)
+      if (force) {
+        expect(hostState.retained).toEqual([false])
+        expect(hostState.stopped).toEqual([])
+        hostState.connections = []
+      }
+    }
+    yield* Deferred.succeed(release, undefined)
+    yield* sessions.wait(session.id)
+    expect((yield* view.status(session.id)).status).toBe("completed")
+    expect(calls).toHaveLength(3)
+    yield* view.update({ sessionID: session.id, title: "renamed", pinned: true })
+    expect((yield* view.status(session.id)).pinned).toBe(true)
+    expect((yield* view.status(session.id)).title).toBe("renamed")
+    expect((yield* sessions.get(session.id)).metadata?.keepMe).toBe(123)
+    const before = (yield* sessions.messages({ sessionID: session.id })).length
+    expect(yield* view.list()).toHaveLength(1)
+    expect((yield* view.list())[0]?.status).toBe("completed")
+    expect((yield* view.peek(session.id)).info.status).toBe("completed")
+    yield* view.update({ sessionID: session.id, removed: true })
+    expect(yield* view.list()).toHaveLength(0)
+    expect((yield* sessions.messages({ sessionID: session.id })).length).toBe(before)
+    expect(before).toBeGreaterThan(1)
+    const child = yield* sessions.create({ parentID: session.id, location: session.location })
+    expect((yield* view.status(child.id).pipe(Effect.flip)).message).toContain("independent")
+    const workflow = yield* sessions.create({ location: session.location, metadata: { dynamicWorkflow: {} } })
+    expect((yield* view.status(workflow.id).pipe(Effect.flip)).message).toContain("independent")
+    yield* sessions.create({
+      parentID: session.id,
+      location: { directory: AbsolutePath.make(path.join(temp.path, "removed-worktree")) },
+    })
+    expect((yield* view.status(session.id)).status).toBe("completed")
+    yield* events.publish(SessionEvent.Compaction.Ended, {
+      sessionID: session.id,
+      messageID: SessionMessage.ID.create(),
+      timestamp: yield* DateTime.now,
+      reason: "manual",
+      text: "COPIED_COMPACTION_SUMMARY",
+      recent: "RECENT_CONTEXT",
+    })
+    const history = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+    const copy = yield* SessionCopy.copy(
+      { source: yield* sessions.get(session.id), id: SessionSchema.ID.create() },
+      sessions,
+    )
+    const copied = yield* sessions.messages({ sessionID: copy.id, order: "asc" })
+    expect(copy.parentID).toBeUndefined()
+    expect(copy.tokens.input).toBe(0)
+    expect(copied).toHaveLength(history.length)
+    expect(copied.map((message) => message.id).some((id) => history.some((message) => message.id === id))).toBe(false)
+    expect(copied.find((message) => message.type === "compaction")?.summary).toBe("COPIED_COMPACTION_SUMMARY")
+    expect((yield* sessions.active).has(copy.id)).toBe(false)
+    yield* events.publish(SessionEvent.Synthetic, {
+      sessionID: session.id,
+      messageID: SessionMessage.ID.create(),
+      timestamp: yield* DateTime.now,
+      text: "ORIGINAL_ONLY_LATE_RESULT",
+    })
+    yield* SessionCopy.copy({ source: yield* sessions.get(session.id), id: copy.id }, sessions)
+    expect(yield* sessions.messages({ sessionID: copy.id })).toHaveLength(copied.length)
+    yield* sessions.prompt({ sessionID: copy.id, prompt: { text: "Continue the independent conversation" } })
+    yield* sessions.wait(copy.id)
+    expect(calls).toHaveLength(4)
+    expect(calls.at(-1)).toContain("COPIED_COMPACTION_SUMMARY")
+    expect(calls.at(-1)).not.toContain("ORIGINAL_ONLY_LATE_RESULT")
+    for (const outcome of ["completed", "failed", "interrupted", "new-input", "copied"] as const) {
+      const offline = yield* sessions.create({
+        location: session.location,
+        metadata: {
+          agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false },
+        },
+      })
+      const messageID = SessionMessage.ID.create()
+      yield* events.publish(SessionEvent.Step.Started, {
+        sessionID: offline.id,
+        assistantMessageID: messageID,
+        agent: "build",
+        model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("agent-view-test") },
+        timestamp: yield* DateTime.now,
+      })
+      if (outcome === "failed")
+        yield* events.publish(SessionEvent.Step.Failed, {
+          sessionID: offline.id,
+          assistantMessageID: messageID,
+          error: { type: "unknown", message: "PERSISTED_PROVIDER_FAILURE" },
+          timestamp: yield* DateTime.now,
+        })
+      if (outcome !== "failed" && outcome !== "interrupted")
+        yield* events.publish(SessionEvent.Step.Ended, {
+          sessionID: offline.id,
+          assistantMessageID: messageID,
+          finish: "stop",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          timestamp: yield* DateTime.now,
+        })
+      if (outcome === "new-input")
+        yield* sessions.prompt({ sessionID: offline.id, resume: false, prompt: { text: "Not yet executed" } })
+      const target =
+        outcome === "copied"
+          ? yield* SessionCopy.copy(
+              {
+                source: offline,
+                id: SessionSchema.ID.create(),
+                metadata: { agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false } },
+              },
+              sessions,
+            )
+          : offline
+      const expected =
+        outcome === "interrupted" || outcome === "new-input" ? "stopped" : outcome === "copied" ? "idle" : outcome
+      expect((yield* view.peek(target.id)).info.status).toBe(expected)
+      expect((yield* view.list()).find((item) => item.sessionID === target.id)?.status).toBe(expected)
+      expect((yield* view.peek(target.id)).info.connected).toBe(false)
+      if (outcome === "failed") expect((yield* view.peek(target.id)).info.error).toBe("PERSISTED_PROVIDER_FAILURE")
+    }
+    expect(calls).toHaveLength(4)
+    const remote = yield* sessions.create({
+      location: session.location,
+      metadata: {
+        agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false },
+      },
+    })
+    hostState.connections = [
+      {
+        sessionID: remote.id,
+        hostID: "remote",
+        pid: process.pid + 1,
+        url: "http://127.0.0.1:1",
+        headers: {},
+        directory: temp.path,
+        version: "test",
+        background: true,
+      },
+    ]
+    hostState.failStop = true
+    expect((yield* view.update({ sessionID: remote.id, removed: true }).pipe(Effect.flip)).message).toBe(
+      "HOST_STOP_FAILED",
+    )
+    expect((yield* sessions.get(remote.id)).metadata?.agentView).not.toHaveProperty("removed", true)
+    hostState.failStop = false
+    yield* view.update({ sessionID: remote.id, removed: true })
+    expect(hostState.stopped).toEqual([remote.id, remote.id])
+    expect((yield* sessions.get(remote.id)).metadata?.agentView).toHaveProperty("removed", true)
+    expect(
+      (yield* view
+        .reply({ sessionID: remote.id, messageID: SessionMessage.ID.create(), text: "Do not revive" })
+        .pipe(Effect.flip)).message,
+    ).toContain("removed")
+    expect(calls).toHaveLength(4)
+    const database = yield* Database.Service
+    const received: Array<{ sessionID: SessionSchema.ID; messageID: SessionMessage.ID }> = []
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: async (request) => {
+            const url = new URL(request.url)
+            const target = SessionSchema.ID.make(url.pathname.split("/")[3]!)
+            if (url.pathname.endsWith("/runtime/open")) {
+              await Effect.runPromise(sessions.openRuntime(target))
+              return new Response(null, { status: 204 })
+            }
+            const body = Schema.decodeUnknownSync(Schema.Struct({ id: SessionMessage.ID, prompt: Prompt }))(
+              await request.json(),
+            )
+            await Effect.runPromise(
+              sessions.prompt({ id: body.id, sessionID: target, prompt: body.prompt, resume: false }),
+            )
+            received.push({ sessionID: target, messageID: body.id })
+            return new Response(null, { status: 204 })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.promise(async () => {
+          await server.stop(true)
+        }),
+    )
+    hostState.url = server.url.origin
+    const dispatched = yield* view.dispatch({
+      directory: temp.path,
+      prompt: "DISPATCH_INTERACTIVE",
+      agent: AgentV2.ID.make("build"),
+    })
+    yield* view.reply({
+      sessionID: dispatched.sessionID,
+      messageID: SessionMessage.ID.create(),
+      text: "REPLY_INTERACTIVE",
+    })
+    yield* view.fork({ sessionID: copy.id, prompt: "FORK_INTERACTIVE" })
+    expect(received).toHaveLength(3)
+    for (const input of received) {
+      expect((yield* sessions.get(input.sessionID)).metadata?.interactive).toBe(true)
+      expect((yield* SessionInput.find(database.db, input.messageID))?.prompt.execution?.interactive).toBe(true)
+    }
+    expect(calls).toHaveLength(4)
+    const unavailable = yield* sessions.create({
+      location: session.location,
+      agent: AgentV2.ID.make("build"),
+      model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("unavailable") },
+      metadata: {
+        agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false },
+      },
+    })
+    yield* sessions.prompt({ sessionID: unavailable.id, prompt: { text: "FAIL_BEFORE_PROVIDER" } })
+    yield* sessions.wait(unavailable.id).pipe(Effect.ignore)
+    expect((yield* view.status(unavailable.id)).status).toBe("failed")
+    expect((yield* view.status(unavailable.id)).error).toContain("unavailable")
+    expect((yield* view.peek(unavailable.id)).info.status).toBe("failed")
+    expect((yield* view.list()).find((item) => item.sessionID === unavailable.id)?.status).toBe("failed")
+    expect(calls).toHaveLength(4)
+    yield* sessions.prompt({
+      sessionID: unavailable.id,
+      resume: false,
+      prompt: { text: "NEW_INPUT_CLEARS_THE_OLD_ERROR" },
+    })
+    expect((yield* view.status(unavailable.id)).error).toBeUndefined()
+    yield* sessions.switchModel({
+      sessionID: unavailable.id,
+      model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("agent-view-test") },
+    })
+    yield* sessions.resume(unavailable.id)
+    yield* sessions.wait(unavailable.id)
+    expect((yield* view.status(unavailable.id)).status).toBe("completed")
+    expect((yield* view.status(unavailable.id)).error).toBeUndefined()
+    expect(calls).toHaveLength(5)
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(
+        LayerNode.group([
+          AgentView.node,
+          SessionV2.node,
+          LocationServiceMap.node,
+          Database.node,
+          EventV2.node,
+          SessionStore.node,
+          Git.node,
+        ]),
+        [
+          [Global.node, Global.layerWith({ config, data: path.join(temp.path, "data") })],
+          [
+            AgentHost.node,
+            Layer.succeed(
+              AgentHost.Service,
+              AgentHost.Service.of({
+                list: () => Effect.sync(() => hostState.connections),
+                ensure: (input) =>
+                  Effect.suspend(() =>
+                    hostState.url
+                      ? Effect.succeed({
+                          ...input,
+                          url: hostState.url,
+                          hostID: "http-test",
+                          pid: process.pid,
+                          headers: {},
+                          version: "test",
+                          background: true,
+                        })
+                      : Effect.die("Status and history must not start an execution host"),
+                  ),
+                retain: (_id, background) =>
+                  Effect.sync(() => {
+                    hostState.retained.push(background)
+                  }),
+                stop: (id) =>
+                  Effect.suspend(() => {
+                    hostState.stopped.push(id)
+                    return hostState.failStop
+                      ? Effect.fail(new AgentHost.Error({ message: "HOST_STOP_FAILED" }))
+                      : Effect.void
+                  }),
+              }),
+            ),
+          ],
+          [
+            LayerNodePlatform.llmClient,
+            Layer.succeed(
+              LLMClient.Service,
+              LLMClient.Service.of({
+                prepare: () => Effect.die("Controlled provider"),
+                generate: () => Effect.succeed(LLMResponse.fromEvents(final)!),
+                stream: (request) =>
+                  Stream.unwrap(
+                    Effect.gen(function* () {
+                      calls.push(JSON.stringify(request.messages))
+                      yield* Deferred.succeed(started, undefined)
+                      yield* Deferred.await(release)
+                      return Stream.fromIterable(final)
+                    }),
+                  ),
+              }),
+            ),
+          ],
+          [
+            SessionRunnerModel.node,
+            SessionRunnerModel.layerWith(
+              (session) =>
+                session.model?.id === "unavailable"
+                  ? Effect.fail(
+                      new SessionRunnerModel.ModelUnavailableError({
+                        providerID: ProviderV2.ID.make("controlled"),
+                        modelID: ModelV2.ID.make("unavailable"),
+                      }),
+                    )
+                  : Effect.succeed(model),
+              undefined,
+              () => [],
+            ),
+          ],
+          [SessionExecution.node, SessionExecutionLocal.node],
+          [Snapshot.node, Snapshot.noopLayer],
+          [SystemContextBuiltIns.node, Layer.empty],
+        ],
+      ),
+    ),
+    Effect.scoped,
+    Effect.timeout("45 seconds"),
+    Effect.runPromise,
+  )
+}, 60_000)

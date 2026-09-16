@@ -23,6 +23,7 @@ import { Location } from "@opencode-ai/schema/location"
 import { Revert } from "@opencode-ai/schema/revert"
 import { SessionEvent } from "@opencode-ai/schema/session-event"
 import { TaskList } from "@opencode-ai/schema/task-list"
+import { SessionWorktree } from "@opencode-ai/schema/session-worktree"
 
 const SessionsQueryFields = {
   workspace: Workspace.ID.pipe(Schema.optional),
@@ -264,6 +265,62 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             identifier: "v2.session.resume",
             summary: "Resume session",
             description: "Explicitly run or join the session agent loop and return its execution result.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.enterWorktree", "/api/session/:sessionID/worktree/enter", {
+        params: { sessionID: Session.ID },
+        payload: SessionWorktree.Enter,
+        success: Schema.Struct({ data: SessionWorktree.Result }),
+        error: [SessionNotFoundError, InvalidRequestError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({ identifier: "v2.session.enterWorktree", summary: "Enter a session worktree" }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.exitWorktree", "/api/session/:sessionID/worktree/exit", {
+        params: { sessionID: Session.ID },
+        payload: SessionWorktree.Exit,
+        success: Schema.Struct({ data: SessionWorktree.Result }),
+        error: [SessionNotFoundError, InvalidRequestError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({ identifier: "v2.session.exitWorktree", summary: "Exit a session worktree" }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.openRuntime", "/api/session/:sessionID/runtime/open", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Boolean }),
+        error: [SessionNotFoundError, ServiceUnavailableError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.openRuntime",
+            summary: "Open interactive session runtime",
+            description: "Attach interactive runtime and initialize the enabled Team without executing saved input.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.closeRuntime", "/api/session/:sessionID/runtime/close", {
+        params: { sessionID: Session.ID },
+        query: { force: Schema.Literal("true").pipe(optional) },
+        success: Schema.Struct({ data: Schema.Boolean }),
+        error: [SessionNotFoundError, ServiceUnavailableError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.closeRuntime",
+            summary: "Close interactive session runtime",
+            description:
+              "Stop this lead's Team members and clear runtime configuration while preserving sessions and tasks.",
           }),
         ),
     )

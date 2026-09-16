@@ -278,17 +278,31 @@ function agentInfo(value: AgentV2.Info) {
   return {
     ...value,
     model: value.model && { ...value.model },
+    tools: value.tools && [...value.tools],
+    disallowedTools: value.disallowedTools && [...value.disallowedTools],
+    skills: value.skills && [...value.skills],
+    mcpServers: value.mcpServers?.map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : Object.fromEntries(
+            Object.entries(entry).map(([name, server]) => [
+              name,
+              "command" in server
+                ? { ...server, args: server.args && [...server.args], env: server.env && { ...server.env } }
+                : {
+                    ...server,
+                    headers: server.headers && { ...server.headers },
+                    oauth: server.oauth && { ...server.oauth },
+                  },
+            ]),
+          ),
+    ),
     request: { headers: { ...value.request.headers }, body: { ...value.request.body } },
     permissions: value.permissions.map((permission) => ({ ...permission })),
     hooks:
       value.hooks === undefined
         ? undefined
-        : {
-            Stop: hookMatchers(value.hooks.Stop),
-            PreCompact: hookMatchers(value.hooks.PreCompact),
-            PostCompact: hookMatchers(value.hooks.PostCompact),
-            SessionStart: hookMatchers(value.hooks.SessionStart),
-          },
+        : Object.fromEntries(Object.entries(value.hooks).map(([event, matchers]) => [event, hookMatchers(matchers)])),
   }
 }
 

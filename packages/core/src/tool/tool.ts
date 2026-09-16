@@ -15,6 +15,8 @@ import type { Permission } from "@opencode-ai/schema/permission"
 export interface Context {
   readonly sessionID: SessionSchema.ID
   readonly agent: AgentV2.ID
+  /** The actual model at the provider boundary, including runtime fallback. */
+  readonly model?: ModelV2.Ref
   readonly assistantMessageID: SessionMessage.ID
   readonly toolCallID: string
   readonly tools?: ReadonlyArray<ToolDefinition>
@@ -26,6 +28,8 @@ export interface Context {
   readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
   readonly isMainConversation?: boolean
   readonly subagentPolicy?: SubagentPolicy.Info
+  readonly agentSource?: AgentV2.Interface
+  readonly permissionSource?: PermissionV2.Interface
   /** Process-local Claude teammate shutdown boundary supplied by the runner. */
   readonly interruptSession?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Claude Agent/Task boundary. The runner owns fork construction and permissions. */
@@ -51,14 +55,14 @@ export interface Context {
     readonly targetSessionID: SessionSchema.ID
     readonly message: string
     readonly summary?: string
-    readonly type?: "shutdown_request" | "shutdown_response" | "plan_approval_response"
+    readonly type?: "shutdown_request" | "shutdown_response" | "plan_approval_request" | "plan_approval_response"
     readonly sender: {
       readonly sessionID: SessionSchema.ID
       readonly assistantMessageID: SessionMessage.ID
       readonly toolCallID: string
       readonly agent: AgentV2.ID
     }
-  }) => Effect.Effect<{ readonly inputID: string; readonly taskID?: string }, unknown>
+  }) => Effect.Effect<{ readonly inputID: string; readonly taskID?: string; readonly planApproved?: boolean }, unknown>
 }
 
 export type Progress = {
@@ -88,6 +92,9 @@ export type SpawnInput = {
   readonly agent?: AgentV2.ID
   /** Ordinary named agents start fresh; explicit Fork inherits its parent context. */
   readonly contextMode?: "fresh" | "fork"
+  /** True only after the ordinary Agent call has passed the Team launch conditions. */
+  readonly teammate?: boolean
+  readonly isolation?: "worktree"
   readonly runInBackground?: boolean
   readonly maxTurns?: number
   /** Trusted application adapters may constrain a fork without exposing these options to model tool input. */
@@ -101,11 +108,17 @@ export type SpawnResult =
   | {
       readonly status: "completed"
       readonly ordinary?: true
+      readonly teammate?: true
       readonly inputID?: string
       readonly taskID: string
       readonly agentId: string
       readonly prompt: string
       readonly output: string
+      readonly worktree?: {
+        readonly directory: string
+        readonly retained: boolean
+        readonly backgroundTaskIDs?: ReadonlyArray<string>
+      }
       readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>
       readonly totalToolUseCount: number
       readonly totalDurationMs: number
@@ -126,6 +139,7 @@ export type SpawnResult =
   | {
       readonly status: "async_launched"
       readonly ordinary?: true
+      readonly teammate?: true
       readonly inputID?: string
       readonly taskID: string
       readonly agentId: string
@@ -134,6 +148,11 @@ export type SpawnResult =
       /** Stodex uses TaskOutput rather than Claude's disk output file. */
       readonly outputFile: string
       readonly canReadOutputFile?: boolean
+      readonly worktree?: {
+        readonly directory: string
+        readonly retained: boolean
+        readonly backgroundTaskIDs?: ReadonlyArray<string>
+      }
     }
 
 export type SchemaType<A> = Schema.Codec<A, any, never, never>
@@ -170,6 +189,7 @@ type Config<
   readonly inputJsonSchema?: JsonSchema.JsonSchema
   readonly searchHint?: string
   readonly isMcp?: boolean
+  readonly aliases?: ReadonlyArray<string>
   readonly shouldDefer?: boolean
   readonly alwaysLoad?: boolean
   readonly input: Input
@@ -190,6 +210,7 @@ type Config<
 }
 
 type Runtime = {
+  readonly aliases?: ReadonlyArray<string>
   readonly permission?: string
   readonly definition: (name: string) => ToolDefinition
   readonly settle: (call: ToolCall, context: Context) => Effect.Effect<ToolOutput, ToolFailure>
@@ -205,6 +226,7 @@ export function make<
   const tool = Object.freeze({}) as Definition<Input, Structured>
   const definitions = new Map<string, ToolDefinition>()
   runtimes.set(tool, {
+    aliases: config.aliases,
     definition: (name) => {
       const cached = definitions.get(name)
       if (cached) return cached
@@ -352,6 +374,11 @@ function runtimeOf(tool: AnyTool) {
   const runtime = runtimes.get(tool)
   if (!runtime) throw new TypeError("Invalid Core Tool value")
   return runtime
+}
+
+/** Names belonging to the same tool, for definition capability matching. */
+export function aliases(tool: AnyTool) {
+  return runtimeOf(tool).aliases ?? []
 }
 
 function toJsonSchema(schema: Schema.Top): JsonSchema.JsonSchema {

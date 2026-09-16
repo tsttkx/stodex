@@ -211,9 +211,11 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
   }
 }
 
-const assistant = (message: SessionMessage.Assistant, model: Model) => {
+const assistant = (message: SessionMessage.Assistant, model?: Model) => {
   const sameModel =
-    String(message.model.providerID) === String(model.provider) && String(message.model.id) === String(model.id)
+    model !== undefined &&
+    String(message.model.providerID) === String(model.provider) &&
+    String(message.model.id) === String(model.id)
   const reuseProviderMetadata = sameModel && message.error === undefined
   const content = message.content.flatMap((item): ContentPart[] => {
     if (item.type === "text") return [{ type: "text", text: item.text }]
@@ -256,7 +258,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model) => {
   ]
 }
 
-function toLLMMessage(message: SessionMessage.Message, model: Model): Message[] {
+function toLLMMessage(message: SessionMessage.Message, model?: Model): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "model-switched":
@@ -342,6 +344,6 @@ function toLLMMessage(message: SessionMessage.Message, model: Model): Message[] 
   }
 }
 
-/** Translate projected V2 Session history into canonical @opencode-ai/llm context. */
-export const toLLMMessages = (messages: readonly SessionMessage.Message[], model: Model) =>
+/** Translate projected history; omit model when persisting a provider-neutral conversation copy. */
+export const toLLMMessages = (messages: readonly SessionMessage.Message[], model?: Model) =>
   messages.flatMap((message) => toLLMMessage(message, model))

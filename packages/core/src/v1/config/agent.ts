@@ -3,6 +3,9 @@ export * as ConfigAgentV1 from "./agent"
 import { Schema, SchemaGetter } from "effect"
 import { PositiveInt } from "../../schema"
 import { ConfigPermissionV1 } from "./permission"
+import { ConfigAgent } from "../../config/agent"
+import { Agent } from "@opencode-ai/schema/agent"
+import { ConfigHook } from "../../config/hook"
 
 const Color = Schema.Union([
   Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/)),
@@ -18,11 +21,14 @@ const AgentSchema = Schema.StructWithRest(
     temperature: Schema.optional(Schema.Finite),
     top_p: Schema.optional(Schema.Finite),
     prompt: Schema.optional(Schema.String),
-    tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)).annotate({
+    tools: Schema.optional(Schema.Union([Schema.Record(Schema.String, Schema.Boolean), ConfigAgent.ToolList])).annotate(
+      {
       description: "@deprecated Use 'permission' field instead",
-    }),
+    },
+    ),
     disable: Schema.optional(Schema.Boolean),
     background: Schema.optional(Schema.Boolean),
+    isolation: Schema.optional(Schema.Literal("worktree")),
     description: Schema.optional(Schema.String).annotate({ description: "Description of when to use the agent" }),
     mode: Schema.optional(Schema.Literals(["subagent", "primary", "all"])),
     hidden: Schema.optional(Schema.Boolean).annotate({
@@ -35,6 +41,11 @@ const AgentSchema = Schema.StructWithRest(
     steps: Schema.optional(PositiveInt).annotate({
       description: "Maximum number of agentic iterations before forcing text-only response",
     }),
+    permissionMode: ConfigAgent.PermissionMode.pipe(Schema.optional),
+    disallowedTools: ConfigAgent.ToolList.pipe(Schema.optional),
+    skills: Schema.Array(Schema.String).pipe(Schema.optional),
+    mcpServers: Agent.McpServers.pipe(Schema.optional),
+    hooks: ConfigHook.Info.pipe(Schema.optional),
     memory: Schema.optional(Schema.Literals(["user", "project", "local"])).annotate({
       description: "Persistent agent memory scope",
     }),
@@ -63,6 +74,12 @@ const KNOWN_KEYS = new Set([
   "disable",
   "background",
   "tools",
+  "isolation",
+  "permissionMode",
+  "disallowedTools",
+  "skills",
+  "mcpServers",
+  "hooks",
 ])
 
 const normalize = (agent: Schema.Schema.Type<typeof AgentSchema>): Schema.Schema.Type<typeof AgentSchema> => {
@@ -72,7 +89,7 @@ const normalize = (agent: Schema.Schema.Type<typeof AgentSchema>): Schema.Schema
   }
 
   const permission: ConfigPermissionV1.Info = {}
-  for (const [tool, enabled] of Object.entries(agent.tools ?? {})) {
+  for (const [tool, enabled] of Object.entries(Array.isArray(agent.tools) ? {} : (agent.tools ?? {}))) {
     const action = enabled ? "allow" : "deny"
     if (tool === "write" || tool === "edit" || tool === "patch") {
       permission.edit = action

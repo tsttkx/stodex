@@ -74,18 +74,53 @@ const cli = yargs(args)
 
 // Interactive flags and project paths do not need the management commands.
 // Keep their complete registration for help, completion and subcommand calls.
-const full = args.some((arg) => [
-  "-h", "--help", "completion", "--get-yargs-completions",
-  "acp", "mcp", "attach", "run", "generate", "debug", "console", "agent",
-  "upgrade", "uninstall", "serve", "web", "models", "stats", "export",
-  "import", "github", "pr", "session", "plugin", "plug", "db",
-].includes(arg))
-if (!full) cli.command(TuiThreadCommand)
-if (full) {
+const full = args.some((arg) =>
+  [
+    "-h",
+    "--help",
+    "completion",
+    "--get-yargs-completions",
+    "acp",
+    "mcp",
+    "attach",
+    "run",
+    "generate",
+    "debug",
+    "console",
+    "agent",
+    "agents",
+    "upgrade",
+    "uninstall",
+    "serve",
+    "web",
+    "models",
+    "stats",
+    "export",
+    "import",
+    "github",
+    "pr",
+    "session",
+    "plugin",
+    "plug",
+    "db",
+  ].includes(arg),
+)
+if (args[0] === "session-host") {
+  const { SessionHostCommand } = await import("./cli/cmd/session-host")
+  cli.command(SessionHostCommand)
+}
+const background = args.includes("--bg") || args.includes("--background")
+if (background) {
+  const { BackgroundSessionCommand } = await import("./cli/cmd/background-session")
+  cli.command(BackgroundSessionCommand)
+}
+if (!full && !background && args[0] !== "session-host") cli.command(TuiThreadCommand)
+if (full && !background) {
   const { RunCommand } = await import("./cli/cmd/run")
   const { GenerateCommand } = await import("./cli/cmd/generate")
   const { ConsoleCommand } = await import("./cli/cmd/account")
   const { AgentCommand } = await import("./cli/cmd/agent")
+  const { AgentsCommand } = await import("./cli/cmd/agents")
   const { UpgradeCommand } = await import("./cli/cmd/upgrade")
   const { UninstallCommand } = await import("./cli/cmd/uninstall")
   const { ModelsCommand } = await import("./cli/cmd/models")
@@ -113,6 +148,7 @@ if (full) {
     .command(DebugCommand)
     .command(ConsoleCommand)
     .command(AgentCommand)
+    .command(AgentsCommand)
     .command(UpgradeCommand)
     .command(UninstallCommand)
     .command(ServeCommand)

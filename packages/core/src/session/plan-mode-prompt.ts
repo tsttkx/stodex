@@ -8,7 +8,7 @@ const FULL_REMINDER_EVERY_N_ATTACHMENTS = 5
 type PlanModeAttachment = {
   readonly type: "plan_mode"
   readonly reminderType: "full" | "sparse"
-  readonly isSubAgent: false
+  readonly isSubAgent: boolean
   readonly planFilePath: string
   readonly planExists: boolean
 }
@@ -45,6 +45,7 @@ export const prepare = (input: {
   readonly agent: string
   readonly path: string
   readonly exists: boolean
+  readonly teammate?: boolean
 }): ReadonlyArray<Reminder> => {
   const latest = latestAttachment(input.messages)
   if (input.agent !== "plan") {
@@ -68,11 +69,18 @@ export const prepare = (input: {
   const value = {
     type: "plan_mode" as const,
     reminderType: count % FULL_REMINDER_EVERY_N_ATTACHMENTS === 1 ? ("full" as const) : ("sparse" as const),
-    isSubAgent: false as const,
+    isSubAgent: input.teammate === true,
     planFilePath: input.path,
     planExists: input.exists,
   }
-  reminders.push(reminder(value.reminderType === "full" ? render(input) : renderSparse(value), value))
+  reminders.push(
+    reminder(
+      input.teammate
+        ? `<system-reminder>\nYou are a teammate in plan mode. Research the assigned task without changing the workspace or running commands. You may write only your plan file: ${input.path}. When the completed plan is ready, call ExitPlanMode to submit it to the team lead. The lead session automatically approves after receiving the request. Wait for that tool result before implementation. Plan approval does not grant edit, command, or MCP permissions; existing permission rules still apply.\n</system-reminder>`
+        : value.reminderType === "full" ? render(input) : renderSparse(value),
+      value,
+    ),
+  )
   return reminders
 }
 
@@ -218,7 +226,7 @@ function attachment(message: SessionMessage.Message): Attachment | undefined {
   if (
     data.type === "plan_mode" &&
     (data.reminderType === "full" || data.reminderType === "sparse") &&
-    data.isSubAgent === false &&
+    typeof data.isSubAgent === "boolean" &&
     typeof data.planFilePath === "string" &&
     typeof data.planExists === "boolean"
   ) {

@@ -1,7 +1,7 @@
 import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeConfigCallbacks, ThemeProvider } from "@anthropic/ink"
 import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
-import React, { useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
 import { TuiApp } from "./app"
 import { AppStateProvider } from "./state"
 import type { TuiInput } from "./types"
@@ -77,6 +77,37 @@ function TuiRoot({
   onExit: () => void
 }) {
   const [keybindingWarnings, setKeybindingWarnings] = useState<KeybindingWarning[]>([])
+  const [currentInput, setCurrentInput] = useState(input)
+  const current = useRef(input)
+  const navigation = useRef(0)
+  useEffect(() => {
+    keybindings.setDirectory(currentInput.directory)
+  }, [currentInput.directory, keybindings])
+  const navigateSession = useCallback(
+    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string) => {
+      if (!input.host) throw new Error("This connection does not provide independent local session hosts")
+      const attempt = ++navigation.current
+      const connection = await input.host.connect(sessionID, directory)
+      if (attempt !== navigation.current) {
+        if (current.current.args.sessionID !== sessionID) await input.host.release(sessionID)
+        return
+      }
+      const previous = current.current.args.sessionID
+      const next = {
+        ...input,
+        ...connection,
+        directory,
+        fetch: undefined,
+        events: undefined,
+        args: { sessionID, fromAgentView, prompt },
+      }
+      current.current = next
+      setCurrentInput(next)
+      if (previous && previous !== sessionID) await input.host.release(previous)
+    },
+    [input],
+  )
+  const activeInput = { ...currentInput, ...(input.host ? { navigateSession } : {}) }
   return (
     <KeybindingSetup
       loadBindings={keybindings.load}
@@ -85,8 +116,8 @@ function TuiRoot({
       onWarnings={setKeybindingWarnings}
     >
       <ClaudeAppStateProvider settings={{ syntaxHighlightingDisabled: input.config.syntax_highlighting_disabled ?? false }}>
-        <AppStateProvider input={input}>
-          <TuiApp input={input} keybindingWarnings={keybindingWarnings} onExit={onExit} />
+        <AppStateProvider key={`${currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput}>
+          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} />
         </AppStateProvider>
       </ClaudeAppStateProvider>
     </KeybindingSetup>

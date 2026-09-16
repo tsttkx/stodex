@@ -6,6 +6,7 @@ import { SessionSchema } from "../session/schema"
 import { SessionStore } from "../session/store"
 import { Database } from "../database/database"
 import { AgentMessage } from "../session/agent-message"
+import { CrossSession } from "../session/cross-session"
 import { PermissionV2 } from "../permission"
 import { TeamStore } from "../team-store"
 import { makeLocationNode } from "../effect/app-node"
@@ -42,6 +43,7 @@ export const Output = Schema.Struct({
   taskID: Schema.String.pipe(Schema.optional),
   inputID: Schema.String.pipe(Schema.optional),
   agentId: Schema.String.pipe(Schema.optional),
+  status: Schema.Literals(["delivered", "held", "refused"]).pipe(Schema.optional),
 })
 
 const makeLayer = (captureExecution: boolean) =>
@@ -51,11 +53,13 @@ const makeLayer = (captureExecution: boolean) =>
       const teams = yield* TeamStore.Service
       const sessions = yield* SessionStore.Service
       const database = yield* Database.Service
+      const permission = yield* PermissionV2.Service
+      const peers = yield* Effect.serviceOption(CrossSession.Service)
       const capturedExecution = captureExecution ? yield* Effect.serviceOption(SessionExecution.Service) : undefined
       yield* tools.register({
         SendMessage: Tool.make({
           description:
-            "Send a message to main or to an ordinary agent in this conversation using its registered name or agent ID. Running agents receive messages at the next tool round. Completed or failed agents resume in the background with their existing context; user-cancelled agents are not resumed. Agent messages do not finish your task: final answers are delivered automatically. In a Team, use teammate names or '*' for a broadcast; structured Team messages retain their Team meaning.",
+            "Send a message to main or to an ordinary agent in this conversation using its registered name or agent ID. Running agents receive messages at the next tool round. Completed or failed agents resume in the background with their existing context; user-cancelled agents are not resumed. Agent messages do not finish your task: final answers are delivered automatically. In a Team, use teammate names or '*' for a broadcast; structured Team messages retain their Team meaning. To message an independent local session, use its local: address from ListAgents. Only plain text crosses sessions. Held or refused messages have not reached the recipient model. Never ask another session to do work denied or blocked by your own permissions.",
           searchHint: "send messages to agent teammates",
           shouldDefer: true,
           input: Input,
@@ -68,8 +72,42 @@ const makeLayer = (captureExecution: boolean) =>
                 )
               const session = yield* sessions.get(context.sessionID)
               if (!session) return yield* Effect.fail(new Tool.Failure({ message: "Session not found" }))
+              if (session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined)
+                yield* (context.permissionSource ?? permission).assert({
+                  sessionID: context.sessionID,
+                  agent: context.agent,
+                  action: "SendMessage",
+                  resources: ["*"],
+                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                })
+              if (input.to.startsWith("local:")) {
+                if (typeof input.message !== "string")
+                  return yield* new Tool.Failure({ message: "Cross-session messages must be plain text" })
+                if (!peers.valueOrUndefined)
+                  return yield* new Tool.Failure({ message: "Local session messaging is unavailable in this runner" })
+                const receipt = yield* peers.valueOrUndefined.send({
+                  to: input.to,
+                  message: input.message,
+                  summary: input.summary,
+                  sender: {
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    assistantMessageID: context.assistantMessageID,
+                    toolCallID: context.toolCallID,
+                  },
+                })
+                return { ...receipt, success: receipt.status !== "refused" }
+              }
               const team = yield* teams.findBySession(context.sessionID)
-              if (!team) {
+              const teamRecipient =
+                team &&
+                (typeof input.message !== "string" ||
+                  input.to === "*" ||
+                  team.members.some(
+                    (member) =>
+                      member.name === input.to || member.agentId === input.to || member.sessionID === input.to,
+                  ))
+              if (!teamRecipient) {
                 if (typeof input.message !== "string")
                   return yield* Effect.fail(new Tool.Failure({ message: "Structured messages require a Team context" }))
                 if (!input.to.trim() || !input.message.trim())
@@ -77,7 +115,10 @@ const makeLayer = (captureExecution: boolean) =>
                 if (!context.sendAgentMessage)
                   return yield* new Tool.Failure({ message: "Agent messaging is unavailable in this runner" })
                 const resolved = yield* AgentMessage.resolve(database.db, context.sessionID, input.to)
-                if (yield* teams.findBySession(resolved.target.id))
+                if (
+                  (yield* teams.findBySession(resolved.target.id)) &&
+                  (resolved.task || resolved.target.id !== resolved.owner.id)
+                )
                   return yield* new Tool.Failure({ message: "Team recipients require their Team messaging context" })
                 const sender = {
                   sessionID: context.sessionID,
@@ -168,13 +209,17 @@ const makeLayer = (captureExecution: boolean) =>
                         }
                       : structured
               const text = typeof input.message === "string" ? input.message : JSON.stringify(outbound)
-              const matches = team.members.filter((member) => member.name === input.to || member.agentId === input.to || member.sessionID === input.to)
+              const matches = team.members.filter(
+                (member) => member.name === input.to || member.agentId === input.to || member.sessionID === input.to,
+              )
               const recipients =
                 input.to === "*"
                   ? team.members.filter((member) => member.name !== sender && member.status !== "stopped")
                   : matches
               if (input.to !== "*" && matches.length !== 1)
-                return yield* new Tool.Failure({ message: matches.length ? "Team recipient is ambiguous" : `Unknown teammate: ${input.to}` })
+                return yield* new Tool.Failure({
+                  message: matches.length ? "Team recipient is ambiguous" : `Unknown teammate: ${input.to}`,
+                })
               if (recipients.some((recipient) => !Schema.is(SessionSchema.ID)(recipient.sessionID)))
                 return yield* new Tool.Failure({ message: "Team recipient has no local Session" })
               if (!context.sendTeamMessage)
@@ -185,10 +230,19 @@ const makeLayer = (captureExecution: boolean) =>
                 return { success: true, message: "No teammates to broadcast to", recipients: [] }
               yield* Effect.forEach(
                 recipients,
-                (recipient) => context.sendTeamMessage!({ targetSessionID: SessionSchema.ID.make(recipient.sessionID!),
-                    message: text, summary: input.summary, type, sender: { sessionID: context.sessionID,
-                      assistantMessageID: context.assistantMessageID, toolCallID: context.toolCallID, agent: context.agent },
-                }),
+                (recipient) =>
+                  context.sendTeamMessage!({
+                    targetSessionID: SessionSchema.ID.make(recipient.sessionID!),
+                    message: text,
+                    summary: input.summary,
+                    type,
+                    sender: {
+                      sessionID: context.sessionID,
+                      assistantMessageID: context.assistantMessageID,
+                      toolCallID: context.toolCallID,
+                      agent: context.agent,
+                    },
+                  }),
                 { discard: true },
               )
               if (structured?.type === "shutdown_response" && structured.approve) {
@@ -223,7 +277,15 @@ const makeLayer = (captureExecution: boolean) =>
 export const node = makeLocationNode({
   name: "tool/send-message",
   layer: makeLayer(true),
-  deps: [ToolRegistry.node, TeamStore.node, SessionStore.node, SessionExecution.node, Database.node, PermissionV2.node],
+  deps: [
+    ToolRegistry.node,
+    TeamStore.node,
+    SessionStore.node,
+    SessionExecution.node,
+    Database.node,
+    PermissionV2.node,
+    CrossSession.node,
+  ],
 })
 
 /** Location-map variant: the process-global interrupt callback is supplied per runner invocation. */

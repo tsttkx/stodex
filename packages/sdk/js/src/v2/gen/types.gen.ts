@@ -19,10 +19,12 @@ export type Event =
   | EventSessionNextAgentSwitched
   | EventSessionNextModelSwitched
   | EventSessionNextMessageRemoved
+  | EventSessionNextMessageCopied
   | EventSessionNextMoved
   | EventSessionNextTitleUpdated
   | EventSessionNextPrompted
   | EventSessionNextPromptAdmitted
+  | EventSessionNextPromptDecided
   | EventSessionNextAgentTaskReserved
   | EventSessionNextAgentTaskClaimed
   | EventSessionNextAgentTaskSettled
@@ -900,6 +902,15 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "session.next.message.copied"
+        properties: {
+          timestamp: number
+          sessionID: string
+          message: SessionMessage
+        }
+      }
+    | {
+        id: string
         type: "session.next.moved"
         properties: {
           timestamp: number
@@ -961,6 +972,18 @@ export type GlobalEvent = {
             delivery: "steer" | "queue"
           }
           interactive?: boolean
+          held?: boolean
+        }
+      }
+    | {
+        id: string
+        type: "session.next.prompt.decided"
+        properties: {
+          timestamp: number
+          sessionID: string
+          messageID: string
+          decision: "release" | "cancel"
+          reason?: string
         }
       }
     | {
@@ -993,6 +1016,7 @@ export type GlobalEvent = {
               background?: boolean
               name?: string
               contextMode?: "fresh" | "fork"
+              isolation?: "worktree"
               maxTurns?: number
               maxOutputTokens?: number
               model?: ModelRef
@@ -1004,6 +1028,11 @@ export type GlobalEvent = {
               reason: string
               resultMessageID?: string
               text?: string
+              worktree?: {
+                directory: string
+                retained: boolean
+                backgroundTaskIDs?: Array<string>
+              }
               inputIDs?: Array<string>
               usage?: {
                 inputTokens: number
@@ -1055,6 +1084,11 @@ export type GlobalEvent = {
             reason: string
             resultMessageID?: string
             text?: string
+            worktree?: {
+              directory: string
+              retained: boolean
+              backgroundTaskIDs?: Array<string>
+            }
             inputIDs?: Array<string>
             usage?: {
               inputTokens: number
@@ -1083,6 +1117,11 @@ export type GlobalEvent = {
             metadata?: {
               [key: string]: unknown
             }
+          }
+          worktree?: {
+            directory: string
+            retained: boolean
+            backgroundTaskIDs?: Array<string>
           }
         }
       }
@@ -1970,10 +2009,12 @@ export type GlobalEvent = {
     | SyncEventSessionNextAgentSwitched
     | SyncEventSessionNextModelSwitched
     | SyncEventSessionNextMessageRemoved
+    | SyncEventSessionNextMessageCopied
     | SyncEventSessionNextMoved
     | SyncEventSessionNextTitleUpdated
     | SyncEventSessionNextPrompted
     | SyncEventSessionNextPromptAdmitted
+    | SyncEventSessionNextPromptDecided
     | SyncEventSessionNextAgentTaskReserved
     | SyncEventSessionNextAgentTaskClaimed
     | SyncEventSessionNextAgentTaskSettled
@@ -2021,6 +2062,36 @@ export type ServerConfig = {
   cors?: Array<string>
 }
 
+export type Hooks = {
+  PreToolUse?: Array<HookMatcher>
+  PostToolUse?: Array<HookMatcher>
+  PostToolUseFailure?: Array<HookMatcher>
+  PermissionDenied?: Array<HookMatcher>
+  Notification?: Array<HookMatcher>
+  UserPromptSubmit?: Array<HookMatcher>
+  SessionStart?: Array<HookMatcher>
+  SessionEnd?: Array<HookMatcher>
+  Stop?: Array<HookMatcher>
+  StopFailure?: Array<HookMatcher>
+  SubagentStart?: Array<HookMatcher>
+  SubagentStop?: Array<HookMatcher>
+  PreCompact?: Array<HookMatcher>
+  PostCompact?: Array<HookMatcher>
+  PermissionRequest?: Array<HookMatcher>
+  Setup?: Array<HookMatcher>
+  TeammateIdle?: Array<HookMatcher>
+  TaskCreated?: Array<HookMatcher>
+  TaskCompleted?: Array<HookMatcher>
+  Elicitation?: Array<HookMatcher>
+  ElicitationResult?: Array<HookMatcher>
+  ConfigChange?: Array<HookMatcher>
+  WorktreeCreate?: Array<HookMatcher>
+  WorktreeRemove?: Array<HookMatcher>
+  InstructionsLoaded?: Array<HookMatcher>
+  CwdChanged?: Array<HookMatcher>
+  FileChanged?: Array<HookMatcher>
+}
+
 export type PermissionActionConfig = "ask" | "allow" | "deny"
 
 export type PermissionObjectConfig = {
@@ -2056,11 +2127,18 @@ export type AgentConfig = {
   temperature?: number
   top_p?: number
   prompt?: string
-  tools?: {
-    [key: string]: boolean
-  }
+  /**
+   * @deprecated Use 'permission' field instead
+   */
+  tools?:
+    | {
+        [key: string]: boolean
+      }
+    | string
+    | Array<string>
   disable?: boolean
   background?: boolean
+  isolation?: "worktree"
   description?: string
   mode?: "subagent" | "primary" | "all"
   hidden?: boolean
@@ -2072,6 +2150,40 @@ export type AgentConfig = {
    */
   color?: string | "primary" | "secondary" | "accent" | "success" | "warning" | "error" | "info"
   steps?: number
+  permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan" | "manual"
+  disallowedTools?: string | Array<string>
+  skills?: Array<string>
+  mcpServers?: Array<
+    | string
+    | {
+        [key: string]:
+          | {
+              type?: "stdio"
+              command: string
+              args?: Array<string>
+              env?: {
+                [key: string]: string
+              }
+              cwd?: string
+            }
+          | {
+              type: "http" | "sse" | "ws"
+              url: string
+              headers?: {
+                [key: string]: string
+              }
+              headersHelper?: string
+              oauth?:
+                | false
+                | {
+                    clientId?: string
+                    callbackPort?: number
+                    authServerMetadataUrl?: string
+                  }
+            }
+      }
+  >
+  hooks?: Hooks
   memory?: "user" | "project" | "local"
   maxSteps?: number
   permission?: PermissionConfig
@@ -2082,7 +2194,10 @@ export type AgentConfig = {
     | {
         [key: string]: boolean
       }
+    | string
+    | Array<string>
     | boolean
+    | "worktree"
     | "subagent"
     | "primary"
     | "all"
@@ -2098,6 +2213,47 @@ export type AgentConfig = {
     | "error"
     | "info"
     | number
+    | "default"
+    | "acceptEdits"
+    | "auto"
+    | "dontAsk"
+    | "bypassPermissions"
+    | "plan"
+    | "manual"
+    | string
+    | Array<string>
+    | Array<string>
+    | Array<
+        | string
+        | {
+            [key: string]:
+              | {
+                  type?: "stdio"
+                  command: string
+                  args?: Array<string>
+                  env?: {
+                    [key: string]: string
+                  }
+                  cwd?: string
+                }
+              | {
+                  type: "http" | "sse" | "ws"
+                  url: string
+                  headers?: {
+                    [key: string]: string
+                  }
+                  headersHelper?: string
+                  oauth?:
+                    | false
+                    | {
+                        clientId?: string
+                        callbackPort?: number
+                        authServerMetadataUrl?: string
+                      }
+                }
+          }
+      >
+    | Hooks
     | "user"
     | "project"
     | "local"
@@ -2368,6 +2524,17 @@ export type Config = {
           enabled: boolean
         }
   }
+  allowedMcpServers?: Array<{
+    serverName?: string
+    serverCommand?: Array<string>
+    serverUrl?: string
+  }>
+  deniedMcpServers?: Array<{
+    serverName?: string
+    serverCommand?: Array<string>
+    serverUrl?: string
+  }>
+  allowManagedMcpServersOnly?: boolean
   /**
    * Enable or configure formatters. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides.
    */
@@ -3286,6 +3453,12 @@ export type UnauthorizedError = {
   message: string
 }
 
+export type ServiceUnavailableError = {
+  _tag: "ServiceUnavailableError"
+  message: string
+  service?: string
+}
+
 export type SessionsResponse = {
   data: Array<SessionV2Info>
   cursor: {
@@ -3330,12 +3503,6 @@ export type ConflictError = {
   resource?: string
 }
 
-export type ServiceUnavailableError = {
-  _tag: "ServiceUnavailableError"
-  message: string
-  service?: string
-}
-
 export type MessageNotFoundError = {
   _tag: "MessageNotFoundError"
   sessionID: string
@@ -3365,10 +3532,12 @@ export type SessionDurableEvent =
   | SessionNextAgentSwitched
   | SessionNextModelSwitched
   | SessionNextMessageRemoved
+  | SessionNextMessageCopied
   | SessionNextMoved
   | SessionNextTitleUpdated
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextPromptDecided
   | SessionNextAgentTaskReserved
   | SessionNextAgentTaskClaimed
   | SessionNextAgentTaskSettled
@@ -3512,10 +3681,12 @@ export type V2Event =
   | SessionNextAgentSwitched
   | SessionNextModelSwitched
   | SessionNextMessageRemoved
+  | SessionNextMessageCopied
   | SessionNextMoved
   | SessionNextTitleUpdated
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextPromptDecided
   | SessionNextAgentTaskReserved
   | SessionNextAgentTaskClaimed
   | SessionNextAgentTaskSettled
@@ -3702,9 +3873,28 @@ export type ModelRef = {
   variant?: string
 }
 
-export type LocationRef = {
-  directory: string
-  workspaceID?: string
+export type SessionMessageAgentSwitched = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "agent-switched"
+  agent: string
+}
+
+export type SessionMessageModelSwitched = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "model-switched"
+  model: ModelRef
 }
 
 export type PromptSubtask = {
@@ -3772,31 +3962,99 @@ export type PromptExecution = {
   effort?: "low" | "medium" | "high" | "max"
 }
 
-export type SessionNextShellProgressData = {
-  type: "bash_progress" | "powershell_progress"
+export type SessionMessageUser = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  text: string
+  subtask?: PromptSubtask
+  files?: Array<PromptFileAttachment>
+  agents?: Array<PromptAgentAttachment>
+  additionalDirectories?: Array<string>
+  additionalDirectoryInstructions?: boolean
+  format?: PromptOutputFormat
+  system?: string
+  tools?: {
+    [key: string]: boolean
+  }
+  execution?: PromptExecution
+  type: "user"
+}
+
+export type SessionMessageSynthetic = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  sessionID: string
+  text: string
+  type: "synthetic"
+}
+
+export type SessionMessageSystem = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "system"
+  text: string
+}
+
+export type SessionMessageShell = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "shell"
+  callID: string
+  command: string
   output: string
-  fullOutput: string
-  elapsedTimeSeconds: number
-  totalLines: number
-  totalBytes: number
-  timeoutMs?: number
+  stderr?: string
+  exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  interrupted?: boolean
+  persisted?: boolean
 }
 
-export type SessionErrorUnknown = {
-  type: "unknown"
-  message: string
-}
-
-export type SessionErrorStructuredOutput = {
-  type: "structured_output"
-  message: string
-  retries: number
+export type SessionMessageAssistantText = {
+  type: "text"
+  id: string
+  text: string
 }
 
 export type LlmProviderMetadata = {
   [key: string]: {
     [key: string]: unknown
   }
+}
+
+export type SessionMessageAssistantReasoning = {
+  type: "reasoning"
+  id: string
+  text: string
+  providerMetadata?: LlmProviderMetadata
+  time?: {
+    created: number
+    completed?: number
+  }
+}
+
+export type SessionMessageToolStatePending = {
+  status: "pending"
+  input: string
 }
 
 export type ToolTextContent = {
@@ -3817,6 +4075,155 @@ export type ToolReferenceContent = {
 }
 
 export type LlmToolContent = ToolTextContent | ToolFileContent | ToolReferenceContent
+
+export type SessionMessageToolStateRunning = {
+  status: "running"
+  input: {
+    [key: string]: unknown
+  }
+  structured: {
+    [key: string]: unknown
+  }
+  content: Array<LlmToolContent>
+}
+
+export type SessionMessageToolStateCompleted = {
+  status: "completed"
+  input: {
+    [key: string]: unknown
+  }
+  attachments?: Array<PromptFileAttachment>
+  content: Array<LlmToolContent>
+  outputPaths?: Array<string>
+  structured: {
+    [key: string]: unknown
+  }
+  result?: unknown
+}
+
+export type SessionErrorUnknown = {
+  type: "unknown"
+  message: string
+}
+
+export type SessionMessageToolStateError = {
+  status: "error"
+  input: {
+    [key: string]: unknown
+  }
+  content: Array<LlmToolContent>
+  structured: {
+    [key: string]: unknown
+  }
+  error: SessionErrorUnknown
+  result?: unknown
+}
+
+export type SessionMessageAssistantTool = {
+  type: "tool"
+  id: string
+  name: string
+  provider?: {
+    executed: boolean
+    metadata?: LlmProviderMetadata
+    resultMetadata?: LlmProviderMetadata
+  }
+  state:
+    | SessionMessageToolStatePending
+    | SessionMessageToolStateRunning
+    | SessionMessageToolStateCompleted
+    | SessionMessageToolStateError
+  time: {
+    created: number
+    ran?: number
+    completed?: number
+    pruned?: number
+  }
+}
+
+export type SessionErrorStructuredOutput = {
+  type: "structured_output"
+  message: string
+  retries: number
+}
+
+export type SessionMessageAssistant = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "assistant"
+  agent: string
+  model: ModelRef
+  content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
+  snapshot?: {
+    start?: string
+    end?: string
+    files?: Array<string>
+  }
+  finish?: string
+  cost?: number
+  usageKnown?: boolean
+  costKnown?: boolean
+  tokens?: {
+    input: number
+    output: number
+    reasoning: number
+    cache: {
+      read: number
+      write: number
+    }
+  }
+  structured?: unknown
+  error?: SessionErrorUnknown | SessionErrorStructuredOutput
+}
+
+export type SessionMessageCompaction = {
+  type: "compaction"
+  reason: "auto" | "manual"
+  summary: string
+  recent: string
+  tokenEstimate?: {
+    before: number
+    after: number
+  }
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+}
+
+export type SessionMessage =
+  | SessionMessageAgentSwitched
+  | SessionMessageModelSwitched
+  | SessionMessageUser
+  | SessionMessageSynthetic
+  | SessionMessageSystem
+  | SessionMessageShell
+  | SessionMessageAssistant
+  | SessionMessageCompaction
+
+export type LocationRef = {
+  directory: string
+  workspaceID?: string
+}
+
+export type SessionNextShellProgressData = {
+  type: "bash_progress" | "powershell_progress"
+  output: string
+  fullOutput: string
+  elapsedTimeSeconds: number
+  totalLines: number
+  totalBytes: number
+  timeoutMs?: number
+}
 
 export type SessionNextRetryError = {
   message: string
@@ -4097,6 +4504,22 @@ export type SyncEventSessionNextMessageRemoved = {
   }
 }
 
+export type SyncEventSessionNextMessageCopied = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.message.copied.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      message: SessionMessage
+    }
+  }
+}
+
 export type SyncEventSessionNextMoved = {
   type: "sync"
   id: string
@@ -4186,6 +4609,25 @@ export type SyncEventSessionNextPromptAdmitted = {
         delivery: "steer" | "queue"
       }
       interactive?: boolean
+      held?: boolean
+    }
+  }
+}
+
+export type SyncEventSessionNextPromptDecided = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.prompt.decided.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      messageID: string
+      decision: "release" | "cancel"
+      reason?: string
     }
   }
 }
@@ -4225,6 +4667,7 @@ export type SyncEventSessionNextAgentTaskReserved = {
           background?: boolean
           name?: string
           contextMode?: "fresh" | "fork"
+          isolation?: "worktree"
           maxTurns?: number
           maxOutputTokens?: number
           model?: ModelRef
@@ -4236,6 +4679,11 @@ export type SyncEventSessionNextAgentTaskReserved = {
           reason: string
           resultMessageID?: string
           text?: string
+          worktree?: {
+            directory: string
+            retained: boolean
+            backgroundTaskIDs?: Array<string>
+          }
           inputIDs?: Array<string>
           usage?: {
             inputTokens: number
@@ -4294,6 +4742,11 @@ export type SyncEventSessionNextAgentTaskClaimed = {
         reason: string
         resultMessageID?: string
         text?: string
+        worktree?: {
+          directory: string
+          retained: boolean
+          backgroundTaskIDs?: Array<string>
+        }
         inputIDs?: Array<string>
         usage?: {
           inputTokens: number
@@ -4329,6 +4782,11 @@ export type SyncEventSessionNextAgentTaskSettled = {
         metadata?: {
           [key: string]: unknown
         }
+      }
+      worktree?: {
+        directory: string
+        retained: boolean
+        backgroundTaskIDs?: Array<string>
       }
     }
   }
@@ -4861,6 +5319,56 @@ export type ConfigV2ReferenceLocal = {
   hidden?: boolean
 }
 
+export type HookCommand = {
+  type: "command"
+  command: string
+  if?: string
+  shell?: "bash" | "powershell"
+  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  statusMessage?: string
+  once?: boolean
+  async?: boolean
+  asyncRewake?: boolean
+}
+
+export type HookPrompt = {
+  type: "prompt"
+  prompt: string
+  if?: string
+  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  model?: string
+  statusMessage?: string
+  once?: boolean
+}
+
+export type HookAgent = {
+  type: "agent"
+  prompt: string
+  if?: string
+  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  model?: string
+  statusMessage?: string
+  once?: boolean
+}
+
+export type HookHttp = {
+  type: "http"
+  url: string
+  if?: string
+  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  headers?: {
+    [key: string]: string
+  }
+  allowedEnvVars?: Array<string>
+  statusMessage?: string
+  once?: boolean
+}
+
+export type HookMatcher = {
+  matcher?: string
+  hooks: Array<HookCommand | HookPrompt | HookAgent | HookHttp>
+}
+
 export type ModelThinkingConfig = {
   mode: "effort" | "budget" | "google-level" | "anthropic-adaptive" | "anthropic-budget-effort"
   efforts: Array<"minimal" | "low" | "medium" | "high" | "xhigh" | "max">
@@ -4924,6 +5432,119 @@ export type WorkspaceEventConnectionStatus = {
   status: "connected" | "connecting" | "disconnected" | "error"
 }
 
+export type AgentViewInfo = {
+  sessionID: string
+  title: string
+  directory: string
+  sourceDirectory: string
+  status: "working" | "needs_input" | "idle" | "completed" | "failed" | "stopped"
+  pinned: boolean
+  connected: boolean
+  createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  updatedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  error?: string
+}
+
+export type PermissionV2Effect = "allow" | "deny" | "ask"
+
+export type PermissionV2Rule = {
+  action: string
+  resource: string
+  effect: PermissionV2Effect
+  origin?: "mode"
+}
+
+export type PermissionV2Ruleset = Array<PermissionV2Rule>
+
+export type AgentViewDispatch = {
+  sessionID?: string
+  messageID?: string
+  directory: string
+  prompt: string
+  title?: string
+  agent?: string
+  model?: ModelRef
+  permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
+  permissions?: PermissionV2Ruleset
+}
+
+export type AgentViewFork = {
+  id?: string
+  messageID?: string
+  prompt?: string
+  title?: string
+}
+
+export type QuestionV2Request = {
+  id: string
+  sessionID: string
+  /**
+   * Questions to ask
+   */
+  questions: Array<QuestionV2Info>
+  tool?: QuestionV2Tool
+}
+
+export type PermissionV2Request = {
+  id: string
+  sessionID: string
+  action: string
+  resources: Array<string>
+  save?: Array<string>
+  metadata?: {
+    [key: string]: unknown
+  }
+  source?: PermissionV2Source
+}
+
+export type AgentViewRequests = {
+  questions: Array<QuestionV2Request>
+  permissions: Array<PermissionV2Request>
+}
+
+export type AgentViewPeek = {
+  info: AgentViewInfo
+  text: string
+  requests?: AgentViewRequests
+}
+
+export type AgentViewAnswer =
+  | {
+      kind: "question"
+      requestID: string
+      answers: Array<QuestionV2Answer>
+    }
+  | {
+      kind: "permission"
+      requestID: string
+      reply: PermissionV2Reply
+    }
+
+export type CrossSessionReceive = {
+  sender: {
+    sessionID: string
+    agent: string
+    assistantMessageID: string
+    toolCallID: string
+  }
+  to: string
+  message: string
+  summary?: string
+  targetSessionID: string
+}
+
+export type CrossSessionReceipt = {
+  inputID: string
+  target: string
+  status: "delivered" | "held" | "refused"
+  message: string
+}
+
+export type CrossSessionWake = {
+  sessionID: string
+  inputID: string
+}
+
 export type LocationInfo = {
   directory: string
   workspaceID?: string
@@ -4944,70 +5565,48 @@ export type ProviderRequest = {
 
 export type AgentColor = string | "primary" | "secondary" | "accent" | "success" | "warning" | "error" | "info"
 
-export type PermissionV2Effect = "allow" | "deny" | "ask"
-
-export type PermissionV2Rule = {
-  action: string
-  resource: string
-  effect: PermissionV2Effect
-  origin?: "mode"
-}
-
-export type PermissionV2Ruleset = Array<PermissionV2Rule>
-
-export type HookCommand = {
-  type: "command"
-  command: string
-  if?: string
-  shell?: "bash" | "powershell"
-  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  statusMessage?: string
-  once?: boolean
-  async?: boolean
-  asyncRewake?: boolean
-}
-
-export type HookPrompt = {
-  type: "prompt"
-  prompt: string
-  if?: string
-  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  model?: string
-  statusMessage?: string
-  once?: boolean
-}
-
-export type HookAgent = {
-  type: "agent"
-  prompt: string
-  if?: string
-  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  model?: string
-  statusMessage?: string
-  once?: boolean
-}
-
-export type HookHttp = {
-  type: "http"
-  url: string
-  if?: string
-  timeout?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  headers?: {
-    [key: string]: string
-  }
-  allowedEnvVars?: Array<string>
-  statusMessage?: string
-  once?: boolean
-}
-
-export type HookMatcher = {
-  matcher?: string
-  hooks: Array<HookCommand | HookPrompt | HookAgent | HookHttp>
-}
-
 export type AgentV2Info = {
   id: string
   model?: ModelRef
+  modelSetting?: string
+  definitionSource?: {
+    kind: "project" | "user" | "plugin" | "inline" | "managed"
+    path?: string
+  }
+  permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
+  tools?: Array<string>
+  disallowedTools?: Array<string>
+  skills?: Array<string>
+  mcpServers?: Array<
+    | string
+    | {
+        [key: string]:
+          | {
+              type?: "stdio"
+              command: string
+              args?: Array<string>
+              env?: {
+                [key: string]: string
+              }
+              cwd?: string
+            }
+          | {
+              type: "http" | "sse" | "ws"
+              url: string
+              headers?: {
+                [key: string]: string
+              }
+              headersHelper?: string
+              oauth?:
+                | false
+                | {
+                    clientId?: string
+                    callbackPort?: number
+                    authServerMetadataUrl?: string
+                  }
+            }
+      }
+  >
   request: ProviderRequest
   system?: string
   description?: string
@@ -5017,6 +5616,7 @@ export type AgentV2Info = {
   steps?: number
   memory?: "user" | "project" | "local"
   background?: boolean
+  isolation?: "worktree"
   permissions: PermissionV2Ruleset
   hooks?: {
     PreToolUse?: Array<HookMatcher>
@@ -5096,243 +5696,8 @@ export type SessionInputAdmitted = {
   promotedSeq?: number
   agentTaskID?: string
   cancelledSeq?: number
+  held?: boolean
 }
-
-export type SessionMessageAgentSwitched = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-  type: "agent-switched"
-  agent: string
-}
-
-export type SessionMessageModelSwitched = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-  type: "model-switched"
-  model: ModelRef
-}
-
-export type SessionMessageUser = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-  text: string
-  subtask?: PromptSubtask
-  files?: Array<PromptFileAttachment>
-  agents?: Array<PromptAgentAttachment>
-  additionalDirectories?: Array<string>
-  additionalDirectoryInstructions?: boolean
-  format?: PromptOutputFormat
-  system?: string
-  tools?: {
-    [key: string]: boolean
-  }
-  execution?: PromptExecution
-  type: "user"
-}
-
-export type SessionMessageSynthetic = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-  sessionID: string
-  text: string
-  type: "synthetic"
-}
-
-export type SessionMessageSystem = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-  type: "system"
-  text: string
-}
-
-export type SessionMessageShell = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-    completed?: number
-  }
-  type: "shell"
-  callID: string
-  command: string
-  output: string
-  stderr?: string
-  exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  interrupted?: boolean
-  persisted?: boolean
-}
-
-export type SessionMessageAssistantText = {
-  type: "text"
-  id: string
-  text: string
-}
-
-export type SessionMessageAssistantReasoning = {
-  type: "reasoning"
-  id: string
-  text: string
-  providerMetadata?: LlmProviderMetadata
-  time?: {
-    created: number
-    completed?: number
-  }
-}
-
-export type SessionMessageToolStatePending = {
-  status: "pending"
-  input: string
-}
-
-export type SessionMessageToolStateRunning = {
-  status: "running"
-  input: {
-    [key: string]: unknown
-  }
-  structured: {
-    [key: string]: unknown
-  }
-  content: Array<LlmToolContent>
-}
-
-export type SessionMessageToolStateCompleted = {
-  status: "completed"
-  input: {
-    [key: string]: unknown
-  }
-  attachments?: Array<PromptFileAttachment>
-  content: Array<LlmToolContent>
-  outputPaths?: Array<string>
-  structured: {
-    [key: string]: unknown
-  }
-  result?: unknown
-}
-
-export type SessionMessageToolStateError = {
-  status: "error"
-  input: {
-    [key: string]: unknown
-  }
-  content: Array<LlmToolContent>
-  structured: {
-    [key: string]: unknown
-  }
-  error: SessionErrorUnknown
-  result?: unknown
-}
-
-export type SessionMessageAssistantTool = {
-  type: "tool"
-  id: string
-  name: string
-  provider?: {
-    executed: boolean
-    metadata?: LlmProviderMetadata
-    resultMetadata?: LlmProviderMetadata
-  }
-  state:
-    | SessionMessageToolStatePending
-    | SessionMessageToolStateRunning
-    | SessionMessageToolStateCompleted
-    | SessionMessageToolStateError
-  time: {
-    created: number
-    ran?: number
-    completed?: number
-    pruned?: number
-  }
-}
-
-export type SessionMessageAssistant = {
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-    completed?: number
-  }
-  type: "assistant"
-  agent: string
-  model: ModelRef
-  content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
-  snapshot?: {
-    start?: string
-    end?: string
-    files?: Array<string>
-  }
-  finish?: string
-  cost?: number
-  usageKnown?: boolean
-  costKnown?: boolean
-  tokens?: {
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
-    }
-  }
-  structured?: unknown
-  error?: SessionErrorUnknown | SessionErrorStructuredOutput
-}
-
-export type SessionMessageCompaction = {
-  type: "compaction"
-  reason: "auto" | "manual"
-  summary: string
-  recent: string
-  tokenEstimate?: {
-    before: number
-    after: number
-  }
-  id: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    created: number
-  }
-}
-
-export type SessionMessage =
-  | SessionMessageAgentSwitched
-  | SessionMessageModelSwitched
-  | SessionMessageUser
-  | SessionMessageSynthetic
-  | SessionMessageSystem
-  | SessionMessageShell
-  | SessionMessageAssistant
-  | SessionMessageCompaction
 
 export type TaskListStatus = "pending" | "in_progress" | "completed"
 
@@ -5482,6 +5847,25 @@ export type SessionNextMessageRemoved = {
   }
 }
 
+export type SessionNextMessageCopied = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.message.copied"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    message: SessionMessage
+  }
+}
+
 export type SessionNextMoved = {
   id: string
   metadata?: {
@@ -5584,6 +5968,28 @@ export type SessionNextPromptAdmitted = {
       delivery: "steer" | "queue"
     }
     interactive?: boolean
+    held?: boolean
+  }
+}
+
+export type SessionNextPromptDecided = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.prompt.decided"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    decision: "release" | "cancel"
+    reason?: string
   }
 }
 
@@ -5626,6 +6032,7 @@ export type SessionNextAgentTaskReserved = {
         background?: boolean
         name?: string
         contextMode?: "fresh" | "fork"
+        isolation?: "worktree"
         maxTurns?: number
         maxOutputTokens?: number
         model?: ModelRef
@@ -5637,6 +6044,11 @@ export type SessionNextAgentTaskReserved = {
         reason: string
         resultMessageID?: string
         text?: string
+        worktree?: {
+          directory: string
+          retained: boolean
+          backgroundTaskIDs?: Array<string>
+        }
         inputIDs?: Array<string>
         usage?: {
           inputTokens: number
@@ -5698,6 +6110,11 @@ export type SessionNextAgentTaskClaimed = {
       reason: string
       resultMessageID?: string
       text?: string
+      worktree?: {
+        directory: string
+        retained: boolean
+        backgroundTaskIDs?: Array<string>
+      }
       inputIDs?: Array<string>
       usage?: {
         inputTokens: number
@@ -5736,6 +6153,11 @@ export type SessionNextAgentTaskSettled = {
       metadata?: {
         [key: string]: unknown
       }
+    }
+    worktree?: {
+      directory: string
+      retained: boolean
+      backgroundTaskIDs?: Array<string>
     }
   }
 }
@@ -6332,6 +6754,25 @@ export type SessionNextRevertCommitted = {
   }
 }
 
+export type SessionMessageShell1 = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "shell"
+  callID: string
+  command: string
+  output: string
+  stderr?: string
+  exitCode?: number | "NaN" | "Infinity" | "-Infinity"
+  interrupted?: boolean
+  persisted?: boolean
+}
+
 export type ModelApi =
   | {
       id: string
@@ -6548,18 +6989,6 @@ export type IntegrationAttemptStatus =
         expires: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       }
     }
-
-export type PermissionV2Request = {
-  id: string
-  sessionID: string
-  action: string
-  resources: Array<string>
-  save?: Array<string>
-  metadata?: {
-    [key: string]: unknown
-  }
-  source?: PermissionV2Source
-}
 
 export type PermissionSavedInfo = {
   id: string
@@ -7866,16 +8295,6 @@ export type GlobalDisposed = {
   }
 }
 
-export type QuestionV2Request = {
-  id: string
-  sessionID: string
-  /**
-   * Questions to ask
-   */
-  questions: Array<QuestionV2Info>
-  tool?: QuestionV2Tool
-}
-
 export type QuestionV2Reply = {
   /**
    * User answers in order of questions (each answer is an array of selected labels)
@@ -8046,6 +8465,35 @@ export type EventSessionNextMessageRemoved = {
   }
 }
 
+export type SessionMessageShell2 = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "shell"
+  callID: string
+  command: string
+  output: string
+  stderr?: string
+  exitCode?: number | "NaN" | "Infinity" | "-Infinity"
+  interrupted?: boolean
+  persisted?: boolean
+}
+
+export type EventSessionNextMessageCopied = {
+  id: string
+  type: "session.next.message.copied"
+  properties: {
+    timestamp: number
+    sessionID: string
+    message: SessionMessage
+  }
+}
+
 export type EventSessionNextMoved = {
   id: string
   type: "session.next.moved"
@@ -8112,6 +8560,19 @@ export type EventSessionNextPromptAdmitted = {
       delivery: "steer" | "queue"
     }
     interactive?: boolean
+    held?: boolean
+  }
+}
+
+export type EventSessionNextPromptDecided = {
+  id: string
+  type: "session.next.prompt.decided"
+  properties: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    decision: "release" | "cancel"
+    reason?: string
   }
 }
 
@@ -8145,6 +8606,7 @@ export type EventSessionNextAgentTaskReserved = {
         background?: boolean
         name?: string
         contextMode?: "fresh" | "fork"
+        isolation?: "worktree"
         maxTurns?: number
         maxOutputTokens?: number
         model?: ModelRef
@@ -8156,6 +8618,11 @@ export type EventSessionNextAgentTaskReserved = {
         reason: string
         resultMessageID?: string
         text?: string
+        worktree?: {
+          directory: string
+          retained: boolean
+          backgroundTaskIDs?: Array<string>
+        }
         inputIDs?: Array<string>
         usage?: {
           inputTokens: number
@@ -8208,6 +8675,11 @@ export type EventSessionNextAgentTaskClaimed = {
       reason: string
       resultMessageID?: string
       text?: string
+      worktree?: {
+        directory: string
+        retained: boolean
+        backgroundTaskIDs?: Array<string>
+      }
       inputIDs?: Array<string>
       usage?: {
         inputTokens: number
@@ -8237,6 +8709,11 @@ export type EventSessionNextAgentTaskSettled = {
       metadata?: {
         [key: string]: unknown
       }
+    }
+    worktree?: {
+      directory: string
+      retained: boolean
+      backgroundTaskIDs?: Array<string>
     }
   }
 }
@@ -14346,6 +14823,489 @@ export type V2HealthGetResponses = {
 
 export type V2HealthGetResponse = V2HealthGetResponses[keyof V2HealthGetResponses]
 
+export type V2AgentViewListData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/api/agent-view"
+}
+
+export type V2AgentViewListErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewListError = V2AgentViewListErrors[keyof V2AgentViewListErrors]
+
+export type V2AgentViewListResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<AgentViewInfo>
+  }
+}
+
+export type V2AgentViewListResponse = V2AgentViewListResponses[keyof V2AgentViewListResponses]
+
+export type V2AgentViewDispatchData = {
+  body: AgentViewDispatch
+  path?: never
+  query?: never
+  url: "/api/agent-view"
+}
+
+export type V2AgentViewDispatchErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewDispatchError = V2AgentViewDispatchErrors[keyof V2AgentViewDispatchErrors]
+
+export type V2AgentViewDispatchResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewInfo
+  }
+}
+
+export type V2AgentViewDispatchResponse = V2AgentViewDispatchResponses[keyof V2AgentViewDispatchResponses]
+
+export type V2AgentViewBackgroundData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/background"
+}
+
+export type V2AgentViewBackgroundErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewBackgroundError = V2AgentViewBackgroundErrors[keyof V2AgentViewBackgroundErrors]
+
+export type V2AgentViewBackgroundResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewInfo
+  }
+}
+
+export type V2AgentViewBackgroundResponse = V2AgentViewBackgroundResponses[keyof V2AgentViewBackgroundResponses]
+
+export type V2AgentViewForkData = {
+  body: AgentViewFork
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/fork"
+}
+
+export type V2AgentViewForkErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewForkError = V2AgentViewForkErrors[keyof V2AgentViewForkErrors]
+
+export type V2AgentViewForkResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewInfo
+  }
+}
+
+export type V2AgentViewForkResponse = V2AgentViewForkResponses[keyof V2AgentViewForkResponses]
+
+export type V2AgentViewStatusData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/status"
+}
+
+export type V2AgentViewStatusErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2AgentViewStatusError = V2AgentViewStatusErrors[keyof V2AgentViewStatusErrors]
+
+export type V2AgentViewStatusResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewInfo
+  }
+}
+
+export type V2AgentViewStatusResponse = V2AgentViewStatusResponses[keyof V2AgentViewStatusResponses]
+
+export type V2AgentViewPeekData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/peek"
+}
+
+export type V2AgentViewPeekErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewPeekError = V2AgentViewPeekErrors[keyof V2AgentViewPeekErrors]
+
+export type V2AgentViewPeekResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewPeek
+  }
+}
+
+export type V2AgentViewPeekResponse = V2AgentViewPeekResponses[keyof V2AgentViewPeekResponses]
+
+export type V2AgentViewRequestsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/requests"
+}
+
+export type V2AgentViewRequestsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2AgentViewRequestsError = V2AgentViewRequestsErrors[keyof V2AgentViewRequestsErrors]
+
+export type V2AgentViewRequestsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: AgentViewRequests
+  }
+}
+
+export type V2AgentViewRequestsResponse = V2AgentViewRequestsResponses[keyof V2AgentViewRequestsResponses]
+
+export type V2AgentViewAnswerData = {
+  body: {
+    answer: AgentViewAnswer
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/answer"
+}
+
+export type V2AgentViewAnswerErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewAnswerError = V2AgentViewAnswerErrors[keyof V2AgentViewAnswerErrors]
+
+export type V2AgentViewAnswerResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2AgentViewAnswerResponse = V2AgentViewAnswerResponses[keyof V2AgentViewAnswerResponses]
+
+export type V2AgentViewReplyData = {
+  body: {
+    messageID: string
+    text: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/reply"
+}
+
+export type V2AgentViewReplyErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewReplyError = V2AgentViewReplyErrors[keyof V2AgentViewReplyErrors]
+
+export type V2AgentViewReplyResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2AgentViewReplyResponse = V2AgentViewReplyResponses[keyof V2AgentViewReplyResponses]
+
+export type V2AgentViewStopData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}/stop"
+}
+
+export type V2AgentViewStopErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2AgentViewStopError = V2AgentViewStopErrors[keyof V2AgentViewStopErrors]
+
+export type V2AgentViewStopResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2AgentViewStopResponse = V2AgentViewStopResponses[keyof V2AgentViewStopResponses]
+
+export type V2AgentViewUpdateData = {
+  body: {
+    title?: string
+    pinned?: boolean
+    removed?: boolean
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/agent-view/{sessionID}"
+}
+
+export type V2AgentViewUpdateErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2AgentViewUpdateError = V2AgentViewUpdateErrors[keyof V2AgentViewUpdateErrors]
+
+export type V2AgentViewUpdateResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2AgentViewUpdateResponse = V2AgentViewUpdateResponses[keyof V2AgentViewUpdateResponses]
+
+export type V2LocalMessageRootsData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/api/local-message/roots"
+}
+
+export type V2LocalMessageRootsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2LocalMessageRootsError = V2LocalMessageRootsErrors[keyof V2LocalMessageRootsErrors]
+
+export type V2LocalMessageRootsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<string>
+  }
+}
+
+export type V2LocalMessageRootsResponse = V2LocalMessageRootsResponses[keyof V2LocalMessageRootsResponses]
+
+export type V2LocalMessageReceiveData = {
+  body: CrossSessionReceive
+  path?: never
+  query?: never
+  url: "/api/local-message/receive"
+}
+
+export type V2LocalMessageReceiveErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2LocalMessageReceiveError = V2LocalMessageReceiveErrors[keyof V2LocalMessageReceiveErrors]
+
+export type V2LocalMessageReceiveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: CrossSessionReceipt
+  }
+}
+
+export type V2LocalMessageReceiveResponse = V2LocalMessageReceiveResponses[keyof V2LocalMessageReceiveResponses]
+
+export type V2LocalMessageWakeData = {
+  body: CrossSessionWake
+  path?: never
+  query?: never
+  url: "/api/local-message/wake"
+}
+
+export type V2LocalMessageWakeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2LocalMessageWakeError = V2LocalMessageWakeErrors[keyof V2LocalMessageWakeErrors]
+
+export type V2LocalMessageWakeResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2LocalMessageWakeResponse = V2LocalMessageWakeResponses[keyof V2LocalMessageWakeResponses]
+
 export type V2LocationGetData = {
   body?: never
   path?: never
@@ -14763,6 +15723,179 @@ export type V2SessionResumeResponses = {
 }
 
 export type V2SessionResumeResponse = V2SessionResumeResponses[keyof V2SessionResumeResponses]
+
+export type V2SessionEnterWorktreeData = {
+  body: {
+    name?: string
+    path?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/worktree/enter"
+}
+
+export type V2SessionEnterWorktreeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionEnterWorktreeError = V2SessionEnterWorktreeErrors[keyof V2SessionEnterWorktreeErrors]
+
+export type V2SessionEnterWorktreeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: {
+      directory: string
+      worktree: string
+      retained: boolean
+      message: string
+    }
+  }
+}
+
+export type V2SessionEnterWorktreeResponse = V2SessionEnterWorktreeResponses[keyof V2SessionEnterWorktreeResponses]
+
+export type V2SessionExitWorktreeData = {
+  body: {
+    keep?: boolean
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/worktree/exit"
+}
+
+export type V2SessionExitWorktreeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionExitWorktreeError = V2SessionExitWorktreeErrors[keyof V2SessionExitWorktreeErrors]
+
+export type V2SessionExitWorktreeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: {
+      directory: string
+      worktree: string
+      retained: boolean
+      message: string
+    }
+  }
+}
+
+export type V2SessionExitWorktreeResponse = V2SessionExitWorktreeResponses[keyof V2SessionExitWorktreeResponses]
+
+export type V2SessionOpenRuntimeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/runtime/open"
+}
+
+export type V2SessionOpenRuntimeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2SessionOpenRuntimeError = V2SessionOpenRuntimeErrors[keyof V2SessionOpenRuntimeErrors]
+
+export type V2SessionOpenRuntimeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: boolean
+  }
+}
+
+export type V2SessionOpenRuntimeResponse = V2SessionOpenRuntimeResponses[keyof V2SessionOpenRuntimeResponses]
+
+export type V2SessionCloseRuntimeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    force?: "true"
+  }
+  url: "/api/session/{sessionID}/runtime/close"
+}
+
+export type V2SessionCloseRuntimeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2SessionCloseRuntimeError = V2SessionCloseRuntimeErrors[keyof V2SessionCloseRuntimeErrors]
+
+export type V2SessionCloseRuntimeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: boolean
+  }
+}
+
+export type V2SessionCloseRuntimeResponse = V2SessionCloseRuntimeResponses[keyof V2SessionCloseRuntimeResponses]
 
 export type V2SessionWaitData = {
   body?: never

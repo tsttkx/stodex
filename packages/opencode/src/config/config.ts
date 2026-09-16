@@ -55,6 +55,10 @@ function mergeConfigConcatArrays(target: Info, source: Info): Info {
   if (target.instructions && source.instructions) {
     merged.instructions = Array.from(new Set([...target.instructions, ...source.instructions]))
   }
+  if (target.allowedMcpServers && source.allowedMcpServers)
+    merged.allowedMcpServers = [...target.allowedMcpServers, ...source.allowedMcpServers]
+  if (target.deniedMcpServers && source.deniedMcpServers)
+    merged.deniedMcpServers = [...target.deniedMcpServers, ...source.deniedMcpServers]
   return merged
 }
 
@@ -754,24 +758,35 @@ const layer = Layer.effect(
         }
 
         const managedDir = ConfigManaged.managedConfigDir()
+        const managedPolicies: Info[] = []
         if (existsSync(managedDir)) {
           for (const file of ["stodex.json", "stodex.jsonc"]) {
             const source = path.join(managedDir, file)
-            yield* merge(source, yield* loadFile(source), "global")
+            const policy = yield* loadFile(source)
+            managedPolicies.push(policy)
+            yield* merge(source, policy, "global")
           }
         }
 
         // macOS managed preferences (.mobileconfig deployed via MDM) override everything
         const managed = yield* Effect.promise(() => ConfigManaged.readManagedPreferences())
         if (managed) {
-          result = mergeConfigConcatArrays(
-            result,
-            yield* loadConfig(managed.text, {
+          const policy = yield* loadConfig(managed.text, {
               dir: path.dirname(managed.source),
               source: managed.source,
-            }),
-          )
+            })
+          managedPolicies.push(policy)
+          result = mergeConfigConcatArrays(result, policy)
         }
+        // This switch is accepted only from the OS-managed loading boundary.
+        // A project or explicit definition cannot claim to be a managed source.
+        result.allowManagedMcpServersOnly = managedPolicies.findLast(
+          (policy) => policy.allowManagedMcpServersOnly !== undefined,
+        )?.allowManagedMcpServersOnly
+        if (result.allowManagedMcpServersOnly)
+          result.allowedMcpServers = managedPolicies.some((policy) => policy.allowedMcpServers !== undefined)
+            ? managedPolicies.flatMap((policy) => policy.allowedMcpServers ?? [])
+            : undefined
 
         for (const [name, mode] of Object.entries(result.mode ?? {})) {
           result.agent = mergeDeep(result.agent ?? {}, {

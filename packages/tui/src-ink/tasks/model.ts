@@ -1,5 +1,5 @@
 import type { Session } from "@opencode-ai/sdk/v2"
-import type { AppState, MessageBundle } from "../state"
+import type { AppState, MessageBundle, TeamInfo } from "../state"
 import { toolPresentation } from "../tool-message"
 import { staticWorkflowAgentStatus, staticWorkflowStatus } from "../workflow/status"
 import { workflowContextTokens } from "../workflow/usage"
@@ -14,6 +14,7 @@ export function buildTaskViewModel(
   stoppedAgentIDs: ReadonlySet<string> = new Set(),
   dismissedAgentIDs: ReadonlySet<string> = new Set(),
   retainedAgentID?: string,
+  teams: readonly TeamInfo[] = [],
 ): TaskViewModel {
   const rootID = rootSessionID(state)
   const sessionByID = new Map(state.sessions.map((session) => [session.id, session]))
@@ -57,7 +58,7 @@ export function buildTaskViewModel(
       ),
     ),
   )
-  const agents = rootID
+  const ordinary = rootID
     ? [
         ...projectedAgents,
         ...registeredSessionAgents(
@@ -75,6 +76,60 @@ export function buildTaskViewModel(
         .filter(uniqueTask())
         .toSorted((left, right) => left.startTime - right.startTime)
     : []
+  const members = teams
+    .filter((team) => team.leadSessionID === rootID)
+    .flatMap((team) =>
+      team.members.filter(
+        (member) => member.sessionID && member.sessionID !== rootID && !workflowSessionIDs.has(member.sessionID),
+      ),
+    )
+  const memberIDs = new Set(members.map((member) => member.sessionID))
+  const teammates = members.flatMap((member): LocalAgentTask[] => {
+    const id = member.sessionID!
+    const session = sessionByID.get(id)
+    if (session && (workflowID(session, "dynamicWorkflow") || workflowID(session, "staticWorkflow"))) return []
+    const messages = state.messages[id] ?? []
+    const live = isSessionRunning(state.status[id]) || member.status === "active"
+    const projected = ordinary.find((task) => task.id === id)
+    const error = live ? undefined : (messageError(messages) ?? projected?.error)
+    const toolParts = messages.flatMap((message) => message.parts.filter((part) => part.type === "tool"))
+    return [
+      {
+        type: "local_agent",
+        id,
+        isBackgrounded: true,
+        name: member.name,
+        description: session?.title ?? member.agentType,
+        model: member.model,
+        status: live
+          ? "running"
+          : error || projected?.status === "failed"
+            ? "failed"
+            : member.status === "stopped"
+              ? "killed"
+              : "completed",
+        startTime: Number(member.joinedAt),
+        endTime: live ? undefined : latestActivityTime(messages, session?.time.updated ?? Number(member.joinedAt)),
+        tokenCount: tokenCount(messages),
+        toolUseCount: toolParts.length,
+        prompt: sessionPrompt(messages),
+        result: agentResult(messages),
+        queuedCount: state.pendingInputs?.[id]?.length ?? 0,
+        ...(error ? { error } : {}),
+      },
+    ]
+  })
+  const allAgents = [...ordinary.filter((task) => !memberIDs.has(task.id)), ...teammates]
+  const panelWorking = allAgents.some((task) => task.status === "running" || task.status === "permission")
+  const lastIdle = Math.max(0, ...allAgents.map((task) => task.endTime ?? 0))
+  const agents = allAgents.filter(
+    (task) =>
+      !memberIDs.has(task.id) ||
+      task.status !== "completed" ||
+      task.id === retainedAgentID ||
+      panelWorking ||
+      now - lastIdle <= PANEL_GRACE_MS,
+  )
   const allWorkflows = workflowTasks(state)
   const workflows = allWorkflows.filter((task) => ["running", "paused", "permission"].includes(task.status))
   const dreams = dreamTasks(state, now, retainedAgentID)

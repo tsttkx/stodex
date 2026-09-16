@@ -30,6 +30,7 @@ const sessionCwds = new Map<SessionV2.ID, string>()
 const eventLayer = Layer.succeed(
   EventV2.Service,
   EventV2.Service.of({
+    publishComputed: () => Effect.die("Computed durable events are unavailable in this hook fixture"),
     publish: (definition, data) =>
       Effect.sync(() => {
         const event = { id: EventV2.ID.create(), type: definition.type, data } as EventV2.Payload<typeof definition>

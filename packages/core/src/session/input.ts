@@ -30,6 +30,7 @@ const fromRow = (row: typeof SessionInputTable.$inferSelect): Admitted =>
     ...(row.promoted_seq === null ? {} : { promotedSeq: row.promoted_seq }),
     ...(row.agent_task_id === null ? {} : { agentTaskID: row.agent_task_id }),
     ...(row.cancelled_seq === null ? {} : { cancelledSeq: row.cancelled_seq }),
+    ...(row.held ? { held: true } : {}),
   })
 
 export const find = Effect.fn("SessionInput.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
@@ -53,6 +54,7 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     /** Trusted internal input provenance, persisted with admission and restored on promotion. */
     readonly provenance?: Record<string, unknown>
     readonly interactive?: boolean
+    readonly held?: boolean
   },
 ) {
   const existing = yield* find(db, input.id)
@@ -69,6 +71,7 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
         delivery: input.delivery,
         ...(input.provenance ? { metadata: input.provenance } : {}),
         ...(input.interactive === undefined ? {} : { interactive: input.interactive }),
+        ...(input.held ? { held: true } : {}),
       },
       { metadata: input.metadata },
     )
@@ -84,6 +87,7 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
                 prompt: input.prompt,
                 delivery: input.delivery,
                 timeCreated: timestamp,
+                ...(input.held ? { held: true } : {}),
               }),
             ),
       ),
@@ -103,6 +107,7 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
     readonly delivery: Delivery
     readonly timeCreated: DateTime.Utc
     readonly agentTaskID?: string
+    readonly held?: boolean
   },
 ) {
   const message = yield* db
@@ -122,6 +127,7 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
       delivery: input.delivery,
       time_created: DateTime.toEpochMillis(input.timeCreated),
       agent_task_id: input.agentTaskID,
+      held: input.held ?? false,
     })
     .onConflictDoNothing()
     .returning({ id: SessionInputTable.id })
@@ -150,6 +156,7 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
         eq(SessionInputTable.session_id, input.sessionID),
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
+        eq(SessionInputTable.held, false),
       ),
     )
     .returning()
@@ -163,7 +170,8 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
 
   const stored = yield* find(db, input.id)
   if (stored) {
-    if (stored.cancelledSeq !== undefined) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+    if (stored.cancelledSeq !== undefined || stored.held)
+      return yield* Effect.die(new LifecycleConflict({ id: input.id }))
     if (!matchesProjection(stored, input) || stored.promotedSeq !== input.promotedSeq)
       return yield* Effect.die(new LifecycleConflict({ id: input.id }))
     return
@@ -184,6 +192,37 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
     .pipe(Effect.orDie)
 })
 
+export const projectDecided = Effect.fn("SessionInput.projectDecided")(function* (
+  db: DatabaseService,
+  input: {
+    readonly sessionID: SessionSchema.ID
+    readonly messageID: SessionMessage.ID
+    readonly decision: "release" | "cancel"
+    readonly seq: number
+  },
+) {
+  const existing = yield* find(db, input.messageID)
+  if (!existing || existing.sessionID !== input.sessionID || existing.promotedSeq !== undefined)
+    return yield* Effect.die(new LifecycleConflict({ id: input.messageID }))
+  if (existing.cancelledSeq !== undefined) {
+    if (input.decision === "cancel") return
+    return yield* Effect.die(new LifecycleConflict({ id: input.messageID }))
+  }
+  yield* db
+    .update(SessionInputTable)
+    .set(input.decision === "release" ? { held: false } : { held: false, cancelled_seq: input.seq })
+    .where(
+      and(
+        eq(SessionInputTable.id, input.messageID),
+        eq(SessionInputTable.session_id, input.sessionID),
+        isNull(SessionInputTable.promoted_seq),
+        isNull(SessionInputTable.cancelled_seq),
+      ),
+    )
+    .run()
+    .pipe(Effect.orDie)
+})
+
 export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -197,6 +236,7 @@ export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
+        eq(SessionInputTable.held, false),
         eq(SessionInputTable.delivery, delivery),
       ),
     )
@@ -219,6 +259,7 @@ export const nextPending = Effect.fn("SessionInput.nextPending")(function* (
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
+        eq(SessionInputTable.held, false),
         eq(SessionInputTable.delivery, delivery),
       ),
     )
@@ -290,8 +331,9 @@ const publish = Effect.fn("SessionInput.publish")(function* (
     const id = SessionMessage.ID.make(row.id)
     // Agent and Team admissions carry trusted sender metadata. Read the
     // durable event; prompt text and process-local event metadata are not provenance.
-    const admission = id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_")
-      ? yield* db
+    const admission =
+      id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_") || id.startsWith("msg_cross_")
+        ? yield* db
           .select({ data: EventTable.data })
           .from(EventTable)
           .where(
@@ -306,12 +348,16 @@ const publish = Effect.fn("SessionInput.publish")(function* (
           )
           .get()
           .pipe(Effect.orDie)
-      : undefined
+        : undefined
     const metadata =
       admission?.data.messageID === id &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata) &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.origin) &&
-      ((admission.data.metadata.ordinaryTaskProgress === true && admission.data.metadata.origin.kind === "agent-message") ||
+      ((id.startsWith("msg_cross_") &&
+        (admission.data.metadata.origin.kind === "cross-session-message" ||
+          admission.data.metadata.origin.kind === "cross-session-status")) ||
+        (admission.data.metadata.ordinaryTaskProgress === true &&
+          admission.data.metadata.origin.kind === "agent-message") ||
         (id.startsWith("msg_team_") &&
           ((admission.data.metadata.origin.kind === "team-message" &&
             Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.teamMessage)) ||
@@ -359,6 +405,7 @@ export const promoteSteerInputs = Effect.fn("SessionInput.promoteSteerInputs")(f
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
+        eq(SessionInputTable.held, false),
         eq(SessionInputTable.delivery, "steer"),
         lte(SessionInputTable.admitted_seq, cutoff),
       ),
@@ -396,6 +443,7 @@ export const promoteNextQueuedInput = Effect.fn("SessionInput.promoteNextQueuedI
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
+        eq(SessionInputTable.held, false),
         eq(SessionInputTable.delivery, "queue"),
       ),
     )

@@ -40,29 +40,57 @@ const final = (id: string, text: string): LLMEvent[] => [
   LLMEvent.textEnd({ id }), LLMEvent.stepFinish({ index: 0, reason: "stop" }), LLMEvent.finish({ reason: "stop" }),
 ]
 
-test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "member-subagent", "member-subagent-cancel", "member-tasks"] as const)("real Team lifecycle: %s", async (scenario) => {
-  const requests: LLMRequest[] = []
-  const batches: LLMEvent[][] = []
-  const childStarted = Deferred.makeUnsafe<void>()
-  const childGate = Deferred.makeUnsafe<void>()
-  const resumeGate = Deferred.makeUnsafe<void>()
-  const resumed = Deferred.makeUnsafe<void>()
-  const interrupted = Deferred.makeUnsafe<void>()
-  const delivery: { send?: Tool.Context["sendTeamMessage"] } = {}
-  const model = Model.make({ id: "team-review", provider: "controlled", route })
-  await Effect.gen(function* () {
-    const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) => Effect.promise(() => temp[Symbol.asyncDispose]()))
-    const location = Location.Ref.make({ directory: AbsolutePath.make(temp.path) })
-    const layer = AppNodeBuilder.build(LayerNode.group([
+test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "member-subagent", "member-subagent-cancel", "member-tasks"] as const)(
+  "real Team lifecycle: %s",
+  async (scenario) => {
+    const requests: LLMRequest[] = []
+    const batches: LLMEvent[][] = []
+    const childStarted = Deferred.makeUnsafe<void>()
+    const childGate = Deferred.makeUnsafe<void>()
+    const resumeGate = Deferred.makeUnsafe<void>()
+    const resumed = Deferred.makeUnsafe<void>()
+    const interrupted = Deferred.makeUnsafe<void>()
+    const delivery: { send?: Tool.Context["sendTeamMessage"] } = {}
+    const model = Model.make({ id: "team-review", provider: "controlled", route })
+    await Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const previous = {
+            teams: process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS,
+            fork: process.env.STODEX_FORK_SUBAGENT,
+          }
+          process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "1"
+          process.env.STODEX_FORK_SUBAGENT = "0"
+          return previous
+        }),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous.teams === undefined) delete process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+            else process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = previous.teams
+            if (previous.fork === undefined) delete process.env.STODEX_FORK_SUBAGENT
+            else process.env.STODEX_FORK_SUBAGENT = previous.fork
+          }),
+      )
+      const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) => Effect.promise(() => temp[Symbol.asyncDispose]()))
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temp.path) })
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([
       Database.node, BackgroundJob.node, EventV2.node, SessionProjector.node, SessionStore.node,
       SessionV2.node, SessionExecutionLocal.node, LocationServiceMap.node, TeamStore.node, TaskStore.node,
-    ]), [
-      [LayerNodePlatform.llmClient, Layer.succeed(LLMClient.Service, LLMClient.Service.of({
-        prepare: () => Effect.die("Controlled provider"),
-        stream: (request) => Stream.unwrap(Effect.gen(function* () {
-          requests.push(request)
-          const turn = requests.filter((item) => item.querySource === request.querySource).length
-          if (request.querySource === "repl_main_thread" && turn === 1) return Stream.fromIterable([
+    ]),
+        [
+          [
+            LayerNodePlatform.llmClient,
+            Layer.succeed(
+              LLMClient.Service,
+              LLMClient.Service.of({
+                prepare: () => Effect.die("Controlled provider"),
+                stream: (request) =>
+                  Stream.unwrap(
+                    Effect.gen(function* () {
+                      requests.push(request)
+                      const turn = requests.filter((item) => item.querySource === request.querySource).length
+                      if (request.querySource === "repl_main_thread" && turn === 1) return Stream.fromIterable([
             LLMEvent.stepStart({ index: 0 }),
             ...(scenario === "mailbox-failure" ? [LLMEvent.toolCall({ id: "capture-delivery", name: "TeamDeliveryProbe", input: {} })] : []),
             LLMEvent.toolCall({ id: "start-team-worker", name: "Task", input: {
@@ -70,26 +98,37 @@ test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "
             } }),
             LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
           ])
-          if (request.querySource === "agent:builtin:general" && turn === 1) {
-            yield* Deferred.succeed(childStarted, undefined)
-            yield* Deferred.await(childGate)
-            if (scenario === "member-tasks") return Stream.fromIterable([
+                      if (request.querySource === "agent:builtin:general" && turn === 1) {
+                        yield* Deferred.succeed(childStarted, undefined)
+                        yield* Deferred.await(childGate)
+                        if (scenario === "member-tasks") return Stream.fromIterable([
               LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "member-create", name: "TaskCreate", input: {
                 subject: "Team shared evidence", description: "Record member evidence",
               } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
             ])
-            if (scenario.startsWith("member-subagent")) return Stream.fromIterable([
-              LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "member-subagent", name: "Task", input: {
-                name: "helper", subagent_type: "explore", prompt: "NESTED_SUBAGENT_ASSIGNMENT", description: "Inspect one detail", run_in_background: true,
-              } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
-            ])
-          }
-          if (request.querySource === "agent:builtin:explore") {
+                        if (scenario.startsWith("member-subagent"))
+                          return Stream.fromIterable([
+                            LLMEvent.stepStart({ index: 0 }),
+                            LLMEvent.toolCall({
+                              id: "member-subagent",
+                              name: "Task",
+                              input: {
+                                name: "helper",
+                                subagent_type: "explore",
+                                prompt: "NESTED_SUBAGENT_ASSIGNMENT",
+                                description: "Inspect one detail",
+                              },
+                            }),
+                            LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+                            LLMEvent.finish({ reason: "tool-calls" }),
+                          ])
+                      }
+                      if (request.querySource === "agent:builtin:explore") {
             yield* Deferred.succeed(resumed, undefined)
             yield* Deferred.await(resumeGate).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
             return Stream.fromIterable(final("nested-result", "NESTED_SUBAGENT_RESULT"))
           }
-          if (request.querySource === "agent:builtin:general" && turn === 2 && scenario === "member-tasks") {
+                      if (request.querySource === "agent:builtin:general" && turn === 2 && scenario === "member-tasks") {
             const taskId = /Task #(\S+) created successfully: Team shared evidence/.exec(JSON.stringify(request.messages))?.[1]
             return Stream.fromIterable([LLMEvent.stepStart({ index: 0 }),
               LLMEvent.toolCall({ id: "member-get", name: "TaskGet", input: { taskId } }),
@@ -98,26 +137,31 @@ test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "
               LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
             ])
           }
-          if (request.querySource === "agent:builtin:general" && turn === 3 && scenario === "messaging") {
+                      if (request.querySource === "agent:builtin:general" && turn === 3 && scenario === "messaging") {
             yield* Deferred.succeed(resumed, undefined)
             yield* Deferred.await(resumeGate).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
           }
-          if (request.querySource === "repl_main_thread" && batches.length) return Stream.fromIterable(batches.shift()!)
-          return Stream.fromIterable(final(`${request.querySource}-${turn}`, "Review complete"))
-        })),
-        generate: () => Effect.succeed(LLMResponse.fromEvents(final("title", "Team review"))!),
-      }))],
-      [SessionRunnerModel.node, SessionRunnerModel.layerWith(() => Effect.succeed(model), undefined, () => [])],
-      [Snapshot.node, Snapshot.noopLayer], [SystemContextBuiltIns.node, Layer.empty],
-      [Global.node, Global.layerWith({ config: path.join(temp.path, "config"), data: path.join(temp.path, "data") })],
-      [Config.node, Layer.succeed(Config.Service, Config.Service.of({ entries: () => Effect.succeed([
+                      if (request.querySource === "repl_main_thread" && batches.length) return Stream.fromIterable(batches.shift()!)
+                      return Stream.fromIterable(final(`${request.querySource}-${turn}`, "Review complete"))
+                    }),
+                  ),
+                generate: () => Effect.succeed(LLMResponse.fromEvents(final("title", "Team review"))!),
+              }),
+            ),
+          ],
+          [SessionRunnerModel.node, SessionRunnerModel.layerWith(() => Effect.succeed(model), undefined, () => [])],
+          [Snapshot.node, Snapshot.noopLayer],
+          [SystemContextBuiltIns.node, Layer.empty],
+          [Global.node, Global.layerWith({ config: path.join(temp.path, "config"), data: path.join(temp.path, "data") })],
+          [Config.node, Layer.succeed(Config.Service, Config.Service.of({ entries: () => Effect.succeed([
         new Config.Document({ type: "document", path: path.join(temp.path, "config.json"), info: new Config.Info({
           autoMemoryEnabled: false, autoDreamEnabled: false,
         }) }),
       ]) }))],
-      [SessionExecution.node, SessionExecutionLocal.node],
-    ])
-    yield* Effect.gen(function* () {
+          [SessionExecution.node, SessionExecutionLocal.node],
+        ],
+      )
+      yield* Effect.gen(function* () {
       const session = yield* SessionV2.Service
       const execution = yield* SessionExecution.Service
       const locations = yield* LocationServiceMap.Service
@@ -289,5 +333,7 @@ test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "
       expect(yield* send("cancelled-followup", "worker", "DO_NOT_RESURRECT")).toMatchObject({ state: { status: "error" } })
       expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(3)
     }).pipe(Effect.ensuring(Effect.all([Deferred.succeed(childGate, undefined), Deferred.succeed(resumeGate, undefined)])), Effect.provide(layer))
-  }).pipe(Effect.scoped, Effect.runPromise)
-}, 30_000)
+    }).pipe(Effect.scoped, Effect.runPromise)
+  },
+  30_000,
+)

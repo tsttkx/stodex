@@ -17,9 +17,13 @@ import { LocationHandler } from "./handlers/location"
 import { IntegrationHandler } from "./handlers/integration"
 import { CredentialHandler } from "./handlers/credential"
 import { ProjectCopyHandler } from "./handlers/project-copy"
+import { AgentViewHandler } from "./handlers/agent-view"
+import { LocalMessageHandler } from "./handlers/local-message"
 
 export const handlers = Layer.mergeAll(
   HealthHandler,
+  AgentViewHandler,
+  LocalMessageHandler,
   LocationHandler,
   AgentHandler,
   SessionHandler,

@@ -18,6 +18,8 @@ export type TuiArgs = {
   auto?: boolean
   /** Claude Code canonical startup permission mode. */
   permissionMode?: PermissionMode
+  agentView?: boolean
+  fromAgentView?: boolean
 }
 
 export type TuiInput = {
@@ -34,4 +36,9 @@ export type TuiInput = {
   saveTheme?: (setting: ThemeSetting) => void
   saveSyntaxHighlightingDisabled?: (disabled: boolean) => void
   pluginHost?: unknown
+  host?: {
+    connect: (sessionID: string, directory: string) => Promise<{ url: string; headers: Record<string, string> }>
+    release: (sessionID: string) => Promise<void>
+  }
+  navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string) => Promise<void>
 }

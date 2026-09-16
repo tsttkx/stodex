@@ -35,7 +35,7 @@ import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
 import { Picker } from "./picker"
 import type { PickerItem } from "./picker"
 import { Select } from "./claude/CustomSelect"
-import { permissionModeDisplay, permissionModes } from "./permission-mode"
+import { permissionModeDisplay, permissionModes, sessionPermissionMode } from "./permission-mode"
 import { PromptInput } from "./prompt"
 import { SelectList } from "./select-list"
 import { selectAgent, selectModel, selectSession, useAppActions, useAppState, useAppStateStore } from "./state"
@@ -126,6 +126,9 @@ function hasMatchingInterruption(messages: MessageBundle[], interruption: LocalI
 
 const WorkflowPanel = React.lazy(() => import("./workflow/WorkflowsPanel").then(module => ({ default: module.WorkflowPanel })))
 const AgentsPanel = React.lazy(() => import("./agents/AgentsPanel").then(module => ({ default: module.AgentsPanel })))
+const AgentViewPanel = React.lazy(() =>
+  import("./agent-view-panel").then((module) => ({ default: module.AgentViewPanel })),
+)
 const LocalMemoryPanel = React.lazy(() => import("./memory/LocalMemoryPanel").then(module => ({ default: module.LocalMemoryPanel })))
 const MemoryPanel = React.lazy(() => import("./memory/MemoryPanel").then(module => ({ default: module.MemoryPanel })))
 const ThemePicker = React.lazy(() => import("./theme-picker").then(module => ({ default: module.ThemePicker })))
@@ -148,7 +151,37 @@ const ClaudeModelPanel = React.lazy(() => import("./claude-model-panel").then(mo
 const EffortPanel = React.lazy(() => import("../src-claude/components/EffortPanel/EffortPanel").then(module => ({ default: module.EffortPanel })))
 const ClaudeResumePanel = React.lazy(() => import("./claude-resume-panel").then(module => ({ default: module.ClaudeResumePanel })))
 
-type Overlay = "models" | "agents" | "sessions" | "workflow" | "permissionMode" | "help" | "backgroundTasks" | "memory" | "localMemory" | "theme" | "skills" | "hooks" | "permissions" | "config" | "mcp" | "status" | "doctor" | "ide" | "plugin" | "teams" | "diff" | "stats" | "rewind" | "export" | "addDir" | "copy" | "tag-confirm" | "btw" | "effort"
+type Overlay =
+  | "models"
+  | "agents"
+  | "agentView"
+  | "sessions"
+  | "workflow"
+  | "permissionMode"
+  | "help"
+  | "backgroundTasks"
+  | "memory"
+  | "localMemory"
+  | "theme"
+  | "skills"
+  | "hooks"
+  | "permissions"
+  | "config"
+  | "mcp"
+  | "status"
+  | "doctor"
+  | "ide"
+  | "plugin"
+  | "teams"
+  | "diff"
+  | "stats"
+  | "rewind"
+  | "export"
+  | "addDir"
+  | "copy"
+  | "tag-confirm"
+  | "btw"
+  | "effort"
 type Screen = "prompt" | "transcript"
 // Window after a user-initiated scroll during which type-into-empty does NOT
 // repin to bottom. The user is actively reading, not lost.
@@ -177,6 +210,25 @@ function TuiAppView({
   const actions = useAppActions()
   const configDirectory = getStodexConfigDirectory(input.configDirectory)
   const store = useAppStateStore()
+  const exiting = useRef(false)
+  const exit = useCallback(() => {
+    if (input.args.fromAgentView) {
+      const target = store.getState().sessionID
+      void (target && input.host ? input.host.release(target) : Promise.resolve())
+        .then(() => setOverlay("agentView"))
+        .catch((error: unknown) => captureTransientError(store).set(error))
+      return
+    }
+    if (exiting.current) return
+    exiting.current = true
+    void actions
+      .closeRuntime()
+      .then(onExit)
+      .catch((error: unknown) => {
+        exiting.current = false
+        captureTransientError(store).set(error, "Failed to close agent runtime: ")
+      })
+  }, [actions.closeRuntime, input.args.fromAgentView, input.host, onExit, store])
   const { addNotification } = useNotifications()
   useAttentionNotifications(input.config.attention)
   const model = useAppState(selectModel)
@@ -199,6 +251,9 @@ function TuiAppView({
   }, [shellTasks.stopShell, store])
   const editorMode = useAppState((state) => state.editorMode)
   const [viewingAgentID, setViewingAgentID] = useState<string>()
+  const [teams, setTeams] = useState<import("./state").TeamInfo[]>()
+  const [teamsError, setTeamsError] = useState<string>()
+  const [expandedIdleTeammates, setExpandedIdleTeammates] = useState(false)
   const [taskSelection, setTaskSelection] = useState<number>()
   const [footerWorkflowID, setFooterWorkflowID] = useState<string>()
   const [viewedWorkflowID, setViewedWorkflowID] = useState<string>()
@@ -216,7 +271,7 @@ function TuiAppView({
   const [btwQuestion, setBtwQuestion] = useState<string>()
   const [addDirPath, setAddDirPath] = useState<string>()
   const taskView = useMemo(
-    () => buildTaskViewModel(store.getState(), taskNow, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID),
+    () => buildTaskViewModel(store.getState(), taskNow, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID, teams),
     [
       dismissedAgentIDs,
       sessionID,
@@ -233,12 +288,27 @@ function TuiAppView({
       taskStatus,
       taskInactiveSessions,
       viewingAgentID,
+      teams,
     ],
   )
   const backgroundDialogTasks = useMemo(
     () => [...shells.filter((task) => task.status === "running"), ...taskView.dialogTasks],
     [shells, taskView.dialogTasks],
   )
+  const idleTeammates = new Set(
+    teams?.flatMap((team) =>
+      team.members.flatMap((member) => (member.status === "idle" && member.sessionID ? [member.sessionID] : [])),
+    ) ?? [],
+  )
+  const collapsedTeammates = new Set(
+    expandedIdleTeammates
+      ? []
+      : taskView.agents
+          .filter((task) => idleTeammates.has(task.id) && task.status === "completed" && task.id !== viewingAgentID)
+          .slice(3)
+          .map((task) => task.id),
+  )
+  const collapsedTeammateIndex = taskView.agents.findIndex((task) => collapsedTeammates.has(task.id)) + 1
   const statusTasks = useMemo(
     () => [...backgroundDialogTasks, ...taskView.agents.filter((task) => !task.isBackgrounded)],
     [backgroundDialogTasks, taskView.agents],
@@ -362,7 +432,7 @@ function TuiAppView({
   const [prompt, setPromptState] = useState("")
   const [vimMode, setVimMode] = useState<"INSERT" | "NORMAL">("INSERT")
   const [isPromptInputActive, setIsPromptInputActive] = useState(false)
-  const [overlay, setOverlay] = useState<Overlay | "goal">()
+  const [overlay, setOverlay] = useState<Overlay | "goal" | undefined>(input.args.agentView ? "agentView" : undefined)
   const [goalArgs, setGoalArgs] = useState("")
   const [goalRevision, setGoalRevision] = useState(0)
   const mcpStartup = useRef(false)
@@ -397,7 +467,30 @@ function TuiAppView({
   const [mcpArgs, setMcpArgs] = useState<string>()
   const [mcpConfigDirectory, setMcpConfigDirectory] = useState<string>()
   const [ideMode, setIdeMode] = useState<"connect" | "open">("connect")
-  const [teams, setTeams] = useState<import("./state").TeamInfo[]>()
+  useEffect(() => {
+    let active = true
+    const refresh = () =>
+      actions
+        .getTeams()
+        .then((value) => {
+          if (active) {
+            setTeams(normalizeTeams(value.filter((team) => team.leadSessionID === sessionID)))
+            setTeamsError(undefined)
+          }
+        })
+        .catch((error) => {
+          if (active) setTeamsError(error instanceof Error ? error.message : String(error))
+        })
+    setTeams(undefined)
+    if (sessionID) void refresh()
+    const timer = setInterval(() => {
+      if (sessionID) void refresh()
+    }, 2000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [actions.getTeams, sessionID])
   const [sessionDiff, setSessionDiff] = useState<import("@opencode-ai/sdk/v2").SnapshotFileDiff[]>()
   const [workflowReturnTo, setWorkflowReturnTo] = useState<"main" | "backgroundTasks">("main")
   const [selectedWorkflow, setSelectedWorkflow] = useState(0)
@@ -1129,13 +1222,17 @@ function TuiAppView({
         name: "teams",
         description: "View Claude teams and teammates",
         run: () => {
-          void actions.getTeams().then((data) => {
-            setTeams(normalizeTeams(data))
-            setOverlay("teams")
-          }).catch(() => {
-            setTeams([])
-            setOverlay("teams")
-          })
+          void actions
+            .getTeams()
+            .then((data) => {
+              setTeams(normalizeTeams(data.filter((team) => team.leadSessionID === sessionID)))
+              setTeamsError(undefined)
+              setOverlay("teams")
+            })
+            .catch((error) => {
+              setTeamsError(error instanceof Error ? error.message : String(error))
+              setOverlay("teams")
+            })
         },
       },
       { name: "stats", description: "Show your Claude Code usage statistics and activity", run: () => setOverlay("stats") },
@@ -1332,14 +1429,40 @@ function TuiAppView({
       },
       {
         name: "fork",
-        description: "Fork the current conversation",
-        argumentHint: "title",
+        description: "Fork the current conversation into an independent background session",
+        argumentHint: "[task]",
         run: (args) => {
-          void actions.branchSession(args).then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Created and opened a conversation branch" /> }])
-          }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to branch conversation: ${String(error)}`} /> }])
-          })
+          const target = store.getState().sessionID
+          if (!target) {
+            captureTransientError(store).set(new Error("Start a conversation before forking"))
+            return
+          }
+          void (input.host ? actions.agentView.fork(target, args) : actions.forkSubtask(args ?? ""))
+            .then((forked) => {
+              if (forked)
+                setLocalCommandOutputs((current) => [
+                  ...current,
+                  {
+                    id: Date.now(),
+                    content: (
+                      <SystemTextMessage
+                        text={`Created independent background copy: ${forked.title} (${forked.sessionID})`}
+                      />
+                    ),
+                  },
+                ])
+            })
+            .catch((error) => {
+              captureTransientError(store).set(error)
+            })
+        },
+      },
+      {
+        name: "subtask",
+        description: "Run a foreground subagent with the current conversation context",
+        argumentHint: "task",
+        run: (args) => {
+          void actions.forkSubtask(args ?? "").catch((error: unknown) => captureTransientError(store).set(error))
         },
       },
       {
@@ -1431,7 +1554,41 @@ function TuiAppView({
         run: (args) => void actions.send(`/statusline${args?.trim() ? ` ${args.trim()}` : ""}`),
       },
       { name: "help", description: "Show commands", run: () => setOverlay("help") },
-      { name: "exit", aliases: ["quit"], description: "Exit Stodex", run: onExit },
+      {
+        name: "bg",
+        aliases: ["background"],
+        description: "Continue this session in Agent View",
+        run: () => {
+          const target = store.getState().sessionID
+          if (!target) {
+            setOverlay("agentView")
+            return
+          }
+          void actions.agentView
+            .background(target)
+            .then(() => input.host?.release(target))
+            .then(() => setOverlay("agentView"))
+            .catch((error: unknown) => captureTransientError(store).set(error))
+        },
+      },
+      {
+        name: "stop",
+        description: "Stop the current session's work",
+        run: () => {
+          const target = store.getState().sessionID
+          const background = store.getState().sessions.find((item) => item.id === target)?.metadata?.agentView
+          if (target)
+            void (
+              background &&
+              typeof background === "object" &&
+              "background" in background &&
+              background.background === true
+                ? actions.agentView.stop(target)
+                : actions.abortSession(target)
+            ).catch((error: unknown) => captureTransientError(store).set(error))
+        },
+      },
+      { name: "exit", aliases: ["quit"], description: "Exit Stodex", run: exit },
       ...commands
         .filter((command) => !["context", "files", "doctor", "ide", "heapdump", "terminal-setup", "insights", "memory", "local-memory", "lm", "export", "add-dir", "copy", "init", "review", "summary", "statusline", "usage", "cost", "stats", "workflows", "pipeline", "pipelines"].includes(command.name))
         .map((command) => ({
@@ -1449,7 +1606,48 @@ function TuiAppView({
           },
         })),
     ],
-    [actions.addDirectory, actions.branchSession, actions.compact, actions.connectMcp, actions.disconnectMcp, actions.getConfig, actions.getInsightsHistory, actions.getMcpConfigDirectory, actions.getMcpStatus, actions.getOutputStyles, actions.getPlan, actions.getSessionDiff, actions.getSettingsConfig, actions.getTeams, actions.newSession, actions.refreshMemoryPanelData, actions.reloadPlugins, actions.renameSession, actions.send, actions.setModel, actions.setPermissionMode, actions.setVariant, actions.sideQuestion, actions.toggleEditorMode, actions.updateSessionMetadata, actions.validateDirectory, commands, configDirectory, currentSessionMessages, input.onSnapshot, onExit, session, sessionID, showContext, store, viewingAgentID],
+    [
+      actions.abortSession,
+      actions.agentView,
+      actions.addDirectory,
+      actions.branchSession,
+      actions.forkSubtask,
+      actions.compact,
+      actions.connectMcp,
+      actions.disconnectMcp,
+      actions.getConfig,
+      actions.getInsightsHistory,
+      actions.getMcpConfigDirectory,
+      actions.getMcpStatus,
+      actions.getOutputStyles,
+      actions.getPlan,
+      actions.getSessionDiff,
+      actions.getSettingsConfig,
+      actions.getTeams,
+      actions.newSession,
+      actions.refreshMemoryPanelData,
+      actions.reloadPlugins,
+      actions.renameSession,
+      actions.send,
+      actions.setModel,
+      actions.setPermissionMode,
+      actions.setVariant,
+      actions.sideQuestion,
+      actions.toggleEditorMode,
+      actions.updateSessionMetadata,
+      actions.validateDirectory,
+      commands,
+      configDirectory,
+      currentSessionMessages,
+      input.host,
+      input.onSnapshot,
+      exit,
+      session,
+      sessionID,
+      showContext,
+      store,
+      viewingAgentID,
+    ],
   )
   const commandHandlers = useMemo(
     () => promptCommandHandlers.map((command) => ({
@@ -1673,6 +1871,23 @@ function TuiAppView({
   )
   useInput(
     (character, key, event) => {
+      if (key.shift && (key.upArrow || key.downArrow) && teams?.some((team) => team.members.length > 1)) {
+        const members = teams.flatMap((team) =>
+          team.members.flatMap((member) =>
+            member.sessionID && member.sessionID !== team.leadSessionID ? [member.sessionID] : [],
+          ),
+        )
+        if (members.length) {
+          event.stopImmediatePropagation()
+          const choices = [undefined, ...members]
+          const index = choices.indexOf(viewingAgentID)
+          const target = choices[(index + (key.upArrow ? choices.length - 1 : 1)) % choices.length]
+          selectTask(undefined)
+          if (target) viewAgent(target)
+          if (!target) viewMain()
+          return
+        }
+      }
       if (key.shift && (key.upArrow || key.downArrow) && backgroundDialogTasks.length > 0) {
         event.stopImmediatePropagation()
         selectTask(undefined)
@@ -1686,12 +1901,45 @@ function TuiAppView({
             selectTask(undefined)
             return
           }
-          selectTask(taskSelection === 1 && taskView.agents.length === 0 ? minTaskSelection : taskSelection - 1)
+          if (collapsedTeammates.size === 0) {
+            selectTask(taskSelection === 1 && taskView.agents.length === 0 ? minTaskSelection : taskSelection - 1)
+            return
+          }
+          const previous = taskView.agents
+            .map((task, i) => ({ task, index: i + 1 }))
+            .findLast(
+              ({ task, index }) =>
+                index < taskSelection && (!collapsedTeammates.has(task.id) || index === collapsedTeammateIndex),
+            )
+          selectTask(
+            taskSelection <= taskView.agents.length + 1
+              ? (previous?.index ?? Math.max(minTaskSelection, taskSelection - 1))
+              : taskSelection - 1,
+          )
           return
         }
         if (key.downArrow) {
           event.stopImmediatePropagation()
-          selectTask(Math.min(maxTaskSelection, taskSelection === -1 && taskView.agents.length === 0 ? 1 : taskSelection + 1))
+          if (collapsedTeammates.size === 0) {
+            selectTask(Math.min(maxTaskSelection, taskSelection === -1 && taskView.agents.length === 0 ? 1 : taskSelection + 1))
+            return
+          }
+          const next = taskView.agents
+            .map((task, i) => ({ task, index: i + 1 }))
+            .find(
+              ({ task, index }) =>
+                index > taskSelection && (!collapsedTeammates.has(task.id) || index === collapsedTeammateIndex),
+            )
+          selectTask(
+            Math.min(
+              maxTaskSelection,
+              taskSelection === -1
+                ? taskView.agents.length
+                  ? 0
+                  : 1
+                : (next?.index ?? Math.max(taskView.agents.length + 1, taskSelection + 1)),
+            ),
+          )
           return
         }
         if (key.return || key.rightArrow) {
@@ -1706,6 +1954,10 @@ function TuiAppView({
             return
           }
           const task = taskView.agents[taskSelection - 1]
+          if (task && collapsedTeammates.has(task.id)) {
+            setExpandedIdleTeammates(true)
+            return
+          }
           if (task) viewAgent(task.id)
           const workflow = workflowRows[taskSelection - taskView.agents.length - 1]
           if (workflow) openWorkflow(workflow)
@@ -1714,6 +1966,7 @@ function TuiAppView({
         if (key.escape) {
           event.stopImmediatePropagation()
           selectTask(undefined)
+          setExpandedIdleTeammates(false)
           return
         }
         if (character === "x" && taskSelection >= 1) {
@@ -1750,6 +2003,15 @@ function TuiAppView({
       if (key.leftArrow && !prompt && session?.parentID) {
         event.stopImmediatePropagation()
         void actions.openSession(session.parentID)
+        return
+      }
+      if (key.leftArrow && !prompt && input.host && sessionID) {
+        event.stopImmediatePropagation()
+        void actions.agentView
+          .background(sessionID)
+          .then(() => input.host?.release(sessionID))
+          .then(() => setOverlay("agentView"))
+          .catch((error: unknown) => captureTransientError(store).set(error))
       }
     },
     { isActive: !dialogOpen && !modalOverlayActive },
@@ -1895,7 +2157,8 @@ function TuiAppView({
     return transcript
   }
 
-  const permissionApproval = focusedInputDialog === "permission" && permission ? (
+  const permissionApproval =
+    overlay !== "agentView" && focusedInputDialog === "permission" && permission ? (
     <PermissionDialog
       key={permission.id}
       request={permission}
@@ -1903,7 +2166,8 @@ function TuiAppView({
       setStickyFooter={isFullscreenEnvEnabled() ? setPermissionStickyFooter : undefined}
     />
   ) : undefined
-  const questionDialog = focusedInputDialog === "question" && question ? (
+  const questionDialog =
+    overlay !== "agentView" && focusedInputDialog === "question" && question ? (
     <QuestionDialog
       key={question.id}
       request={question}
@@ -2012,6 +2276,26 @@ function TuiAppView({
         }}
         onClose={closeOverlay}
       />
+    ) : overlay === "agentView" ? (
+      <React.Suspense fallback={null}>
+        <AgentViewPanel
+          initialSessionID={sessionID}
+          onDone={async () => {
+            if (input.args.agentView || input.args.fromAgentView) {
+              onExit()
+              return
+            }
+            if (sessionID && input.host)
+              await input.host.connect(sessionID, session?.directory ?? input.directory ?? process.cwd())
+            closeOverlay()
+          }}
+          onAttach={async (session) => {
+            if (!input.navigateSession)
+              throw new Error("This connection does not provide independent local session hosts")
+            await input.navigateSession(session.sessionID, session.directory, true)
+          }}
+        />
+      </React.Suspense>
     ) : overlay === "workflow" ? (
       <WorkflowNavigationContext.Provider value={workflowNavigation}>
         <WorkflowPanel
@@ -2036,6 +2320,19 @@ function TuiAppView({
           }}
         />
       </WorkflowNavigationContext.Provider>
+    ) : overlay === "teams" ? (
+      <ClaudeTeamsPanel
+        teams={teams ?? []}
+        loadError={teamsError}
+        onDone={closeOverlay}
+        onOpen={(id) => {
+          closeOverlay()
+          viewAgent(id)
+        }}
+        onStop={async (id) => {
+          if (!(await actions.abortSession(id))) throw new Error("Failed to stop teammate")
+        }}
+      />
     ) : overlay ? (
       <React.Suspense fallback={null}><OverlayView
         overlay={overlay}
@@ -2095,6 +2392,17 @@ function TuiAppView({
   const modal = !permissionApproval && !questionDialog ? snapshotView ?? overlayView : undefined
   const workflowFullscreen = overlay === "workflow" && !workflowSaving && !workflowListing
 
+  if (overlay === "agentView" && !permissionApproval && !questionDialog) {
+    return (
+      <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+        {terminalTitle}
+        <Box width="100%" height="100%" flexDirection="column" overflow="hidden" opaque>
+          {overlayView}
+        </Box>
+      </AlternateScreen>
+    )
+  }
+
   if (workflowFullscreen && !permissionApproval && !questionDialog) {
     return (
       <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
@@ -2133,19 +2441,23 @@ function TuiAppView({
   )
   const mainBottom = (
     <>
-            {!busy && !viewingAgentID && taskView.workflows.some(task => task.status === "running") ? (
-              <Box paddingX={2} marginTop={1}>
-                <Text dimColor>✻ Waiting for {taskView.workflows.filter(task => task.status === "running").length} {taskView.workflows.every(task => task.workflowKind === "dynamic") ? "dynamic " : ""}workflow{taskView.workflows.filter(task => task.status === "running").length === 1 ? "" : "s"} to finish</Text>
-              </Box>
-            ) : null}
-            {error ? (
+      {!busy && !viewingAgentID && taskView.workflows.some(task => task.status === "running") ? (
+        <Box paddingX={2} marginTop={1}>
+          <Text dimColor>
+            ✻ Waiting for {taskView.workflows.filter(task => task.status === "running").length}{" "}
+            {taskView.workflows.every(task => task.workflowKind === "dynamic") ? "dynamic " : ""}workflow
+            {taskView.workflows.filter(task => task.status === "running").length === 1 ? "" : "s"} to finish
+          </Text>
+        </Box>
+      ) : null}
+      {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
                   {displayError(error)}
                 </Text>
               </Box>
             ) : null}
-            {showBusySpinner || visibleCompactionCompletion ? (
+      {showBusySpinner || visibleCompactionCompletion ? (
               <Box paddingX={2}>
                 <BusySpinner
                   key={viewingAgentID ?? sessionID}
@@ -2160,23 +2472,26 @@ function TuiAppView({
                 />
               </Box>
             ) : null}
-            {!showBusySpinner && !visibleCompactionCompletion && showTodos && (todos?.length || nativeTasks?.length) ? (
+      {!showBusySpinner && !visibleCompactionCompletion && showTodos && (todos?.length || nativeTasks?.length) ? (
               <Box width="100%" flexDirection="column">
                 <TodoList key={viewingAgentID ?? session?.id} tasks={todos} nativeTasks={nativeTasks} isStandalone />
               </Box>
             ) : null}
-            {cursor ? <MessageActionsBar cursor={cursor} /> : <PromptInput
-              value={prompt}
-              active={taskSelection === undefined}
-              busy={viewedAgentTask ? viewedAgentTask.status === "running" : busy}
-              viewingAgentName={viewedAgentTask?.name}
-              viewingAgentTitle={viewedAgentTask?.description}
-              commands={promptCommands}
-              commandHandlers={commandHandlers}
-              header={<GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />}
-              footer={
-                <>
-                  <StatusLine
+      {cursor ? (
+      <MessageActionsBar cursor={cursor} />
+    ) : (
+        <PromptInput
+          value={prompt}
+          active={taskSelection === undefined}
+          busy={viewedAgentTask ? viewedAgentTask.status === "running" : busy}
+          viewingAgentName={viewedAgentTask?.name}
+          viewingAgentTitle={viewedAgentTask?.description}
+          commands={promptCommands}
+          commandHandlers={commandHandlers}
+          header={<GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />}
+          footer={
+            <>
+              <StatusLine
                     key={viewingAgentID ?? "main"}
                     sessionID={viewingAgentID}
                     suppressHint={prompt.length > 0}
@@ -2189,37 +2504,39 @@ function TuiAppView({
                     }}
                     onOpenAgent={viewAgent}
                   />
-                  <Box paddingX={2} justifyContent="flex-end" width="100%">
+              <Box paddingX={2} justifyContent="flex-end" width="100%">
                     <PromptInputNotifications />
                   </Box>
-                  <CustomStatusLine
+              <CustomStatusLine
                     key={`custom:${viewingAgentID ?? "main"}`}
                     sessionID={viewingAgentID}
                     directory={input.directory ?? process.cwd()}
                     version={input.version ?? ""}
                     vimMode={editorMode === "vim" ? vimMode : undefined}
                   />
-                  <CoordinatorTaskPanel
-                    tasks={taskView.agents}
-                    selectedIndex={taskSelection !== undefined && taskSelection >= 0 ? taskSelection : undefined}
-                    viewingAgentTaskID={viewingAgentID}
-                    onViewMain={viewMain}
-                    onViewAgent={viewAgent}
-                  />
-                  <WorkflowStatusRows
+              <CoordinatorTaskPanel
+                tasks={taskView.agents}
+                selectedIndex={taskSelection !== undefined && taskSelection >= 0 ? taskSelection : undefined}
+                viewingAgentTaskID={viewingAgentID}
+                onViewMain={viewMain}
+                onViewAgent={viewAgent}
+                collapsedIDs={collapsedTeammates}
+                onExpandIdle={() => setExpandedIdleTeammates(true)}
+              />
+              <WorkflowStatusRows
                     tasks={workflowRows}
                     selectedID={footerWorkflowID}
                     onOpen={openWorkflow}
                   />
-                </>
-              }
-              searchFiles={actions.searchFiles}
-              history={promptHistory}
-              onChange={(value) => {
+            </>
+          }
+          searchFiles={actions.searchFiles}
+          history={promptHistory}
+          onChange={(value) => {
                 setPrompt(value)
                 selectTask(undefined)
               }}
-              onSubmit={(value, delivery = "steer") => {
+          onSubmit={(value, delivery = "steer") => {
                 repinTranscript()
                 setScreen("prompt")
                 setShowAllInTranscript(false)
@@ -2235,8 +2552,8 @@ function TuiAppView({
                 setPrompt("")
                 sendPrompt(value, delivery)
               }}
-              onExit={() => {
-                if (viewingAgentID) {
+          onExit={() => {
+            if (viewingAgentID) {
                   if (viewedAgentTask?.status === "running") {
                     void interruptSession(viewingAgentID)
                     return
@@ -2244,25 +2561,26 @@ function TuiAppView({
                   viewMain()
                   return
                 }
-                if (busy) {
+            if (busy) {
                   void interruptSession(sessionID)
                   return
                 }
-                onExit()
-              }}
-              onInterrupt={() => {
+            exit()
+          }}
+          onInterrupt={() => {
                 void interruptSession(viewingAgentID ?? sessionID)
               }}
-              onMessageActionsEnter={enterMessageActions}
-              onCyclePermissionMode={actions.cyclePermissionMode}
-              vimEnabled={editorMode === "vim"}
-              onVimModeChange={setVimMode}
-              promptBorderColor={sessionPromptColor(viewedSession?.metadata) ?? (viewedAgentTask ? "cyan_FOR_SUBAGENTS_ONLY" : "promptBorder")}
-              onDownFromEmpty={() => {
+          onMessageActionsEnter={enterMessageActions}
+          onCyclePermissionMode={() => actions.cyclePermissionMode(viewingAgentID)}
+          vimEnabled={editorMode === "vim"}
+          onVimModeChange={setVimMode}
+          promptBorderColor={sessionPromptColor(viewedSession?.metadata) ?? (viewedAgentTask ? "cyan_FOR_SUBAGENTS_ONLY" : "promptBorder")}
+          onDownFromEmpty={() => {
                 if (hasTaskSelection) selectTask(minTaskSelection)
               }}
-              hasSuppressedDialogs={hasSuppressedDialogs}
-            />}
+          hasSuppressedDialogs={hasSuppressedDialogs}
+        />
+      )}
     </>
   )
 
@@ -2488,11 +2806,18 @@ function StatusLineInner({
     if (!target?.model) return selectModel(state)
     return state.models.find((candidate) => candidate.providerID === target.model?.providerID && candidate.modelID === target.model.id) ?? selectModel(state)
   })
-  const permissionMode = useAppState((state) => state.permissionMode)
+  const permissionMode = useAppState((state) =>
+    sessionID
+      ? sessionPermissionMode(
+          state.sessions.find((session) => session.id === sessionID)?.metadata,
+          state.permissionMode,
+        )
+      : state.permissionMode,
+  )
   const variant = useAppState((state) =>
     state.variant ?? (sessionID ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant : (selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)),
   )
-  const providers = useAppState(state => state.providers)
+  const providers = useAppState((state) => state.providers)
   const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
   const contextMessage = useAppState((state) => {
     const target = sessionID ?? state.sessionID
@@ -2533,9 +2858,13 @@ function StatusLineInner({
   const shouldShowModeHint = child || primaryItemCount < 2 || backgroundTasks.some(task => task.type === "local_workflow")
   const modePart = (
     <Text color={mode.color}>
-      {mode.symbol ? `${mode.symbol} ` : ""}{mode.title.toLowerCase()} on
+      {mode.symbol ? `${mode.symbol} ` : ""}
+      {mode.title.toLowerCase()} on
       {shouldShowModeHint && !suppressHint ? (
-        <Text dimColor> <KeyboardShortcutHint shortcut="shift+tab" action="cycle" parens /></Text>
+        <Text dimColor>
+          {" "}
+          <KeyboardShortcutHint shortcut="shift+tab" action="cycle" parens />
+        </Text>
       ) : null}
     </Text>
   )
@@ -2550,11 +2879,14 @@ function StatusLineInner({
     />
   ) : null
   const parts = [
-    ...(!sessionID && session?.parentID && !suppressHint ? [
-      <Text dimColor key="parent-session">
-        @{session.agent ?? session.title.match(/@([\w-]+)/)?.[1] ?? "agent"} · <KeyboardShortcutHint shortcut="←" action="return" />
-      </Text>,
-    ] : []),
+    ...(!sessionID && session?.parentID && !suppressHint
+      ? [
+          <Text dimColor key="parent-session">
+            @{session.agent ?? session.title.match(/@([\w-]+)/)?.[1] ?? "agent"} ·{" "}
+            <KeyboardShortcutHint shortcut="←" action="return" />
+          </Text>,
+        ]
+      : []),
     ...(busy && !suppressHint ? [
       <Text dimColor key="esc"><KeyboardShortcutHint shortcut="esc" action="interrupt" /></Text>,
     ] : []),
@@ -2616,7 +2948,14 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
   const { rows } = useTerminalSize()
   const actions = useAppActions()
   const store = useAppStateStore()
-  const permissionMode = useAppState((state) => state.permissionMode)
+  const permissionMode = useAppState((state) =>
+    sessionID
+      ? sessionPermissionMode(
+          state.sessions.find((session) => session.id === sessionID)?.metadata,
+          state.permissionMode,
+        )
+      : state.permissionMode,
+  )
   const contextUsageKey = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     const message = contextUsageMessage(target ? (state.messages[target] ?? []) : [])
@@ -2700,7 +3039,7 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
       session_id: targetSessionID ?? "",
       transcript_path: session?.path ?? "",
       cwd: currentDirectory,
-      permission_mode: state.permissionMode,
+      permission_mode: permissionMode,
       model: {
         id: selected?.model.id ?? "",
         display_name: selected?.model.name ?? "",
@@ -2962,9 +3301,6 @@ function OverlayView({
         onDone={close}
       />
     ) : null
-  }
-  if (overlay === "teams") {
-    return teams ? <ClaudeTeamsPanel teams={teams} onDone={close} /> : null
   }
   if (overlay === "diff") {
     return sessionDiff ? <ClaudeDiffPanel files={sessionDiff} onDone={close} /> : null

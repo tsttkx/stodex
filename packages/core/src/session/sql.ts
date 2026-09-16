@@ -153,6 +153,7 @@ export const SessionInputTable = sqliteTable(
     promoted_seq: integer(),
     agent_task_id: text(),
     cancelled_seq: integer(),
+    held: integer({ mode: "boolean" }).notNull().default(false),
     time_created: integer()
       .notNull()
       .$default(() => Date.now()),

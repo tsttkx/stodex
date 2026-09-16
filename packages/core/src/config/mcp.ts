@@ -3,6 +3,19 @@ export * as ConfigMCP from "./mcp"
 import { Schema } from "effect"
 import { PositiveInt } from "../schema"
 
+export const PolicyEntry = Schema.Struct({
+  serverName: Schema.NonEmptyString.pipe(Schema.optional),
+  serverCommand: Schema.mutable(Schema.Array(Schema.String).check(Schema.isMinLength(1))).pipe(Schema.optional),
+  serverUrl: Schema.NonEmptyString.pipe(Schema.optional),
+}).check(
+  Schema.makeFilter((entry) =>
+    [entry.serverName, entry.serverCommand, entry.serverUrl].filter((value) => value !== undefined).length === 1
+      ? undefined
+      : "Specify exactly one MCP server name, command, or URL",
+  ),
+)
+export type PolicyEntry = typeof PolicyEntry.Type
+
 export class Timeout extends Schema.Class<Timeout>("ConfigV2.MCP.Timeout")({
   startup: PositiveInt.pipe(Schema.optional).annotate({
     description: "Maximum time in milliseconds to establish and initialize the MCP server.",

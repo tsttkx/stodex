@@ -33,6 +33,8 @@ import { CronCreateTool } from "./cron-create"
 import { CronDeleteTool } from "./cron-delete"
 import { CronListTool } from "./cron-list"
 import { GoalTool } from "./goal"
+import { ListAgentsTool } from "./list-agents"
+import { WorktreeTool } from "./worktree"
 
 /**
  * Composes only the shipped Location-scoped built-in tool transforms.
@@ -83,5 +85,7 @@ export const node = makeLocationNode({
     CronDeleteTool.node,
     CronListTool.node,
     GoalTool.node,
+    ListAgentsTool.node,
+    WorktreeTool.node,
   ],
 })

@@ -4,6 +4,9 @@ import { client } from "./client.gen.js"
 import { buildClientParams, type Client, type Options as Options2, type TDataShape } from "./client/index.js"
 import type {
   AgentPartInput,
+  AgentViewAnswer,
+  AgentViewDispatch,
+  AgentViewFork,
   AppAgentsErrors,
   AppAgentsResponses,
   AppLogErrors,
@@ -37,6 +40,8 @@ import type {
   ConfigUpdateErrors,
   ConfigUpdateResponses,
   CoordinatorControlPayload,
+  CrossSessionReceive,
+  CrossSessionWake,
   DynamicWorkflowControlPayload,
   EventSubscribeResponses,
   EventTuiCommandExecute,
@@ -322,6 +327,28 @@ import type {
   TuiSubmitPromptResponses,
   V2AgentListErrors,
   V2AgentListResponses,
+  V2AgentViewAnswerErrors,
+  V2AgentViewAnswerResponses,
+  V2AgentViewBackgroundErrors,
+  V2AgentViewBackgroundResponses,
+  V2AgentViewDispatchErrors,
+  V2AgentViewDispatchResponses,
+  V2AgentViewForkErrors,
+  V2AgentViewForkResponses,
+  V2AgentViewListErrors,
+  V2AgentViewListResponses,
+  V2AgentViewPeekErrors,
+  V2AgentViewPeekResponses,
+  V2AgentViewReplyErrors,
+  V2AgentViewReplyResponses,
+  V2AgentViewRequestsErrors,
+  V2AgentViewRequestsResponses,
+  V2AgentViewStatusErrors,
+  V2AgentViewStatusResponses,
+  V2AgentViewStopErrors,
+  V2AgentViewStopResponses,
+  V2AgentViewUpdateErrors,
+  V2AgentViewUpdateResponses,
   V2CommandListErrors,
   V2CommandListResponses,
   V2CredentialRemoveErrors,
@@ -352,6 +379,12 @@ import type {
   V2IntegrationGetResponses,
   V2IntegrationListErrors,
   V2IntegrationListResponses,
+  V2LocalMessageReceiveErrors,
+  V2LocalMessageReceiveResponses,
+  V2LocalMessageRootsErrors,
+  V2LocalMessageRootsResponses,
+  V2LocalMessageWakeErrors,
+  V2LocalMessageWakeResponses,
   V2LocationGetErrors,
   V2LocationGetResponses,
   V2ModelListErrors,
@@ -394,6 +427,8 @@ import type {
   V2SessionActiveResponses,
   V2SessionClearCompletedTasksErrors,
   V2SessionClearCompletedTasksResponses,
+  V2SessionCloseRuntimeErrors,
+  V2SessionCloseRuntimeResponses,
   V2SessionCompactErrors,
   V2SessionCompactResponses,
   V2SessionContextErrors,
@@ -402,8 +437,12 @@ import type {
   V2SessionContextResponses,
   V2SessionCreateErrors,
   V2SessionCreateResponses,
+  V2SessionEnterWorktreeErrors,
+  V2SessionEnterWorktreeResponses,
   V2SessionEventsErrors,
   V2SessionEventsResponses,
+  V2SessionExitWorktreeErrors,
+  V2SessionExitWorktreeResponses,
   V2SessionGetErrors,
   V2SessionGetResponses,
   V2SessionHistoryErrors,
@@ -416,6 +455,8 @@ import type {
   V2SessionMessageResponses,
   V2SessionMessagesErrors,
   V2SessionMessagesResponses,
+  V2SessionOpenRuntimeErrors,
+  V2SessionOpenRuntimeResponses,
   V2SessionPermissionCreateErrors,
   V2SessionPermissionCreateResponses,
   V2SessionPermissionGetErrors,
@@ -6097,6 +6138,329 @@ export class Health extends HeyApiClient {
   }
 }
 
+export class AgentView extends HeyApiClient {
+  /**
+   * List local background sessions
+   */
+  public list<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<V2AgentViewListResponses, V2AgentViewListErrors, ThrowOnError>({
+      url: "/api/agent-view",
+      ...options,
+    })
+  }
+
+  /**
+   * Start an independent background session
+   */
+  public dispatch<ThrowOnError extends boolean = false>(
+    parameters: {
+      agentViewDispatch: AgentViewDispatch
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ key: "agentViewDispatch", map: "body" }] }])
+    return (options?.client ?? this.client).post<V2AgentViewDispatchResponses, V2AgentViewDispatchErrors, ThrowOnError>(
+      {
+        url: "/api/agent-view",
+        ...options,
+        ...params,
+        headers: {
+          "Content-Type": "application/json",
+          ...options?.headers,
+          ...params.headers,
+        },
+      },
+    )
+  }
+
+  /**
+   * Keep the current session running in the background
+   */
+  public background<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<
+      V2AgentViewBackgroundResponses,
+      V2AgentViewBackgroundErrors,
+      ThrowOnError
+    >({
+      url: "/api/agent-view/{sessionID}/background",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Copy a conversation into an independent background session
+   */
+  public fork<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      agentViewFork: AgentViewFork
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { key: "agentViewFork", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<V2AgentViewForkResponses, V2AgentViewForkErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/fork",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read the live status from the owning host
+   */
+  public status<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2AgentViewStatusResponses, V2AgentViewStatusErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Peek at recent session output
+   */
+  public peek<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2AgentViewPeekResponses, V2AgentViewPeekErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/peek",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read this session's pending questions and permissions
+   */
+  public requests<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2AgentViewRequestsResponses, V2AgentViewRequestsErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/requests",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Answer an explicit pending request in this session
+   */
+  public answer<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      answer?: AgentViewAnswer
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "answer" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<V2AgentViewAnswerResponses, V2AgentViewAnswerErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/answer",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reply to a background session
+   */
+  public reply<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID?: string
+      text?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "messageID" },
+            { in: "body", key: "text" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<V2AgentViewReplyResponses, V2AgentViewReplyErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/reply",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Stop background work without removing its history
+   */
+  public stop<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<V2AgentViewStopResponses, V2AgentViewStopErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}/stop",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Rename, pin, or hide a background session
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      title?: string
+      pinned?: boolean
+      removed?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "title" },
+            { in: "body", key: "pinned" },
+            { in: "body", key: "removed" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<V2AgentViewUpdateResponses, V2AgentViewUpdateErrors, ThrowOnError>({
+      url: "/api/agent-view/{sessionID}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class LocalMessage extends HeyApiClient {
+  /**
+   * List independent sessions currently open in this host
+   */
+  public roots<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<V2LocalMessageRootsResponses, V2LocalMessageRootsErrors, ThrowOnError>({
+      url: "/api/local-message/roots",
+      ...options,
+    })
+  }
+
+  /**
+   * Deliver a local peer message to its owning host
+   */
+  public receive<ThrowOnError extends boolean = false>(
+    parameters: {
+      crossSessionReceive: CrossSessionReceive
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ key: "crossSessionReceive", map: "body" }] }])
+    return (options?.client ?? this.client).post<
+      V2LocalMessageReceiveResponses,
+      V2LocalMessageReceiveErrors,
+      ThrowOnError
+    >({
+      url: "/api/local-message/receive",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Wake an admitted local-message status on its owning host
+   */
+  public wake<ThrowOnError extends boolean = false>(
+    parameters: {
+      crossSessionWake: CrossSessionWake
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ key: "crossSessionWake", map: "body" }] }])
+    return (options?.client ?? this.client).post<V2LocalMessageWakeResponses, V2LocalMessageWakeErrors, ThrowOnError>({
+      url: "/api/local-message/wake",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Location extends HeyApiClient {
   /**
    * Get location
@@ -6765,6 +7129,139 @@ export class Session4 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).post<V2SessionResumeResponses, V2SessionResumeErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/resume",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Enter a session worktree
+   */
+  public enterWorktree<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      name?: string
+      path?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "name" },
+            { in: "body", key: "path" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionEnterWorktreeResponses,
+      V2SessionEnterWorktreeErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/worktree/enter",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Exit a session worktree
+   */
+  public exitWorktree<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      keep?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "keep" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionExitWorktreeResponses,
+      V2SessionExitWorktreeErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/worktree/exit",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Open interactive session runtime
+   *
+   * Attach interactive runtime and initialize the enabled Team without executing saved input.
+   */
+  public openRuntime<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<
+      V2SessionOpenRuntimeResponses,
+      V2SessionOpenRuntimeErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/runtime/open",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Close interactive session runtime
+   *
+   * Stop this lead's Team members and clear runtime configuration while preserving sessions and tasks.
+   */
+  public closeRuntime<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      force?: "true"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "force" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionCloseRuntimeResponses,
+      V2SessionCloseRuntimeErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/runtime/close",
       ...options,
       ...params,
     })
@@ -8281,6 +8778,16 @@ export class V2 extends HeyApiClient {
   private _health?: Health
   get health(): Health {
     return (this._health ??= new Health({ client: this.client }))
+  }
+
+  private _agentView?: AgentView
+  get agentView(): AgentView {
+    return (this._agentView ??= new AgentView({ client: this.client }))
+  }
+
+  private _localMessage?: LocalMessage
+  get localMessage(): LocalMessage {
+    return (this._localMessage ??= new LocalMessage({ client: this.client }))
   }
 
   private _location?: Location

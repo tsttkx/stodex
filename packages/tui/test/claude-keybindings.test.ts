@@ -31,6 +31,40 @@ test("EffortPanel keeps CCB navigation and cancel bindings", () => {
   ]))
 })
 
+test("Agent View navigation reloads only the attached directory's keybindings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-agent-keys-"))
+  const runtime = createKeybindingRuntime({
+    configDirectory: join(root, "user"),
+    directory: join(root, "first"),
+    overrides: {},
+  })
+  const observed: string[][] = []
+  try {
+    await Promise.all(
+      ["first", "second"].map(async (directory) => {
+        await mkdir(join(root, directory, ".stodex"), { recursive: true })
+        await writeFile(
+          join(root, directory, ".stodex", "keybindings.json"),
+          JSON.stringify({ bindings: [{ context: "Global", bindings: { "ctrl+y": `test:${directory}` } }] }),
+        )
+      }),
+    )
+    expect(runtime.load().bindings.some((binding) => binding.action === "test:first")).toBe(true)
+    runtime.subscribe((result) => observed.push(result.bindings.map((binding) => binding.action)))
+    runtime.initWatcher()
+    runtime.setDirectory(join(root, "second"))
+    expect(observed).toHaveLength(1)
+    expect(observed[0]).toContain("test:second")
+    expect(observed[0]).not.toContain("test:first")
+    await writeFile(join(root, "first", ".stodex", "keybindings.json"), "{}")
+    await Bun.sleep(650)
+    expect(observed).toHaveLength(1)
+  } finally {
+    runtime.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("Stodex keybindings load only from the Stodex user and project paths", async () => {
   const root = await mkdtemp(join(tmpdir(), "stodex-keybindings-"))
   const configDirectory = join(root, "config", "stodex")

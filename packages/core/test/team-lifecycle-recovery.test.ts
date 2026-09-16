@@ -88,16 +88,31 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
       }),
     })
   })).pipe(Layer.provide(Hook.locationLayer))
-  const run = <A>(body: (ctx: Effect.Success<typeof services> & {
+  const run = <A>(
+    body: (ctx: Effect.Success<typeof services> & {
     parent: SessionSchema.Info
     child: BackgroundJob.Info
     childID: SessionSchema.ID
     send: (id: string, message: string) => Effect.Effect<SessionMessage.Assistant["content"][number] | undefined, unknown>
     assertReleased: () => Effect.Effect<void, unknown>
-  }) => Effect.Effect<A, unknown, Scope.Scope>) => Effect.gen(function* () {
-    const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) => Effect.promise(() => temp[Symbol.asyncDispose]()))
+  }) => Effect.Effect<A, unknown, Scope.Scope>,
+  ) =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const previous = process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+          process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "1"
+          return previous
+        }),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+            else process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = previous
+          }),
+      )
+      const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) => Effect.promise(() => temp[Symbol.asyncDispose]()))
     const location = Location.Ref.make({ directory: AbsolutePath.make(temp.path) })
-    const layer = AppNodeBuilder.build(LayerNode.group([
+      const layer = AppNodeBuilder.build(LayerNode.group([
       Database.node, BackgroundJob.node, EventV2.node, SessionProjector.node, SessionStore.node,
       SessionV2.node, SessionExecutionLocal.node, LocationServiceMap.node, TeamStore.node,
     ]), [
@@ -128,7 +143,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
       ]) }))],
       [SessionExecution.node, SessionExecutionLocal.node],
     ])
-    return yield* Effect.gen(function* () {
+      return yield* Effect.gen(function* () {
       const ctx = yield* services
       const agents = yield* AgentV2.Service.pipe(Effect.provide(ctx.locations.get(location)))
       yield* agents.transform((draft) => {
@@ -167,7 +182,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
       })
       return yield* body({ ...ctx, parent, child, childID, send, assertReleased })
     }).pipe(Effect.ensuring(Effect.all([Deferred.succeed(childGate, undefined), Deferred.succeed(idleGate, undefined)])), Effect.provide(layer))
-  }).pipe(Effect.scoped, Effect.runPromise)
+    }).pipe(Effect.scoped, Effect.runPromise)
   return { run, requests, fault, childStarted, childResumed, childGate, idleEntered, idleGate, idleInterrupted, cleanupFailed }
 }
 

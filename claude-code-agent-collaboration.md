@@ -8,6 +8,32 @@
 >
 > 注意：Claude Code 的这些功能迭代较快，实际可用性仍以当前版本和官方文档为准。
 
+## Stodex 实现进度（2026-09-16）
+
+原有修改已提交并推送：`efa5fcd9`（`subagent-contexts`）。后续实现位于 `team-launch-rules`。实施范围是 **Windows 本机 Agent 协作**：按用户要求排除云端、跨机器通信及 Static/Dynamic Workflow 改造。后文保留官方能力全景，不能将其中的云端或其他平台能力理解为 Stodex 已实现。
+
+| 本地能力 | 实现与验证 | 对应章节 |
+|---|---|---|
+| 普通 Subagent、Fork、Teammate 路由 | 按交互状态、命名、Teams 开关、Fork/隔离条件分流；Lead 可用普通 Subagent/Fork；成员的子 Agent 前台运行 | 4–30、47、67 |
+| 自定义 Agent | 定义来源、模型覆盖、工具限制、权限模式、Skills、生命周期 Hooks；实际 scoped MCP 连接与父会话限制；插件不能借定义扩展权限/Hook/MCP | 6–12、60–63、65 |
+| Team 任务与通信 | 共享任务、依赖、领取锁、成员间消息、完成与空闲通知、Plan 请求及 Lead 收件审批、关闭协议、恢复后不复活旧成员 | 43–67 |
+| Team 交互 | `/teams`、真实成员转录与输入、成员切换及取消；成员权限模式独立修改；空闲列表折叠。仅 Windows in-process 模式 | 48、58、60 |
+| Team 输入交接 | 运行中 steer/queue、空闲后用户续跑、取消后明确继续、prepare 失败/取消；清理期间的新输入保留并交给下一执行者，通知不会误启动已失去所有者的成员 | 57–58、64 |
+| Agent View | 独立本机宿主进程、Dispatch、Peek、Reply、Attach/Detach、置顶/改名/停止/移除；真实待审批请求；交互标记贯穿 HTTP 入站 | 31–42 |
+| 独立会话复制 | 完整历史及旧压缩边界保留，不复制执行所有权；源 Worktree 清理后副本仍可继续；初始化失败可见且不污染后续消息 | 29、38–40 |
+| 本机跨会话消息 | 同机进程发现与认证 IPC；accept/hold/refuse、入站限制、审批、限量、取消和精确重试；消息不能替代用户授权 | 68–72、74、76 |
+| Worktree 隔离 | 普通子 Agent、Team 成员的子 Agent、后台会话首次修改隔离；来源配置保留；真实锁、清理、取消、后台命令和 Hook 生命周期已验证 | 30、40、94–98 |
+| 显式会话 Worktree | CLI `-w` / `--worktree`、EnterWorktree/ExitWorktree、真实 HTTP 入口；目录切换提交可恢复，清理前迁移共享目录的空闲子会话，长 Hook 可取消 | 91–93 |
+| `/batch` | Core 与实际 CLI 使用同一个原生提示模板；检查 Git 与参数，避免重复追加及二次解释用户文本 | 99 |
+
+Teams 默认关闭。支持 `STODEX_EXPERIMENTAL_AGENT_TEAMS=1`，兼容 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`，前者优先；没有擅自修改用户配置启用 Teams。Windows Terminal 不支持官方 split-pane 所需的 tmux/iTerm2 模式，本次不宣称实现 Unix/macOS 分屏后端。
+
+实现沿用 Stodex 的 durable inbox、SessionExecution 单所有者、原有 Runner 与权限边界。正常退出会结算所属工作；进程崩溃后保留任务与转录，但不会把磁盘上的旧 running 状态视作真实执行所有者。后台进程的空闲回收不删除会话历史。
+
+已完成的真实 Tiaohe Luna 验收：在独立测试目录创建两个普通子 Agent，各执行一次真实 Read；主 Agent 收齐结果输出 `ALPHA=81; BETA=77; TOTAL=158`。主、子会话模型均为 `tiaohe/gpt-5.6-luna`，耗时 219.897 秒，清理耗时 492 毫秒，残留测试宿主为 0。报告位于 `D:\stodex-tests\agent-collaboration-live-1789552257750\report.json`。前一次真实请求收到上游“无可用账号”，单独记作未通过，没有混入成功统计。
+
+回归还包含真实 Git、Hook 命令、独立 CLI 进程、HTTP、组件键盘交互，以及可控 Provider 下的竞争条件。一次实际模型验收不代表大型项目交付质量或性能基准，也不代表全仓库测试全部通过。具体记录见 [本机协作验收报告](./agent-collaboration-verification.md)。
+
 ---
 
 # 1. Claude Code 并不只有一种 Agent 模式

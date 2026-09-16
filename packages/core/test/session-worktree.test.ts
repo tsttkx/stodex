@@ -1,0 +1,394 @@
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { mkdir, symlink } from "node:fs/promises"
+import { Deferred, Effect, Fiber, Layer } from "effect"
+import { AppNodeBuilder } from "../src/effect/app-node-builder"
+import { AgentV2 } from "../src/agent"
+import { LayerNode } from "../src/effect/layer-node"
+import { Database } from "../src/database/database"
+import { EventV2 } from "../src/event"
+import { Global } from "../src/global"
+import { Git } from "../src/git"
+import { AppProcess } from "../src/process"
+import { FSUtil } from "../src/fs-util"
+import { ProjectDirectories } from "../src/project/directories"
+import { Location } from "../src/location"
+import { LocationServiceMap } from "../src/location-service-map"
+import { PermissionV2 } from "../src/permission"
+import { AbsolutePath } from "../src/schema"
+import { SessionV2 } from "../src/session"
+import { SessionExecution } from "../src/session/execution"
+import { SessionExecutionLocal } from "../src/session/execution/local"
+import { SessionProjector } from "../src/session/projector"
+import { SessionStore } from "../src/session/store"
+import { Snapshot } from "../src/snapshot"
+import { SystemContextBuiltIns } from "../src/system-context/builtins"
+import { ToolRegistry } from "../src/tool/registry"
+import { AgentViewWorktree } from "../src/session/agent-view-worktree"
+import { BackgroundJob } from "../src/background-job"
+import { SessionMessage } from "../src/session/message"
+import { SessionEvent } from "../src/session/event"
+import { tmpdir } from "./fixture/tmpdir"
+
+async function git(directory: string, args: string[]) {
+  const child = Bun.spawn(["git", "-C", directory, ...args], { stdout: "pipe", stderr: "pipe" })
+  const output = await new Response(child.stdout).text()
+  const error = await new Response(child.stderr).text()
+  if (await child.exited) throw new Error(error)
+  return output.trim()
+}
+
+test.each([
+  "clean",
+  "dirty",
+  "resume",
+  "switch",
+  "workflow",
+  "auto",
+  "default",
+  "deny",
+  "bypass",
+  "guards",
+  "children",
+  "close-children",
+  "close-dirty-children",
+  "cancel-commit",
+  "cancel-hook",
+] as const)(
+  "session worktree actual Git and permission boundary: %s",
+  async (scenario) => {
+    await Effect.gen(function* () {
+      const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) =>
+        Effect.promise(() => temp[Symbol.asyncDispose]()),
+      )
+      const source = path.join(temp.path, "source")
+      const external = path.join(temp.path, "external")
+      yield* Effect.promise(async () => {
+        await mkdir(source)
+        await git(source, ["init"])
+        await git(source, ["config", "user.name", "Worktree Test"])
+        await git(source, ["config", "user.email", "worktree@example.test"])
+        await Bun.write(path.join(source, "seed"), "initial")
+        await git(source, ["add", "."])
+        await git(source, ["commit", "-m", "initial"])
+        await git(source, ["worktree", "add", "--detach", external])
+        await Bun.write(
+          path.join(source, "stodex.json"),
+          JSON.stringify({
+            autoMemoryEnabled: false,
+            agents: {
+              build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+            },
+            ...(scenario === "cancel-hook"
+              ? {
+                  hooks: {
+                    WorktreeCreate: [
+                      { hooks: [{ type: "command", command: `node "${path.join(temp.path, "create.cjs")}"` }] },
+                    ],
+                  },
+                }
+              : {}),
+          }),
+        )
+        if (scenario === "cancel-hook")
+          await Bun.write(
+            path.join(temp.path, "create.cjs"),
+            `require('node:fs').writeFileSync(${JSON.stringify(path.join(temp.path, "hook-ready"))}, String(process.pid)); setInterval(() => {}, 60000)`,
+          )
+      })
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          EventV2.node,
+          SessionProjector.node,
+          SessionStore.node,
+          BackgroundJob.node,
+          Git.node,
+          AppProcess.node,
+          FSUtil.node,
+          ProjectDirectories.node,
+          Global.node,
+          SessionV2.node,
+          LocationServiceMap.node,
+        ]),
+        [
+          [Snapshot.node, Snapshot.noopLayer],
+          [SystemContextBuiltIns.node, Layer.empty],
+          [
+            Global.node,
+            Global.layerWith({ config: path.join(temp.path, "config"), data: path.join(temp.path, "data") }),
+          ],
+          [SessionExecution.node, SessionExecutionLocal.node],
+        ],
+      )
+      yield* Effect.gen(function* () {
+        const sessions = yield* SessionV2.Service
+        const locations = yield* LocationServiceMap.Service
+        const events = yield* EventV2.Service
+        const parent = yield* sessions.create({
+          title: "Session Worktree",
+          agent: AgentV2.ID.make("build"),
+          location: Location.Ref.make({ directory: AbsolutePath.make(source) }),
+          metadata:
+            scenario === "workflow"
+              ? { staticWorkflow: {} }
+              : {
+                  permissionMode:
+                    scenario === "bypass" ? "bypassPermissions" : scenario === "auto" ? "auto" : "default",
+                },
+          permissions: [
+            { action: "*", resource: "*", effect: "allow" },
+            ...(scenario === "deny" ? [{ action: "EnterWorktree", resource: "*", effect: "deny" as const }] : []),
+          ],
+        })
+        if (["auto", "default", "deny", "bypass"].includes(scenario)) {
+          yield* Effect.gen(function* () {
+            const permissions = yield* PermissionV2.Service
+            const registry = yield* ToolRegistry.Service
+            const asked = yield* Deferred.make<PermissionV2.Request>()
+            yield* events.listen((event) =>
+              event.type === PermissionV2.Event.Asked.type
+                ? Deferred.succeed(asked, event.data as PermissionV2.Request).pipe(Effect.asVoid)
+                : Effect.void,
+            )
+            const material = yield* registry.materializeForSession(parent.id)
+            const hookCalls = { count: 0 }
+            yield* permissions.setToolPermissionRequestHook?.({
+              sessionID: parent.id,
+              callID: "enter",
+              run: () =>
+                Effect.sync(() => {
+                  hookCalls.count++
+                  return { behavior: "allow" as const }
+                }),
+            }) ?? Effect.void
+            const call = {
+              call: { type: "tool-call" as const, id: "enter", name: "EnterWorktree", input: { path: external } },
+              sessionID: parent.id,
+              agent: AgentV2.ID.make("build"),
+              assistantMessageID: SessionMessage.ID.create(),
+            }
+            const fiber = yield* material.settle(call).pipe(Effect.forkScoped)
+            if (scenario === "auto" || scenario === "default") {
+              const request = yield* Deferred.await(asked).pipe(Effect.timeout("10 seconds"))
+              expect(request.action).toBe("EnterWorktree")
+              expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+              yield* permissions.reply({ requestID: request.id, reply: "once" })
+            }
+            const result = yield* Fiber.join(fiber)
+            expect(result.result.type).toBe(scenario === "deny" ? "error" : "text")
+            expect(hookCalls.count).toBe(0)
+            expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(
+              scenario === "deny" ? source : external,
+            )
+            if (scenario === "deny" || scenario === "bypass")
+              expect(yield* permissions.forSession(parent.id)).toHaveLength(0)
+            if (scenario !== "deny") yield* sessions.exitWorktree(parent.id, { keep: true })
+          }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+          return
+        }
+        if (scenario === "workflow") {
+          expect((yield* sessions.enterWorktree(parent.id, { name: "blocked" }).pipe(Effect.result))._tag).toBe(
+            "Failure",
+          )
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+          return
+        }
+        if (scenario === "cancel-commit") {
+          const child = yield* sessions.create({ parentID: parent.id, location: parent.location })
+          const moved = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          yield* events.listen((event) =>
+            event.type === SessionEvent.Moved.type &&
+            (event.data as { sessionID: string; location: Location.Ref }).sessionID === parent.id &&
+            (event.data as { sessionID: string; location: Location.Ref }).location.directory !== source
+              ? Deferred.succeed(moved, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          )
+          const entering = yield* sessions.enterWorktree(parent.id, { name: "cancel-commit" }).pipe(Effect.forkScoped)
+          yield* Deferred.await(moved).pipe(Effect.timeout("15 seconds"))
+          yield* Effect.sync(() => entering.interruptUnsafe())
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.await(entering)
+          const current = yield* sessions.get(parent.id)
+          expect(yield* Effect.promise(() => Bun.file(path.join(current.location.directory, "seed")).exists())).toBe(
+            true,
+          )
+          expect((yield* sessions.get(child.id)).location).toEqual(current.location)
+          if (current.location.directory !== source) {
+            expect(current.metadata?.sessionWorktree).toBeDefined()
+            expect((yield* sessions.exitWorktree(parent.id, {})).retained).toBe(false)
+          }
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+          expect(String((yield* sessions.get(child.id)).location.directory)).toBe(source)
+          expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain("locked")
+          return
+        }
+        if (scenario === "cancel-hook") {
+          const entering = yield* sessions.enterWorktree(parent.id, { name: "cancel-hook" }).pipe(Effect.forkScoped)
+          yield* Effect.promise(() => Bun.file(path.join(temp.path, "hook-ready")).exists()).pipe(
+            Effect.delay("20 millis"),
+            Effect.repeat({ until: (ready) => ready }),
+            Effect.timeout("15 seconds"),
+          )
+          const started = performance.now()
+          yield* Fiber.interrupt(entering).pipe(Effect.timeout("5 seconds"))
+          expect(performance.now() - started).toBeLessThan(5000)
+          const pid = Number(yield* Effect.promise(() => Bun.file(path.join(temp.path, "hook-ready")).text()))
+          expect(
+            (yield* Effect.try({ try: () => process.kill(pid, 0), catch: (error) => error }).pipe(Effect.result))._tag,
+          ).toBe("Failure")
+          const current = yield* sessions.get(parent.id)
+          expect(String(current.location.directory)).toBe(source)
+          expect(current.metadata?.sessionWorktree).toBeUndefined()
+          expect(current.metadata?.taskIsolation).toBeUndefined()
+          expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain(
+            "cancel-hook",
+          )
+          return
+        }
+        if (scenario === "close-children" || scenario === "close-dirty-children") {
+          const tree = yield* sessions.enterWorktree(parent.id, {})
+          const shared = yield* sessions.create({
+            parentID: parent.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(tree.directory) }),
+          })
+          const grandchild = yield* sessions.create({ parentID: shared.id, location: shared.location })
+          const original = yield* sessions.create({ parentID: parent.id, location: parent.location })
+          const independent = yield* sessions.create({
+            parentID: parent.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(external) }),
+          })
+          if (scenario === "close-dirty-children")
+            yield* Effect.promise(() => Bun.write(path.join(tree.directory, "result"), "preserve"))
+          yield* sessions.closeRuntime(parent.id, { force: true })
+          const destination = scenario === "close-children" ? source : tree.directory
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(destination)
+          expect(String((yield* sessions.get(shared.id)).location.directory)).toBe(destination)
+          expect(String((yield* sessions.get(grandchild.id)).location.directory)).toBe(destination)
+          expect(String((yield* sessions.get(original.id)).location.directory)).toBe(source)
+          expect(String((yield* sessions.get(independent.id)).location.directory)).toBe(external)
+          expect(yield* Effect.promise(() => Bun.file(path.join(destination, "seed")).text())).toBe("initial")
+          expect(yield* Effect.promise(() => Bun.file(path.join(tree.directory, "seed")).exists())).toBe(
+            scenario === "close-dirty-children",
+          )
+          expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain("locked")
+          return
+        }
+        const tree = yield* sessions.enterWorktree(parent.id, { name: "feature-auth" })
+        expect(tree.directory).toBe(path.join(source, ".claude", "worktrees", "feature-auth"))
+        expect(yield* Effect.promise(() => git(tree.directory, ["branch", "--show-current"]))).toBe(
+          "worktree-feature-auth",
+        )
+        expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).toContain(
+          `locked stodex:${parent.id}:${process.pid}`,
+        )
+        if (scenario === "children") {
+          const shared = yield* sessions.create({
+            parentID: parent.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(tree.directory) }),
+          })
+          const independent = yield* sessions.create({
+            parentID: parent.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(external) }),
+          })
+          expect((yield* sessions.exitWorktree(parent.id, {})).retained).toBe(false)
+          expect(String((yield* sessions.get(shared.id)).location.directory)).toBe(source)
+          expect(String((yield* sessions.get(independent.id)).location.directory)).toBe(external)
+          const continued = yield* sessions.get(shared.id)
+          expect(yield* Effect.promise(() => Bun.file(path.join(continued.location.directory, "seed")).text())).toBe(
+            "initial",
+          )
+          return
+        }
+        if (scenario === "guards") {
+          yield* Effect.promise(() =>
+            symlink(
+              source,
+              path.join(tree.directory, "source-link"),
+              process.platform === "win32" ? "junction" : "dir",
+            ),
+          )
+          yield* Effect.gen(function* () {
+            const gate = yield* AgentViewWorktree.make
+            const attempts = [
+              { name: "write", args: { path: path.join(source, "seed") } },
+              { name: "write", args: { path: "../../../seed" } },
+              { name: "write", args: { path: "source-link/seed" } },
+              { name: "Monitor", args: { command: `git -C "${source}" status` } },
+              { name: "Monitor", args: { command: 'git -C "../../../" status' } },
+              { name: "Monitor", args: { command: '"$EXECUTABLE" status' } },
+              { name: "Monitor", args: { command: "git status | (" } },
+              { name: "Monitor", args: { command: "git status", workdir: source } },
+            ]
+            const executed = { count: 0 }
+            for (const [index, attempt] of attempts.entries()) {
+              const result = yield* gate
+                .run({ sessionID: parent.id, callID: String(index), ...attempt }, () =>
+                  Effect.sync(() => executed.count++),
+                )
+                .pipe(Effect.result)
+              expect(result._tag).toBe("Failure")
+            }
+            expect(executed.count).toBe(0)
+            const copied = yield* sessions.create({
+              location: parent.location,
+              metadata: { copiedWorktree: { sourceDirectory: tree.directory } },
+            })
+            for (const name of ["write", "EnterWorktree", "Monitor"])
+              expect(
+                (yield* gate
+                  .run(
+                    {
+                      sessionID: copied.id,
+                      callID: name,
+                      name,
+                      args:
+                        name === "Monitor"
+                          ? { command: `git -C "${tree.directory}" status` }
+                          : { path: tree.directory },
+                    },
+                    () => Effect.void,
+                  )
+                  .pipe(Effect.result))._tag,
+              ).toBe("Failure")
+            yield* gate.run(
+              { sessionID: copied.id, callID: "legal", name: "write", args: { path: "legal.txt" } },
+              () => Effect.void,
+            )
+          }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+          expect(yield* Effect.promise(() => Bun.file(path.join(source, "seed")).text())).toBe("initial")
+          yield* sessions.exitWorktree(parent.id, { keep: true })
+          return
+        }
+        if (scenario === "dirty")
+          yield* Effect.promise(() => Bun.write(path.join(tree.directory, "result"), "keep my work"))
+        if (scenario === "resume") {
+          yield* sessions.closeRuntime(parent.id, { force: true })
+          expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain("locked")
+          yield* sessions.openRuntime(parent.id)
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(tree.directory)
+          expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).toContain(
+            `locked stodex:${parent.id}:${process.pid}`,
+          )
+        }
+        if (scenario === "switch") {
+          const next = path.join(source, ".claude", "worktrees", "existing")
+          yield* Effect.promise(() => git(source, ["worktree", "add", "--detach", next]))
+          expect((yield* sessions.enterWorktree(parent.id, { path: next })).directory).toBe(next)
+          expect(yield* Effect.promise(() => Bun.file(path.join(tree.directory, "seed")).exists())).toBe(true)
+          expect((yield* sessions.enterWorktree(parent.id, { path: external }).pipe(Effect.result))._tag).toBe(
+            "Failure",
+          )
+        }
+        const result = yield* sessions.exitWorktree(parent.id, {})
+        expect(result.retained).toBe(scenario === "dirty")
+        expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+        expect((yield* sessions.get(parent.id)).metadata?.sessionWorktree).toBeUndefined()
+        if (scenario === "dirty")
+          expect(yield* Effect.promise(() => Bun.file(path.join(tree.directory, "result")).text())).toBe("keep my work")
+      }).pipe(Effect.provide(layer))
+    }).pipe(Effect.scoped, Effect.runPromise)
+  },
+  60_000,
+)

@@ -91,7 +91,11 @@ export function createWorkerClient(file: string | URL, restartOnError = true) {
   }
   connect()
   return {
-    call<Method extends keyof typeof rpc>(method: Method, input: Parameters<typeof rpc[Method]>[0], signal?: AbortSignal) {
+    call<Method extends keyof typeof rpc>(
+      method: Method,
+      input: Parameters<(typeof rpc)[Method]>[0],
+      signal?: AbortSignal,
+    ) {
       const request = client.call(method, input, signal)
       void request.then(connected, () => {})
       return request
@@ -223,6 +227,7 @@ export const TuiThreadCommand = cmd({
         alias: ["m"],
         describe: "model to use in the format of provider/model",
       })
+      .option("worktree", { type: "string", alias: "w", describe: "start the session in an isolated Git worktree" })
       .option("continue", {
         alias: ["c"],
         describe: "continue the last session",
@@ -290,6 +295,10 @@ export const TuiThreadCommand = cmd({
       .option("demo", {
         type: "boolean",
         hidden: true,
+      })
+      .option("agent-view", {
+        type: "boolean",
+        hidden: true,
       }),
   handler: async (args) => {
     if (!args.mini && (args.replay === false || args.noReplay === true || args.replayLimit !== undefined)) {
@@ -322,7 +331,6 @@ export const TuiThreadCommand = cmd({
       // Resolve relative --project paths from PWD, then use the real cwd after
       // chdir so the thread and worker share the same directory key.
       const next = resolveThreadDirectory(args.project)
-      const file = await target()
       try {
         process.chdir(next)
       } catch {
@@ -334,20 +342,22 @@ export const TuiThreadCommand = cmd({
       process.env.OPENCODE_CLIENT = "tui"
       const network = resolveNetworkOptionsNoConfig(args)
       const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
-      const client = createWorkerClient(file, !external)
-      if (!external) {
-        // Initialize the same Location while the source terminal renderer loads.
-        // The UI still obtains fresh snapshots after subscribing to events.
-        for (const route of ["/config/providers", "/agent"]) {
-          void client.call("fetch", {
-            url: `http://opencode.internal${route}`,
-            method: "GET",
-            headers: { "x-opencode-directory": encodeURIComponent(cwd) },
-          }).catch(() => {})
-        }
-      }
+      const client = external ? createWorkerClient(await target(), false) : undefined
+      const local = external
+        ? undefined
+        : await (async () => {
+            const { TuiSessionHost } = await import("../tui/session-host")
+            return TuiSessionHost.prepare({
+              directory: cwd,
+              sessionID: args.session,
+              continue: args.continue,
+              agent: args.agent,
+              worktree: args.worktree,
+            })
+          })()
       const reload = () => {
-        client.call("reload", undefined).catch(() => {})
+        if (client) void client.call("reload", undefined).catch(() => {})
+        if (local) void fetch(`${local.url}/global/dispose`, { method: "POST", headers: local.headers }).catch(() => {})
       }
       process.on("SIGUSR2", reload)
 
@@ -356,50 +366,55 @@ export const TuiThreadCommand = cmd({
         if (stopped) return
         stopped = true
         process.off("SIGUSR2", reload)
+        if (local) await local.stop()
+        if (client) {
         await withTimeout(client.call("shutdown", undefined), 5000).catch(() => {})
         client.stop()
+        }
       }
+
+      try {
 
       const prompt = await input(args.prompt)
       const { TuiConfig } = await import("@/config/tui")
       const config = await TuiConfig.get()
 
-      const headers = external ? ServerAuth.headers() : undefined
+        const headers = external ? ServerAuth.headers() : local?.headers
 
-      const transport = external
-        ? {
-            url: (await client.call("server", network)).url,
-            fetch: undefined,
-            events: undefined,
+        const transport = external
+          ? {
+              url: (await client!.call("server", network)).url,
+              fetch: undefined,
+              events: undefined,
+              headers,
+            }
+          : {
+              url: local!.url,
+              fetch: undefined,
+              events: undefined,
+              headers,
+            }
+
+        try {
+          await validateSession({
+            url: transport.url,
+            sessionID: local?.sessionID ?? args.session,
+            directory: cwd,
+            fetch: transport.fetch,
             headers,
-          }
-        : {
-            url: "http://opencode.internal",
-            fetch: createWorkerFetch(client),
-            events: createEventSource(client),
-          }
-
-      try {
-        await validateSession({
-          url: transport.url,
-          sessionID: args.session,
-          directory: cwd,
-          fetch: transport.fetch,
-          headers,
-        })
-      } catch (error) {
+          })
+        } catch (error) {
         UI.error(errorMessage(error))
-        process.exitCode = 1
-        return
-      }
+          process.exitCode = 1
+        await stop()
+          return
+        }
 
-      if (!InstallationLocal) {
+        if (!InstallationLocal && client) {
         setTimeout(() => {
           client.call("checkUpgrade", { directory: cwd }).catch(() => {})
         }, 1000).unref?.()
       }
-
-      try {
         const { Effect } = await import("effect")
         const { run } = await import("../tui/layer")
         const { createLegacyTuiPluginHost } = await import("@/plugin/tui/runtime")
@@ -410,8 +425,8 @@ export const TuiThreadCommand = cmd({
             version: InstallationVersion,
             async onSnapshot() {
               const tui = writeHeapSnapshot("tui.heapsnapshot")
-              const server = await client.call("snapshot", undefined)
-              return [tui, server]
+              const server = client ? await client.call("snapshot", undefined) : undefined
+              return server ? [tui, server] : [tui]
             },
             config,
             pluginHost,
@@ -419,15 +434,17 @@ export const TuiThreadCommand = cmd({
             fetch: transport.fetch,
             headers: transport.headers,
             events: transport.events,
+            host: local?.host,
             saveTheme: saveTuiTheme,
             saveSyntaxHighlightingDisabled: (disabled) => saveTuiSetting({ syntax_highlighting_disabled: disabled }),
             args: {
-              continue: args.continue,
-              sessionID: args.session,
+              continue: local ? false : args.continue,
+              sessionID: local?.sessionID ?? args.session,
               agent: args.agent,
               model: args.model,
               prompt,
               fork: args.fork,
+              agentView: args.agentView,
               auto: args.auto,
               permissionMode:
                 args["permission-mode"] ??

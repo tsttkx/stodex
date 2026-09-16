@@ -5,6 +5,7 @@ import { ToolRegistry } from "../tool/registry"
 
 export type Info = {
   interactive: boolean
+  teamsEnabled?: boolean
   forkMode: boolean
   backgroundDisabled: boolean
   maxDepth: number
@@ -15,6 +16,9 @@ export function resolve(interactive: boolean, env = process.env): Info {
   const fork = env.STODEX_FORK_SUBAGENT ?? env.CLAUDE_CODE_FORK_SUBAGENT
   return {
     interactive,
+    teamsEnabled: ["1", "true"].includes(
+      (env.STODEX_EXPERIMENTAL_AGENT_TEAMS ?? env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS ?? "").toLowerCase(),
+    ),
     forkMode: fork === undefined ? interactive : ["1", "true"].includes(fork.toLowerCase()),
     backgroundDisabled: ["1", "true"].includes(
       (env.STODEX_DISABLE_BACKGROUND_TASKS ?? env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ?? "").toLowerCase(),
@@ -27,6 +31,27 @@ export function resolve(interactive: boolean, env = process.env): Info {
 export function background(policy: Info, requested?: boolean, configured?: boolean) {
   if (policy.backgroundDisabled) return false
   return policy.forkMode || configured === true || requested === true
+}
+
+export function teammate(
+  policy: Info,
+  input: {
+    lead: boolean
+    workflow: boolean
+    name?: string
+    contextMode?: "fresh" | "fork"
+    isolation?: "worktree"
+  },
+) {
+  return (
+    policy.interactive &&
+    policy.teamsEnabled === true &&
+    input.lead &&
+    !input.workflow &&
+    !!input.name?.trim() &&
+    input.contextMode !== "fork" &&
+    input.isolation === undefined
+  )
 }
 
 const unavailable = new Set([

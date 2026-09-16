@@ -6,6 +6,7 @@ import { SessionsCursor } from "@opencode-ai/protocol/groups/session"
 import {
   ConflictError,
   InvalidCursorError,
+  InvalidRequestError,
   MessageNotFoundError,
   ServiceUnavailableError,
   SessionNotFoundError,
@@ -247,6 +248,96 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             ),
           )
           return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.enterWorktree",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.enterWorktree(ctx.params.sessionID, ctx.payload).pipe(
+              Effect.catchTag("Session.NotFoundError", (error) =>
+                Effect.fail(
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                ),
+              ),
+              Effect.catchTag("SessionRunner.TaskExecutionError", (error) =>
+                Effect.fail(new InvalidRequestError({ message: error.message })),
+              ),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.exitWorktree",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.exitWorktree(ctx.params.sessionID, ctx.payload).pipe(
+              Effect.catchTag("Session.NotFoundError", (error) =>
+                Effect.fail(
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                ),
+              ),
+              Effect.catchTag("SessionRunner.TaskExecutionError", (error) =>
+                Effect.fail(new InvalidRequestError({ message: error.message })),
+              ),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.openRuntime",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.openRuntime(ctx.params.sessionID).pipe(
+              Effect.catchTag("Session.OperationUnavailableError", () =>
+                Effect.fail(
+                  new ServiceUnavailableError({
+                    service: "session.openRuntime",
+                    message: "The session worktree could not be reopened",
+                  }),
+                ),
+              ),
+              Effect.catchTag("Session.NotFoundError", (error) =>
+                Effect.fail(
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                ),
+              ),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.closeRuntime",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.closeRuntime(ctx.params.sessionID, { force: ctx.query.force === "true" }).pipe(
+              Effect.catchTag("Session.OperationUnavailableError", () =>
+                Effect.fail(
+                  new ServiceUnavailableError({
+                    message: "Team runtime could not finish stopping; retry closing the session",
+                    service: "session.closeRuntime",
+                  }),
+                ),
+              ),
+              Effect.catchTag("Session.NotFoundError", (error) =>
+                Effect.fail(
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                ),
+              ),
+            ),
+          }
         }),
       )
       .handle(

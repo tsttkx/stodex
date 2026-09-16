@@ -31,6 +31,9 @@ import { ConfigClaudeSettings } from "./config/claude-settings"
 import { ClaudePermissionUpdate } from "./permission/claude-update"
 import { ConfigV1 } from "./v1/config/config"
 import { ConfigMigrateV1 } from "./v1/config/migrate"
+import { Database } from "./database/database"
+import { SessionTable } from "./session/sql"
+import { eq } from "drizzle-orm"
 
 export class Info extends Schema.Class<Info>("Config.Info")({
   $schema: Schema.optional(Schema.String).annotate({
@@ -70,6 +73,17 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   }),
   permissions: Permission.Ruleset.pipe(Schema.optional).annotate({
     description: "Ordered tool permission rules applied to agent tool use",
+  }),
+  // Keep invalid values available to the inbound policy, which treats them as hold.
+  crossSessionInbound: Schema.Unknown.pipe(Schema.optional).annotate({
+    description:
+      "Receive independent session messages: accept, hold, or refuse. Project settings can only restrict delivery.",
+  }),
+  allowedMcpServers: Schema.Array(ConfigMCP.PolicyEntry).pipe(Schema.optional),
+  deniedMcpServers: Schema.Array(ConfigMCP.PolicyEntry).pipe(Schema.optional),
+  allowManagedMcpServersOnly: Schema.Boolean.pipe(Schema.optional),
+  dialogExpiry: Schema.Literals(["60s", "5m", "10m", "never"]).pipe(Schema.optional).annotate({
+    description: "Deadline for cross-session message approval; trusted user settings only",
   }),
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(Schema.optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
@@ -220,6 +234,48 @@ const layer = Layer.effect(
     const global = yield* Global.Service
     const location = yield* Location.Service
     const policy = yield* Policy.Service
+    const database = yield* Effect.serviceOption(Database.Service)
+    const placements = Option.isSome(database)
+      ? yield* database.value.db
+          .select({ metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.directory, location.directory))
+          .all()
+          .pipe(Effect.orDie)
+      : []
+    const origins = placements.flatMap(({ metadata }) => {
+      if (metadata?.staticWorkflow !== undefined || metadata?.dynamicWorkflow !== undefined) return []
+      const saved = Schema.decodeUnknownOption(
+        Schema.Struct({
+          directory: Schema.String,
+          subpath: Schema.String,
+          phase: Schema.Literal("active"),
+          origin: Location.Ref,
+        }),
+      )(metadata?.taskIsolation).valueOrUndefined
+      if (
+        !saved ||
+        path.resolve(saved.directory, saved.subpath) !== path.resolve(location.directory) ||
+        saved.origin.workspaceID !== location.workspaceID
+      )
+        return []
+      return [
+        {
+          directory: saved.origin.directory,
+          root: path.resolve(
+            saved.origin.directory,
+            ...saved.subpath
+              .split(/[\\/]/)
+              .filter(Boolean)
+              .map(() => ".."),
+          ),
+        },
+      ]
+    })
+    if (new Set(origins.map((origin) => JSON.stringify(origin))).size > 1)
+      return yield* Effect.die(new Error("The worktree has conflicting source configuration bindings"))
+    const sourceDirectory = origins[0]?.directory ?? location.directory
+    const sourceRoot = origins[0]?.root ?? location.project.directory
     const names = ["stodex.json", "stodex.jsonc"]
     const decodeOptions = { errors: "all", onExcessProperty: "ignore", propertyOrder: "original" } as const
     const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
@@ -233,8 +289,8 @@ const layer = Layer.effect(
         source === "userSettings"
           ? global.config
           : source === "localSettings"
-            ? path.join(location.directory, ConfigDirectory.primary)
-            : location.directory
+            ? path.join(sourceDirectory, ConfigDirectory.primary)
+            : sourceDirectory
       const candidates = names.map((name) => path.join(directory, name))
       const existing = yield* Effect.filter(candidates, fs.existsSafe)
       return existing[0] ?? candidates[0]
@@ -328,7 +384,7 @@ const layer = Layer.effect(
     })
 
     const globalDirectory = AbsolutePath.make(global.config)
-    const locationIsGlobal = path.resolve(location.directory) === path.resolve(global.config)
+    const locationIsGlobal = path.resolve(sourceDirectory) === path.resolve(global.config)
     // Read configuration once when this location opens. Later calls reuse these
     // values until the location is reopened.
     const discovered = locationIsGlobal
@@ -336,8 +392,8 @@ const layer = Layer.effect(
       : yield* fs
           .up({
             targets: [...ConfigDirectory.names, ...names.toReversed()],
-            start: location.directory,
-            stop: location.project.directory,
+            start: sourceDirectory,
+            stop: sourceRoot,
           })
           .pipe(Effect.orDie)
     const directories = [
@@ -346,7 +402,7 @@ const layer = Layer.effect(
         .filter(ConfigDirectory.is)
         .toReversed()
         .filter((directory) =>
-          path.resolve(directory) === path.resolve(location.directory, ConfigDirectory.primary)
+          path.resolve(directory) === path.resolve(sourceDirectory, ConfigDirectory.primary)
             ? sourceEnabled("localSettings")
             : sourceEnabled("projectSettings"),
         )
@@ -412,5 +468,5 @@ export const locationLayer = layer.pipe(Layer.provideMerge(Policy.locationLayer)
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Global.node, Location.node, Policy.node],
+  deps: [FSUtil.node, Global.node, Location.node, Policy.node, Database.node],
 })

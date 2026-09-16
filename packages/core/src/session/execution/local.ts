@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, RcMap, Schema } from "effect"
 import { EventV2 } from "../../event"
 import { LocationServiceMap } from "../../location-service-map"
 import { makeGlobalNode } from "../../effect/app-node"
@@ -12,6 +12,10 @@ import { ModelV2 } from "../../model"
 import { SessionShell } from "../shell"
 import { SessionStatusEvent } from "@opencode-ai/schema/session-status-event"
 import { SessionV1 } from "@opencode-ai/schema/v1/session"
+import { AgentMessage } from "../agent-message"
+import { Database } from "../../database/database"
+import { TeamStore } from "../../team-store"
+import { SessionInput } from "../input"
 
 /** Current-process routing for implicit-local Locations. Future remote placement belongs here. */
 const layer = Layer.effect(
@@ -20,6 +24,24 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
     const events = yield* EventV2.Service
+    const database = yield* Database.Service
+    const teams = yield* TeamStore.Service
+    // A Session can move into a worktree. Visit already-created Locations only, without
+    // booting a missing/idle Session's filesystem just to cancel its old maintenance.
+    const maintenance = (sessionID: SessionSchema.ID, interrupt = false) =>
+      Effect.gen(function* () {
+        const placements = yield* RcMap.keys(locations.rcMap)
+        yield* Effect.forEach(
+          placements,
+          (placement) =>
+            SessionRunner.Service.use((runner) =>
+              interrupt
+                ? (runner.interruptMaintenance?.(sessionID) ?? Effect.void)
+                : runner.drainMemoryExtraction(undefined, sessionID),
+            ).pipe(Effect.provide(locations.get(placement).pipe(Layer.orDie))),
+          { concurrency: 4, discard: true },
+        )
+      })
     const isPromptAdmitted = Schema.is(SessionEvent.PromptAdmitted)
     const isTaskSettled = Schema.is(SessionEvent.AgentTask.Settled)
     type Operation =
@@ -41,42 +63,149 @@ const layer = Layer.effect(
     const operations = new Map<SessionSchema.ID, Operation[]>()
     const operationWakeups = new Set<SessionSchema.ID>()
     const advisoryWakeups = new Set<SessionSchema.ID>()
-    const tasks = new Map<SessionSchema.ID, {
-      taskID: string
-      done: Deferred.Deferred<SessionRunner.QueryResult, SessionRunner.RunError>
-      result?: SessionRunner.QueryResult
-      finished: boolean
-      ready: boolean
-      started: boolean
-    }>()
+    const userWakeups = new Set<SessionSchema.ID>()
+    type Adoption = {
+      sessionID: SessionSchema.ID
+      active: boolean
+      claimed: boolean
+      ready: Deferred.Deferred<void, SessionRunner.RunError>
+    }
+    const tasks = new Map<
+      SessionSchema.ID,
+      {
+        taskID: string
+        done: Deferred.Deferred<SessionRunner.QueryResult, SessionRunner.RunError>
+        result?: SessionRunner.QueryResult
+        finished: boolean
+        ready: boolean
+        started: boolean
+        run?: (runner: SessionRunner.Interface) => Effect.Effect<SessionRunner.QueryResult, SessionRunner.RunError>
+        cancel?: () => Effect.Effect<void>
+      }
+    >()
     const publishStatus = (sessionID: SessionSchema.ID, status: SessionStatusEvent.Info, location: SessionSchema.Info["location"]) =>
       Effect.suspend(() =>
         typeof events.publish === "function"
           ? events.publish(SessionStatusEvent.Status, { sessionID, status }, { location })
           : Effect.void,
       )
-    const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError>({
-      owner: (sessionID) => tasks.get(sessionID)?.taskID,
-      drain: Effect.fnUntraced(function* (sessionID: SessionSchema.ID, force) {
+    const coordinator: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError> =
+      yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError>({
+        owner: (sessionID) => tasks.get(sessionID)?.taskID,
+        drain: Effect.fnUntraced(
+          function* (sessionID: SessionSchema.ID, force) {
         const registered = tasks.get(sessionID)
         if (registered && !registered.ready) return
         if (registered) registered.started = true
         const operationWakeup = operationWakeups.delete(sessionID)
         const advisoryWakeup = advisoryWakeups.delete(sessionID)
+            const userWakeup = userWakeups.delete(sessionID)
         if (!force && operationWakeup && !advisoryWakeup && !operations.has(sessionID)) return
         const session = yield* store.get(sessionID)
         if (!session) return yield* Effect.die(`Session not found: ${sessionID}`)
+            const copied = session.metadata?.copiedSession
+            if (copied && typeof copied === "object" && "complete" in copied && copied.complete === false)
+              return yield* new SessionRunner.TaskExecutionError({
+                message: "The conversation copy is not finished; retry the fork operation before continuing",
+              })
+            const hostSessionID = process.env.STODEX_HOST_SESSION_ID
+            if (hostSessionID) {
+              const ancestry = [session]
+              const visited = new Set<string>()
+              while (ancestry.at(-1)?.parentID) {
+                const current = ancestry.at(-1)!
+                if (visited.has(current.id))
+                  return yield* new SessionRunner.TaskExecutionError({ message: "Invalid session ancestry" })
+                visited.add(current.id)
+                const parent = yield* store.get(current.parentID!)
+                if (!parent)
+                  return yield* new SessionRunner.TaskExecutionError({ message: "Session parent is unavailable" })
+                ancestry.push(parent)
+              }
+              if (ancestry.at(-1)?.id !== hostSessionID)
+                return yield* new SessionRunner.TaskExecutionError({
+                  message: "This session belongs to another local host",
+                })
+            }
         yield* publishStatus(sessionID, { type: "busy" }, session.location)
-        return yield* SessionRunner.Service.use((runner) => {
-          const task = tasks.get(sessionID)
-          if (task) {
-            if (task.finished) return Effect.void
-            if (!runner.task) return Effect.fail(new SessionRunner.TaskExecutionError({ message: "Ordinary Task execution is unavailable in this Location" }))
-            return runner.task({ sessionID, taskID: task.taskID }).pipe(Effect.tap((result) => Effect.sync(() => {
+            return yield* Effect.gen(function* () {
+              const binding = session.metadata?.teamTaskBinding
+              const member =
+                session.parentID !== undefined &&
+                session.metadata?.staticWorkflow === undefined &&
+                session.metadata?.dynamicWorkflow === undefined &&
+                binding &&
+                typeof binding === "object" &&
+                "leadSessionID" in binding &&
+                binding.leadSessionID === session.parentID
+              // Notifications retain their admitted input, but cannot restart a
+              // stopped teammate through an unowned ordinary runner drain.
+              if (member && !tasks.has(sessionID) && !userWakeup && !force && !operationWakeup) return
+              if (userWakeup && !tasks.has(sessionID) && session.parentID && member) {
+                const team = yield* teams.findBySession(sessionID)
+                const parent = yield* store.get(session.parentID)
+                if (
+                  !team ||
+                  !parent ||
+                  team.leadSessionID !== parent.id ||
+                  !team.members.some((member) => member.sessionID === sessionID)
+                )
+                  return yield* new SessionRunner.TaskExecutionError({
+                    message: "This teammate is no longer available in the current team. Its input was saved.",
+                  })
+                if (
+                  !(yield* SessionInput.hasPending(database.db, sessionID, "steer")) &&
+                  !(yield* SessionInput.hasPending(database.db, sessionID, "queue"))
+                )
+                  return
+                const adoption: Adoption = { sessionID, active: true, claimed: false, ready: Deferred.makeUnsafe() }
+                yield* Effect.gen(function* () {
+                  yield* SessionRunner.Service.use((runner) =>
+                    runner.resumeTeam
+                      ? runner.resumeTeam(sessionID)
+                      : Effect.fail(
+                          new SessionRunner.TaskExecutionError({
+                            message: "Team continuation is unavailable in this Location",
+                          }),
+                        ),
+                  ).pipe(
+                    Effect.provideService(SessionExecution.Service, {
+                      ...execution,
+                      prepareTask: (input) => prepareTask(input, adoption.claimed ? undefined : adoption),
+                    }),
+                    Effect.provide(locations.get(parent.location).pipe(Layer.orDie)),
+                  )
+                  yield* Deferred.await(adoption.ready)
+                }).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      adoption.active = false
+                    }),
+                  ),
+                )
+              }
+              return yield* SessionRunner.Service.use((runner) => {
+                const task = tasks.get(sessionID)
+                if (task) {
+                  if (task.finished)
+                    return Effect.gen(function* () {
+                      if (
+                        userWakeup &&
+                        ((yield* SessionInput.hasPending(database.db, sessionID, "steer")) ||
+                          (yield* SessionInput.hasPending(database.db, sessionID, "queue")))
+                      )
+                        userWakeups.add(sessionID)
+                    })
+                  if (!task.run && !runner.task)
+                    return Effect.fail(new SessionRunner.TaskExecutionError({ message: "Ordinary Task execution is unavailable in this Location" }))
+                  return (task.run ? task.run(runner) : runner.task!({ sessionID, taskID: task.taskID })).pipe(
+                    Effect.tap((result) => Effect.sync(() => {
               task.result = result
-            })), Effect.asVoid)
-          }
-          const next: (
+            })),
+                    Effect.asVoid,
+                  )
+                }
+                const next: (
             initial: boolean,
           ) => Effect.Effect<void, SessionRunner.RunError, SessionShell.Service> = (initial) =>
             Effect.suspend(() => {
@@ -107,10 +236,12 @@ const layer = Layer.effect(
               )
             })
           return next(force)
-        }).pipe(
-          Effect.provideService(SessionExecution.Service, execution),
-          Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
-          Effect.tapCause((cause) => Effect.gen(function* () {
+              })
+            }).pipe(
+              Effect.provideService(SessionExecution.Service, execution),
+              Effect.provideService(LocationServiceMap.Service, locations),
+              Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
+              Effect.tapCause((cause) => Effect.gen(function* () {
             if (Cause.hasInterruptsOnly(cause)) return
             yield* Effect.logError("Failed to drain Session", cause).pipe(Effect.annotateLogs({ sessionID }))
             // Pre-provider failures have no assistant step to carry an error.
@@ -122,11 +253,12 @@ const layer = Layer.effect(
               error: { name: "UnknownError", data: { message: error instanceof Error ? error.message : String(error) } },
             }, { location: session.location })
           })),
-          Effect.ensuring(
+              Effect.ensuring(
             publishStatus(sessionID, { type: "idle" }, session.location).pipe(Effect.asVoid),
           ),
-        )
-      }, (effect, sessionID) => effect.pipe(
+            )
+          },
+          (effect, sessionID) => effect.pipe(
         Effect.onExit((exit) => {
           const task = tasks.get(sessionID)
           if (task?.started && !task.finished) {
@@ -146,8 +278,9 @@ const layer = Layer.effect(
             for (const operation of queued) Deferred.doneUnsafe(operation.done, exit)
           })
         }),
-      )),
-    })
+      ),
+        ),
+      })
     const wake = (sessionID: SessionSchema.ID) =>
       Effect.sync(() => advisoryWakeups.add(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID)))
     const unsubscribe = yield* events.listen((event) =>
@@ -163,38 +296,103 @@ const layer = Layer.effect(
     )
     yield* Effect.addFinalizer(() => unsubscribe)
 
-    const execution: SessionExecution.Interface = SessionExecution.Service.of({
-      prepareTask: (input) => Effect.suspend(() => {
+    const prepareTask = (
+      input: Parameters<NonNullable<SessionExecution.Interface["prepareTask"]>>[0],
+      adoption?: Adoption,
+    ): Effect.Effect<SessionExecution.TaskObservation, SessionRunner.RunError> =>
+      Effect.suspend(() => {
+        if (adoption && (!adoption.active || adoption.sessionID !== input.sessionID))
+          return Effect.fail(
+            new SessionRunner.TaskExecutionError({ message: "The preparing Session owner was interrupted" }),
+          )
         const previous = tasks.get(input.sessionID)
         if (previous && previous.taskID !== input.taskID)
           return Effect.fail(new SessionRunner.TaskExecutionError({ message: "The previous task is still settling" }))
-        const task = previous ?? { taskID: input.taskID, done: Deferred.makeUnsafe<SessionRunner.QueryResult, SessionRunner.RunError>(), finished: false, ready: false, started: false }
+        const task = previous ?? {
+          taskID: input.taskID,
+          run: input.run,
+          cancel: input.cancel,
+          done: Deferred.makeUnsafe<SessionRunner.QueryResult, SessionRunner.RunError>(),
+          finished: false,
+          ready: false,
+          started: adoption !== undefined,
+        }
         tasks.set(input.sessionID, task)
-        return coordinator.active.pipe(Effect.flatMap((active) => {
-          if (!previous && active.has(input.sessionID)) {
+        if (adoption) adoption.claimed = true
+        return coordinator.active.pipe(
+          Effect.flatMap((active) => {
+            if (!previous && active.has(input.sessionID) && !adoption) {
             if (tasks.get(input.sessionID) === task) tasks.delete(input.sessionID)
             return Effect.fail(new SessionRunner.TaskExecutionError({ message: "The child Session already has an execution owner" }))
           }
-          return Effect.succeed({
-            activate: Effect.sync(() => {
-              if (tasks.get(input.sessionID) === task && !task.finished) task.ready = true
-            }),
-            // Cancellation of a waiter must not await the owner it is about to stop.
-            wait: Deferred.await(task.done).pipe(Effect.tap(() => coordinator.wait(input.sessionID))),
-            interrupt: coordinator.interrupt(input.sessionID, input.taskID),
-            release: Effect.suspend(() => {
-              if (tasks.get(input.sessionID) !== task) return Effect.void
-              return coordinator.wait(input.sessionID).pipe(Effect.andThen(Effect.suspend(() => {
+            return Effect.succeed({
+              activate: Effect.sync(() => {
+                if (tasks.get(input.sessionID) === task && !task.finished) { task.ready = true
+                  if (adoption) Deferred.doneUnsafe(adoption.ready, Effect.void)
+                }
+              }),
+              // Cancellation of a waiter must not await the owner it is about to stop.
+              wait: Deferred.await(task.done).pipe(Effect.tap(() => coordinator.wait(input.sessionID))),
+              interrupt: Effect.suspend(() =>
+                adoption && !task.ready
+                  ? Deferred.fail(
+                      adoption.ready,
+                      new SessionRunner.TaskExecutionError({ message: "Teammate preparation failed before execution" }),
+                    ).pipe(Effect.asVoid)
+                  : coordinator.interrupt(input.sessionID, input.taskID),
+              ),
+              release: Effect.suspend(() => {
                 if (tasks.get(input.sessionID) !== task) return Effect.void
-                tasks.delete(input.sessionID)
-                // Task drains defer manual operations until lifecycle cleanup releases
-                // the child. Their earlier wakeups may have already been consumed.
-                return operations.has(input.sessionID) ? coordinator.wake(input.sessionID) : Effect.void
-              })))
-            }),
-          })
-        }))
-      }),
+                if (adoption && !task.ready)
+                  Deferred.doneUnsafe(
+                    adoption.ready,
+                    Effect.fail(
+                      new SessionRunner.TaskExecutionError({ message: "Teammate preparation failed before execution" }),
+                    ),
+                  )
+                return coordinator.wait(input.sessionID).pipe(
+                  Effect.andThen(
+                    Effect.suspend(() => {
+                      if (tasks.get(input.sessionID) !== task) return Effect.void
+                      tasks.delete(input.sessionID)
+                      // Task drains defer manual operations until lifecycle cleanup releases
+                      // the child. Their earlier wakeups may have already been consumed.
+                      return operations.has(input.sessionID) || userWakeups.has(input.sessionID)
+                        ? coordinator.wake(input.sessionID)
+                        : Effect.void
+                    }),
+                  ),
+                )
+              }),
+            })
+          }),
+        )
+      })
+
+    const execution: SessionExecution.Interface = SessionExecution.Service.of({
+      wakeUser: (sessionID) => Effect.sync(() => userWakeups.add(sessionID)).pipe(Effect.andThen(wake(sessionID))),
+      messageTask: (input) =>
+        Effect.gen(function* () {
+          yield* AgentMessage.validateSender(database.db, input.sender)
+          const target = yield* AgentMessage.resolve(database.db, input.sender.sessionID, input.targetSessionID)
+          if (!target.task)
+            return yield* new SessionRunner.TaskExecutionError({
+              message: "Task messaging requires an ordinary agent recipient",
+            })
+          return yield* SessionRunner.Service.use((runner) =>
+            runner.messageTask
+              ? runner.messageTask(input)
+              : Effect.fail(
+                  new SessionRunner.TaskExecutionError({
+                    message: "Agent messaging is unavailable in the owner's Location",
+                  }),
+                ),
+          ).pipe(
+            Effect.provideService(SessionExecution.Service, execution),
+            Effect.provide(locations.get(target.owner.location).pipe(Layer.orDie)),
+          )
+        }),
+      prepareTask,
       summarize: (sessionID) => Effect.uninterruptibleMask((restore) => {
         const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
         const queued = operations.get(sessionID) ?? []
@@ -205,9 +403,16 @@ const layer = Layer.effect(
       }),
       active: coordinator.active,
       interrupt: (sessionID) =>
-        coordinator.interrupt(sessionID).pipe(
-          Effect.andThen(Effect.suspend(() => (operations.has(sessionID) ? coordinator.wake(sessionID) : Effect.void))),
-        ),
+        Effect.suspend(() => {
+          const task = tasks.get(sessionID)
+          return coordinator
+            .interrupt(sessionID)
+            .pipe(
+              Effect.andThen(Effect.suspend(() => task?.cancel?.() ?? Effect.void)),
+              Effect.andThen(maintenance(sessionID, true)),
+              Effect.andThen(Effect.suspend(() => (operations.has(sessionID) ? coordinator.wake(sessionID) : Effect.void))),
+            )
+        }),
       compact: (input) =>
         Effect.uninterruptibleMask((restore) => {
           const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
@@ -234,22 +439,7 @@ const layer = Layer.effect(
           return coordinator.wake(input.sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
         }),
       resume: coordinator.run,
-      wait: (sessionID) =>
-        coordinator.wait(sessionID).pipe(
-          Effect.andThen(
-            Effect.suspend(() =>
-              store.get(sessionID).pipe(
-                Effect.flatMap((session) =>
-                  session
-                    ? SessionRunner.Service.use((runner) => runner.drainMemoryExtraction()).pipe(
-                        Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
-                      )
-                    : Effect.void,
-                ),
-              ),
-            ),
-          ),
-        ),
+      wait: (sessionID) => coordinator.wait(sessionID).pipe(Effect.andThen(maintenance(sessionID))),
       wake,
     })
     return execution
@@ -259,7 +449,7 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: SessionExecution.Service,
   layer,
-  deps: [SessionStore.node, LocationServiceMap.node, EventV2.node],
+  deps: [SessionStore.node, LocationServiceMap.node, EventV2.node, Database.node, TeamStore.node],
 })
 
 export * as SessionExecutionLocal from "./local"

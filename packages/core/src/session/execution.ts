@@ -7,10 +7,20 @@ import { SessionRunner } from "./runner/index"
 import { SessionSchema } from "./schema"
 import { ModelV2 } from "../model"
 import { SessionShell } from "./shell"
+import type { Tool } from "../tool/tool"
 
 export interface Interface {
+  /** Routes an ordinary agent message through the original task owner's Location. */
+  readonly messageTask?: NonNullable<Tool.Context["sendAgentMessage"]>
   /** Register observation before admitting an ordinary Task's first input. Does not start execution. */
-  readonly prepareTask?: (input: { readonly sessionID: SessionSchema.ID; readonly taskID: string }) => Effect.Effect<TaskObservation, SessionRunner.RunError>
+  readonly prepareTask?: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly taskID: string
+    /** Keep the source task lifecycle while execution uses the child's actual Location. */
+    readonly run?: (runner: SessionRunner.Interface) => Effect.Effect<SessionRunner.QueryResult, SessionRunner.RunError>
+    /** Stop task preparation after the Session owner has been interrupted. */
+    readonly cancel?: () => Effect.Effect<void>
+  }) => Effect.Effect<TaskObservation, SessionRunner.RunError>
   readonly summarize: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
   /** Snapshots active execution owned by this process. */
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
@@ -32,6 +42,8 @@ export interface Interface {
   ) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Explicit user input may restart an idle teammate through its existing lifecycle adapter. */
+  readonly wakeUser?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Interrupt active work owned by this process. Idle interruption is a no-op. */
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }

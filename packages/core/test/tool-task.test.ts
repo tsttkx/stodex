@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Layer, Schema } from "effect"
 import { AgentV2 } from "@opencode-ai/core/agent"
+import { Catalog } from "@opencode-ai/core/catalog"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { BackgroundJob } from "@opencode-ai/core/background-job"
@@ -68,6 +69,7 @@ describe("Claude Task tools", () => {
   test("resolves an exact available agent before dispatch and requests the matching permission", async () => {
     taskPermissions.length = 0
     const layer = AppNodeBuilder.build(LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]), [
+      [Catalog.node, Layer.empty],
       [PermissionV2.node, permission],
       [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
     ])
@@ -146,6 +148,7 @@ describe("Claude Task tools", () => {
   test("returns agent identity and automatic background delivery guidance and forwards the durable source", async () => {
     taskPermissions.length = 0
     const layer = AppNodeBuilder.build(LayerNode.group([AgentV2.node, ToolRegistry.node, TaskTool.node]), [
+      [Catalog.node, Layer.empty],
       [PermissionV2.node, permission],
       [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
     ])

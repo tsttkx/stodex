@@ -33,6 +33,7 @@ import { withTimeout } from "@/util/timeout"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { McpOAuthPendingProvider, McpOAuthProvider, OAUTH_CALLBACK_PATH } from "./oauth-provider"
 import { McpOAuthCallback } from "./oauth-callback"
 import { McpAuth } from "./auth"
@@ -45,6 +46,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { McpCatalog } from "./catalog"
 import { McpRuntime } from "./runtime"
+import { McpPolicy } from "./policy"
 import { McpEvent } from "@opencode-ai/schema/mcp-event"
 import { McpBrowser } from "./browser"
 import { WebSocketTransport } from "./websocket-transport"
@@ -194,21 +196,25 @@ export const ServerDetails = Schema.Struct({
   command: Schema.optional(Schema.Array(Schema.String)),
   url: Schema.optional(Schema.String),
   capabilities: Schema.Array(Schema.String),
-  tools: Schema.Array(Schema.Struct({
-    name: Schema.String,
-    fullName: Schema.String,
-    description: Schema.String,
-    inputSchema: Schema.Struct({
-      type: Schema.Literal("object"),
-      properties: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-      required: Schema.optional(Schema.Array(Schema.String)),
+  tools: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      fullName: Schema.String,
+      description: Schema.String,
+      inputSchema: Schema.Struct({
+        type: Schema.Literal("object"),
+        properties: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+        required: Schema.optional(Schema.Array(Schema.String)),
+      }),
+      annotations: Schema.optional(
+        Schema.Struct({
+          readOnlyHint: Schema.optional(Schema.Boolean),
+          destructiveHint: Schema.optional(Schema.Boolean),
+          openWorldHint: Schema.optional(Schema.Boolean),
+        }),
+      ),
     }),
-    annotations: Schema.optional(Schema.Struct({
-      readOnlyHint: Schema.optional(Schema.Boolean),
-      destructiveHint: Schema.optional(Schema.Boolean),
-      openWorldHint: Schema.optional(Schema.Boolean),
-    })),
-  })),
+  ),
 }).annotate({ identifier: "MCPServerDetails" })
 
 // Store transports for OAuth servers to allow finishing auth
@@ -250,7 +256,17 @@ interface State {
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
   instructions: Record<string, string>
-  sessions: Map<string, { strict: boolean; state: SessionState }>
+  sessions: Map<
+    string,
+    {
+      strict: boolean
+      state: SessionState
+      parentID?: string
+      parentScoped?: boolean
+      parentStrict?: boolean
+      fingerprint?: string
+    }
+  >
 }
 
 type SessionState = Omit<State, "sessions">
@@ -304,6 +320,7 @@ export interface Interface {
     sessionID: string,
     config: Record<string, ConfigMCPV1.Info>,
     strict: boolean,
+    definition?: { readonly parentID?: string; readonly source?: "project" | "user" | "plugin" | "inline" | "managed" },
   ) => Effect.Effect<Record<string, Status>>
   readonly releaseSession: (sessionID: string) => Effect.Effect<void>
   readonly add: (name: string, mcp: ConfigMCPV1.Info) => Effect.Effect<{ status: Record<string, Status> | Status }>
@@ -846,7 +863,11 @@ const layer = Layer.effect(
           ...headers,
         },
       } as unknown as string[])
-      return yield* connectTransport(key, new WebSocketTransport(socket), mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT)).pipe(
+      return yield* connectTransport(
+        key,
+        new WebSocketTransport(socket),
+        mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT),
+      ).pipe(
         Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
           client,
           status: { status: "connected" },
@@ -863,6 +884,11 @@ const layer = Layer.effect(
 
     const create = Effect.fn("MCP.create")(
       function* (key: string, mcp: ConfigMCPV1.Info) {
+        const blocked = McpPolicy.blocked(key, mcp, yield* cfgSvc.get())
+        if (blocked) {
+          yield* Effect.logWarning(blocked)
+          return { status: { status: "failed" as const, error: blocked } }
+        }
         if (mcp.enabled === false) {
           return DISABLED_RESULT
         }
@@ -949,7 +975,8 @@ const layer = Layer.effect(
           const pending = recoveries.get(s) ?? new Map<string, AbortController>()
           pending.set(name, controller)
           recoveries.set(s, pending)
-          bridge.fork(Effect.gen(function* () {
+          bridge.fork(
+            Effect.gen(function* () {
             for (let attempt = 0; attempt < 5; attempt++) {
               yield* Effect.sleep(Math.min(30_000, 1000 * 2 ** attempt))
               if (s.status[name] !== disconnected || s.clients[name]) return
@@ -969,12 +996,15 @@ const layer = Layer.effect(
                 return
               }
             }
-          }).pipe(
-            Effect.raceFirst(AppProcess.waitForAbort(controller.signal).pipe(Effect.catch(() => Effect.interrupt))),
-            Effect.ensuring(Effect.sync(() => {
+            }).pipe(
+              Effect.raceFirst(AppProcess.waitForAbort(controller.signal).pipe(Effect.catch(() => Effect.interrupt))),
+              Effect.ensuring(
+                Effect.sync(() => {
               if (pending.get(name) === controller) pending.delete(name)
-            })),
-          ))
+                }),
+              ),
+            ),
+          )
         }
         bridge.fork(
           Effect.logWarning("MCP connection closed", { server: name }).pipe(
@@ -1152,15 +1182,24 @@ const layer = Layer.effect(
     function sessionView(s: State, sessionID?: string): { state: SessionState; strict: boolean } {
       const session = sessionID ? s.sessions.get(sessionID) : undefined
       if (!session) return { state: s, strict: false }
+      const parent =
+        session.parentID && session.parentScoped && !s.sessions.has(session.parentID)
+          ? {
+              strict: session.parentStrict === true,
+              state: { config: {}, status: {}, clients: {}, defs: {}, instructions: {} },
+            }
+          : session.parentID
+            ? sessionView(s, session.parentID)
+            : { state: s, strict: false }
       if (session.strict) return session
       return {
-        strict: false,
+        strict: parent.strict,
         state: {
-          config: { ...s.config, ...session.state.config },
-          status: { ...s.status, ...session.state.status },
-          clients: { ...s.clients, ...session.state.clients },
-          defs: { ...s.defs, ...session.state.defs },
-          instructions: { ...s.instructions, ...session.state.instructions },
+          config: { ...parent.state.config, ...session.state.config },
+          status: { ...parent.state.status, ...session.state.status },
+          clients: { ...parent.state.clients, ...session.state.clients },
+          defs: { ...parent.state.defs, ...session.state.defs },
+          instructions: { ...parent.state.instructions, ...session.state.instructions },
         },
       }
     }
@@ -1195,7 +1234,9 @@ const layer = Layer.effect(
       const cfg = yield* cfgSvc.get()
       if (!Object.values(cfg.mcp_origins ?? {}).some((source) => source.endsWith(".mcp.json"))) return { pending: [], errors: cfg.mcp_errors ?? [] }
       const directory = yield* InstanceState.directory
-      const settings = yield* ConfigMcpProject.settings(directory).pipe(Effect.provideService(FSUtil.Service, filesystem))
+      const settings = yield* ConfigMcpProject.settings(directory).pipe(
+        Effect.provideService(FSUtil.Service, filesystem),
+      )
       return {
         pending: Object.entries(cfg.mcp ?? {}).flatMap(([name, config]) => {
           const source = cfg.mcp_origins?.[name]
@@ -1221,11 +1262,15 @@ const layer = Layer.effect(
       }
       const names = choice === "yes_all" ? pending.pending.map((server) => server.name) : [name]
       const initialized = yield* InstanceState.get(state)
-      yield* Effect.forEach(names, (name) => {
+      yield* Effect.forEach(
+        names,
+        (name) => {
         if (initialized.status[name]?.status === "connected") return Effect.void
         const config = cfg.mcp![name]!
         return isMcpConfigured(config) ? createAndStore(name, { ...config, enabled: true }) : Effect.void
-      }, { concurrency: 4, discard: true })
+        },
+        { concurrency: 4, discard: true },
+      )
     })
 
     const inspect = Effect.fn("MCP.inspect")(function* () {
@@ -1233,29 +1278,41 @@ const layer = Layer.effect(
       const cfg = yield* cfgSvc.get()
       const statuses = yield* status()
       const available = Object.entries(yield* tools())
-      return Object.fromEntries(Object.entries(statuses).map(([name, state]) => {
+      return Object.fromEntries(
+        Object.entries(statuses).map(([name, state]) => {
         const config = s.config[name] ?? cfg.mcp?.[name]
-        const source = cfg.mcp_origins?.[name]
-        const scope = s.config[name] || !source || !path.isAbsolute(source) ? "dynamic" as const
-          : path.dirname(source) === Global.make().config ? "user" as const
-          : path.basename(path.dirname(source)) === ".stodex" ? "local" as const : "project" as const
+          const source = cfg.mcp_origins?.[name]
+          const scope =
+            s.config[name] || !source || !path.isAbsolute(source)
+              ? ("dynamic" as const)
+              : path.dirname(source) === Global.make().config
+                ? ("user" as const)
+                : path.basename(path.dirname(source)) === ".stodex"
+                  ? ("local" as const)
+                  : ("project" as const)
         const capabilities = s.clients[name]?.getServerCapabilities()
-        return [name, {
-          ...state,
-          scope,
-          ...(source && scope !== "dynamic" ? { configPath: source } : {}),
-          ...(config && "type" in config && config.type === "local" ? { command: config.command } : {}),
-          ...(config && "type" in config && config.type !== "local" ? { url: config.url } : {}),
-          capabilities: Object.keys(capabilities ?? {}),
-          tools: available.filter(([, tool]) => tool.server === name).map(([fullName, tool]) => ({
-            name: tool.def.name,
-            fullName,
-            description: tool.def.description ?? "",
-            inputSchema: tool.def.inputSchema,
-            ...(tool.def.annotations ? { annotations: tool.def.annotations } : {}),
-          })),
-        }]
-      }))
+          return [
+            name,
+            {
+              ...state,
+              scope,
+              ...(source && scope !== "dynamic" ? { configPath: source } : {}),
+              ...(config && "type" in config && config.type === "local" ? { command: config.command } : {}),
+              ...(config && "type" in config && config.type !== "local" ? { url: config.url } : {}),
+              capabilities: Object.keys(capabilities ?? {}),
+              tools: available
+                .filter(([, tool]) => tool.server === name)
+                .map(([fullName, tool]) => ({
+                  name: tool.def.name,
+                  fullName,
+                  description: tool.def.description ?? "",
+                  inputSchema: tool.def.inputSchema,
+                  ...(tool.def.annotations ? { annotations: tool.def.annotations } : {}),
+                })),
+            },
+          ]
+        }),
+      )
     })
 
     const instructions = Effect.fn("MCP.instructions")(function* (sessionID?: string) {
@@ -1271,7 +1328,8 @@ const layer = Layer.effect(
         }))
     })
 
-    const releaseSession = Effect.fn("MCP.releaseSession")(function* (sessionID: string) {
+    const sessionMutex = KeyedMutex.makeUnsafe<string>()
+    const releaseSessionUnlocked = Effect.fn("MCP.releaseSessionUnlocked")(function* (sessionID: string) {
       const s = yield* InstanceState.get(state)
       const session = s.sessions.get(sessionID)
       if (!session) return
@@ -1282,35 +1340,71 @@ const layer = Layer.effect(
         concurrency: "unbounded",
       })
     })
+    const releaseSession = (sessionID: string) => sessionMutex.withLock(sessionID)(releaseSessionUnlocked(sessionID))
 
-    const configureSession = Effect.fn("MCP.configureSession")(function* (
+    const configureSession: Interface["configureSession"] = (
       sessionID: string,
       config: Record<string, ConfigMCPV1.Info>,
       strict: boolean,
-    ) {
-      yield* releaseSession(sessionID)
-      const s = yield* InstanceState.get(state)
-      const configured: SessionState = {
-        config: { ...config },
-        status: {},
-        clients: {},
-        defs: {},
-        instructions: {},
-      }
-      s.sessions.set(sessionID, { strict, state: configured })
-      yield* Effect.forEach(
-        Object.entries(config),
-        ([name, mcp]) =>
-          Effect.gen(function* () {
-            const result = yield* create(name, mcp)
+      definition,
+    ) =>
+      sessionMutex.withLock(sessionID)(
+        Effect.gen(function* () {
+          const s = yield* InstanceState.get(state)
+          const previous = s.sessions.get(sessionID)
+          const fingerprint = JSON.stringify([config, strict, definition])
+          if (definition && previous?.fingerprint === fingerprint)
+      return yield* status(sessionID)
+          const ancestors = new Set([sessionID])
+          let ancestor = definition?.parentID
+          while (ancestor) {
+            if (ancestors.has(ancestor)) return yield* Effect.die(new Error("MCP session inheritance contains a cycle"))
+            ancestors.add(ancestor)
+            ancestor = s.sessions.get(ancestor)?.parentID
+          }
+          const parent = definition?.parentID ? sessionView(s, definition.parentID) : undefined
+          const restricted = definition && (parent?.strict || previous?.strict) && definition.source !== "inline"
+          // A strict root CLI configuration remains authoritative over file-loaded definitions.
+          if (restricted && !definition.parentID)
+      return yield* status(sessionID)
+          const allowed = restricted || definition?.source === "plugin" ? {} : config
+          const base = definition && !definition.parentID ? previous?.state : undefined
+          if (!base) yield* releaseSessionUnlocked(sessionID)
+          const configured: SessionState = base ?? {
+            config: {},
+            status: {},
+            clients: {},
+            defs: {},
+            instructions: {},
+          }
+          s.sessions.set(sessionID, {
+            strict: base ? previous!.strict : strict,
+            state: configured,
+            parentID: definition?.parentID,
+            parentScoped: definition?.parentID ? s.sessions.has(definition.parentID) : undefined,
+            parentStrict: parent?.strict,
+            fingerprint: definition ? fingerprint : undefined,
+          })
+          yield* Effect.forEach(
+            Object.entries(allowed),
+            ([name, mcp]) =>
+              Effect.gen(function* () {
+                if (JSON.stringify(configured.config[name]) === JSON.stringify(mcp) && configured.clients[name]) return
+                configured.config[name] = mcp
+                if (mcp.enabled === false) {
+                  configured.status[name] = { status: "disabled" }
+                  return
+                }
+                const result = yield* create(name, mcp)
             configured.status[name] = result.status
             if (!result.mcpClient) return
             yield* storeClient(configured, name, result.mcpClient, result.defs!, result.instructions, mcp.timeout)
-          }),
-        { discard: true, concurrency: "unbounded" },
-      )
+              }),
+            { discard: true, concurrency: "unbounded" },
+          )
       return yield* status(sessionID)
-    })
+        }).pipe(Effect.onError(() => releaseSessionUnlocked(sessionID))),
+      )
 
     const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
       const s = yield* InstanceState.get(state)
@@ -1357,9 +1451,14 @@ const layer = Layer.effect(
           Effect.provideService(FSUtil.Service, filesystem), Effect.provideService(EffectFlock.Service, flock),
         )
       }
-      yield* flock.withLock(cfgSvc.update({
-        mcp: { [name]: s.config[name] ? { ...config, enabled } : { enabled } },
-      }), "mcp-settings:" + path.resolve(directory).toLowerCase()).pipe(Effect.orDie)
+      yield* flock
+        .withLock(
+          cfgSvc.update({
+            mcp: { [name]: s.config[name] ? { ...config, enabled } : { enabled } },
+          }),
+          "mcp-settings:" + path.resolve(directory).toLowerCase(),
+        )
+        .pipe(Effect.orDie)
       if (s.config[name]) s.config[name] = { ...config, enabled }
       if (enabled) {
         yield* createAndStore(name, { ...config, enabled: true })
@@ -1373,10 +1472,11 @@ const layer = Layer.effect(
       return s.config[name]?.timeout ?? staticTimeout ?? fallback
     }
 
-    const tools = Effect.fn("MCP.tools")(function* (sessionID?: string) {
+    const tools: Interface["tools"] = Effect.fn("MCP.tools")(function* (sessionID?: string) {
       const result: Record<string, McpTool> = {}
       const entries: Array<{ server: string; name: string; tool: McpTool }> = []
-      const view = sessionView(yield* InstanceState.get(state), sessionID)
+      const current = yield* InstanceState.get(state)
+      const view = sessionView(current, sessionID)
       const effectContext = yield* Effect.context()
 
       const cfg = yield* cfgSvc.get()
@@ -1386,6 +1486,8 @@ const layer = Layer.effect(
       for (const [clientName, client] of Object.entries(view.state.clients)) {
         if (view.state.status[clientName]?.status !== "connected") continue
         const mcpConfig = config[clientName]
+        if (mcpConfig && isMcpConfigured(mcpConfig) && McpPolicy.blocked(clientName, mcpConfig, cfg))
+          continue
         const listed = view.state.defs[clientName]
         if (!listed) {
           yield* Effect.logWarning("missing cached tools for connected server", { clientName })
@@ -1395,6 +1497,12 @@ const layer = Layer.effect(
         for (const def of listed) {
           const invoke: NonNullable<McpTool["invoke"]> = async (args, context, options) => {
             options?.signal?.throwIfAborted()
+            const currentPolicy = await Effect.runPromiseWith(effectContext)(cfgSvc.get(), { signal: options?.signal })
+            const blocked =
+              mcpConfig && isMcpConfigured(mcpConfig)
+                ? McpPolicy.blocked(clientName, mcpConfig, currentPolicy)
+                : undefined
+            if (blocked) throw new Error(blocked)
             if (retiredClients.has(client)) throw new Error(`MCP server ${clientName} is disconnected`)
             const isolated = activeClients.has(client)
             // Reverse requests on stdio do not identify their originating tools/call.
@@ -1444,13 +1552,28 @@ const layer = Layer.effect(
           entries.push({
             server: clientName,
             name: def.name,
-            tool: { def, client, server: clientName, transport: mcpConfig && isMcpConfigured(mcpConfig) ? mcpConfig.type : undefined, timeout, invoke },
+            tool: {
+              def,
+              client,
+              server: clientName,
+              transport: mcpConfig && isMcpConfigured(mcpConfig) ? mcpConfig.type : undefined,
+              timeout,
+              invoke,
+            },
           })
         }
       }
       const names = McpCatalog.toolNames(entries)
+      const parentID = sessionID ? current.sessions.get(sessionID)?.parentID : undefined
+      const inherited = parentID ? Object.entries(yield* tools(parentID)) : []
       entries.forEach((entry, index) => {
-        const name = names[index]!
+        // Adding a child-only server must not rename an inherited tool and make
+        // the parent's already-authorized tool snapshot drop that capability.
+        const name =
+          inherited.find(
+            ([, parent]) =>
+              parent.server === entry.server && parent.def.name === entry.name && parent.client === entry.tool.client,
+          )?.[0] ?? names[index]!
         const legacy = McpCatalog.toolName(entry.server, entry.name)
         result[name] = {
           ...entry.tool,
@@ -1834,7 +1957,16 @@ export type AuthStatus = "authenticated" | "expired" | "not_authenticated"
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [CrossSpawnSpawner.node, McpAuth.node, EventV2Bridge.node, Config.node, McpBrowser.node, Question.node, EffectFlock.node, FSUtil.node],
+  deps: [
+    CrossSpawnSpawner.node,
+    McpAuth.node,
+    EventV2Bridge.node,
+    Config.node,
+    McpBrowser.node,
+    Question.node,
+    EffectFlock.node,
+    FSUtil.node,
+  ],
 })
 
 export * as MCP from "."

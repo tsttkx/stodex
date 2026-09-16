@@ -22,4 +22,5 @@ export const Admitted = Schema.Struct({
   promotedSeq: NonNegativeInt.pipe(optional),
   agentTaskID: Schema.String.pipe(optional),
   cancelledSeq: NonNegativeInt.pipe(optional),
+  held: Schema.Boolean.pipe(optional),
 }).annotate({ identifier: "SessionInput.Admitted" })

@@ -6,30 +6,38 @@ import path from "node:path"
 import type { Permission } from "@opencode-ai/schema/permission"
 import { SessionStatusEvent } from "@opencode-ai/schema/session-status-event"
 import { AgentV2 } from "../agent"
+import { Catalog } from "../catalog"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
 import { Hook } from "../hook"
 import { InstallationVersion } from "../installation/version"
 import { Location } from "../location"
 import { ModelV2 } from "../model"
+import { ProviderV2 } from "../provider"
 import { SessionV1 } from "../v1/session"
 import { Slug } from "../util/slug"
 import { SessionInput } from "./input"
 import { SessionMessage } from "./message"
 import { SessionEvent } from "./event"
 import { Prompt } from "./prompt"
-import type { CacheSafeParams, QueryParams, QueryResult, RunError } from "./runner"
+import type { CacheSafeParams, QueryParams, QueryResult, RunError, SessionRunner } from "./runner"
 import { ToolResultBudget } from "./runner/tool-result-budget"
 import { SessionSchema } from "./schema"
 import { SessionTable } from "./sql"
 import { SessionStore } from "./store"
 import { TeamStore } from "../team-store"
+import { RelativePath } from "../schema"
+import { SessionTranscript } from "./transcript"
+import { AgentDefinition } from "./agent-definition"
+import { TeamPlan } from "./team-plan"
 
 export type Input = {
   readonly id?: SessionSchema.ID
   /** Start another lifecycle on an existing direct child without copying its parent prefix again. */
   readonly resume?: boolean
   readonly parent: SessionSchema.Info
+  readonly location?: Location.Ref
+  readonly subpath?: RelativePath
   readonly prompt: Prompt
   readonly cacheSafeParams: CacheSafeParams
   /** Omitted preserves existing internal and persisted fork behavior. */
@@ -38,6 +46,7 @@ export type Input = {
   readonly querySource: QueryParams["querySource"]
   readonly forkLabel: string
   readonly teamMemberName?: string
+  readonly teamMember?: boolean
   readonly agent?: AgentV2.ID
   readonly permissions?: Permission.Ruleset
   readonly model?: ModelV2.Ref
@@ -52,6 +61,7 @@ export type Input = {
   readonly shouldStop?: QueryParams["shouldStop"]
   readonly onStop?: QueryParams["onStop"]
   readonly runStopHooks?: QueryParams["runStopHooks"]
+  readonly transcriptPath?: (sessionID: SessionSchema.ID) => Effect.Effect<string>
   readonly useExactTools?: boolean
   readonly prepareChild?: (input: {
     readonly session: SessionSchema.Info
@@ -72,13 +82,14 @@ export type Prepared = {
   readonly agentId: string
   readonly queryParams: QueryParams
   readonly cleanup: Effect.Effect<void>
-  /** True retains the legacy Team TeammateIdle continuation behavior. */
+  /** A blocking completion hook continues the same execution before it settles. */
   readonly complete: (result: QueryResult) => Effect.Effect<boolean>
 }
 
 export const prepare = Effect.fn("SessionFork.prepare")(function* (
   input: Input,
   runner: {
+    readonly evaluateSubagentStop?: SessionRunner.Interface["evaluateSubagentStop"]
     readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   },
 ) {
@@ -97,31 +108,69 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
   const ordinaryAgent = input.querySource.startsWith("agent:") &&
     input.parent.metadata?.staticWorkflow === undefined && input.parent.metadata?.dynamicWorkflow === undefined &&
     input.metadata?.staticWorkflow === undefined && input.metadata?.dynamicWorkflow === undefined
-  const team = ordinaryAgent && parentTeam?.leadSessionID !== input.parent.id ? undefined : parentTeam
+  const team = ordinaryAgent
+    ? input.teamMember === true && parentTeam?.leadSessionID === input.parent.id
+      ? parentTeam
+      : undefined
+    : parentTeam
   const teamMember = team && ordinaryAgent
   const contextMode = teamMember ? "fresh" : input.contextMode
   const fresh = contextMode === "fresh"
+  const placement = input.location ?? input.parent.location
   const agent = input.agent ? yield* agents.get(input.agent) : undefined
+  const catalog =
+    ordinaryAgent && fresh ? Option.getOrUndefined(yield* Effect.serviceOption(Catalog.Service)) : undefined
   const now = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis))
-  const permissions = input.permissions ?? (yield* store.permissions(input.parent.id))
+  const inheritedPermissions = input.permissions ?? (yield* store.permissions(input.parent.id))
   // Ordinary agents inherit the mode together with its rules. Workflow and
   // internal forks retain their separately supplied permission policies.
   const parent =
     input.querySource.startsWith("agent:") && input.permissions === undefined
       ? yield* store.get(input.parent.id)
       : undefined
+  const permissionState =
+    ordinaryAgent && input.permissions === undefined
+      ? AgentDefinition.permissionRules({
+          parent:
+            teamMember && parent?.agent === "plan"
+              ? "plan"
+              : typeof parent?.metadata?.permissionMode === "string"
+                ? parent.metadata.permissionMode
+                : undefined,
+          definition: agent,
+          teammate: !!teamMember,
+          fork: contextMode === "fork",
+          permissions: inheritedPermissions,
+        })
+      : { mode: undefined, permissions: inheritedPermissions }
+  const permissions =
+    teamMember && permissionState.mode === "plan"
+      ? TeamPlan.permissions(permissionState.permissions, true)
+      : permissionState.permissions
   const info = SessionV1.SessionInfo.make({
     id: childID,
     slug: Slug.create(),
     version: InstallationVersion,
     projectID: input.parent.projectID,
-    directory: input.parent.location.directory,
-    path: path.relative(location.project.directory, input.parent.location.directory).replaceAll("\\", "/"),
-    workspaceID: input.parent.location.workspaceID,
+    directory: placement.directory,
+    path: input.subpath ?? path.relative(location.project.directory, placement.directory).replaceAll("\\", "/"),
+    workspaceID: placement.workspaceID,
     parentID: input.parent.id,
     title: input.forkLabel,
     agent: input.agent ?? input.parent.agent,
-    model: input.model ?? (fresh ? agent?.model : undefined) ?? input.parent.model,
+    model:
+      ordinaryAgent && contextMode !== undefined
+        ? AgentV2.subagentModel({
+            parent: input.parent.model ?? {
+              id: ModelV2.ID.make(input.cacheSafeParams.toolUseContext.model.id),
+              providerID: ProviderV2.ID.make(input.cacheSafeParams.toolUseContext.model.provider),
+            },
+            explicit: input.model,
+            definition: agent,
+            fork: contextMode === "fork",
+            available: catalog ? yield* catalog.model.available() : undefined,
+          })
+        : input.model ?? (fresh ? agent?.model : undefined) ?? input.parent.model,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     permission: permissions.map((rule) => ({
@@ -131,12 +180,13 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
       ...(rule.origin ? { origin: rule.origin } : {}),
     })),
     metadata: {
-      ...(parent?.metadata?.permissionMode !== undefined &&
-      parent.metadata.staticWorkflow === undefined &&
-      parent.metadata.dynamicWorkflow === undefined &&
+      ...(permissionState.mode !== undefined &&
+      parent &&
+      parent.metadata?.staticWorkflow === undefined &&
+      parent.metadata?.dynamicWorkflow === undefined &&
       input.metadata?.staticWorkflow === undefined &&
       input.metadata?.dynamicWorkflow === undefined
-        ? { permissionMode: parent.metadata.permissionMode }
+        ? { permissionMode: permissionState.mode }
         : {}),
       ...input.metadata,
       forkTranscript: SessionStore.ForkTranscript.make({
@@ -153,9 +203,10 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         useExactTools: fresh ? false : (input.useExactTools ?? input.cacheSafeParams.useExactTools),
         toolNames: input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions.map((tool) => tool.name),
         toolDefinitions: input.contextMode === "fork" ? input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions : undefined,
-        runtimeOptions: fresh
-          ? { thinking: input.cacheSafeParams.toolUseContext.thinking }
-          : {
+        runtimeOptions:
+          fresh && !teamMember
+            ? { thinking: input.cacheSafeParams.toolUseContext.thinking }
+            : {
               thinking: input.cacheSafeParams.toolUseContext.thinking,
               effort: input.cacheSafeParams.toolUseContext.effort,
             },
@@ -179,8 +230,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     },
     time: { created: now, updated: now },
   })
-  if (!existing)
-    yield* events.publish(SessionV1.Event.Created, { sessionID: childID, info }, { location: input.parent.location })
+  if (!existing) yield* events.publish(SessionV1.Event.Created, { sessionID: childID, info }, { location: placement })
   const child = existing ?? (yield* store.get(childID))
   if (!child) return yield* Effect.die(`Fork Session was not projected: ${childID}`)
   const allocatedName =
@@ -188,22 +238,23 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     team && teams && input.teamMemberName
       ? yield* teams.allocateMemberName({ teamName: team.name, requested: input.teamMemberName })
       : undefined
-  const member = team && teams
-    ? (yield* teams.addMember({
-        teamName: team.name,
-        ...(teamMember ? { requestedName: input.teamMemberName ?? child.id } : {}),
-        member: {
-          agentId: allocatedName ? `${allocatedName}@${team.name}` : child.id,
-          name: allocatedName ?? child.id,
-          agentType: input.agent?.toString() ?? "general",
-          sessionID: child.id,
-          ...(teamMember && child.model ? { model: `${child.model.providerID}/${child.model.id}` } : {}),
-          cwd: location.directory,
-          joinedAt: Date.now(),
-          status: "active",
-        },
-      }))?.members.find((member) => member.sessionID === child.id)
-    : undefined
+  const member =
+    team && teams
+      ? (yield* teams.addMember({
+          teamName: team.name,
+          ...(teamMember ? { requestedName: input.teamMemberName ?? child.id } : {}),
+          member: {
+            agentId: allocatedName ? `${allocatedName}@${team.name}` : child.id,
+            name: allocatedName ?? child.id,
+            agentType: input.agent?.toString() ?? "general",
+            sessionID: child.id,
+            ...(teamMember && child.model ? { model: `${child.model.providerID}/${child.model.id}` } : {}),
+            cwd: placement.directory,
+            joinedAt: Date.now(),
+            status: "active",
+          },
+        }))?.members.find((member) => member.sessionID === child.id)
+      : undefined
   if (team && !member) return yield* Effect.die(`Team "${team.name}" disappeared during member registration`)
   const memberName = member?.name
   const memberAgentId = member?.agentId
@@ -261,8 +312,13 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         text: `<system-reminder>\n${context}\n</system-reminder>`,
         metadata: { modelVisible: true, hook: { event: "SubagentStart" } },
       })
-    for (const event of ["Stop", "PreCompact", "PostCompact", "SessionStart"] as const) {
-      for (const matcher of agent?.hooks?.[event] ?? []) {
+    for (const [configured, matchers] of Object.entries(agent?.hooks ?? {})) {
+      const event = Hook.Events.find(
+        (event) => event === (configured === "Stop" && ordinaryAgent ? "SubagentStop" : configured),
+      )
+      if (!event)
+        continue
+      for (const matcher of matchers ?? []) {
         for (const hook of matcher.hooks) {
           yield* hooks.addSession({ sessionID: child.id, event, matcher: matcher.matcher, hook })
         }
@@ -289,6 +345,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         }
     const queryParams: QueryParams = {
       sessionID: child.id,
+      ...(ordinaryAgent ? { hookSource: hooks } : {}),
       force: true,
       querySource: input.querySource,
       maxOutputTokensOverride: input.maxOutputTokensOverride,
@@ -302,16 +359,47 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
       onStop: input.onStop,
       runStopHooks: input.runStopHooks,
     }
+    const completion = { stopHookActive: false }
+    const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(SessionTranscript.Service))
     const complete = Effect.fnUntraced(function* (result: QueryResult) {
-      if (hooks.subagentStop)
-        yield* hooks.subagentStop({
+      if (hooks.subagentStop) {
+        const transcriptPath = input.transcriptPath
+          ? yield* input.transcriptPath(child.id)
+          : transcripts
+            ? yield* transcripts.path(child.id)
+            : ""
+        const hookInput: Hook.SubagentStopInput = {
           sessionID: child.id,
           agentID: memberAgentId ?? child.id,
-          agentTranscriptPath: "",
+          transcriptPath,
+          agentTranscriptPath: transcriptPath,
           agentType: input.agent?.toString() ?? "general",
-          stopHookActive: false,
+          messages: yield* store.context(child.id).pipe(Effect.orDie),
+          stopHookActive: completion.stopHookActive,
           lastAssistantMessage: result.text || undefined,
-        })
+        }
+        const stopped = yield* ordinaryAgent && runner.evaluateSubagentStop
+          ? runner.evaluateSubagentStop(hookInput, hooks.subagentStop)
+          : hooks.subagentStop(hookInput)
+        if (
+          ordinaryAgent &&
+          result.reason === "completed" &&
+          !stopped.aborted &&
+          !stopped.preventContinuation &&
+          stopped.blockingErrors.length
+        ) {
+          completion.stopHookActive = true
+          for (const error of stopped.blockingErrors)
+            yield* events.publish(SessionEvent.Synthetic, {
+              sessionID: child.id,
+              messageID: SessionMessage.ID.create(),
+              timestamp: yield* DateTime.now,
+              text: `<system-reminder>\nSubagentStop hook feedback:\n${error}\n</system-reminder>`,
+              metadata: { modelVisible: true, hook: { event: "SubagentStop" } },
+            })
+          return true
+        }
+      }
       if (team && teams && hooks.teammateIdle) {
         const idle = yield* hooks.teammateIdle({
           sessionID: child.id,
@@ -339,6 +427,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
 export const run = Effect.fn("SessionFork.run")(function* (
   input: Input,
   runner: {
+    readonly evaluateSubagentStop?: SessionRunner.Interface["evaluateSubagentStop"]
     readonly query: (input: QueryParams) => Effect.Effect<unknown, RunError>
     readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   },

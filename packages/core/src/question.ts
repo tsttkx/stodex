@@ -5,6 +5,7 @@ import { Context, Deferred, Effect, Layer, Schema } from "effect"
 import { Question } from "@opencode-ai/schema/question"
 import { EventV2 } from "./event"
 import { SessionSchema } from "./session/schema"
+import { KeyedMutex } from "./effect/keyed-mutex"
 
 export const ID = Question.ID
 export type ID = typeof ID.Type
@@ -87,6 +88,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const events = yield* EventV2.Service
     const pending = new Map<ID, Pending>()
+    const settlement = KeyedMutex.makeUnsafe<ID>()
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(pending.values(), (item) => Deferred.fail(item.deferred, new RejectedError()), {
@@ -109,6 +111,16 @@ const layer = Layer.effect(
           pending.set(id, { request, deferred })
           return yield* events.publish(Event.Asked, request).pipe(
             Effect.andThen(restore(Deferred.await(deferred))),
+            Effect.onInterrupt(() =>
+              settlement.withLock(id)(
+                Effect.gen(function* () {
+                  // Reply/reject holds the same lock until its event and Deferred agree.
+                  if (!pending.has(id)) return
+                  yield* events.publish(Event.Rejected, { sessionID: request.sessionID, requestID: id })
+                  yield* Deferred.fail(deferred, new RejectedError())
+                }),
+              ),
+            ),
             Effect.ensuring(
               Effect.sync(() => {
                 pending.delete(id)
@@ -124,7 +136,8 @@ const layer = Layer.effect(
     )
 
     const reply = Effect.fn("QuestionV2.reply")((input: ReplyInput) =>
-      Effect.uninterruptible(
+      settlement.withLock(input.requestID)(
+        Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
@@ -145,10 +158,12 @@ const layer = Layer.effect(
           pending.delete(input.requestID)
         }),
       ),
+      ),
     )
 
     const reject = Effect.fn("QuestionV2.reject")((requestID: ID) =>
-      Effect.uninterruptible(
+      settlement.withLock(requestID)(
+        Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(requestID)
           if (!existing) return yield* new NotFoundError({ requestID })
@@ -159,6 +174,7 @@ const layer = Layer.effect(
           yield* Deferred.fail(existing.deferred, new RejectedError())
           pending.delete(requestID)
         }),
+      ),
       ),
     )
 

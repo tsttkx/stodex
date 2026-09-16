@@ -544,7 +544,12 @@ export const make = Effect.gen(function* () {
       state.jobs,
       Effect.fnUntraced(function* (jobs) {
         const job = jobs.get(id)
-        if (!job || job.info.status !== "running" || job.settlement?.chosen) return [{}, jobs] as readonly [PromoteResult, Map<string, Active>]
+        if (
+          !job ||
+          job.info.status !== "running" ||
+          job.settlement?.chosen ||
+          job.info.metadata?.foregroundOnly === true
+        ) return [{}, jobs] as readonly [PromoteResult, Map<string, Active>]
         if (job.info.metadata?.background === true)
           return [{ info: snapshot(job) }, jobs] as readonly [PromoteResult, Map<string, Active>]
         const next = {

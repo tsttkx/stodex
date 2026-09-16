@@ -1,5 +1,31 @@
 import type {
   HealthGetOutput,
+  ServerAgentViewListOutput,
+  ServerAgentViewDispatchInput,
+  ServerAgentViewDispatchOutput,
+  ServerAgentViewBackgroundInput,
+  ServerAgentViewBackgroundOutput,
+  ServerAgentViewForkInput,
+  ServerAgentViewForkOutput,
+  ServerAgentViewStatusInput,
+  ServerAgentViewStatusOutput,
+  ServerAgentViewPeekInput,
+  ServerAgentViewPeekOutput,
+  ServerAgentViewRequestsInput,
+  ServerAgentViewRequestsOutput,
+  ServerAgentViewAnswerInput,
+  ServerAgentViewAnswerOutput,
+  ServerAgentViewReplyInput,
+  ServerAgentViewReplyOutput,
+  ServerAgentViewStopInput,
+  ServerAgentViewStopOutput,
+  ServerAgentViewUpdateInput,
+  ServerAgentViewUpdateOutput,
+  ServerLocalMessageRootsOutput,
+  ServerLocalMessageReceiveInput,
+  ServerLocalMessageReceiveOutput,
+  ServerLocalMessageWakeInput,
+  ServerLocalMessageWakeOutput,
   LocationGetInput,
   LocationGetOutput,
   AgentsListInput,
@@ -21,6 +47,14 @@ import type {
   SessionsCompactOutput,
   SessionsResumeInput,
   SessionsResumeOutput,
+  SessionsEnterWorktreeInput,
+  SessionsEnterWorktreeOutput,
+  SessionsExitWorktreeInput,
+  SessionsExitWorktreeOutput,
+  SessionsOpenRuntimeInput,
+  SessionsOpenRuntimeOutput,
+  SessionsCloseRuntimeInput,
+  SessionsCloseRuntimeOutput,
   SessionsWaitInput,
   SessionsWaitOutput,
   SessionsStageInput,
@@ -270,6 +304,187 @@ export function make(options: ClientOptions) {
           requestOptions,
         ),
     },
+    "server.agentView": {
+      list: (requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewListOutput }>(
+          {
+            method: "GET",
+            path: `/api/agent-view`,
+            successStatus: 200,
+            declaredStatuses: [503, 401, 400],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      dispatch: (input: ServerAgentViewDispatchInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewDispatchOutput }>(
+          {
+            method: "POST",
+            path: `/api/agent-view`,
+            body: {
+              sessionID: input["sessionID"],
+              messageID: input["messageID"],
+              directory: input["directory"],
+              prompt: input["prompt"],
+              title: input["title"],
+              agent: input["agent"],
+              model: input["model"],
+              permissionMode: input["permissionMode"],
+              permissions: input["permissions"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 503, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      background: (input: ServerAgentViewBackgroundInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewBackgroundOutput }>(
+          {
+            method: "POST",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/background`,
+            successStatus: 200,
+            declaredStatuses: [400, 503, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      fork: (input: ServerAgentViewForkInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewForkOutput }>(
+          {
+            method: "POST",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/fork`,
+            body: { id: input["id"], messageID: input["messageID"], prompt: input["prompt"], title: input["title"] },
+            successStatus: 200,
+            declaredStatuses: [400, 503, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      status: (input: ServerAgentViewStatusInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewStatusOutput }>(
+          {
+            method: "GET",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/status`,
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      peek: (input: ServerAgentViewPeekInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewPeekOutput }>(
+          {
+            method: "GET",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/peek`,
+            successStatus: 200,
+            declaredStatuses: [400, 503, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      requests: (input: ServerAgentViewRequestsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerAgentViewRequestsOutput }>(
+          {
+            method: "GET",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/requests`,
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      answer: (input: ServerAgentViewAnswerInput, requestOptions?: RequestOptions) =>
+        request<ServerAgentViewAnswerOutput>(
+          {
+            method: "POST",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/answer`,
+            body: { answer: input["answer"] },
+            successStatus: 204,
+            declaredStatuses: [400, 503, 401],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      reply: (input: ServerAgentViewReplyInput, requestOptions?: RequestOptions) =>
+        request<ServerAgentViewReplyOutput>(
+          {
+            method: "POST",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/reply`,
+            body: { messageID: input["messageID"], text: input["text"] },
+            successStatus: 204,
+            declaredStatuses: [400, 503, 401],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      stop: (input: ServerAgentViewStopInput, requestOptions?: RequestOptions) =>
+        request<ServerAgentViewStopOutput>(
+          {
+            method: "POST",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/stop`,
+            successStatus: 204,
+            declaredStatuses: [400, 503, 401],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      update: (input: ServerAgentViewUpdateInput, requestOptions?: RequestOptions) =>
+        request<ServerAgentViewUpdateOutput>(
+          {
+            method: "PATCH",
+            path: `/api/agent-view/${encodeURIComponent(input.sessionID)}`,
+            body: { title: input["title"], pinned: input["pinned"], removed: input["removed"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401],
+            empty: true,
+          },
+          requestOptions,
+        ),
+    },
+    "server.localMessage": {
+      roots: (requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerLocalMessageRootsOutput }>(
+          {
+            method: "GET",
+            path: `/api/local-message/roots`,
+            successStatus: 200,
+            declaredStatuses: [401, 400],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      receive: (input: ServerLocalMessageReceiveInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: ServerLocalMessageReceiveOutput }>(
+          {
+            method: "POST",
+            path: `/api/local-message/receive`,
+            body: {
+              sender: input["sender"],
+              to: input["to"],
+              message: input["message"],
+              summary: input["summary"],
+              targetSessionID: input["targetSessionID"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      wake: (input: ServerLocalMessageWakeInput, requestOptions?: RequestOptions) =>
+        request<ServerLocalMessageWakeOutput>(
+          {
+            method: "POST",
+            path: `/api/local-message/wake`,
+            body: { sessionID: input["sessionID"], inputID: input["inputID"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401],
+            empty: true,
+          },
+          requestOptions,
+        ),
+    },
     location: {
       get: (input?: LocationGetInput, requestOptions?: RequestOptions) =>
         request<LocationGetOutput>(
@@ -418,6 +633,53 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+      enterWorktree: (input: SessionsEnterWorktreeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsEnterWorktreeOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/worktree/enter`,
+            body: { name: input["name"], path: input["path"] },
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      exitWorktree: (input: SessionsExitWorktreeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsExitWorktreeOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/worktree/exit`,
+            body: { keep: input["keep"] },
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      openRuntime: (input: SessionsOpenRuntimeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsOpenRuntimeOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/runtime/open`,
+            successStatus: 200,
+            declaredStatuses: [404, 503, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      closeRuntime: (input: SessionsCloseRuntimeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsCloseRuntimeOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/runtime/close`,
+            query: { force: input["force"] },
+            successStatus: 200,
+            declaredStatuses: [404, 503, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
       wait: (input: SessionsWaitInput, requestOptions?: RequestOptions) =>
         request<SessionsWaitOutput>(
           {

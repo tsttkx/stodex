@@ -80,7 +80,9 @@ const layer = Layer.effect(
       if (session?.metadata?.staticWorkflow !== undefined || session?.metadata?.dynamicWorkflow !== undefined)
         return { listID: listID(sessionID) }
       const team = yield* teams.findBySession(sessionID)
-      return { listID: listID(sessionID, team?.name), ...(team ? { team } : {}) }
+      const binding = TeamStore.taskBinding(session?.metadata)
+      const boundList = binding && (!team || binding.teamName === team.name) ? binding.listID : team?.name
+      return { listID: listID(sessionID, boundList), ...(team ? { team } : {}) }
     })
     const withListLock = <A>(listID: string, effect: Effect.Effect<A>) =>
       flock.withLock(effect, `task-list:${sanitize(listID)}`).pipe(Effect.orDie)

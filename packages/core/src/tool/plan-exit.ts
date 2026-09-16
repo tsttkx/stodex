@@ -10,6 +10,9 @@ import { PermissionV2 } from "../permission"
 import { SessionEvent } from "../session/event"
 import { SessionMessage } from "../session/message"
 import { SessionPlan } from "../session/plan"
+import { TeamStore } from "../team-store"
+import { SessionSchema } from "../session/schema"
+import { TeamPlan } from "../session/team-plan"
 import { SessionStore } from "../session/store"
 import { SessionTable } from "../session/sql"
 import { ToolRegistry } from "./registry"
@@ -47,6 +50,49 @@ const layer = Layer.effectDiscard(
           const planFilePath = SessionPlan.getPlanFilePath(row)
           const file = Bun.file(planFilePath)
           const plan = yield* Effect.promise(async () => (await file.exists()) ? file.text() : "")
+          const team =
+            session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
+              ? TeamStore.taskBinding(session.metadata)
+              : undefined
+          if (team && team.leadSessionID !== session.id) {
+            if (!TeamPlan.active(session.id, session.metadata))
+              return yield* new ToolFailure({ message: "This teammate is not waiting for plan approval" })
+            if (!plan.trim())
+              return yield* new ToolFailure({
+                message: "Write the completed plan file before requesting lead approval",
+              })
+            if (!context.sendTeamMessage)
+              return yield* new ToolFailure({ message: "Team plan approval is unavailable" })
+            const approval = yield* context.sendTeamMessage({
+              targetSessionID: SessionSchema.ID.make(team.leadSessionID),
+              type: "plan_approval_request",
+              message: JSON.stringify({
+                type: "plan_approval_request",
+                plan,
+                planFilePath,
+                requestId: TeamPlan.requestID(
+                  context.sessionID,
+                  context.assistantMessageID,
+                  context.toolCallID,
+                  team.leadSessionID,
+                ),
+              }),
+              summary: "Plan ready for lead approval",
+              sender: {
+                sessionID: context.sessionID,
+                assistantMessageID: context.assistantMessageID,
+                toolCallID: context.toolCallID,
+                agent: context.agent,
+              },
+            })
+            if (!approval.planApproved)
+              return yield* new ToolFailure({ message: "The lead has not approved this plan" })
+            return {
+              title: "Plan approved by team lead",
+              output:
+                "The team lead received and approved the plan. Continue implementation using the existing tool permissions. This approval does not grant edit, command, or MCP permissions.",
+            }
+          }
           yield* permissions.assert({
             action: name,
             resources: [planFilePath],

@@ -4,8 +4,16 @@ import { Context, Effect, Layer } from "effect"
 import { makeLocationNode } from "./effect/app-node"
 import { SessionSchema } from "./session/schema"
 import { Tool } from "./tool/tool"
+import type { AgentV2 } from "./agent"
 
 export interface Interface {
+  readonly prepare?: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly parentID?: SessionSchema.ID
+    readonly definition?: AgentV2.Info
+    readonly interactive: boolean
+  }) => Effect.Effect<{ readonly notices: ReadonlyArray<string>; readonly additionalTools: ReadonlyArray<string> }>
+  readonly release?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   readonly list: (sessionID?: SessionSchema.ID) => Effect.Effect<ReadonlyMap<string, Tool.AnyTool>>
 }
 

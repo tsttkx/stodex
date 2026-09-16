@@ -1,7 +1,7 @@
 export * as PermissionV2 from "./permission"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Schema } from "effect"
+import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Option, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { Permission } from "@opencode-ai/schema/permission"
 import { Database } from "./database/database"
@@ -11,6 +11,7 @@ import { LocationMutation } from "./location-mutation"
 import { AgentV2 } from "./agent"
 import { SessionV2 } from "./session"
 import { SessionPlan } from "./session/plan"
+import { TeamPlan } from "./session/team-plan"
 import { SessionTable } from "./session/sql"
 import { SessionStore } from "./session/store"
 import { SessionAgentTask } from "./session/agent-task"
@@ -18,6 +19,8 @@ import { Wildcard } from "./util/wildcard"
 import { PermissionSaved } from "./permission/saved"
 import { ClaudePermissionUpdate } from "./permission/claude-update"
 import { TaskPermission } from "./permission/task"
+import { AgentDefinition } from "./session/agent-definition"
+import type { SkillV2 } from "./skill"
 import { Config } from "./config"
 import {
   readDynamicWorkflowSessionPermission,
@@ -57,6 +60,8 @@ export const AssertInput = Schema.Struct({
   agent: AgentV2.ID.pipe(Schema.optional),
   // Internal tool identities whose deny rules survive a catalog rename.
   denyAliases: Schema.Array(Schema.String).pipe(Schema.optional),
+  /** Worktree entry outside the repository requires a fresh explicit approval. */
+  forcePrompt: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "PermissionV2.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 
@@ -128,12 +133,24 @@ export type TaskAuthorization = {
   readonly current: () => EffectRuntime.Effect<string>
 }
 
+/** An isolated task evaluates live authority at its source while its tools run in the checkout. */
+export class TaskAuthority extends Context.Service<
+  TaskAuthority,
+  {
+    readonly snapshot: () => EffectRuntime.Effect<string, unknown>
+    readonly agents?: AgentV2.Interface
+    readonly skills?: SkillV2.Interface
+    readonly permissions?: Interface
+  }
+>()("PermissionV2.TaskAuthority") {}
+
 export interface Interface {
   readonly taskAuthorization?: (input: {
     sessionID: SessionV2.ID
     parentAgent: AgentV2.ID
     childAgent: AgentV2.ID
     childSessionID?: SessionV2.ID
+    contextMode?: "fresh" | "fork"
   }) => EffectRuntime.Effect<TaskAuthorization, Error | SessionV2.NotFoundError>
   readonly ask: (input: AssertInput) => EffectRuntime.Effect<AskResult, SessionV2.NotFoundError>
   readonly assert: (input: AssertInput) => EffectRuntime.Effect<void, Error | SessionV2.NotFoundError>
@@ -265,7 +282,14 @@ const layer = Layer.effect(
       const agent = yield* agents.resolve(agentID ?? session.agent)
       if (!agent) return missingAgentPermissions
       const sessionRules = sessionPermissionRules.get(sessionID) ?? (yield* sessions.permissions(sessionID))
-      const planRules = agent.id === AgentV2.ID.make("plan") ? yield* planPermissions(sessionID) : []
+      const teamPlan = TeamPlan.active(sessionID, session.metadata)
+      const planRules = agent.id === AgentV2.ID.make("plan") || teamPlan ? yield* planPermissions(sessionID) : []
+      if (teamPlan)
+        return merge(
+          agent.permissions,
+          planRules,
+          sessionRules.filter((rule) => rule.origin !== "mode"),
+        )
       return merge(agent.permissions, planRules, sessionRules)
     })
 
@@ -289,11 +313,23 @@ const layer = Layer.effect(
         if (!session) return yield* new SessionV2.NotFoundError({ sessionID: sessionID ?? input.sessionID })
         const agent = yield* agents.get(agentID)
         if (!agent) return yield* new BlockedError({ rules: missingAgentPermissions })
-        const rules = sessionID ? yield* sessions.permissions(sessionID) : inherited
+        const virtual =
+          sessionID === undefined
+            ? AgentDefinition.permissionRules({
+                parent:
+                  typeof parent.metadata?.permissionMode === "string" ? parent.metadata.permissionMode : undefined,
+                definition: agent,
+                fork: input.contextMode === "fork",
+                permissions: inherited,
+              })
+            : undefined
+        const rules = sessionID ? yield* sessions.permissions(sessionID) : virtual!.permissions
         return {
           session: scope,
           agent: agentID,
-          mode: typeof session.metadata?.permissionMode === "string" ? session.metadata.permissionMode : "",
+          mode: virtual
+            ? (virtual.mode ?? "")
+            : typeof session.metadata?.permissionMode === "string" ? session.metadata.permissionMode : "",
           agentRules: agent.permissions,
           sessionRules: rules,
           effectiveSessionRules: sessionID ? sessionPermissionRules.get(sessionID) ?? rules : rules,
@@ -458,13 +494,26 @@ const layer = Layer.effect(
         initial.parentSessionID !== task.source.parentSessionID || initial.parentAgent !== task.parentAgent ||
         initial.childAgent !== task.agent || (input.agent !== undefined && input.agent !== task.agent)
       ) return { effect: "deny" as const, rules: missingAgentPermissions }
-      const current = yield* taskSnapshot({
+      const authority = yield* EffectRuntime.serviceOption(TaskAuthority)
+      const current = yield* (
+        Option.isSome(authority)
+          ? authority.value
+              .snapshot()
+              .pipe(EffectRuntime.map((snapshot) => TaskPermission.decode(snapshot).valueOrUndefined))
+          : taskSnapshot({
         sessionID: task.source.parentSessionID,
         parentAgent: AgentV2.ID.make(task.parentAgent),
         childAgent: AgentV2.ID.make(task.agent),
         childSessionID: task.childID,
-      }).pipe(EffectRuntime.catch(() => EffectRuntime.succeed(undefined)))
-      if (!current) return { effect: "deny" as const, rules: missingAgentPermissions }
+      })
+      ).pipe(EffectRuntime.catch(() => EffectRuntime.succeed(undefined)))
+      if (
+        !current ||
+        current.parentSessionID !== initial.parentSessionID ||
+        current.parentAgent !== initial.parentAgent ||
+        current.childAgent !== initial.childAgent
+      )
+        return { effect: "deny" as const, rules: missingAgentPermissions }
       const principals = yield* EffectRuntime.forEach([...initial.principals, ...current.principals],
         EffectRuntime.fnUntraced(function* (principal) {
           return {
@@ -504,6 +553,19 @@ const layer = Layer.effect(
       const session = yield* sessions.get(input.sessionID)
       const task = yield* SessionAgentTask.latest(database.db, input.sessionID)
       if (task) return yield* evaluateTask(input, task)
+      if (TeamPlan.active(input.sessionID, session?.metadata) && ["edit", "bash"].includes(input.action)) {
+        const allowed = yield* planPermissions(input.sessionID)
+        if (
+          input.resources.some(
+            (resource) =>
+              !allowed.some((rule) => rule.action === input.action && Wildcard.match(resource, rule.resource)),
+          )
+        )
+          return {
+            effect: "deny" as const,
+            rules: [{ action: input.action, resource: "*", effect: "deny" as const, origin: "mode" as const }],
+          }
+      }
       const workflow = readDynamicWorkflowSessionPermission(session?.metadata)
       const workflowScope = workflow?.hostSessionID ?? dynamicWorkflowApprovalScope(input.metadata ?? {})
       const grants = workflowScope ? workflowGrants.get(workflowScope) ?? [] : []
@@ -652,10 +714,10 @@ const layer = Layer.effect(
               rules: relevant(input, result.rules),
             })
           }
-          if (result.effect === "allow") return
+          if (result.effect === "allow" && !input.forcePrompt) return
           const value = request(input)
           const hook =
-            input.source?.type === "tool"
+            !input.forcePrompt && input.source?.type === "tool"
               ? toolPermissionRequestHooks.get(toolCallKey(input.sessionID, input.source.callID))
               : undefined
           const decision = hook ? yield* restore(hook.run(value, { explicitAsk: "explicitAsk" in result && result.explicitAsk === true })) : undefined

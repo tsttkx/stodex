@@ -1316,7 +1316,10 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(2)
-      expect(requests.map((request) => request.tools.map((tool) => tool.name))).toEqual([["defect"], ["defect"]])
+      expect(requests.map((request) => request.tools.map((tool) => tool.name))).toEqual([
+        ["defect", "GoalTool"],
+        ["defect", "GoalTool"],
+      ])
       expect(requests.map((request) => request.thinking)).toEqual([{ type: "disabled" }, { type: "disabled" }])
       expect(requests.map((request) => request.effort)).toEqual(["low", "low"])
       expect(requests.map((request) => request.providerOptions?.anthropic?.taskBudget)).toEqual([
@@ -1389,7 +1392,7 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests).toHaveLength(1)
       expect(requests[0]?.toolChoice).toEqual({ type: "required" })
-      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo", "StructuredOutput"])
+      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo", "GoalTool", "StructuredOutput"])
       expect(requests[0]?.tools.at(-1)?.inputSchema).toEqual({
         type: "object",
         properties: { answer: { type: "string" } },
@@ -2102,7 +2105,12 @@ describe("SessionRunnerLLM", () => {
           toolCallID: "call-application",
         },
       ])
-      expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(["application_context", "defect", "echo"])
+      expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual([
+        "application_context",
+        "defect",
+        "echo",
+        "GoalTool",
+      ])
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Use application context" },
         {
@@ -2556,6 +2564,8 @@ describe("SessionRunnerLLM", () => {
 
       const message = yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Run automatically" }) })
 
+      yield* session.wait(sessionID)
+
       expect(requests).toHaveLength(1)
       expect(yield* session.messages({ sessionID })).toMatchObject([
         { id: message.id, type: "user", text: "Run automatically" },
@@ -2580,7 +2590,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.querySource).toBe("repl_main_thread")
-      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo"])
+      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo", "GoalTool"])
       expect(requests[0]?.messages.map((message) => ({ role: message.role, content: message.content }))).toEqual([
         { role: "user", content: [{ type: "text", text: "First" }] },
         { role: "user", content: [{ type: "text", text: "Second" }] },
@@ -3610,6 +3620,7 @@ describe("SessionRunnerLLM", () => {
           parent: yield* session.get(sessionID),
           prompt: Prompt.make({ text: "Complete assigned work" }),
           teamMemberName: "worker",
+          teamMember: true,
           cacheSafeParams,
           querySource: "agent:builtin:general",
           forkLabel: "worker",
@@ -4538,7 +4549,16 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
-      const runner = yield* SessionRunner.Service
+      const locations = yield* LocationServiceMap.Service
+      const database = yield* Database.Service
+      const location = Location.Ref.make({ directory: AbsolutePath.make(path.resolve("/project")) })
+      yield* database.db
+        .update(SessionTable)
+        .set({ directory: location.directory })
+        .where(eq(SessionTable.id, sessionID))
+        .run()
+        .pipe(Effect.orDie)
+      const runner = yield* SessionRunner.Service.pipe(Effect.provide(locations.get(location)))
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Parent context" }), resume: false })
       response = [
         LLMEvent.stepStart({ index: 0 }),
@@ -4741,6 +4761,8 @@ describe("SessionRunnerLLM", () => {
 
       systemUnavailable = false
       yield* session.prompt({ id: messageID, sessionID, prompt: Prompt.make({ text: "First" }) })
+      const execution = yield* SessionExecution.Service
+      yield* execution.wait(sessionID)
 
       expect(requests).toHaveLength(1)
       expect(requests[0]?.messages.map((message) => message.role)).toEqual(["user"])
@@ -10686,7 +10708,6 @@ it.effect("uses a complete fallback summary after an incomplete shared-cache att
   }),
 )
 
-
 it.effect("continues a persistent goal through durable inputs and stops on completion", () => Effect.gen(function* () {
   yield* setup
   const session = yield* SessionV2.Service
@@ -10745,7 +10766,6 @@ it.effect("interrupting a goal does not enqueue another provider turn", () => Ef
   expect((yield* goals.get(sessionID))?.status).toBe("paused")
 }))
 
-
 for (const testCase of [
   { label: "ordinary shell", security: false, classify: true },
   { label: "shell syntax review", security: true, classify: true },
@@ -10794,7 +10814,6 @@ for (const testCase of [
     if (testCase.classify) expect(userTexts(checks[0]!).join("\n")).toContain(JSON.stringify({ [name]: { command } }))
   }))
 }
-
 
 it.effect("registered GoalTool completes the real active goal and persists its report", () => Effect.gen(function* () {
   yield* setup

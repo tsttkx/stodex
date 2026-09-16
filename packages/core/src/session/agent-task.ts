@@ -259,7 +259,7 @@ export const claim = Effect.fn("SessionAgentTask.claim")(function* (
 export const settle = Effect.fn("SessionAgentTask.settle")(function* (
   db: DB,
   events: EventV2.Interface,
-  input: { readonly taskID: string; readonly notification?: Notification },
+  input: { readonly taskID: string; readonly notification?: Notification; readonly worktree?: Outcome["worktree"] },
 ) {
   while (true) {
     const task = yield* requireTask(db, input.taskID)
@@ -267,6 +267,8 @@ export const settle = Effect.fn("SessionAgentTask.settle")(function* (
       ? { ...input.notification, parentSessionID: yield* notificationReceiver(db, task, input.notification) }
       : input.notification
     if (task.state === "settled" && (!notification || task.notification)) {
+      if (input.worktree && !isDeepStrictEqual(task.outcome?.worktree, input.worktree))
+        return yield* Effect.fail(new Conflict({ reason: "worktree-conflict" }))
       if (notification && !isDeepStrictEqual(task.notification, notification))
         return yield* Effect.fail(new Conflict({ reason: "notification-conflict" }))
       return task
@@ -279,6 +281,7 @@ export const settle = Effect.fn("SessionAgentTask.settle")(function* (
           sessionID: notification?.parentSessionID ?? task.childID,
           timestamp: yield* DateTime.now,
           taskID: task.taskID,
+          ...(input.worktree ? { worktree: input.worktree } : {}),
           ...(notification ? { childID: task.childID, notification } : {}),
         },
         {
@@ -502,10 +505,17 @@ export const projectSettled = Effect.fn("SessionAgentTask.projectSettled")(funct
     readonly sessionID: SessionSchema.ID
     readonly childID?: SessionSchema.ID
     readonly notification?: Notification
+    readonly worktree?: Outcome["worktree"]
     readonly seq: number
   },
 ) {
   const task = yield* requireTask(db, taskID, input.childID ?? input.sessionID).pipe(Effect.orDie)
+  if (
+    input.worktree &&
+    (task.query.isolation !== "worktree" ||
+      (task.outcome?.worktree && !isDeepStrictEqual(task.outcome.worktree, input.worktree)))
+  )
+    return yield* Effect.die(new Conflict({ reason: "worktree-conflict" }))
   if (
     input.notification &&
     (input.childID !== task.childID ||
@@ -532,6 +542,7 @@ export const projectSettled = Effect.fn("SessionAgentTask.projectSettled")(funct
       state: "settled",
       deliveryError: undefined,
       notification: input.notification,
+      outcome: input.worktree ? { ...task.outcome, worktree: input.worktree } : task.outcome,
       timeUpdated: DateTime.toEpochMillis(timestamp),
     })
   }
@@ -713,6 +724,7 @@ export const lineage = Effect.fn("SessionAgentTask.lineage")(function* (db: DB, 
       .select({
         parentID: SessionTable.parent_id,
         agent: SessionTable.agent,
+        metadata: SessionTable.metadata,
         workflow: sql<boolean>`json_type(${SessionTable.metadata}, '$.staticWorkflow') is not null or json_type(${SessionTable.metadata}, '$.dynamicWorkflow') is not null`,
       })
       .from(SessionTable)
@@ -722,6 +734,36 @@ export const lineage = Effect.fn("SessionAgentTask.lineage")(function* (db: DB, 
     if (!row || row.workflow) return yield* new Conflict({ reason: "Messaging requires an ordinary conversation" })
     if (!row.parentID) return { rootID: current, depth: visited.size - 1 }
     const task = yield* latest(db, current)
+    if (!task) {
+      const binding = row.metadata?.teamTaskBinding
+      if (
+        typeof binding === "object" &&
+        binding !== null &&
+        "leadSessionID" in binding &&
+        binding.leadSessionID === row.parentID &&
+        "teamName" in binding &&
+        typeof binding.teamName === "string" &&
+        "listID" in binding &&
+        typeof binding.listID === "string"
+      ) {
+        const lead = yield* db
+    .select()
+    .from(SessionTable)
+    .where(eq(SessionTable.id, row.parentID))
+          .get()
+          .pipe(Effect.orDie)
+        if (
+          lead &&
+          !lead.parent_id &&
+          lead.metadata?.staticWorkflow === undefined &&
+          lead.metadata?.dynamicWorkflow === undefined &&
+          JSON.stringify(lead.metadata?.teamTaskBinding) === JSON.stringify(binding)
+        )
+          // Runtime admission separately requires current Team membership. This
+          // durable boundary must remain replayable after runtime cleanup.
+          return { rootID: current, depth: visited.size - 1 }
+      }
+    }
     if (!task || task.source.parentSessionID !== row.parentID || (row.agent !== null && row.agent !== task.agent))
       return yield* new Conflict({ reason: "Messaging requires an ordinary Task with its original owner" })
     current = row.parentID

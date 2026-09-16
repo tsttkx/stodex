@@ -214,7 +214,7 @@ test("Team member preparation registers every parallel worker with its returned 
   fixture((ctx) =>
     Effect.gen(function* () {
       yield* ctx.create()
-      const workers = yield* Effect.forEach(Array.from({ length: 8 }), () => ctx.prepare(), {
+      const workers = yield* Effect.forEach(Array.from({ length: 8 }), () => ctx.prepare({ teamMember: true }), {
         concurrency: "unbounded",
       })
       const team = yield* ctx.teams.get("research")
@@ -232,9 +232,9 @@ test("Team members start with isolated context and use override, definition, the
     Effect.gen(function* () {
       yield* ctx.create()
       const override = { ...ownModel, id: ModelV2.ID.make("explicit-model") }
-      const selected = yield* ctx.prepare({ model: override })
-      const own = yield* ctx.prepare()
-      const fallback = yield* ctx.prepare({ agent: AgentV2.ID.make("general") })
+      const selected = yield* ctx.prepare({ teamMember: true, model: override })
+      const own = yield* ctx.prepare({ teamMember: true })
+      const fallback = yield* ctx.prepare({ teamMember: true, agent: AgentV2.ID.make("general") })
       expect(selected.session.model).toEqual(override)
       expect(own.session.model).toEqual(ownModel)
       expect(fallback.session.model).toEqual(parentModel)
@@ -303,10 +303,11 @@ test("Team resume preserves its registered identity, history boundary, and model
   fixture((ctx) =>
     Effect.gen(function* () {
       yield* ctx.create()
-      const first = yield* ctx.prepare()
+      const first = yield* ctx.prepare({ teamMember: true })
       const original = yield* ctx.store.forkTranscript(first.session.id)
       yield* first.cleanup
       const resumed = yield* ctx.prepare({
+        teamMember: true,
         id: first.session.id,
         resume: true,
         teamMemberName: "worker",
@@ -328,7 +329,7 @@ test("Team names are unique across case variants and avoid reserved lead identit
       yield* ctx.create()
       const workers = yield* Effect.forEach(
         ["worker", "WORKER", "team-lead"],
-        (teamMemberName) => ctx.prepare({ teamMemberName }),
+        (teamMemberName) => ctx.prepare({ teamMember: true, teamMemberName }),
         { concurrency: "unbounded" },
       )
       const team = yield* ctx.teams.get("research")
@@ -391,7 +392,7 @@ test("TeamCreate rejects a member creating a nested team", () =>
   fixture((ctx) =>
     Effect.gen(function* () {
       yield* ctx.create()
-      const child = yield* ctx.prepare()
+      const child = yield* ctx.prepare({ teamMember: true })
       const result = yield* settleTool(ctx.registry, {
         sessionID: child.session.id,
         ...toolIdentity,

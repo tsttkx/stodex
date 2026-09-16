@@ -185,6 +185,7 @@ export default {
           \`promoted_seq\` integer,
           \`agent_task_id\` text,
           \`cancelled_seq\` integer,
+          \`held\` integer DEFAULT false NOT NULL,
           \`time_created\` integer NOT NULL,
           CONSTRAINT \`fk_session_input_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
         );

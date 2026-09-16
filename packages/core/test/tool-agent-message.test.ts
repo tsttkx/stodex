@@ -215,7 +215,13 @@ async function run<A, E>(effect: Effect.Effect<A, E, Effect.Services<typeof fixt
         Layer.succeed(
           PermissionV2.Service,
           PermissionV2.Service.of({
-            assert: () => Effect.die("ordinary message must not request a new Task permission"),
+            assert: (input) =>
+              input.action === "SendMessage"
+                ? Effect.sync(() => {
+                    expect(input.resources).toEqual(["*"])
+                    expect(input.source?.type).toBe("tool")
+                  })
+                : Effect.die("ordinary message must not request a new Task permission"),
             ask: () => Effect.die("unused"),
             reply: () => Effect.die("unused"),
             get: () => Effect.die("unused"),

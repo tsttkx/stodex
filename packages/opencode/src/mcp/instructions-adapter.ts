@@ -1,9 +1,8 @@
 export * as MCPInstructionsAdapter from "./instructions-adapter"
-
-import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import type { Interface as InstanceStoreInterface } from "@/project/instance-store"
 import { Project } from "@/project/project"
 import { makeLocationNode } from "@opencode-ai/core/effect/app-node"
+import type { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Location } from "@opencode-ai/core/location"
 import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
 import { FileMutationLsp } from "@/tool/file-mutation-lsp"
@@ -30,6 +29,17 @@ import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { McpRuntime } from "./runtime"
 import { Worktree } from "@/worktree"
+import path from "node:path"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Global } from "@opencode-ai/core/global"
+import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
+import { SessionStore } from "@opencode-ai/core/session/store"
+import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
+import { ConfigMCPV1 } from "@opencode-ai/core/v1/config/mcp"
+import { ConfigMcpAgentSource } from "@/config/mcp-agent-source"
+import { McpSessionScope } from "./session-scope"
+import { McpCatalog } from "./catalog"
 
 const MAX_MCP_RESOURCE_BLOB_BYTES = 10 * 1024 * 1024
 const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
@@ -58,22 +68,10 @@ export const node = (input: AdapterInput) =>
       Effect.gen(function* () {
         const location = yield* Location.Service
         const projectService = input.project ?? (yield* Project.Service)
-        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
-          Effect.gen(function* () {
-            const project = yield* projectService.get(location.project.id)
-            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
-            return yield* effect.pipe(
-              Effect.provideService(InstanceRef, {
-                directory: location.directory,
-                worktree: project.worktree,
-                project,
-              }),
-              Effect.provideService(WorkspaceRef, location.workspaceID),
-            )
-          })
+        const scope = yield* McpSessionScope.make(location, projectService)
         return MCPInstructions.Service.of({
           list: (sessionID) =>
-            provide(
+            scope.provide(
               Effect.gen(function* () {
                 const status = yield* input.mcp.status(sessionID)
                 const instructions = new Map(
@@ -83,11 +81,12 @@ export const node = (input: AdapterInput) =>
                   .filter((entry) => entry[1].status === "connected")
                   .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) }))
               }),
+              sessionID,
             ),
         })
       }),
     ),
-    deps: [Location.node, Project.node],
+    deps: [Location.node, Project.node, SessionStore.node],
   })
 
 export const resourceNode = (input: AdapterInput) =>
@@ -98,22 +97,10 @@ export const resourceNode = (input: AdapterInput) =>
       Effect.gen(function* () {
         const location = yield* Location.Service
         const projectService = input.project ?? (yield* Project.Service)
-        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
-          Effect.gen(function* () {
-            const project = yield* projectService.get(location.project.id)
-            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
-            return yield* effect.pipe(
-              Effect.provideService(InstanceRef, {
-                directory: location.directory,
-                worktree: project.worktree,
-                project,
-              }),
-              Effect.provideService(WorkspaceRef, location.workspaceID),
-            )
-          })
+        const scope = yield* McpSessionScope.make(location, projectService)
         return MCPResource.Service.of({
           list: (sessionID) =>
-            provide(input.mcp.resources(undefined, sessionID)).pipe(
+            scope.provide(input.mcp.resources(undefined, sessionID), sessionID).pipe(
               Effect.map((resources) =>
                 Object.values(resources).map((resource) => ({
                   server: resource.client,
@@ -123,11 +110,11 @@ export const resourceNode = (input: AdapterInput) =>
                 })),
               ),
             ),
-          read: (server, uri, sessionID) => provide(input.mcp.readResource(server, uri, sessionID)),
+          read: (server, uri, sessionID) => scope.provide(input.mcp.readResource(server, uri, sessionID), sessionID),
         })
       }),
     ),
-    deps: [Location.node, Project.node],
+    deps: [Location.node, Project.node, SessionStore.node],
   })
 
 export const toolsNode = (input: AdapterInput) =>
@@ -143,29 +130,138 @@ export const toolsNode = (input: AdapterInput) =>
         const question = yield* QuestionV2.Service
         const jobs = yield* BackgroundJob.Service
         const outputStore = yield* ToolOutputStore.Service
+        const fs = yield* FSUtil.Service
+        const global = yield* Global.Service
+        const flock = yield* EffectFlock.Service
+        const locations = yield* Effect.serviceOption(LocationServiceMap.Service)
+        const scope = yield* McpSessionScope.make(location, projectService)
         const cache = new Map<string, { readonly source: MCP.McpTool; readonly tool: Tool.AnyTool }>()
-        const provide = <A, E>(effect: Effect.Effect<A, E>) =>
-          Effect.gen(function* () {
-            const project = yield* projectService.get(location.project.id)
-            if (!project) return yield* Effect.die(`Project not found: ${location.project.id}`)
-            return yield* effect.pipe(
-              Effect.provideService(InstanceRef, {
-                directory: location.directory,
-                worktree: project.worktree,
-                project,
-              }),
-              Effect.provideService(WorkspaceRef, location.workspaceID),
-            )
-          })
+        const prepared = new Map<
+          string,
+          { readonly notices: readonly string[]; readonly additionalTools: readonly string[] }
+        >()
+        const mutex = KeyedMutex.makeUnsafe<string>()
         return MCPTools.Service.of({
+          prepare: (request) =>
+            mutex.withLock(request.sessionID)(
+              Effect.gen(function* () {
+                const cached = prepared.get(request.sessionID)
+                if (cached) return cached
+                const notices: string[] = []
+                const definition = request.definition
+                const inline =
+                  definition?.definitionSource?.kind === "plugin"
+                    ? []
+                    : (definition?.mcpServers ?? []).flatMap((entry) =>
+                        typeof entry === "string" ? [] : Object.entries(entry),
+                      )
+                const owner = yield* scope.owner(request.sessionID)
+                const authorize = ConfigMcpAgentSource.authorize({
+                  source: definition?.definitionSource,
+                  sessionID: owner?.id ?? request.sessionID,
+                  interactive: request.interactive,
+                  servers: inline.map(([name]) => name),
+                }).pipe(
+                  Effect.provideService(FSUtil.Service, fs),
+                  Effect.provideService(Global.Service, global),
+                  Effect.provideService(EffectFlock.Service, flock),
+                )
+                const trusted =
+                  !inline.length ||
+                  (yield* owner && locations._tag === "Some" && owner.location.directory !== location.directory
+                    ? authorize.pipe(Effect.provide(locations.value.get(owner.location)), Effect.orDie)
+                    : authorize.pipe(Effect.provideService(QuestionV2.Service, question)))
+                if (!trusted)
+                  notices.push(
+                    `Inline MCP servers from agent ${definition?.id ?? "definition"} were skipped because the exact source folder has not been trusted: ${definition?.definitionSource?.path ?? "unknown source"}.`,
+                  )
+                const config: Record<string, ConfigMCPV1.Info> = {}
+                for (const [name, server] of trusted ? inline : []) {
+                  const missing = new Set<string>()
+                  const expand = (value: string) =>
+                    value.replace(/\$\{([^}]+)\}/g, (match, expression: string) => {
+                      const separator = expression.indexOf(":-")
+                      const variable = separator < 0 ? expression : expression.slice(0, separator)
+                      const fallback = separator < 0 ? undefined : expression.slice(separator + 2)
+                      const resolved = process.env[variable] ?? fallback
+                      if (resolved !== undefined) return resolved
+                      missing.add(variable)
+                      return match
+                    })
+                  const fields = (values: Readonly<Record<string, string>> | undefined) =>
+                    values
+                      ? Object.fromEntries(Object.entries(values).map(([key, value]) => [key, expand(value)]))
+                      : undefined
+                  const mapped: ConfigMCPV1.Info =
+                    "command" in server
+                      ? {
+                          type: "local",
+                          command: [expand(server.command), ...(server.args ?? []).map(expand)],
+                          environment: fields(server.env),
+                          cwd: path.resolve(location.directory, server.cwd ? expand(server.cwd) : "."),
+                        }
+                      : {
+                          type: server.type === "ws" ? "websocket" : "remote",
+                          ...(server.type === "ws" ? {} : { transport: server.type, oauth: server.oauth }),
+                          url: expand(server.url),
+                          headers: fields(server.headers),
+                          headersHelper: server.headersHelper,
+                        }
+                  config[name] = missing.size ? { ...mapped, enabled: false } : mapped
+                  if (missing.size)
+                    notices.push(
+                      `Agent MCP server ${name} was skipped: missing environment variables ${[...missing].join(", ")}.`,
+                    )
+                }
+                const statuses = yield* scope.provide(
+                  input.mcp.configureSession(request.sessionID, config, false, {
+                    parentID: request.parentID,
+                    source: definition?.definitionSource?.kind,
+                  }),
+                  request.sessionID,
+                )
+                for (const name of Object.keys(config)) {
+                  const status = statuses[name]
+                  if (status?.status === "failed") notices.push(`Agent MCP server ${name} was skipped: ${status.error}`)
+                }
+                for (const entry of definition?.mcpServers ?? [])
+                  if (typeof entry === "string" && statuses[entry]?.status !== "connected")
+                    notices.push(`Referenced MCP server ${entry} is unavailable in the parent session.`)
+                const available = yield* scope.provide(input.mcp.tools(request.sessionID), request.sessionID)
+                const inherited = yield* scope.provide(input.mcp.clients(request.parentID), request.sessionID)
+                const additionalTools = Object.entries(available)
+                  .filter(
+                    ([, tool]) =>
+                      tool.server !== undefined &&
+                      config[tool.server] !== undefined &&
+                      tool.client !== inherited[tool.server],
+                  )
+                  .map(([name]) => name)
+                const result = { notices, additionalTools }
+                prepared.set(request.sessionID, result)
+                return result
+              }),
+            ),
+          release: (sessionID) =>
+            mutex.withLock(sessionID)(
+              Effect.gen(function* () {
+                if (!prepared.has(sessionID))
+                                  return
+                yield* scope.provide(input.mcp.releaseSession(sessionID), sessionID)
+                prepared.delete(sessionID)
+                for (const key of cache.keys()) if (key.startsWith(`${sessionID}:`)) cache.delete(key)
+              }),
+            ),
           list: (sessionID) =>
             Effect.gen(function* () {
-              const entries = Object.entries(yield* provide(input.mcp.tools(sessionID)))
+              const entries = Object.entries(yield* scope.provide(input.mcp.tools(sessionID), sessionID))
+              const prefix = `${sessionID ?? ""}:`
               const current = new Set(entries.map(([name]) => name))
-              for (const name of cache.keys()) if (!current.has(name)) cache.delete(name)
+              for (const key of cache.keys())
+                if (key.startsWith(prefix) && !current.has(key.slice(prefix.length))) cache.delete(key)
               return new Map(
                 entries.map(([name, source]) => {
-                  const cached = cache.get(name)
+                  const cached = cache.get(prefix + name)
                   if (
                     cached &&
                     cached.source.def === source.def &&
@@ -179,10 +275,20 @@ export const toolsNode = (input: AdapterInput) =>
                     properties: source.def.inputSchema.properties ?? {},
                     additionalProperties: false,
                   } as JsonSchema.JsonSchema
+                  const aliases = [
+                    ...new Set([
+                      ...(source.permissionAliases ?? []),
+                      `mcp__${source.server}`,
+                      `mcp__${source.server}__${source.def.name}`,
+                      `mcp__${McpCatalog.sanitize(source.server ?? "")}`,
+                      `mcp__${McpCatalog.sanitize(source.server ?? "")}__${McpCatalog.sanitize(source.def.name)}`,
+                    ]),
+                  ]
                   const tool = Tool.make({
                     description: source.def.description ?? "",
                     searchHint: `use ${source.server ?? "MCP"} tool ${source.def.name}`,
                     isMcp: true,
+                    aliases,
                     input: Schema.Unknown,
                     inputJsonSchema,
                     output: Output,
@@ -221,7 +327,7 @@ export const toolsNode = (input: AdapterInput) =>
                         // Renaming an ambiguous catalog key cannot discard its existing restrictions.
                         yield* permission.assert({
                           action: name,
-                          denyAliases: source.permissionAliases,
+                          denyAliases: aliases,
                           resources: ["*"],
                           save: ["*"],
                           metadata: { args },
@@ -453,7 +559,7 @@ export const toolsNode = (input: AdapterInput) =>
                         Effect.mapError((error) => Tool.executionFailure(error, `Unable to execute MCP tool ${name}`)),
                       ),
                   })
-                  cache.set(name, { source, tool })
+                  cache.set(prefix + name, { source, tool })
                   return [name, tool] as const
                 }),
               )
@@ -469,10 +575,16 @@ export const toolsNode = (input: AdapterInput) =>
       QuestionV2.node,
       BackgroundJob.node,
       ToolOutputStore.node,
+      FSUtil.node,
+      Global.node,
+      EffectFlock.node,
+      SessionStore.node,
+      LocationServiceMap.node,
     ],
   })
 
 export const build = (input: {
+  readonly globals?: LayerNode.Replacements
   readonly mcp: MCP.Interface
   readonly project?: Project.Interface
   readonly instances?: InstanceStoreInterface
@@ -483,6 +595,7 @@ export const build = (input: {
 }) =>
   buildLocationServiceMap(
     [
+      ...(input.globals ?? []),
       [MCPInstructions.node, node(input)],
       [MCPResource.node, resourceNode(input)],
       [MCPTools.node, toolsNode(input)],

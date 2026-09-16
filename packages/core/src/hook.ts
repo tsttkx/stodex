@@ -994,6 +994,33 @@ const layer = Layer.effect(
     const registered = new Map<string, RegisteredHookInput>()
     const session = new Map<SessionSchema.ID, SessionHookInput[]>()
     const matching = (event: Event, sessionID: SessionSchema.ID, query?: string) => {
+      // Match Claude tool names while preserving the tool's existing name in hook input.
+      const aliases =
+        query !== undefined &&
+        ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"].includes(event)
+          ? [
+              "Agent",
+              "AskUserQuestion",
+              "Bash",
+              "Edit",
+              "ExitPlanMode",
+              "Glob",
+              "Grep",
+              "KillShell",
+              "Read",
+              "Skill",
+              "TodoWrite",
+              "WebFetch",
+              "WebSearch",
+              "Write",
+            ]
+              .filter(
+                (name) =>
+                  ClaudePermissionUpdate.resolveToolName(name, []) ===
+                  ClaudePermissionUpdate.resolveToolName(query, []),
+              )
+              .concat(ClaudePermissionUpdate.resolveToolName(query, []))
+          : []
       const matched: MatchedHook[] = [
         ...configured(event),
         ...Array.from(registered.values())
@@ -1009,7 +1036,9 @@ const layer = Layer.effect(
             skillRoot: entry.skillRoot,
             onSuccess: entry.onSuccess,
           })),
-      ].filter((entry) => query === undefined || matchesPattern(query, entry.matcher))
+      ].filter(
+        (entry) => query === undefined || [query, ...aliases].some((name) => matchesPattern(name, entry.matcher)),
+      )
       const key = (entry: MatchedHook, payload: string) => `${entry.pluginRoot ?? entry.skillRoot ?? ""}\0${payload}`
       const commandHooks = Array.from(
         new Map(
@@ -1850,7 +1879,7 @@ const layer = Layer.effect(
           durationMs: Date.now() - started,
           statusMessage: hook.statusMessage,
           blockingError: `Prompt hook condition was not met: ${response.reason}`,
-          preventContinuation: true,
+          preventContinuation: event !== "SubagentStop",
           stopReason: response.reason,
         }
       return {
@@ -2403,7 +2432,7 @@ const layer = Layer.effect(
     })
 
     const subagentStop = Effect.fn("Hook.subagentStop")(function* (input: SubagentStopInput) {
-      const executions = yield* run("SubagentStop", input)
+      const executions = yield* run("SubagentStop", input, input.agentType)
       const prevented = executions.filter((execution) => execution.preventContinuation)
       return {
         executions,
@@ -2491,7 +2520,16 @@ const layer = Layer.effect(
           .flatMap((execution) =>
             execution.hookSpecificOutput?.hookEventName === "WorktreeCreate"
               ? [execution.hookSpecificOutput.worktreePath]
-              : [],
+              : execution.outcome === "success" && execution.stdout.trim() && !execution.stdout.trim().startsWith("{")
+                ? [
+                    execution.stdout
+                      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .at(-1)!,
+                  ]
+                : [],
           )
           .at(-1),
       }

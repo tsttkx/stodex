@@ -311,7 +311,7 @@ describe("WriteTool", () => {
             ),
           ).toEqual({
             type: "error",
-            value: `Unable to write ${external}`,
+            value: expect.stringContaining("Permission to use write has been denied"),
           })
           expect(assertions.map((input) => input.action)).toEqual(["external_directory"])
           expect(writes).toEqual([])
@@ -324,7 +324,7 @@ describe("WriteTool", () => {
             ),
           ).toEqual({
             type: "error",
-            value: "Unable to write denied.txt",
+            value: expect.stringContaining("Permission to use write has been denied"),
           })
           expect(assertions.map((input) => input.action)).toEqual(["edit"])
           expect(writes).toEqual([])
@@ -333,6 +333,23 @@ describe("WriteTool", () => {
         Effect.promise(() =>
           Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
         ),
+    ),
+  )
+  it.live("reports actual filesystem failures separately from permission rejection", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(tmpdir),
+      (tmp) =>
+        Effect.gen(function* () {
+          reset()
+          yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "directory")))
+          const result = yield* withTool(tmp.path, (registry) =>
+            executeTool(registry, call({ path: "directory", content: "invalid target" })),
+          )
+          expect(result).toMatchObject({ type: "error", value: expect.stringContaining("Unable to write directory") })
+          expect(JSON.stringify(result)).not.toContain("Permission to use write has been denied")
+          expect((yield* Effect.promise(() => fs.stat(path.join(tmp.path, "directory")))).isDirectory()).toBe(true)
+        }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
   )
 })

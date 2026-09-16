@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
+import { AgentV2 } from "../src/agent"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
 import { AbsolutePath } from "../src/schema"
@@ -22,6 +23,16 @@ import { settleTool, toolIdentity } from "./lib/tool"
 
 const sessionID = SessionSchema.ID.make("ses_team_tools")
 const workerSessionID = SessionSchema.ID.make("ses_team_worker")
+const messagingAgent = Effect.gen(function* () {
+  const agents = yield* AgentV2.Service
+  yield* agents.transform(
+    Effect.fn(function* (draft) {
+      draft.update(AgentV2.ID.make("build"), (agent) => {
+        agent.permissions = [{ action: "SendMessage", resource: "*", effect: "allow" }]
+      })
+    }),
+  )
+})
 
 const sessionStore = Layer.succeed(
   SessionStore.Service,
@@ -40,12 +51,14 @@ describe("Claude Team tools", () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
     const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
-    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
-      deliveries.push(input)
-      return { inputID: `message-${deliveries.length}` }
-    })
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) =>
+      Effect.sync(() => {
+        deliveries.push(input)
+        return { inputID: `message-${deliveries.length}` }
+      })
     const layer = AppNodeBuilder.build(
       LayerNode.group([
+        AgentV2.node,
         ToolRegistry.node,
         ToolRegistry.toolsNode,
         TeamStore.node,
@@ -54,7 +67,7 @@ describe("Claude Team tools", () => {
         TaskStore.node,
       ]),
       [
-        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path, config: tmp.path })],
         [Location.node, Layer.succeed(Location.Service, Location.Service.of(location(ref)))],
         [SessionStore.node, sessionStore],
         [SessionExecution.node, SessionExecution.noopLayer],
@@ -63,6 +76,7 @@ describe("Claude Team tools", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
+        yield* messagingAgent
         const registry = yield* ToolRegistry.Service
         const teams = yield* TeamStore.Service
         const created = yield* settleTool(registry, {
@@ -123,7 +137,7 @@ describe("Claude Team tools", () => {
           call: { type: "tool-call", id: "team-create-2", name: "TeamCreate", input: { team_name: "beta" } },
         })
         expect(duplicate.result.type).toBe("error")
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.scoped, Effect.provide(layer)),
     )
   })
 
@@ -131,12 +145,14 @@ describe("Claude Team tools", () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
     const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
-    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
-      deliveries.push(input)
-      return { inputID: `message-${deliveries.length}` }
-    })
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) =>
+      Effect.sync(() => {
+        deliveries.push(input)
+        return { inputID: `message-${deliveries.length}` }
+      })
     const layer = AppNodeBuilder.build(
       LayerNode.group([
+        AgentV2.node,
         ToolRegistry.node,
         ToolRegistry.toolsNode,
         TeamStore.node,
@@ -146,7 +162,7 @@ describe("Claude Team tools", () => {
         TaskStore.node,
       ]),
       [
-        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path, config: tmp.path })],
         [Location.node, Layer.succeed(Location.Service, Location.Service.of(location(ref)))],
         [SessionStore.node, sessionStore],
         [SessionExecution.node, SessionExecution.noopLayer],
@@ -155,6 +171,7 @@ describe("Claude Team tools", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
+        yield* messagingAgent
         const registry = yield* ToolRegistry.Service
         const teams = yield* TeamStore.Service
         const tasks = yield* TaskStore.Service
@@ -228,7 +245,7 @@ describe("Claude Team tools", () => {
         expect(Schema.decodeUnknownSync(TeamDeleteTool.Output)(removed.output?.structured).success).toBe(true)
         expect(yield* teams.get("alpha")).toBeUndefined()
         expect(yield* tasks.list("alpha")).toEqual([])
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.scoped, Effect.provide(layer)),
     )
   })
 
@@ -236,10 +253,11 @@ describe("Claude Team tools", () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
     const deliveries: Parameters<NonNullable<Tool.Context["sendTeamMessage"]>>[0][] = []
-    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) => Effect.sync(() => {
-      deliveries.push(input)
-      return { inputID: `message-${deliveries.length}` }
-    })
+    const sendTeamMessage: NonNullable<Tool.Context["sendTeamMessage"]> = (input) =>
+      Effect.sync(() => {
+        deliveries.push(input)
+        return { inputID: `message-${deliveries.length}` }
+      })
     const interrupted: SessionSchema.ID[] = []
     const execution = SessionExecution.Service.of({
       summarize: () => Effect.die("unused"),
@@ -252,9 +270,16 @@ describe("Claude Team tools", () => {
       interrupt: (id) => Effect.sync(() => void interrupted.push(id)),
     })
     const layer = AppNodeBuilder.build(
-      LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, TeamStore.node, TeamCreateTool.node, SendMessageTool.node]),
+      LayerNode.group([
+        AgentV2.node,
+        ToolRegistry.node,
+        ToolRegistry.toolsNode,
+        TeamStore.node,
+        TeamCreateTool.node,
+        SendMessageTool.node,
+      ]),
       [
-        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path, config: tmp.path })],
         [Location.node, Layer.succeed(Location.Service, Location.Service.of(location(ref)))],
         [SessionStore.node, sessionStore],
         [SessionExecution.node, Layer.succeed(SessionExecution.Service, execution)],
@@ -263,6 +288,7 @@ describe("Claude Team tools", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
+        yield* messagingAgent
         const registry = yield* ToolRegistry.Service
         const teams = yield* TeamStore.Service
         yield* settleTool(registry, {
@@ -301,7 +327,7 @@ describe("Claude Team tools", () => {
         yield* Effect.sleep("10 millis")
         expect(interrupted).toEqual([workerSessionID])
         expect(deliveries).toMatchObject([{ targetSessionID: sessionID, type: "shutdown_response" }])
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.scoped, Effect.provide(layer)),
     )
   })
 })

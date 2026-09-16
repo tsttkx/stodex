@@ -59,9 +59,12 @@ function forkStderrDrain(stream: ReadableStream<Uint8Array>, into: string[]) {
   )
 }
 
-function isolatedEnv(home: string, configJson: string): Record<string, string> {
+export function isolatedEnv(home: string, configJson: string): Record<string, string> {
   return {
     OPENCODE_TEST_HOME: home,
+    // Real CLI processes must share the fixture's durable database, not inherit the test preload's :memory:.
+    STODEX_DB: path.join(home, "stodex-test.db"),
+    OPENCODE_DB: path.join(home, "stodex-test.db"),
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, ".config"),
     XDG_DATA_HOME: path.join(home, ".local/share"),

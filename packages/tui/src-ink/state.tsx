@@ -8,6 +8,9 @@ import { Buffer } from "node:buffer"
 import path from "node:path"
 import { stat } from "node:fs/promises"
 import type {
+  AgentViewInfo,
+  AgentViewPeek,
+  AgentViewAnswer,
   Agent,
   Command,
   CoordinatorControlPayload,
@@ -38,9 +41,15 @@ import type {
 } from "@opencode-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
+import { createSessionRuntime } from "./session-runtime"
 import { completeSessionMetadata } from "./session-metadata"
 import { Identifier } from "./id"
-import { nextPermissionMode, permissionModeRules, withPermissionModeRules } from "./permission-mode"
+import {
+  nextPermissionMode,
+  permissionModeRules,
+  sessionPermissionMode,
+  withPermissionModeRules,
+} from "./permission-mode"
 import type { PermissionMode } from "./permission-mode"
 import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
@@ -269,9 +278,21 @@ type AppActions = {
   setSkillMode: (name: string, mode: NonNullable<SkillInfo["mode"]>) => Promise<void>
   reloadPlugins: () => Promise<void>
   setVariant: (variant?: string) => void
-  cyclePermissionMode: () => void
+  cyclePermissionMode: (sessionID?: string) => void
   toggleEditorMode: () => Promise<"normal" | "vim">
   openSession: (sessionID?: string) => Promise<void>
+  agentView: {
+    list: () => Promise<AgentViewInfo[]>
+    dispatch: (text: string, admission?: { sessionID: string; messageID: string }) => Promise<AgentViewInfo>
+    background: (sessionID: string) => Promise<AgentViewInfo>
+    peek: (sessionID: string) => Promise<AgentViewPeek>
+    reply: (sessionID: string, text: string, messageID?: string) => Promise<void>
+    stop: (sessionID: string) => Promise<void>
+    update: (sessionID: string, values: { title?: string; pinned?: boolean; removed?: boolean }) => Promise<void>
+    answer: (sessionID: string, answer: AgentViewAnswer) => Promise<void>
+    fork: (sessionID: string, prompt?: string) => Promise<AgentViewInfo>
+  }
+  closeRuntime: () => Promise<void>
   loadSession: (sessionID: string, force?: boolean) => Promise<void>
   clearCompletedTasks: (sessionID: string, listID: string) => Promise<void>
   getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number }>>
@@ -343,7 +364,7 @@ type AppActions = {
   disconnectIde: () => Promise<void>
   getTeams: () => Promise<TeamInfo[]>
   getSessionDiff: (sessionID?: string) => Promise<SnapshotFileDiff[]>
-  setPermissionMode: (mode: PermissionMode) => void
+  setPermissionMode: (mode: PermissionMode, sessionID?: string) => void
   getPlan: () => Promise<{ path: string; content?: string } | undefined>
   renameSession: (title: string, sessionID?: string) => Promise<void>
   getResumeSessionMetadata: (session: Session) => Promise<ResumeSessionMetadata>
@@ -352,6 +373,7 @@ type AppActions = {
   getPromptHistory: (scope?: "everywhere" | "project") => AsyncGenerator<TimestampedHistoryEntry>
   goalCommand: (args: string, replace?: number) => Promise<Goal.Result>
   branchSession: (title?: string) => Promise<void>
+  forkSubtask: (prompt: string) => Promise<void>
   rewindSession: (messageID: string, sessionID?: string) => Promise<void>
   validateDirectory: (directory: string) => Promise<string>
   addDirectory: (
@@ -425,7 +447,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     [input.directory, input.fetch, input.headers, input.url],
   )
   const permissionSync = useRef(new Map<string, { mode: PermissionMode; promise: Promise<void> }>())
+  const sessionRuntime = useMemo(() => createSessionRuntime(client), [client])
   const baseSessionPermissions = useRef(new Map<string, PermissionRuleset>())
+  const forkAdmissions = useRef(new Map<string, { id: string; messageID: string }>())
+  const subtaskAdmissions = useRef(new Map<string, string>())
   const coordinatorRefreshVersion = useRef(0)
   const dynamicWorkflowRefresh = useRef<Promise<void> | undefined>(undefined)
   const dynamicWorkflowError = useRef<ReturnType<typeof captureTransientError> | undefined>(undefined)
@@ -493,21 +518,31 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ...(state.sessions.find((session) => session.id === target)?.permission ?? []),
         ])
       }
+      const targetSession = state.sessions.find((session) => session.id === target)
+      const member = Boolean(targetSession?.parentID && targetSession.metadata?.teamTaskBinding)
+      const base = baseSessionPermissions.current.get(target) ?? []
       const promise = completeSessionMetadata(client, target, {
         ...(state.sessions.find((session) => session.id === target)?.metadata ?? {}),
         permissionMode: state.permissionMode,
-      }).then((metadata) => client.session.update(
-          {
-            sessionID: target,
-            metadata,
-            permission: withPermissionModeRules(
-              baseSessionPermissions.current.get(target) ?? [],
-              state.permissionMode,
-              state.agents.some((agent) => agent.name === "plan" && !agent.hidden),
-            ),
-          },
-          { throwOnError: true },
-        ))
+      }).then((metadata) =>
+          client.session.update(
+            {
+              sessionID: target,
+              metadata,
+              permission: [
+                ...(member && state.permissionMode === "plan"
+                  ? base.filter((rule) => rule.action === "deny" && rule.origin !== "mode")
+                  : []),
+                ...withPermissionModeRules(
+                  base,
+                  state.permissionMode,
+                  !member && state.agents.some((agent) => agent.name === "plan" && !agent.hidden),
+                ),
+              ],
+            },
+            { throwOnError: true },
+          ),
+        )
         .then(() => undefined)
       permissionSync.current.set(target, { mode: state.permissionMode, promise })
       void promise.catch((error) => {
@@ -517,6 +552,39 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       return promise
     },
     [client, store],
+  )
+
+  const changePermissionMode = useCallback(
+    (permissionMode: PermissionMode, target?: string) => {
+      clearTransientError(store)
+      const current = store.getState()
+      if (!target || target === current.sessionID) {
+        if (current.permissionMode === permissionMode) return
+        store.setState((state) => ({ ...state, permissionMode }))
+        if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
+        return
+      }
+      const session = current.sessions.find((session) => session.id === target)
+      if (!session || session.metadata?.staticWorkflow || session.metadata?.dynamicWorkflow) return
+      const previous = session.metadata
+      store.setState((state) => ({
+        ...state,
+        sessions: state.sessions.map((session) =>
+          session.id === target ? { ...session, metadata: { ...session.metadata, permissionMode } } : session,
+        ),
+      }))
+      void syncSessionPermission(target, { ...current, permissionMode }).catch(() => {
+        store.setState((state) => ({
+          ...state,
+          sessions: state.sessions.map((session) =>
+            session.id === target && session.metadata?.permissionMode === permissionMode
+              ? { ...session, metadata: { ...session.metadata, permissionMode: previous?.permissionMode } }
+              : session,
+          ),
+        }))
+      })
+    },
+    [store, syncSessionPermission],
   )
 
   const refreshCoordinator = useCallback(
@@ -1143,14 +1211,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     yield* entries.toSorted((left, right) => right.timestamp - left.timestamp).slice(0, 100)
   }, [client, input, store])
 
-  const goalCommand = useCallback(async (args: string, replace?: number): Promise<Goal.Result> => {
-    const current = store.getState()
+  const goalCommand = useCallback(
+    async (args: string, replace?: number): Promise<Goal.Result> => {
+      const current = store.getState()
     const existing = current.sessionID
     const isStatus = !args.trim() || args.trim().toLowerCase() === "status"
     if (!existing && isStatus) return { goal: null, message: Goal.formatStatus(null), shouldQuery: false, needsConfirmation: false }
     const agent = selectAgent(current)
-    const model = selectModel(current)
-    const created = !existing ? (await client.session.create({
+      const model = selectModel(current)
+      const created = !existing ? (await client.session.create({
       agent: agent?.name,
       ...(model ? { model: { providerID: model.providerID, id: model.modelID, variant: supportedVariant(model, current.variant) } } : {}),
       metadata: { permissionMode: current.permissionMode },
@@ -1162,8 +1231,32 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       permissionSync.current.set(sessionID, { mode: current.permissionMode, promise: Promise.resolve() })
       store.setState((state) => ({ ...state, sessionID, sessions: upsertSession(state.sessions, created) }))
     }
+      const placement = created ?? current.sessions.find((session) => session.id === sessionID)
+      if (
+        input.host &&
+        input.navigateSession &&
+        placement &&
+        !placement.parentID &&
+        sessionID !== input.args.sessionID
+      ) {
+        const connection = await input.host.connect(sessionID, placement.directory)
+        const target = createOpencodeClient({
+          baseUrl: connection.url,
+          headers: connection.headers,
+          directory: placement.directory,
+        })
+        await target.v2.session.openRuntime({ sessionID }, { throwOnError: true })
+        const result = (
+          await target.session.goalCommand({ sessionID, arguments: args, replace }, { throwOnError: true })
+        ).data!
+        await input.navigateSession(sessionID, placement.directory)
+        return result
+      }
+      if (created) await sessionRuntime.open(sessionID)
     return (await client.session.goalCommand({ sessionID, arguments: args, replace }, { throwOnError: true })).data!
-  }, [client, store])
+    },
+    [client, input.args.sessionID, input.host, input.navigateSession, sessionRuntime, store],
+  )
 
   const getPermissionData = useCallback(async () => {
     const [config, saved] = await Promise.all([
@@ -1353,6 +1446,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const openSession = useCallback(
     async (target?: string) => {
+      if (target && input.navigateSession && target !== input.args.sessionID) {
+        const session =
+          store.getState().sessions.find((session) => session.id === target) ??
+          (await client.session.get({ sessionID: target }, { throwOnError: true })).data
+        if (!session.parentID) {
+          await input.navigateSession(target, session.directory)
+          return
+        }
+      }
       setTransientErrorView(store)
       const failure = captureTransientError(store)
       if (store.getState().sessionID !== target) coordinatorRefreshVersion.current++
@@ -1369,13 +1471,23 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       await Promise.all([
-        loadSession(target),
+        sessionRuntime.open(target).then(() => loadSession(target)),
         loadTodos(target),
         refreshCoordinator(target),
         syncSessionPermission(target),
       ]).catch(failure.set)
     },
-    [loadSession, loadTodos, refreshCoordinator, store, syncSessionPermission],
+    [
+      client,
+      input.args.sessionID,
+      input.navigateSession,
+      loadSession,
+      loadTodos,
+      refreshCoordinator,
+      sessionRuntime,
+      store,
+      syncSessionPermission,
+    ],
   )
 
   const branchSession = useCallback(
@@ -1391,6 +1503,31 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       await openSession(forked.data.id)
     },
     [client, openSession, refreshSessions, store],
+  )
+
+  const forkSubtask = useCallback(
+    async (prompt: string) => {
+      const sessionID = store.getState().sessionID
+      if (!sessionID) throw new Error("Start a conversation before forking a subtask")
+      if (!prompt.trim()) throw new Error("Provide a task for the forked subagent")
+      const key = JSON.stringify([sessionID, prompt])
+      const id = subtaskAdmissions.current.get(key) ?? Identifier.ascending("message")
+      subtaskAdmissions.current.set(key, id)
+      await client.v2.session.prompt(
+        {
+          sessionID,
+          id,
+          prompt: {
+            text: `/subtask ${prompt}`,
+            execution: { interactive: true },
+            subtask: { agent: "fork", description: prompt.slice(0, 120), prompt, command: "subtask" },
+          },
+        },
+        { throwOnError: true },
+      )
+      subtaskAdmissions.current.delete(key)
+    },
+    [client, store],
   )
 
   const rewindSession = useCallback(
@@ -1619,6 +1756,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       if (input.args.fork) {
         const forked = await client.session.fork({ sessionID: target }, { throwOnError: true })
         if (controller.signal.aborted) return
+        if (input.navigateSession && !forked.data.parentID) {
+          await input.navigateSession(forked.data.id, forked.data.directory, false, input.args.prompt)
+          return
+        }
         store.setState((current) => ({
           ...current,
           sessionID: forked.data.id,
@@ -1634,11 +1775,16 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         await Promise.all([
           dynamicWorkflow,
           refreshSessions(),
-          loadSession(forked.data.id),
+          sessionRuntime.open(forked.data.id).then(() => loadSession(forked.data.id)),
           loadTodos(forked.data.id),
           refreshCoordinator(forked.data.id),
           syncSessionPermission(forked.data.id),
         ])
+        return
+      }
+      const placement = nextSessions.find((session) => session.id === target)
+      if (input.navigateSession && target !== input.args.sessionID && placement && !placement.parentID) {
+        await input.navigateSession(target, placement.directory, false, input.args.prompt)
         return
       }
       store.setState((current) => ({
@@ -1649,7 +1795,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       }))
       await Promise.all([
         dynamicWorkflow,
-        loadSession(target),
+        sessionRuntime.open(target).then(() => loadSession(target)),
         loadTodos(target),
         refreshCoordinator(target),
         syncSessionPermission(target),
@@ -1663,12 +1809,15 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     client,
     input.args.continue,
     input.args.fork,
+    input.args.prompt,
     input.args.sessionID,
+    input.navigateSession,
     loadSession,
     loadTodos,
     refreshCoordinator,
     refreshDynamicWorkflow,
     refreshSessions,
+    sessionRuntime,
     store,
     syncSessionPermission,
   ])
@@ -1970,6 +2119,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         return
       }
       if (event.type === "session.next.prompt.admitted") {
+        if (event.properties.held) return
         store.setState((current) => ({
           ...current,
           pendingInputs: {
@@ -1983,6 +2133,17 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
         return
       }
+      if (event.type === "session.next.prompt.decided") {
+        store.setState((current) => ({
+          ...current,
+          pendingInputs: removePendingInput(
+            current.pendingInputs,
+            event.properties.sessionID,
+            event.properties.messageID,
+          ),
+        }))
+        return
+      }
       if (event.type === "session.next.title.updated") {
         store.setState((current) => ({
           ...current,
@@ -1992,6 +2153,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
               : session,
           ),
         }))
+        return
+      }
+      if (event.type === "session.next.message.copied") {
+        void loadSession(event.properties.sessionID).catch(() => undefined)
         return
       }
       if (event.type === "session.next.prompted") {
@@ -2694,7 +2859,26 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ).data
           : undefined
         const target = targetSessionID ?? current.sessionID ?? created!.id
+        const placement = created ?? current.sessions.find((session) => session.id === target)
+        if (
+          !explicitTarget &&
+          input.navigateSession &&
+          placement &&
+          !placement.parentID &&
+          target !== input.args.sessionID
+        ) {
+          // Adopt the created root before connecting, so a failed connection retries this same root.
+          if (created)
+            store.setState((state) => ({
+              ...state,
+              sessionID: failure.isCurrent() ? target : state.sessionID,
+              sessions: upsertSession(state.sessions, created),
+            }))
+          await input.navigateSession(target, placement.directory, false, raw)
+          return
+        }
         if (created) {
+          await sessionRuntime.open(target)
           baseSessionPermissions.current.set(target, [])
           permissionSync.current.set(target, { mode: current.permissionMode, promise: Promise.resolve() })
           store.setState((state) => ({
@@ -2818,7 +3002,19 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         failure.set(error)
       }
     },
-    [client, input.directory, input.fetch, input.headers, input.url, store, syncSessionPermission, withSessionModel],
+    [
+      client,
+      input.args.sessionID,
+      input.directory,
+      input.fetch,
+      input.headers,
+      input.url,
+      input.navigateSession,
+      sessionRuntime,
+      store,
+      syncSessionPermission,
+      withSessionModel,
+    ],
   )
 
   const abortSession = useCallback(
@@ -3198,15 +3394,94 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           { providerID: model.providerID, id: model.modelID, variant: next },
         ).catch(failure.set)
       },
-      cyclePermissionMode: () => {
-        clearTransientError(store)
+      cyclePermissionMode: (target) => {
         const current = store.getState()
-        const permissionMode = nextPermissionMode(current.permissionMode)
-        store.setState(() => ({ ...current, permissionMode }))
-        if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
+        const mode = target
+          ? sessionPermissionMode(
+              current.sessions.find((session) => session.id === target)?.metadata,
+              current.permissionMode,
+            )
+          : current.permissionMode
+        changePermissionMode(nextPermissionMode(mode), target)
       },
       toggleEditorMode,
       openSession,
+      agentView: {
+        list: async () => [...(await client.v2.agentView.list({ throwOnError: true })).data.data],
+        dispatch: async (text, admission) => {
+          const current = store.getState()
+          const model = selectModel(current)
+          if (!model) throw new Error("Configure a model before starting a background session")
+          return (
+            await client.v2.agentView.dispatch(
+              {
+                agentViewDispatch: {
+                  sessionID: admission?.sessionID ?? Identifier.descending("session"),
+                  messageID: admission?.messageID ?? Identifier.ascending("message"),
+                  directory: input.directory ?? process.cwd(),
+                  prompt: text,
+                  model: { providerID: model.providerID, id: model.modelID, variant: current.variant },
+                  agent: selectAgent(current)?.name,
+                  permissionMode: current.permissionMode,
+                  permissions: permissionModeRules(
+                    current.permissionMode,
+                    current.agents.some((agent) => agent.name === "plan"),
+                  ).map((rule) => ({
+                    action: rule.permission,
+                    resource: rule.pattern,
+                    effect: rule.action,
+                    origin: rule.origin,
+                  })),
+                },
+              },
+              { throwOnError: true },
+            )
+          ).data.data
+        },
+        background: async (sessionID) =>
+          (await client.v2.agentView.background({ sessionID }, { throwOnError: true })).data.data,
+        peek: async (sessionID) => (await client.v2.agentView.peek({ sessionID }, { throwOnError: true })).data.data,
+        reply: async (sessionID, text, messageID) => {
+          await client.v2.agentView.reply(
+            { sessionID, messageID: messageID ?? Identifier.ascending("message"), text },
+            { throwOnError: true },
+          )
+        },
+        stop: async (sessionID) => {
+          await client.v2.agentView.stop({ sessionID }, { throwOnError: true })
+        },
+        update: async (sessionID, values) => {
+          await client.v2.agentView.update({ sessionID, ...values }, { throwOnError: true })
+          if (values.removed && sessionID === input.args.sessionID)
+            await input.host?.connect(sessionID, input.directory ?? process.cwd())
+        },
+        answer: async (sessionID, answer) => {
+          await client.v2.agentView.answer({ sessionID, answer }, { throwOnError: true })
+        },
+        fork: async (sessionID, prompt) => {
+          const key = JSON.stringify([sessionID, prompt])
+          const admission = forkAdmissions.current.get(key) ?? {
+            id: Identifier.descending("session"),
+            messageID: Identifier.ascending("message"),
+          }
+          forkAdmissions.current.set(key, admission)
+          const result = (
+            await client.v2.agentView.fork(
+              {
+                sessionID,
+                agentViewFork: {
+                  id: admission.id,
+                  ...(prompt?.trim() ? { prompt, messageID: admission.messageID } : {}),
+                },
+              },
+              { throwOnError: true },
+            )
+          ).data.data
+          forkAdmissions.current.delete(key)
+          return result
+        },
+      },
+      closeRuntime: sessionRuntime.close,
       loadSession,
       newSession: () => {
         setTransientErrorView(store)
@@ -3277,13 +3552,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       disconnectIde,
       getTeams,
       getSessionDiff,
-      setPermissionMode: (permissionMode) => {
-        clearTransientError(store)
-        const current = store.getState()
-        if (current.permissionMode === permissionMode) return
-        store.setState(() => ({ ...current, permissionMode }))
-        if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
-      },
+      setPermissionMode: changePermissionMode,
       getPlan,
       renameSession,
       getResumeSessionMetadata,
@@ -3292,6 +3561,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       goalCommand,
       getPromptHistory,
       branchSession,
+      forkSubtask,
       rewindSession,
       validateDirectory,
       addDirectory,
@@ -3339,8 +3609,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       replyQuestion,
       send,
       sideQuestion,
+      sessionRuntime,
       store,
       syncSessionPermission,
+      changePermissionMode,
       withSessionModel,
       toggleEditorMode,
       updateAgent,
@@ -3358,6 +3630,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       getResumeSessionMetadata,
       updateSessionMetadata,
       branchSession,
+      forkSubtask,
       rewindSession,
       updateMemorySettings,
       getGoal,

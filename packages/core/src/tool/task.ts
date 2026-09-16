@@ -1,6 +1,6 @@
 export * as TaskTool from "./task"
 
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { ToolFailure } from "@opencode-ai/llm"
 import { AgentV2 } from "../agent"
 import { makeLocationNode } from "../effect/app-node"
@@ -11,6 +11,8 @@ import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { SubagentPolicy } from "../session/subagent-policy"
 import { Tools } from "./tools"
+import { Catalog } from "../catalog"
+import { AgentDefinition } from "../session/agent-definition"
 
 export const name = "Task"
 export const Input = Schema.Struct({
@@ -21,11 +23,23 @@ export const Input = Schema.Struct({
   name: Schema.String.pipe(Schema.optional).annotate({
     description: "Name for the spawned agent. Makes it addressable via SendMessage({to: name}) while running.",
   }),
+  team_name: Schema.String.pipe(Schema.optional).annotate({
+    description: "Accepted for compatibility and ignored; teammates belong to the current session's automatic team.",
+  }),
   subagent_type: Schema.String.pipe(Schema.optional).annotate({
-    description: "Agent type, such as explore, plan, general, or a configured custom agent; defaults to general. In ordinary conversations, use fork to inherit the parent's full conversation history, role, model, and tools instead of starting fresh.",
+    description:
+      "Agent type, such as explore, plan, general, or a configured custom agent; defaults to general. In ordinary conversations, use fork to inherit the parent's full conversation history, role, model, and tools instead of starting fresh.",
   }),
   run_in_background: Schema.Boolean.pipe(Schema.optional).annotate({
     description: "Set to true to run this agent in the background. You will be notified when it completes.",
+  }),
+  model: Schema.String.pipe(Schema.optional).annotate({
+    description:
+      "Model for this agent: an available model ID or alias such as sonnet, opus, or haiku. Forks inherit the parent model.",
+  }),
+  isolation: Schema.Literal("worktree").pipe(Schema.optional).annotate({
+    description:
+      "Run this ordinary agent in an isolated Git worktree. An explicit isolation request does not launch a teammate.",
   }),
 }).annotate({
   parseOptions: { onExcessProperty: "error" },
@@ -48,6 +62,7 @@ const Usage = Schema.Struct({
 const SyncOutput = Schema.Struct({
   status: Schema.Literal("completed"),
   ordinary: Schema.Boolean.pipe(Schema.optional),
+  teammate: Schema.Boolean.pipe(Schema.optional),
   taskID: Schema.String,
   agentId: Schema.String,
   inputID: Schema.String.pipe(Schema.optional),
@@ -58,10 +73,16 @@ const SyncOutput = Schema.Struct({
   totalTokens: Schema.Number,
   usage: Usage,
   output: Schema.String,
+  worktree: Schema.Struct({
+    directory: Schema.String,
+    retained: Schema.Boolean,
+    backgroundTaskIDs: Schema.Array(Schema.String).pipe(Schema.optional),
+  }).pipe(Schema.optional),
 })
 const AsyncOutput = Schema.Struct({
   status: Schema.Literal("async_launched"),
   ordinary: Schema.Boolean.pipe(Schema.optional),
+  teammate: Schema.Boolean.pipe(Schema.optional),
   taskID: Schema.String,
   agentId: Schema.String,
   inputID: Schema.String.pipe(Schema.optional),
@@ -69,6 +90,11 @@ const AsyncOutput = Schema.Struct({
   prompt: Schema.String,
   outputFile: Schema.String,
   canReadOutputFile: Schema.Boolean.pipe(Schema.optional),
+  worktree: Schema.Struct({
+    directory: Schema.String,
+    retained: Schema.Boolean,
+    backgroundTaskIDs: Schema.Array(Schema.String).pipe(Schema.optional),
+  }).pipe(Schema.optional),
 })
 export const Output = Schema.Union([SyncOutput, AsyncOutput])
 export type Output = typeof Output.Type
@@ -78,10 +104,11 @@ export const make = Effect.gen(function* () {
   const permission = yield* PermissionV2.Service
   const sessions = yield* SessionStore.Service
   const teams = yield* TeamStore.Service
+  const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Catalog.Service))
   const tool = Tool.make({
     description: `Launch a new agent to handle complex, multi-step tasks autonomously.
 
-In ordinary conversations, named agents (or general when subagent_type is omitted) start with fresh context and their own configuration. Each non-fork Task invocation starts without context — provide a complete task description. Use subagent_type: "fork" when the task needs the parent's full conversation history; the fork inherits the parent's role, model, system instructions, and available tools within the existing permission boundary. Give a fork a focused task directive. Fork selection is not available for Team or Workflow tasks, which retain their existing behavior.
+In ordinary conversations, agents (or general when subagent_type is omitted) start with fresh context and their own configuration. Each non-fork Task invocation starts without context — provide a complete task description. With experimental Agent Teams enabled in an interactive main session, providing a name starts a teammate unless the call requests fork or isolation. Unnamed calls remain ordinary subagents. Use subagent_type: "fork" when the task needs the parent's full conversation history; the fork inherits the parent's role, model, system instructions, and available tools within the existing permission boundary. Give a fork a focused task directive. A Team Lead can also launch ordinary subagents and forks. Teammates can only launch foreground subagents; their children and Workflow tasks cannot request fork context.
 
 Usage notes:
 - Always include a short description (3-5 words) summarizing what the agent will do.
@@ -95,56 +122,100 @@ Usage notes:
     output: Output,
     toModelOutput: ({ input, output }) => {
       if (output.status === "completed")
-        return [{
+        return [
+          {
+            type: "text" as const,
+            text:
+              (output.content.map((part) => part.text).join("\n") || "(Subagent completed but returned no output.)") +
+              (output.ordinary
+                ? `\nagentId: ${output.agentId} (use SendMessage with to: '${output.agentId}' to continue this agent)\n<usage>total_tokens: ${output.totalTokens}\ntool_uses: ${output.totalToolUseCount}\nduration_ms: ${output.totalDurationMs}</usage>`
+                : ""),
+          },
+        ]
+      return [
+        {
           type: "text" as const,
-          text: (output.content.map((part) => part.text).join("\n") || "(Subagent completed but returned no output.)") +
-            (output.ordinary
-              ? `\nagentId: ${output.agentId} (use SendMessage with to: '${output.agentId}' to continue this agent)\n<usage>total_tokens: ${output.totalTokens}\ntool_uses: ${output.totalToolUseCount}\nduration_ms: ${output.totalDurationMs}</usage>`
-              : ""),
-        }]
-      return [{
-        type: "text" as const,
-        text: output.ordinary
-          ? `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Continue with other work or respond to the user instead.`
-          : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
-      }]
+          text:
+            output.ordinary || output.teammate
+              ? `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Continue with other work or respond to the user instead.`
+              : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
+        },
+      ]
     },
     execute: (input, context) =>
       Effect.gen(function* () {
         if (!context.spawnAgent)
           return yield* Effect.fail(new ToolFailure({ message: "Subagent execution is unavailable in this runner" }))
         const parent = yield* sessions.get(context.sessionID)
-        const ordinary =
-          parent?.metadata?.staticWorkflow === undefined &&
-          parent?.metadata?.dynamicWorkflow === undefined &&
-          !(yield* teams.findBySession(context.sessionID))
+        const workflow = !(
+          parent?.metadata?.staticWorkflow === undefined && parent?.metadata?.dynamicWorkflow === undefined
+        )
+        const team = yield* teams.findBySession(context.sessionID)
+        const member = !workflow && team !== undefined && team.leadSessionID !== context.sessionID
         const fork = input.subagent_type === "fork"
         const policy = context.subagentPolicy ?? SubagentPolicy.resolve(false)
-        if (fork && !ordinary)
-          return yield* Effect.fail(new ToolFailure({ message: "Fork context is available only for ordinary Task agents, not Team or Workflow tasks" }))
+        const teammate = SubagentPolicy.teammate(policy, {
+          lead: !parent?.parentID && !member,
+          workflow,
+          name: input.name,
+          contextMode: fork ? "fork" : "fresh",
+          isolation: input.isolation,
+        })
+        const ordinary = !workflow && !member && !teammate
+        if (input.model !== undefined && (workflow || AgentV2.subagentModelForced()))
+          return yield* new ToolFailure({
+            message: workflow
+              ? "Task model overrides are unavailable for Workflow tasks."
+              : "Task model overrides are unavailable while SUBAGENT_MODEL_FORCE is enabled.",
+          })
+        if (fork && (workflow || member))
+          return yield* Effect.fail(
+            new ToolFailure({ message: "Fork context is unavailable for teammate children and Workflow tasks" }),
+          )
         if (fork && (yield* sessions.forkTranscript(context.sessionID))?.contextMode === "fork")
           return yield* new ToolFailure({ message: "A fork cannot spawn another fork" })
         if (ordinary && fork && !policy.forkMode)
           return yield* new ToolFailure({ message: "Fork mode is disabled. Use a named subagent type instead." })
         if (ordinary && (policy.forkMode || policy.backgroundDisabled) && input.run_in_background !== undefined)
-          return yield* new ToolFailure({ message: "run_in_background is unavailable while fork mode is enabled or background tasks are disabled. Omit it; the session determines foreground or background execution." })
+          return yield* new ToolFailure({
+            message:
+              "run_in_background is unavailable while fork mode is enabled or background tasks are disabled. Omit it; the session determines foreground or background execution.",
+          })
         const childAgent = fork ? context.agent : AgentV2.ID.make(input.subagent_type ?? "general")
-        const definition = yield* agents.get(childAgent)
+        const sourceAgents = context.agentSource ?? agents
+        const sourcePermission = context.permissionSource ?? permission
+        if (
+          !workflow &&
+          !parent?.parentID &&
+          !AgentDefinition.allowsChild(yield* sourceAgents.get(context.agent), fork ? "fork" : childAgent)
+        )
+          return yield* new ToolFailure({
+            message: `Agent type '${fork ? "fork" : childAgent}' is unavailable under this agent's tools definition.`,
+          })
+        const definition = yield* sourceAgents.get(childAgent)
         if (!definition) {
-          const available = (yield* agents.all()).map((agent) => agent.id).join(", ")
+          const available = (yield* sourceAgents.all()).map((agent) => agent.id).join(", ")
           return yield* Effect.fail(
             new ToolFailure({
               message: `Agent type '${childAgent}' not found. Available agents: ${available}`,
             }),
           )
         }
-        if (ordinary && !permission.taskAuthorization)
+        if (
+          member &&
+          (definition.background === true ||
+            (!policy.forkMode && !policy.backgroundDisabled && input.run_in_background === true))
+        )
+          return yield* new ToolFailure({ message: "Teammate subagents cannot run in the background" })
+        const tracked = ordinary || (member && (input.isolation ?? definition.isolation) === "worktree")
+        if (tracked && !sourcePermission.taskAuthorization)
           return yield* Effect.fail(new ToolFailure({ message: "Ordinary agent task authorization is unavailable" }))
-        const authorization = ordinary
-          ? yield* permission.taskAuthorization!({
+        const authorization = tracked
+          ? yield* sourcePermission.taskAuthorization!({
               sessionID: context.sessionID,
               parentAgent: context.agent,
               childAgent,
+              contextMode: fork ? "fork" : "fresh",
             })
           : undefined
         yield* permission.assert({
@@ -165,8 +236,26 @@ Usage notes:
           authorization,
           name: input.name,
           agent: childAgent,
-          contextMode: ordinary ? fork ? "fork" : "fresh" : undefined,
-          runInBackground: ordinary ? SubagentPolicy.background(policy, input.run_in_background, definition.background) : input.run_in_background,
+          ...(input.model === undefined
+            ? {}
+            : {
+                model: AgentV2.subagentModel({
+                  parent: context.model ?? parent?.model,
+                  explicit: input.model,
+                  fork,
+                  available: catalog ? yield* catalog.model.available() : undefined,
+                }),
+              }),
+          teammate,
+          isolation: teammate || workflow ? undefined : (input.isolation ?? definition.isolation),
+          contextMode: ordinary ? (fork ? "fork" : "fresh") : undefined,
+          runInBackground: teammate
+            ? true
+            : member
+              ? false
+              : ordinary
+                ? SubagentPolicy.background(policy, input.run_in_background, definition.background)
+                : input.run_in_background,
         })
       }).pipe(
         Effect.mapError((error) =>
@@ -193,5 +282,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/task",
   layer,
-  deps: [ToolRegistry.node, AgentV2.node, PermissionV2.node, SessionStore.node, TeamStore.node],
+  deps: [ToolRegistry.node, AgentV2.node, PermissionV2.node, SessionStore.node, TeamStore.node, Catalog.node],
 })

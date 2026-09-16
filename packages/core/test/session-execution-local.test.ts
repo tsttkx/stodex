@@ -14,7 +14,8 @@ import { SessionRunner } from "@opencode-ai/core/session/runner"
 import { SessionShell } from "@opencode-ai/core/session/shell"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionStore } from "@opencode-ai/core/session/store"
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, LayerMap } from "effect"
+import { SessionProjector } from "@opencode-ai/core/session/projector"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Scope } from "effect"
 import { testEffect } from "./lib/effect"
 
 const sessionID = SessionV2.ID.make("ses_async_rewake")
@@ -55,11 +56,13 @@ describe("SessionExecutionLocal async admission wake", () => {
             }),
           )
           const location = { directory: AbsolutePath.make("/project") }
-          const map = Layer.succeed(
+          const map = Layer.effect(
             LocationServiceMap.Service,
-            {
-              get: () => runner,
-            } as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+            LocationServiceMap.make(() => runner) as unknown as Effect.Effect<
+              LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+              never,
+              Scope.Scope
+            >,
           )
           const store = Layer.succeed(
             SessionStore.Service,
@@ -78,6 +81,7 @@ describe("SessionExecutionLocal async admission wake", () => {
           )
           const layer = AppNodeBuilder.build(SessionExecutionLocal.node, [
             [EventV2.node, events],
+            [SessionProjector.node, Layer.empty],
             [SessionStore.node, store],
             [LocationServiceMap.node, map],
           ])
@@ -104,8 +108,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       yield* assertWake("continue", { hookAsyncRewake: true })
       yield* assertWake("<task-notification>completed</task-notification>")
       yield* assertWake("<agent-message>child progress</agent-message>", { ordinaryTaskProgress: true })
-    }),
-  )
+    }))
 
   it("serializes manual compaction after active provider work and then drains pending input", () =>
     Effect.gen(function* () {
@@ -147,11 +150,13 @@ describe("SessionExecutionLocal async admission wake", () => {
         }),
       )
       const location = { directory: AbsolutePath.make("/project") }
-      const map = Layer.succeed(
+      const map = Layer.effect(
         LocationServiceMap.Service,
-        {
-          get: () => runner,
-        } as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+        LocationServiceMap.make(() => runner) as unknown as Effect.Effect<
+          LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+          never,
+          Scope.Scope
+        >,
       )
       const store = Layer.succeed(
         SessionStore.Service,
@@ -170,6 +175,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       )
       const layer = AppNodeBuilder.build(SessionExecutionLocal.node, [
         [EventV2.node, events],
+        [SessionProjector.node, Layer.empty],
         [SessionStore.node, store],
         [LocationServiceMap.node, map],
       ])
@@ -195,8 +201,7 @@ describe("SessionExecutionLocal async admission wake", () => {
         ])
         expect(requestIDs).toEqual([undefined, "compact-request-1", "compact-request-2"])
       }).pipe(Effect.provide(layer), Effect.scoped)
-    }),
-  )
+    }))
 
   it("serializes manual summary after active provider work", () =>
     Effect.gen(function* () {
@@ -232,9 +237,14 @@ describe("SessionExecutionLocal async admission wake", () => {
         }),
       )
       const location = { directory: AbsolutePath.make("/project") }
-      const map = Layer.succeed(LocationServiceMap.Service, {
-        get: () => runner,
-      } as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>)
+      const map = Layer.effect(
+        LocationServiceMap.Service,
+        LocationServiceMap.make(() => runner) as unknown as Effect.Effect<
+          LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+          never,
+          Scope.Scope
+        >,
+      )
       const store = Layer.succeed(
         SessionStore.Service,
         SessionStore.Service.of({
@@ -252,6 +262,7 @@ describe("SessionExecutionLocal async admission wake", () => {
       )
       const layer = AppNodeBuilder.build(SessionExecutionLocal.node, [
         [EventV2.node, events],
+        [SessionProjector.node, Layer.empty],
         [SessionStore.node, store],
         [LocationServiceMap.node, map],
       ])
@@ -552,11 +563,13 @@ function localLayer(
 ) {
   const location = { directory: AbsolutePath.make("/project") }
   const services = Layer.merge(runner, shell)
-  const map = Layer.succeed(
+  const map = Layer.effect(
     LocationServiceMap.Service,
-    {
-      get: () => services,
-    } as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+    LocationServiceMap.make(() => services) as unknown as Effect.Effect<
+      LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>,
+      never,
+      Scope.Scope
+    >,
   )
   const store = Layer.succeed(
     SessionStore.Service,
@@ -575,6 +588,8 @@ function localLayer(
   )
   return AppNodeBuilder.build(SessionExecutionLocal.node, [
     [EventV2.node, eventLayer],
+    // These scheduler unit cases record events against controlled runners, without projecting Sessions.
+    [SessionProjector.node, Layer.empty],
     [SessionStore.node, store],
     [LocationServiceMap.node, map],
   ])

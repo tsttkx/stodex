@@ -30,7 +30,7 @@ import { InstallationVersion } from "./installation/version"
 import { Slug } from "./util/slug"
 import { ProjectTable } from "./project/sql"
 import path from "path"
-import { fromRow } from "./session/info"
+import { fromRow, updateMetadata } from "./session/info"
 import { SessionFork } from "./session/fork"
 import { SessionRunner } from "./session/runner/index"
 import { SessionStore } from "./session/store"
@@ -51,6 +51,15 @@ import { KeyedMutex } from "./effect/keyed-mutex"
 import { PromptExpansion } from "./session/prompt-expansion"
 import { SessionPlugin } from "./plugin/session"
 import { BackgroundJob } from "./background-job"
+import { TeamStore } from "./team-store"
+import { SubagentPolicy } from "./session/subagent-policy"
+import { CrossSession } from "./session/cross-session"
+import { SessionWorktree } from "./session/worktree"
+import { SessionCwd } from "./session/cwd"
+import { Git } from "./git"
+import { AppProcess } from "./process"
+import { Global } from "./global"
+import { ProjectDirectories } from "./project/directories"
 
 export const RevertState = Revert.State
 export type RevertState = Revert.State
@@ -139,7 +148,16 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Ses
 export class OperationUnavailableError extends Schema.TaggedErrorClass<OperationUnavailableError>()(
   "Session.OperationUnavailableError",
   {
-    operation: Schema.Literals(["move", "shell", "skill", "switchAgent", "compact", "wait"]),
+    operation: Schema.Literals([
+      "move",
+      "shell",
+      "skill",
+      "switchAgent",
+      "compact",
+      "wait",
+      "closeRuntime",
+      "openRuntime",
+    ]),
   },
 ) {}
 
@@ -235,6 +253,23 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Explicit interactive attachment; never executes saved input. */
+  readonly openRuntime: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<boolean, NotFoundError | OperationUnavailableError>
+  readonly enterWorktree: (
+    sessionID: SessionSchema.ID,
+    input: SessionWorktree.Enter,
+  ) => Effect.Effect<SessionWorktree.Result, NotFoundError | SessionRunner.TaskExecutionError>
+  readonly exitWorktree: (
+    sessionID: SessionSchema.ID,
+    input: SessionWorktree.Exit,
+  ) => Effect.Effect<SessionWorktree.Result, NotFoundError | SessionRunner.TaskExecutionError>
+  /** Explicit interactive departure; preserves the Session and its tasks. */
+  readonly closeRuntime: (
+    sessionID: SessionSchema.ID,
+    options?: { force?: boolean },
+  ) => Effect.Effect<boolean, NotFoundError | OperationUnavailableError>
   readonly revert: {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
@@ -258,15 +293,30 @@ const layer = Layer.effect(
     const goals = yield* SessionGoal.Service
     const execution = yield* SessionExecution.Service
     const background = yield* BackgroundJob.Service
+    const teams = yield* TeamStore.Service
+    const crossSession = yield* CrossSession.Service
     const tasks = yield* TaskStore.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
     const sessionPlugin = yield* SessionPlugin.Service
     const fs = yield* FSUtil.Service
+    const worktreeGlobals = Context.make(Database.Service, database).pipe(
+      Context.add(EventV2.Service, events),
+      Context.add(SessionStore.Service, store),
+      Context.add(BackgroundJob.Service, background),
+      Context.add(FSUtil.Service, fs),
+      Context.add(SessionExecution.Service, execution),
+      Context.add(SessionCwd.Service, yield* SessionCwd.Service),
+      Context.add(Git.Service, yield* Git.Service),
+      Context.add(AppProcess.Service, yield* AppProcess.Service),
+      Context.add(Global.Service, yield* Global.Service),
+      Context.add(ProjectDirectories.Service, yield* ProjectDirectories.Service),
+    )
     const http = yield* HttpClient.HttpClient
     const decodeMessage = Schema.decodeUnknownEffect(SessionMessage.Message)
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
     const shellMutex = KeyedMutex.makeUnsafe<EventV2.ID>()
+    const runtimeMutex = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     const decode = (row: typeof SessionMessageTable.$inferSelect) =>
       decodeMessage({ ...row.data, id: row.id, type: row.type }).pipe(
         Effect.mapError(
@@ -589,7 +639,7 @@ ${input.question}`,
             )
             if (!SessionInput.equivalent(admitted, expected))
               return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
-            if (input.resume !== false) yield* execution.wake(admitted.sessionID)
+            if (input.resume !== false) yield* (execution.wakeUser ?? execution.wake)(admitted.sessionID)
             return admitted
           }),
         ),
@@ -678,6 +728,161 @@ ${input.question}`,
         yield* execution.wait(sessionID)
       }),
       active: execution.active,
+      enterWorktree: (sessionID, input) =>
+        Effect.gen(function* () {
+          const session = yield* result.get(sessionID)
+          return yield* Effect.gen(function* () {
+            const worktrees = yield* SessionWorktree.make
+            return yield* worktrees.enter(sessionID, input)
+          }).pipe(
+            Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
+            Effect.provideContext(worktreeGlobals),
+          )
+        }),
+      exitWorktree: (sessionID, input) =>
+        Effect.gen(function* () {
+          const session = yield* result.get(sessionID)
+          return yield* Effect.gen(function* () {
+            const worktrees = yield* SessionWorktree.make
+            return yield* worktrees.exit(sessionID, input)
+          }).pipe(
+            Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
+            Effect.provideContext(worktreeGlobals),
+          )
+        }),
+      openRuntime: (sessionID) =>
+        runtimeMutex.withLock(sessionID)(
+          Effect.gen(function* () {
+            const session = yield* result.get(sessionID)
+            const team = yield* teams.findBySession(sessionID)
+            if (
+              session.parentID ||
+              session.metadata?.staticWorkflow !== undefined ||
+              session.metadata?.dynamicWorkflow !== undefined ||
+              (team && team.leadSessionID !== sessionID)
+            )
+              return false
+            if (session.metadata?.sessionWorktree)
+              yield* Effect.gen(function* () {
+                const worktrees = yield* SessionWorktree.make
+                yield* worktrees.open(sessionID)
+              }).pipe(
+                Effect.provide(locations.get(SessionWorktree.sourceLocation(session)).pipe(Layer.orDie)),
+                Effect.provideContext(worktreeGlobals),
+                Effect.mapError(() => new OperationUnavailableError({ operation: "openRuntime" })),
+              )
+            yield* updateMetadata(database, events, sessionID, (metadata) => ({ ...metadata, interactive: true }))
+            yield* crossSession.open(sessionID)
+            if (!SubagentPolicy.resolve(true).teamsEnabled) {
+              yield* teams.activateSessionRuntime(sessionID)
+              return false
+            }
+            return yield* teams
+              .ensureSession({
+                sessionID,
+                agent: session.agent ?? "general",
+                model: session.model ? `${session.model.providerID}/${session.model.id}` : undefined,
+                cwd: session.location.directory,
+                activate: true,
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.catchTag("TeamStore.MembershipConflict", () => Effect.succeed(false)),
+              )
+          }),
+        ),
+      closeRuntime: (sessionID, options) =>
+        runtimeMutex.withLock(sessionID)(
+          Effect.gen(function* () {
+            const session = yield* result.get(sessionID)
+            if (
+              session.parentID ||
+              session.metadata?.staticWorkflow !== undefined ||
+              session.metadata?.dynamicWorkflow !== undefined
+            )
+              return false
+            // Detaching a retained Agent View session must not stop its live owner or Team.
+            if (
+              !options?.force &&
+              session.metadata?.agentView &&
+              typeof session.metadata.agentView === "object" &&
+              "background" in session.metadata.agentView &&
+              session.metadata.agentView.background === true
+            )
+              return false
+            const team = yield* teams.findBySession(sessionID)
+            if (team && team.leadSessionID !== sessionID) return false
+            const members = yield* Effect.forEach(team?.members ?? [], (member) =>
+              member.sessionID ? store.get(SessionSchema.ID.make(member.sessionID)) : Effect.succeed(undefined),
+            )
+            // Legacy Workflow members retain their coordinator's lifecycle.
+            if (
+              members.some(
+                (member) =>
+                  member?.metadata?.staticWorkflow !== undefined || member?.metadata?.dynamicWorkflow !== undefined,
+              )
+            )
+              return false
+            yield* updateMetadata(database, events, sessionID, (metadata) => ({ ...metadata, interactive: false }))
+            yield* crossSession.close(sessionID)
+            if (!team) {
+              yield* result.interrupt(sessionID)
+        yield* execution.wait(sessionID)
+            }
+            const cleared = yield* teams.clearSessionRuntime(sessionID, (current) =>
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  yield* result.interrupt(sessionID)
+        yield* execution.wait(sessionID)
+                  const jobs = (yield* background.list()).filter(
+                    (job) => job.metadata?.teamTask === true && job.metadata?.parentSessionId === sessionID,
+                  )
+                  const stopped = yield* Effect.forEach(
+                    jobs,
+                    (job) =>
+                      Effect.gen(function* () {
+                        if (job.status === "running") yield* background.cancel(job.id)
+                        if ((yield* background.get(job.id))?.settlement) yield* background.retrySettlement(job.id)
+                        const settled = yield* background.wait({ id: job.id })
+                        return (
+                          !settled.settlementError && !settled.info?.settlement && settled.info?.status !== "running"
+                        )
+                      }),
+                    { concurrency: "unbounded" },
+                  )
+                  if (stopped.some((value) => !value)) return false
+                  yield* Effect.forEach(
+                    current.members.filter((member) => member.sessionID && member.sessionID !== sessionID),
+                    (member) =>
+                      Effect.gen(function* () {
+                        const childID = SessionSchema.ID.make(member.sessionID!)
+                        yield* execution.interrupt(childID)
+                        yield* execution.wait(childID)
+                        yield* teams.setMemberStatus({
+                          teamName: current.name,
+                          agentId: member.agentId,
+                          status: "stopped",
+                        })
+                      }),
+                    { concurrency: "unbounded", discard: true },
+                  )
+                  return true
+                }),
+              ),
+            )
+            if (team && !cleared) return yield* new OperationUnavailableError({ operation: "closeRuntime" })
+            if (session.metadata?.sessionWorktree)
+              yield* Effect.gen(function* () {
+                const worktrees = yield* SessionWorktree.make
+                yield* worktrees.close(sessionID)
+              }).pipe(
+                Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
+                Effect.provideContext(worktreeGlobals),
+                Effect.mapError(() => new OperationUnavailableError({ operation: "closeRuntime" })),
+              )
+            return cleared
+          }),
+        ),
       resume: Effect.fn("V2Session.resume")(function* (sessionID) {
         yield* result.get(sessionID)
         yield* execution.resume(sessionID)
@@ -739,12 +944,19 @@ export const node = makeGlobalNode({
     SessionExecution.node,
     SessionPlugin.node,
     BackgroundJob.node,
+    TeamStore.node,
+    CrossSession.node,
     TaskStore.node,
     SessionStore.node,
     SessionGoal.node,
     LocationServiceMap.node,
     SessionProjector.node,
     FSUtil.node,
+    SessionCwd.node,
+    Git.node,
+    AppProcess.node,
+    Global.node,
+    ProjectDirectories.node,
     LayerNodePlatform.httpClient,
   ],
 })

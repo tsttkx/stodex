@@ -34,6 +34,7 @@ const withShell = <A, E, R>(
     (tmp) => {
       const published: Published[] = []
       const events = EventV2.Service.of({
+        publishComputed: () => Effect.die("Computed durable events are unavailable in this shell fixture"),
         publish: (definition, data, options) =>
           Effect.sync(() => {
             const event = {

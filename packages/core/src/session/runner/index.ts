@@ -23,6 +23,10 @@ import { SessionRunnerModel } from "./model"
 import type { SystemContext } from "../../system-context/index"
 import type { ToolOutputStore } from "../../tool-output-store"
 import type { SessionContext } from "@opencode-ai/schema/session-context"
+import type { Tool } from "../../tool/tool"
+import type { PermissionV2 } from "../../permission"
+import type { Hook } from "../../hook"
+import type { SessionInput } from "../input"
 
 export type RunError =
   | LLMError
@@ -50,6 +54,10 @@ export class SummaryFailedError extends Schema.TaggedErrorClass<SummaryFailedErr
 
 /** Claude query-loop inputs that remain fixed for one main or forked execution. */
 export type QueryParams = {
+  /** An isolated checkout retains its launching configuration and live authority. */
+  readonly agentSource?: AgentV2.Interface
+  readonly permissionSource?: PermissionV2.Interface
+  readonly hookSource?: Hook.Interface
   readonly sessionID: SessionSchema.ID
   readonly force: boolean
   readonly querySource: QuerySource
@@ -130,7 +138,46 @@ export type CacheSafeParams = {
 }
 
 /** Runs one local continuation from already-recorded Session history. */
+export type FallbackState = { consecutiveCapacityFailures: number; used: boolean }
+
+export type RunTurn = (
+  sessionID: SessionSchema.ID,
+  promotion: SessionInput.Delivery | undefined,
+  step: number,
+  querySource: QuerySource,
+  maxOutputTokensOverride: number | undefined,
+  taskBudget: QueryParams["taskBudget"],
+  skipCacheWrite: boolean | undefined,
+  cacheSafeParams: CacheSafeParams | undefined,
+  canUseTool: QueryParams["canUseTool"],
+  fallbackModel: QueryParams["fallbackModel"],
+  fallbackState: FallbackState,
+) => Effect.Effect<
+  {
+    readonly needsContinuation: boolean
+    readonly finish: string | undefined
+    readonly inputIDs: ReadonlyArray<SessionMessage.ID>
+    readonly assistantMessageID?: SessionMessage.ID
+    readonly failed?: boolean
+    readonly blocked?: boolean
+    readonly promoted: boolean
+    readonly step: number
+    readonly maxTurns: number | undefined
+    readonly taskBudget: TaskBudget | undefined
+  },
+  RunError
+>
+
 export interface Interface {
+  /** One provider turn used by the same query owner after a checkout move. */
+  readonly runTurn?: RunTurn
+  /** Evaluate with this runner while retaining the source session's Hook registry. */
+  readonly evaluateSubagentStop?: (
+    input: Hook.SubagentStopInput,
+    execute: NonNullable<Hook.Interface["subagentStop"]>,
+  ) => Effect.Effect<Hook.StopResult>
+  readonly messageTask?: NonNullable<Tool.Context["sendAgentMessage"]>
+  readonly resumeTeam?: (sessionID: SessionSchema.ID) => Effect.Effect<void, RunError>
   /** Ordinary Task work uses the same process-local owner as other Session drains. */
   readonly task?: (input: { readonly sessionID: SessionSchema.ID; readonly taskID: string }) => Effect.Effect<QueryResult, RunError>
   /** Explicit /summary extraction uses the same V2 memory fork as automatic maintenance. */
@@ -140,7 +187,9 @@ export interface Interface {
   /** Returns the latest exact cache-safe boundary, rebuilding it from durable history when needed. */
   readonly cacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<CacheSafeParams, RunError>
   /** Waits for fire-and-forget Claude memory extraction with its shutdown soft timeout. */
-  readonly drainMemoryExtraction: (timeoutMs?: number) => Effect.Effect<void>
+  readonly drainMemoryExtraction: (timeoutMs?: number, sessionID?: SessionSchema.ID) => Effect.Effect<void>
+  /** Cancels only this Session's process-local maintenance, including an in-flight memory fork. */
+  readonly interruptMaintenance?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Releases an isolated fork's process-local cache-safe state after its query closes. */
   readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Runs the shared Claude query loop against one durable Session boundary. */

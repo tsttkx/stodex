@@ -14,6 +14,7 @@ type Runtime = {
   readonly load: () => KeybindingsLoadResult
   readonly subscribe: (callback: (result: KeybindingsLoadResult) => void) => () => void
   readonly initWatcher: () => void
+  readonly setDirectory: (directory?: string) => void
   readonly dispose: () => void
 }
 
@@ -22,7 +23,7 @@ export function createKeybindingRuntime(options: Options): Runtime {
   const watchers: FSWatcher[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  const files = [
+  let files = [
     path.join(options.configDirectory, "keybindings.json"),
     ...(options.directory ? [path.join(options.directory, ".stodex", "keybindings.json")] : []),
   ].filter((file, index, all) => all.indexOf(file) === index)
@@ -65,6 +66,20 @@ export function createKeybindingRuntime(options: Options): Runtime {
       return () => subscribers.delete(callback)
     },
     initWatcher,
+    setDirectory: (directory) => {
+      const next = [
+        path.join(options.configDirectory, "keybindings.json"),
+        ...(directory ? [path.join(directory, ".stodex", "keybindings.json")] : []),
+      ].filter((file, index, all) => all.indexOf(file) === index)
+      if (next.length === files.length && next.every((file, index) => file === files[index])) return
+      if (timer) clearTimeout(timer)
+      for (const watcher of watchers) watcher.close()
+      watchers.length = 0
+      files = next
+      initWatcher()
+      const result = load()
+      for (const subscriber of subscribers) subscriber(result)
+    },
     dispose: () => {
       if (timer) clearTimeout(timer)
       for (const watcher of watchers) watcher.close()
@@ -81,25 +96,45 @@ function readBlocks(file: string) {
     if (typeof parsed !== "object" || parsed === null || !("bindings" in parsed))
       return {
         blocks: [] as KeybindingBlock[],
-        warnings: [{ type: "parse_error" as const, severity: "error" as const, message: `${file} must contain a bindings array` }],
+        warnings: [
+          {
+            type: "parse_error" as const,
+            severity: "error" as const,
+            message: `${file} must contain a bindings array`,
+          },
+        ],
       }
     const value = (parsed as { bindings: unknown }).bindings
     if (!Array.isArray(value))
       return {
         blocks: [] as KeybindingBlock[],
-        warnings: [{ type: "parse_error" as const, severity: "error" as const, message: `${file} bindings must be an array` }],
+        warnings: [
+          { type: "parse_error" as const, severity: "error" as const, message: `${file} bindings must be an array` },
+        ],
       }
     const blocks = value.filter(isBlock)
     if (blocks.length !== value.length)
       return {
         blocks,
-        warnings: [{ type: "parse_error" as const, severity: "error" as const, message: `${file} contains invalid binding blocks` }],
+        warnings: [
+          {
+            type: "parse_error" as const,
+            severity: "error" as const,
+            message: `${file} contains invalid binding blocks`,
+          },
+        ],
       }
     return { blocks, warnings: [] as KeybindingsLoadResult["warnings"] }
   } catch (error) {
     return {
       blocks: [] as KeybindingBlock[],
-      warnings: [{ type: "parse_error" as const, severity: "error" as const, message: `Failed to parse ${file}: ${String(error)}` }],
+      warnings: [
+        {
+          type: "parse_error" as const,
+          severity: "error" as const,
+          message: `Failed to parse ${file}: ${String(error)}`,
+        },
+      ],
     }
   }
 }

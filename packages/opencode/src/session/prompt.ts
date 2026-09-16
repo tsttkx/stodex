@@ -77,6 +77,7 @@ import { MemoryDreamPrompt } from "@/memory/dream-prompt"
 import { MemoryDreamTranscripts } from "@/memory/dream-transcripts"
 import { MemoryRememberPrompt } from "@/memory/remember-prompt"
 import { StatusLine } from "@opencode-ai/core/status-line"
+import { BatchPrompt } from "@opencode-ai/core/plugin/command/batch"
 import { MemoryLocalCommand } from "@/memory/local-command"
 import { EffectBridge } from "@/effect/bridge"
 import { ForkedAgent } from "./forked-agent"
@@ -2335,8 +2336,10 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
 
       const raw = input.arguments.match(argsRegex) ?? []
       const args = raw.map((arg) => arg.replace(quoteTrimRegex, ""))
-      const templateCommand =
-        input.command === Command.Default.STATUSLINE
+      const batch = input.command === "batch" && cmd.template === BatchPrompt.template
+      const templateCommand = batch
+        ? BatchPrompt.command(input.arguments, (yield* InstanceState.context).project.vcs === "git")
+        : input.command === Command.Default.STATUSLINE
           ? StatusLine.commandPrompt(input.arguments)
           : dream && dreamContext && dreamGlobalConfig
           ? MemoryDreamPrompt.manual(
@@ -2348,14 +2351,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             ? MemoryRememberPrompt.build(input.arguments)
           : yield* Effect.promise(async () => cmd.template)
 
-      const placeholders = templateCommand.match(placeholderRegex) ?? []
+      const placeholders = batch ? [] : templateCommand.match(placeholderRegex) ?? []
       let last = 0
       for (const item of placeholders) {
         const value = Number(item.slice(1))
         if (value > last) last = value
       }
 
-      const withArgs = templateCommand.replaceAll(placeholderRegex, (_, index) => {
+      const withArgs = batch
+        ? templateCommand
+        : templateCommand.replaceAll(placeholderRegex, (_, index) => {
         const position = Number(index)
         const argIndex = position - 1
         if (argIndex >= args.length) return ""
@@ -2363,13 +2368,21 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         return args[argIndex]
       })
       const usesArgumentsPlaceholder = templateCommand.includes("$ARGUMENTS")
-      let template = withArgs.replaceAll("$ARGUMENTS", input.arguments)
+      // Batch already embeds the literal instruction; it is not another command template.
+      let template = batch ? withArgs : withArgs.replaceAll("$ARGUMENTS", input.arguments)
 
-      if (!dream && !remember && placeholders.length === 0 && !usesArgumentsPlaceholder && input.arguments.trim()) {
+      if (
+        !batch &&
+        !dream &&
+        !remember &&
+        placeholders.length === 0 &&
+        !usesArgumentsPlaceholder &&
+        input.arguments.trim()
+      ) {
         template = template + "\n\n" + input.arguments
       }
 
-      const shellMatches = ConfigMarkdown.shell(template)
+      const shellMatches = batch ? [] : ConfigMarkdown.shell(template)
       if (shellMatches.length > 0) {
         const cfg = yield* config.get()
         const sh = Shell.preferred(cfg.shell)

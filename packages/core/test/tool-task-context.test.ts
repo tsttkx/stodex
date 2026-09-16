@@ -82,7 +82,14 @@ function fixture(directory: string, policy = SubagentPolicy.resolve(false, {})) 
 
 describe("Task context selection", () => {
   test("official defaults and positive overrides are resolved independently of daemon stdin", () => {
-    expect(SubagentPolicy.resolve(true, {})).toEqual({ interactive: true, forkMode: true, backgroundDisabled: false, maxDepth: 3, maxConcurrent: 20 })
+    expect(SubagentPolicy.resolve(true, {})).toEqual({
+      interactive: true,
+      forkMode: true,
+      backgroundDisabled: false,
+      teamsEnabled: false,
+      maxDepth: 3,
+      maxConcurrent: 20,
+    })
     expect(SubagentPolicy.resolve(false, {})).toMatchObject({ interactive: false, forkMode: false })
     expect(SubagentPolicy.resolve(false, { CLAUDE_CODE_FORK_SUBAGENT: "1", CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "2", CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "7" }))
       .toMatchObject({ forkMode: true, maxDepth: 2, maxConcurrent: 7 })
@@ -213,27 +220,57 @@ describe("Task context selection", () => {
     })
   }
 
-  for (const scope of ["staticWorkflow", "dynamicWorkflow", "team"] as const) {
+  for (const scope of ["staticWorkflow", "dynamicWorkflow"] as const) {
     test(`${scope} keeps its existing named Task context routing`, async () => {
       await using directory = await tmpdir()
-      await fixture(directory.path)((ctx) => Effect.gen(function* () {
-        if (scope === "team") yield* ctx.teams.create({
-          name: "context-test", leadAgentId: "team-lead@context-test", leadSessionID: ctx.sessionID,
-          leadAgentType: parentAgent, cwd: directory.path,
-        })
-        if (scope !== "team") yield* ctx.db.update(SessionTable).set({ metadata: { [scope]: {} } }).run()
-        const result = yield* ctx.call("general")
-        expect(result.result.type).toBe("text")
-        expect(ctx.spawned).toHaveLength(1)
+      await fixture(directory.path)((ctx) =>
+        Effect.gen(function* () { yield* ctx.db.update(SessionTable).set({ metadata: { [scope]: {} } }).run()
+          const result = yield* ctx.call("general")
+          expect(result.result.type).toBe("text")
+          expect(ctx.spawned).toHaveLength(1)
         expect(ctx.spawned[0]!.agent).toBe(AgentV2.ID.make("general"))
         expect(ctx.spawned[0]!.contextMode).toBeUndefined()
         expect(ctx.spawned[0]!.authorization).toBeUndefined()
-        const fork = yield* ctx.call("fork")
+          const fork = yield* ctx.call("fork")
         expect(fork.result.type).toBe("error")
-        expect(ctx.spawned).toHaveLength(1)
-      }))
+          expect(ctx.spawned).toHaveLength(1)
+        }),
+      )
     })
   }
+
+  test("an existing Team Lead launches unnamed General and Fork through ordinary task authorization", async () => {
+    await using directory = await tmpdir()
+    await fixture(
+      directory.path,
+      SubagentPolicy.resolve(true, { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1" }),
+    )((ctx) =>
+      Effect.gen(function* () { yield* ctx.teams.create({
+          name: "context-test", leadAgentId: "team-lead@context-test", leadSessionID: ctx.sessionID,
+          leadAgentType: parentAgent, cwd: directory.path,
+        })
+        for (const type of ["general", "fork"] as const) {
+        const result = yield* ctx.call(type)
+          expect(result.result.type).toBe("text")
+          const childAgent = type === "fork" ? parentAgent : AgentV2.ID.make("general")
+          const spawned = ctx.spawned.at(-1)!
+          expect(spawned).toMatchObject({
+            agent: childAgent,
+            sourceAgent: parentAgent,
+            contextMode: type === "fork" ? "fork" : "fresh",
+            teammate: false,
+          })
+          expect(spawned.name).toBeUndefined()
+          expect(TaskPermission.decode(spawned.authorization!.snapshot).valueOrUndefined).toMatchObject({
+            parentAgent,
+            childAgent,
+          })
+        }
+        expect(ctx.spawned).toHaveLength(2)
+        expect((yield* ctx.teams.findBySession(ctx.sessionID))?.members).toHaveLength(1)
+      }),
+    )
+  })
 
   test("the actual tool schema describes explicit fork and rejects an invented fork boolean", async () => {
     await using directory = await tmpdir()

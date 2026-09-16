@@ -88,6 +88,14 @@ export const MessageRemoved = Event.define({
 })
 export type MessageRemoved = typeof MessageRemoved.Type
 
+/** Copy a visible history entry without replaying its tool calls or admitting input. */
+export const MessageCopied = Event.define({
+  type: "session.next.message.copied",
+  ...options,
+  schema: { ...Base, message: SessionMessage.Message },
+})
+export type MessageCopied = typeof MessageCopied.Type
+
 export const Moved = Event.define({
   type: "session.next.moved",
   ...options,
@@ -122,9 +130,27 @@ export type Prompted = typeof Prompted.Type
 export const PromptAdmitted = Event.define({
   type: "session.next.prompt.admitted",
   ...options,
-  schema: { ...PromptFields, agentTask: SessionAgentTask.Receipt.pipe(optional), interactive: Schema.Boolean.pipe(optional) },
+  schema: {
+    ...PromptFields,
+    agentTask: SessionAgentTask.Receipt.pipe(optional),
+    interactive: Schema.Boolean.pipe(optional),
+    held: Schema.Boolean.pipe(optional),
+  },
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
+
+/** A held inbox input can be released or rejected without creating another prompt. */
+export const PromptDecided = Event.define({
+  type: "session.next.prompt.decided",
+  ...options,
+  schema: {
+    ...Base,
+    messageID: SessionMessage.ID,
+    decision: Schema.Literals(["release", "cancel"]),
+    reason: Schema.String.pipe(optional),
+  },
+})
+export type PromptDecided = typeof PromptDecided.Type
 
 export namespace AgentTask {
   export const Reserved = Event.define({
@@ -145,6 +171,7 @@ export namespace AgentTask {
       taskID: Schema.String,
       childID: SessionID.pipe(optional),
       notification: SessionAgentTask.Notification.pipe(optional),
+      worktree: SessionAgentTask.Worktree.pipe(optional),
     },
   })
   export const DeliveryFailed = Event.define({
@@ -610,10 +637,12 @@ export const DurableDefinitions = Event.inventory(
   AgentSwitched,
   ModelSwitched,
   MessageRemoved,
+  MessageCopied,
   Moved,
   TitleUpdated,
   Prompted,
   PromptAdmitted,
+  PromptDecided,
   AgentTask.Reserved,
   AgentTask.Claimed,
   AgentTask.Settled,
@@ -649,10 +678,12 @@ export const Definitions = Event.inventory(
   AgentSwitched,
   ModelSwitched,
   MessageRemoved,
+  MessageCopied,
   Moved,
   TitleUpdated,
   Prompted,
   PromptAdmitted,
+  PromptDecided,
   AgentTask.Reserved,
   AgentTask.Claimed,
   AgentTask.Settled,

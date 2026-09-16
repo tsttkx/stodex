@@ -124,6 +124,12 @@ export interface PublishOptions {
 }
 
 export interface Interface {
+  /** Compute and commit a durable event atomically, then notify outside the transaction. */
+  readonly publishComputed: <D extends Definition>(
+    definition: D,
+    compute: Effect.Effect<Data<D> | undefined>,
+    options?: PublishOptions,
+  ) => Effect.Effect<Payload<D> | undefined>
   readonly publish: <D extends Definition>(
     definition: D,
     data: Data<D>,
@@ -438,6 +444,52 @@ export const layerWith = (options?: LayerOptions) =>
         })
       }
 
+      const publishComputed: Interface["publishComputed"] = (definition, compute, options) =>
+        Effect.gen(function* () {
+          if (!definition.durable)
+            return yield* Effect.die(
+              new InvalidDurableEventError({
+                type: definition.type,
+                message: "Computed publication requires a durable event",
+              }),
+            )
+          const serviceLocation = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+          const location =
+            options?.location ??
+            (serviceLocation
+              ? { directory: serviceLocation.directory, workspaceID: serviceLocation.workspaceID }
+              : undefined)
+          const event = yield* db
+            .transaction(
+              () =>
+                Effect.gen(function* () {
+                  const data = yield* compute
+                  if (data === undefined) return
+                  const payload = {
+                    id: options?.id ?? ID.create(),
+                    type: definition.type,
+                    data,
+                    ...(options?.metadata ? { metadata: options.metadata } : {}),
+                    ...(location ? { location } : {}),
+                  } as Payload<typeof definition>
+                  const committed = yield* commitDurableEvent(definition, payload, undefined, options?.commit)
+                  if (!committed) return
+                  return {
+                    ...payload,
+                    durable: {
+                      aggregateID: committed.aggregateID,
+                      seq: committed.seq,
+                      version: definition.durable!.version,
+                    },
+                  }
+                }),
+              { behavior: "immediate" },
+            )
+            .pipe(Effect.orDie)
+          if (event) yield* notify(event, true)
+          return event
+        })
+
       function replay(
         event: SerializedEvent,
         options?: { readonly publish?: boolean; readonly ownerID?: string; readonly strictOwner?: boolean },
@@ -620,6 +672,7 @@ export const layerWith = (options?: LayerOptions) =>
         })
 
       return Service.of({
+        publishComputed,
         publish,
         subscribe,
         all: streamAll,

@@ -1,4 +1,4 @@
-import { Config as EffectConfig, Context, Effect, Layer } from "effect"
+import { Config as EffectConfig, Context, Deferred, Effect, Layer } from "effect"
 import { HttpApiBuilder, OpenApi } from "effect/unstable/httpapi"
 import { HttpClient, HttpMiddleware, HttpRouter, HttpServer, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
@@ -56,6 +56,7 @@ import { Database } from "@opencode-ai/core/database/database"
 import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
 import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Npm } from "@opencode-ai/core/npm"
@@ -68,6 +69,10 @@ import { PtyTicket } from "@opencode-ai/core/pty/ticket"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionV2 } from "@opencode-ai/core/session"
+import { AgentView } from "@opencode-ai/core/session/agent-view"
+import { AgentHost } from "@opencode-ai/core/session/agent-host"
+import { CrossSession } from "@opencode-ai/core/session/cross-session"
+import { SessionHost } from "@/cli/session-host"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import * as SessionExecutionLocal from "@opencode-ai/core/session/execution/local"
 import { lazy } from "@/util/lazy"
@@ -291,7 +296,34 @@ export function createRoutes(
       const background = yield* BackgroundJob.Service
       const registry = yield* ToolRegistry.Service
       const prompts = yield* SessionPrompt.Service
+      // Location tools capture the same process-global owners as SessionV2.
+      // The map is created before those owners; no Location is loaded until routes are ready.
+      const owners = yield* Deferred.make<Context.Context<SessionExecution.Service | CrossSession.Service>>()
       const locationServiceMapV2 = MCPInstructionsAdapter.build({
+        globals: [
+          [
+            SessionExecution.node,
+            makeGlobalNode({
+              service: SessionExecution.Service,
+              layer: Layer.effect(
+                SessionExecution.Service,
+                Deferred.await(owners).pipe(Effect.map((context) => Context.get(context, SessionExecution.Service))),
+              ),
+              deps: [],
+            }),
+          ],
+          [
+            CrossSession.node,
+            makeGlobalNode({
+              service: CrossSession.Service,
+              layer: Layer.effect(
+                CrossSession.Service,
+                Deferred.await(owners).pipe(Effect.map((context) => Context.get(context, CrossSession.Service))),
+              ),
+              deps: [],
+            }),
+          ],
+        ],
         mcp,
         project,
         worktree,
@@ -326,10 +358,15 @@ export function createRoutes(
         Layer.provide(locationLayer),
         Layer.provide(PtyEnvironment.layer),
         Layer.provide(
-          AppNodeBuilderV1.build(SessionV2.node, [
-            [LocationServiceMap.node, locationServiceMapV2],
-            [SessionExecution.node, SessionExecutionLocal.node],
-          ]),
+          AppNodeBuilderV1.build(
+            LayerNode.group([SessionV2.node, AgentView.node, CrossSession.node, SessionExecution.node]),
+            [
+              [AgentHost.node, SessionHost.node],
+              [CrossSession.transportNode, SessionHost.transportNode],
+              [LocationServiceMap.node, locationServiceMapV2],
+              [SessionExecution.node, SessionExecutionLocal.node],
+            ],
+          ).pipe(Layer.tap((context) => Deferred.succeed(owners, context))),
         ),
         Layer.provide(locationServiceMapV2),
       )

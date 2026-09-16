@@ -989,15 +989,19 @@ const layer = Layer.effect(
 
     const worktreeList = Effect.fn("Git.worktree.list")(function* (repository: Repository) {
       return (yield* worktreeRun("list", repository, ["worktree", "list", "--porcelain"]))
-        .split("\n")
-        .filter((line) => line.startsWith("worktree "))
-        .map(
-          (line, index) =>
+        .split(/\r?\n\r?\n/)
+        .flatMap((entry, index) => {
+          const lines = entry.split(/\r?\n/)
+          const line = lines.find((line) => line.startsWith("worktree "))
+          // A bare repository is listed first but has no main working checkout.
+          if (!line || lines.includes("bare")) return []
+          return [
             new Worktree({
               directory: AbsolutePath.make(resolvePath(repository.worktree, line.slice("worktree ".length).trim())),
               kind: index === 0 ? "main" : "linked",
             }),
-        )
+          ]
+        })
     })
 
     return Service.of({

@@ -8,6 +8,7 @@ import { MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { MessageTable, PartTable, SessionMessageTable } from "./sql"
+import { toLLMMessages } from "./runner/to-llm-message"
 
 /** Read legacy records on demand; never rewrite their IDs, usage, or transcript. */
 export const load = Effect.fn("LegacySessionHistory.load")(function* (
@@ -65,6 +66,42 @@ export const context = Effect.fn("LegacySessionHistory.context")(function* (
       Effect.mapError(() => new MessageDecodeError({ sessionID, messageID: SessionMessage.ID.make(message.info.id) })),
     ),
   )
+})
+
+/** Full visible history for an independent conversation copy, including pre-compaction entries. */
+export const messages = Effect.fn("LegacySessionHistory.messages")(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+) {
+  const history = yield* load(db, sessionID)
+  const converted = yield* Effect.forEach(history, (message) =>
+    Schema.decodeUnknownEffect(Schema.toType(SessionMessage.Message))(convert(message)).pipe(
+      Effect.mapError(() => new MessageDecodeError({ sessionID, messageID: SessionMessage.ID.make(message.info.id) })),
+    ),
+  )
+  return converted.map((message, index): SessionMessage.Message => {
+    const source = history[index]!.info
+    if (source.role !== "assistant" || !source.summary || !source.finish || source.error) return message
+    const marker = history.findIndex((entry) => entry.info.id === source.parentID)
+    const part = history[marker]?.parts.find((part) => part.type === "compaction")
+    if (!part || marker >= index) return message
+    const tail = part.tail_start_id ? history.findIndex((entry) => entry.info.id === part.tail_start_id) : -1
+    // Preserve the visible pre-compaction transcript, but restore its actual context boundary.
+    // Otherwise an independent copy silently sends all compacted history to the next provider.
+    return {
+      type: "compaction",
+      id: message.id,
+      time: message.time,
+      reason: part.auto ? "auto" : "manual",
+      summary: history[index]!.parts.flatMap((part) => (part.type === "text" && !part.ignored ? [part.text] : [])).join(
+        "\n",
+      ),
+      recent: JSON.stringify({
+        type: "session-memory-recent-v1",
+        messages: tail >= 0 && tail < marker ? toLLMMessages(converted.slice(tail, marker)) : [],
+      }),
+    }
+  })
 })
 
 function convert(message: SessionV1.WithParts) {

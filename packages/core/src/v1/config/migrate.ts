@@ -58,6 +58,9 @@ export function migrate(info: typeof ConfigV1.Info.Type) {
     attachments: info.attachment,
     tool_output: info.tool_output,
     mcp: mcp(info),
+    allowedMcpServers: info.allowedMcpServers,
+    deniedMcpServers: info.deniedMcpServers,
+    allowManagedMcpServersOnly: info.allowManagedMcpServersOnly,
     compaction: info.compaction && {
       auto: info.compaction.auto,
       prune: info.compaction.prune,
@@ -120,6 +123,12 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
   return {
     model: info.model,
     variant: info.variant,
+    permissionMode: info.permissionMode,
+    tools: Array.isArray(info.tools) ? info.tools : undefined,
+    disallowedTools: info.disallowedTools,
+    skills: info.skills,
+    mcpServers: info.mcpServers,
+    hooks: info.hooks,
     request: Object.keys(body).length ? { body } : undefined,
     system: info.prompt,
     description: info.description,
@@ -129,6 +138,7 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
     steps: info.steps,
     memory: info.memory,
     background: info.background,
+    isolation: info.isolation,
     disabled: info.disable,
     permissions: permissions(info.permission),
   }

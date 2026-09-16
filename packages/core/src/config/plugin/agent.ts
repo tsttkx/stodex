@@ -31,7 +31,13 @@ type PathAction =
   | typeof EditTool.name
 const pathActions = ["external_directory", "read", "edit"] as const satisfies readonly PathAction[]
 const agentKeys = new Set([
+  "name",
   "model",
+  "permissionMode",
+  "tools",
+  "disallowedTools",
+  "skills",
+  "mcpServers",
   "variant",
   "request",
   "system",
@@ -42,6 +48,7 @@ const agentKeys = new Set([
   "steps",
   "memory",
   "background",
+  "isolation",
   "disabled",
   "permissions",
   "hooks",
@@ -71,6 +78,11 @@ export const Plugin = define({
             )
           })
         }).pipe(Effect.map((documents) => documents.flat()))
+        const definitions = new Map(
+          documents
+            .filter((document) => document.path?.endsWith(".md"))
+            .flatMap((document) => Object.keys(document.info.agents ?? {}).map((id) => [id, document] as const)),
+        )
         const permissions = expandPermissions(
           documents.flatMap((document) => document.info.permissions ?? []),
           global.home,
@@ -83,6 +95,8 @@ export const Plugin = define({
 
         for (const document of documents) {
           for (const [id, item] of Object.entries(document.info.agents ?? {})) {
+            if (document.path?.endsWith(".md") && definitions.get(id) !== document)
+              continue
             const agentID = AgentV2.ID.make(id)
             if (item.disabled) {
               draft.remove(agentID)
@@ -93,9 +107,44 @@ export const Plugin = define({
             draft.update(agentID, (agent) => {
               if (!exists) agent.permissions.push(...permissions)
               if (item.model !== undefined) {
-                const model = ModelV2.parse(item.model)
-                agent.model = { id: model.modelID, providerID: model.providerID, variant: agent.model?.variant }
+                agent.modelSetting = item.model.includes("/") ? undefined : item.model
+                const model = item.model.includes("/") ? ModelV2.parse(item.model) : undefined
+                agent.model = model
+                  ? { id: model.modelID, providerID: model.providerID, variant: agent.model?.variant }
+                  : undefined
               }
+              agent.definitionSource = document.path
+                ? {
+                    kind: [global.config, path.join(global.home, ".claude")].some((directory) => {
+                      const relative = path.relative(directory, document.path!)
+                      return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+                    })
+                      ? "user"
+                      : "project",
+                    path: document.path,
+                  }
+                : { kind: "inline" }
+              if (item.permissionMode !== undefined) agent.permissionMode = item.permissionMode
+              if (item.tools !== undefined) agent.tools = [...item.tools]
+              if (item.disallowedTools !== undefined) agent.disallowedTools = [...item.disallowedTools]
+              if (item.skills !== undefined) agent.skills = [...item.skills]
+              if (item.mcpServers !== undefined)
+                agent.mcpServers = item.mcpServers.map((entry) =>
+                  typeof entry === "string"
+                    ? entry
+                    : Object.fromEntries(
+                        Object.entries(entry).map(([name, server]) => [
+                          name,
+                          "command" in server
+                            ? { ...server, args: server.args && [...server.args], env: server.env && { ...server.env } }
+                            : {
+                                ...server,
+                                headers: server.headers && { ...server.headers },
+                                oauth: server.oauth && { ...server.oauth },
+                              },
+                        ]),
+                      ),
+                )
               if (item.variant !== undefined && agent.model !== undefined) {
                 agent.model.variant = ModelV2.VariantID.make(item.variant)
               }
@@ -111,16 +160,14 @@ export const Plugin = define({
               if (item.steps !== undefined) agent.steps = item.steps
               if (item.memory !== undefined) agent.memory = item.memory
               if (item.background !== undefined) agent.background = item.background
+              if (item.isolation !== undefined) agent.isolation = item.isolation
               if (item.permissions !== undefined) {
                 agent.permissions.push(...expandPermissions(item.permissions, global.home))
               }
               if (item.hooks !== undefined)
-                agent.hooks = {
-                  Stop: copyHookMatchers(item.hooks.Stop),
-                  PreCompact: copyHookMatchers(item.hooks.PreCompact),
-                  PostCompact: copyHookMatchers(item.hooks.PostCompact),
-                  SessionStart: copyHookMatchers(item.hooks.SessionStart),
-                }
+                agent.hooks = Object.fromEntries(
+                  Object.entries(item.hooks).map(([event, matchers]) => [event, copyHookMatchers(matchers)]),
+                )
             })
           }
         }
@@ -181,20 +228,27 @@ function discover(fs: FSUtil.Interface, directory: string) {
 function decode(file: { directory: string; filepath: string; primary: boolean }, content: string) {
   const markdown = ConfigMarkdown.parseOption(content)
   if (!markdown) return
-  const name = path
+  const filename = path
     .relative(file.directory, file.filepath)
     .replaceAll("\\", "/")
     .replace(/^(agent|agents|mode|modes)\//, "")
     .replace(/\.md$/, "")
+  const name =
+    typeof markdown.data.name === "string" && markdown.data.name.trim() ? markdown.data.name.trim() : filename
   const body = markdown.content.trim()
-  const legacy = Object.keys(markdown.data).some((key) => !agentKeys.has(key))
+  const data = Object.fromEntries(
+    Object.entries(markdown.data).filter(([key]) => key !== "definitionSource" && key !== "modelSetting"),
+  )
+  const legacy =
+    (data.tools !== undefined && typeof data.tools === "object" && !Array.isArray(data.tools)) ||
+    Object.keys(data).some((key) => !agentKeys.has(key))
   const agent = Option.getOrUndefined(
     legacy
       ? Option.map(
-          decodeLegacyAgent({ name, ...markdown.data, prompt: body }, { errors: "all", propertyOrder: "original" }),
+          decodeLegacyAgent({ name, ...data, prompt: body }, { errors: "all", propertyOrder: "original" }),
           ConfigMigrateV1.migrateAgent,
         )
-      : decodeAgent({ ...markdown.data, system: body }, { errors: "all", propertyOrder: "original" }),
+      : decodeAgent({ ...data, system: body }, { errors: "all", propertyOrder: "original" }),
   )
   if (!agent) return
   const info = Option.getOrUndefined(

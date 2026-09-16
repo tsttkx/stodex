@@ -40,6 +40,14 @@ export function nextPermissionMode(mode: PermissionMode): PermissionMode {
   return "default"
 }
 
+export function sessionPermissionMode(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  fallback: PermissionMode,
+): PermissionMode {
+  const mode = metadata?.permissionMode
+  return typeof mode === "string" && Object.hasOwn(permissionModeDisplay, mode) ? (mode as PermissionMode) : fallback
+}
+
 export function permissionModeRules(mode: PermissionMode, hasPlanAgent = true): PermissionRuleset {
   if (mode === "default") {
     return [

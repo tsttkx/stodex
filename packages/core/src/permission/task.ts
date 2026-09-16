@@ -39,9 +39,13 @@ export function evaluate(input: {
   const match = (rules: Permission.Ruleset) => rules.findLast(
     (rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(input.resource, rule.resource),
   )
+  // A fresh child may select a different mode. Its own principal enforces that
+  // mode; ancestor principals continue to constrain it with explicit rules.
+  const inherited = (rules: Permission.Ruleset) =>
+    input.principal.session === "child" ? rules : rules.filter((rule) => rule.origin !== "mode")
   const agent = match([...input.principal.agentRules, ...input.plan])
-  const session = match(input.principal.sessionRules)
-  const effective = match(input.principal.effectiveSessionRules)
+  const session = match(inherited(input.principal.sessionRules))
+  const effective = match(inherited(input.principal.effectiveSessionRules))
   const effects = [agent?.effect ?? "ask", session?.effect ?? "allow", effective?.effect ?? "allow"]
   const policy = input.principal.mode === "auto"
     ? [[...input.principal.agentRules, ...input.plan], input.principal.sessionRules, input.principal.effectiveSessionRules]

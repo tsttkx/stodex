@@ -4,11 +4,15 @@ type Behavior = "allow" | "ask" | "deny"
 
 export function v1(input: unknown) {
   const settings = record(input)
-  if (!settings) return input
+  if (!settings)
+    return input
   const permissions = permissionRules(settings.permissions)
   const mode = permissionMode(record(settings.permissions)?.defaultMode)
   return {
     model: string(settings.model),
+    allowedMcpServers: settings.allowedMcpServers,
+    deniedMcpServers: settings.deniedMcpServers,
+    allowManagedMcpServersOnly: boolean(settings.allowManagedMcpServersOnly),
     default_agent: string(settings.agent),
     shell: shell(settings.defaultShell),
     permission: permissions.reduce<Record<string, Record<string, Behavior>>>((result, rule) => {
@@ -27,8 +31,14 @@ export function v1(input: unknown) {
 
 export function v2(input: unknown) {
   const settings = record(input)
-  if (!settings) return input
+  if (!settings)
+    return input
   return {
+    crossSessionInbound: settings.crossSessionInbound,
+    allowedMcpServers: settings.allowedMcpServers,
+    deniedMcpServers: settings.deniedMcpServers,
+    allowManagedMcpServersOnly: boolean(settings.allowManagedMcpServersOnly),
+    dialogExpiry: string(settings.dialogExpiry),
     model: string(settings.model),
     default_agent: string(settings.agent),
     shell: shell(settings.defaultShell),

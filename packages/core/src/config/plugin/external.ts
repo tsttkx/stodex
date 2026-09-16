@@ -82,7 +82,39 @@ export const Plugin = define({
           const plugin = "effect" in value ? value : PluginPromise.fromPromise(value)
           yield* ctx.plugin.add({
             id: plugin.id,
-            effect: (host) => plugin.effect({ ...host, options: ref.options ?? {} }),
+            effect: (host) =>
+              plugin.effect({
+                ...host,
+                options: ref.options ?? {},
+                agent: {
+                  ...host.agent,
+                  transform: (callback) =>
+                    host.agent.transform((draft) => {
+                      const previous = new Map(draft.list().map((agent) => [agent.id, JSON.stringify(agent)]))
+                      const result = callback(draft)
+                      return (Effect.isEffect(result) ? result : Effect.void).pipe(
+                        Effect.andThen(
+                          Effect.sync(() => {
+                            for (const agent of draft.list()) {
+                              if (previous.get(agent.id) === JSON.stringify(agent)) continue
+                              draft.update(agent.id, (current) => {
+                                current.definitionSource = {
+                                  kind: "plugin",
+                                  path: entrypoint.startsWith("file:") ? fileURLToPath(entrypoint) : entrypoint,
+                                }
+                                // Plugin agent frontmatter cannot install per-agent hooks,
+                                // change its permission mode, or launch inline MCP servers.
+                                current.permissionMode = undefined
+                                current.hooks = undefined
+                                current.mcpServers = undefined
+                              })
+                            }
+                          }),
+                        ),
+                      )
+                    }),
+                },
+              }),
           })
         }).pipe(Effect.ignoreCause)
       }

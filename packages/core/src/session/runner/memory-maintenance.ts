@@ -3,7 +3,7 @@ export * as MemoryMaintenance from "./memory-maintenance"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { open, readdir, stat } from "node:fs/promises"
 import matter from "gray-matter"
-import { DateTime, Effect } from "effect"
+import { Cause, DateTime, Effect } from "effect"
 import { AgentV2 } from "../../agent"
 import type { Config } from "../../config"
 import { Database } from "../../database/database"
@@ -127,7 +127,9 @@ export function make(input: {
   const drain = (current: Input): Effect.Effect<void> =>
     process(current).pipe(
       Effect.catchCause((cause) =>
-        Effect.logWarning("memory extraction failed", { sessionID: current.parent.id, cause }),
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("memory extraction failed", { sessionID: current.parent.id, cause }),
       ),
       Effect.andThen(
         Effect.suspend(() => {
@@ -152,7 +154,16 @@ export function make(input: {
           return Effect.void
         }
         states.set(current.parent.id, { ...state, running: true, pending: undefined })
-        return drain(current)
+        return drain(current).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              const state = states.get(current.parent.id)
+              if (state) { state.running = false
+          state.pending = undefined
+              }
+            }),
+          ),
+        )
       }),
   }
 }

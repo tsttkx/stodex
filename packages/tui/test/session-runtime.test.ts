@@ -1,0 +1,187 @@
+import { expect, test } from "bun:test"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { createSessionRuntime } from "../src-ink/session-runtime"
+
+test("runtime SDK coalesces open requests and close waits for both server acknowledgements", async () => {
+  const opening = Promise.withResolvers<void>()
+  const openStarted = Promise.withResolvers<void>()
+  const closing = Promise.withResolvers<void>()
+  const closeStarted = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const closed: boolean[] = []
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname
+      requests.push(`${request.method} ${pathname}`)
+      if (pathname.endsWith("/open")) {
+        openStarted.resolve()
+        await opening.promise
+      }
+      if (pathname.endsWith("/close")) {
+        closeStarted.resolve()
+        await closing.promise
+      }
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const first = runtime.open("ses_runtime")
+    expect(runtime.open("ses_runtime")).toBe(first)
+    await openStarted.promise
+    const close = runtime.close().then(() => {
+      closed.push(true)
+    })
+    expect(requests).toEqual(["POST /api/session/ses_runtime/runtime/open"])
+    expect(closed).toEqual([])
+    opening.resolve()
+    await closeStarted.promise
+    expect(closed).toEqual([])
+    expect(requests).toEqual([
+      "POST /api/session/ses_runtime/runtime/open",
+      "POST /api/session/ses_runtime/runtime/close",
+    ])
+    closing.resolve()
+    await close
+    expect(closed).toEqual([true])
+    await runtime.close()
+    expect(requests).toHaveLength(2)
+  } finally {
+    opening.resolve()
+    closing.resolve()
+    server.stop(true)
+  }
+})
+
+test("runtime SDK retries a rejected open before attaching and never closes the failed attempt", async () => {
+  const requests: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      requests.push(`${request.method} ${new URL(request.url).pathname}`)
+      return requests.length === 1
+        ? Response.json({ message: "Open unavailable" }, { status: 503 })
+        : new Response(null, { status: 204 })
+    },
+  })
+  try {
+    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    await expect(runtime.open("ses_retry")).rejects.toMatchObject({ message: "Open unavailable" })
+    await runtime.close()
+    expect(requests).toEqual(["POST /api/session/ses_retry/runtime/open"])
+    await runtime.open("ses_retry")
+    await runtime.close()
+    expect(requests).toEqual([
+      "POST /api/session/ses_retry/runtime/open",
+      "POST /api/session/ses_retry/runtime/open",
+      "POST /api/session/ses_retry/runtime/close",
+    ])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("runtime SDK retains a failed close for retry without closing successfully detached roots again", async () => {
+  const requests: string[] = []
+  const firstClose = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname
+      requests.push(`${request.method} ${pathname}`)
+      if (pathname === "/api/session/ses_first/runtime/close") firstClose.resolve()
+      if (
+        pathname === "/api/session/ses_second/runtime/close" &&
+        requests.filter((item) => item.endsWith(pathname)).length === 1
+      ) {
+        await firstClose.promise
+        return Response.json({ message: "Members still settling" }, { status: 503 })
+      }
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    await Promise.all([runtime.open("ses_first"), runtime.open("ses_second")])
+    await expect(runtime.close()).rejects.toMatchObject({ message: "Members still settling" })
+    await runtime.close()
+    expect(requests.filter((item) => item.endsWith("/ses_first/runtime/close"))).toHaveLength(1)
+    expect(requests.filter((item) => item.endsWith("/ses_second/runtime/close"))).toHaveLength(2)
+    await runtime.close()
+    expect(requests).toHaveLength(5)
+    await runtime.open("ses_second")
+    expect(requests.filter((item) => item.endsWith("/ses_second/runtime/open"))).toHaveLength(2)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("runtime SDK shares concurrent close through an HTTP failure and rejects opening until every close settles", async () => {
+  const blocked = Promise.withResolvers<void>()
+  const closeStarted = Promise.withResolvers<void>()
+  const failedResponse = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const completions: unknown[] = []
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname
+      requests.push(`${request.method} ${pathname}`)
+      if (pathname === "/api/session/ses_blocked/runtime/close") {
+        closeStarted.resolve()
+        await blocked.promise
+      }
+      if (
+        pathname === "/api/session/ses_failed/runtime/close" &&
+        requests.filter((item) => item.endsWith(pathname)).length === 1
+      )
+        return Response.json({ message: "Close failed while another root is settling" }, { status: 503 })
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    const runtime = createSessionRuntime(
+      createOpencodeClient({
+        baseUrl: server.url.toString(),
+        fetch: async (request, init) => {
+          const response = await fetch(request, init)
+          if (response.status === 503) {
+            // Observe the real response body before checking that allSettled still holds the shared close open.
+            await response.clone().text()
+            failedResponse.resolve()
+          }
+          return response
+        },
+      }),
+    )
+    await Promise.all([runtime.open("ses_blocked"), runtime.open("ses_failed")])
+    const closing = runtime.close()
+    const observed = closing.then(
+      () => completions.push("closed"),
+      (error: unknown) => completions.push(error),
+    )
+    expect(runtime.close()).toBe(closing)
+    await Promise.all([closeStarted.promise, failedResponse.promise])
+    await expect(runtime.open("ses_new")).rejects.toThrow("Session runtime is closing")
+    await expect(runtime.open("ses_blocked")).rejects.toThrow("Session runtime is closing")
+    expect(runtime.close()).toBe(closing)
+    expect(completions).toEqual([])
+    expect(requests.filter((item) => item.endsWith("/runtime/close"))).toHaveLength(2)
+    expect(requests.some((item) => item.includes("ses_new"))).toBe(false)
+    blocked.resolve()
+    await observed
+    expect(completions).toHaveLength(1)
+    expect(completions[0]).toMatchObject({ message: "Close failed while another root is settling" })
+    await runtime.close()
+    expect(requests.filter((item) => item.endsWith("/ses_blocked/runtime/close"))).toHaveLength(1)
+    expect(requests.filter((item) => item.endsWith("/ses_failed/runtime/close"))).toHaveLength(2)
+    await runtime.open("ses_new")
+    expect(requests.filter((item) => item.endsWith("/ses_new/runtime/open"))).toHaveLength(1)
+    await runtime.close()
+    expect(requests.filter((item) => item.endsWith("/ses_new/runtime/close"))).toHaveLength(1)
+  } finally {
+    blocked.resolve()
+    server.stop(true)
+  }
+})

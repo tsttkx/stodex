@@ -17,12 +17,20 @@ export const Source = Schema.Struct({
 })
 export type Source = typeof Source.Type
 
+export const Worktree = Schema.Struct({
+  directory: Schema.String,
+  retained: Schema.Boolean,
+  backgroundTaskIDs: Schema.Array(Schema.String).pipe(optional),
+})
+export type Worktree = typeof Worktree.Type
+
 export const Outcome = Schema.Struct({
   status: Schema.Literals(["completed", "failed", "cancelled"]),
   cancellationSource: Schema.Literals(["agent", "user"]).pipe(optional),
   reason: Schema.String,
   resultMessageID: SessionMessage.ID.pipe(optional),
   text: Schema.String.pipe(optional),
+  worktree: Worktree.pipe(optional),
   inputIDs: Schema.Array(SessionMessage.ID).pipe(optional),
   usage: Schema.Struct({
     inputTokens: NonNegativeInt,
@@ -62,6 +70,7 @@ export const Task = Schema.Struct({
     /** Explicitly registered conversation-local name; display labels are not aliases. */
     name: Schema.String.pipe(optional),
     contextMode: Schema.Literals(["fresh", "fork"]).pipe(optional),
+    isolation: Schema.Literal("worktree").pipe(optional),
     maxTurns: NonNegativeInt.pipe(optional),
     maxOutputTokens: NonNegativeInt.pipe(optional),
     model: Model.Ref.pipe(optional),

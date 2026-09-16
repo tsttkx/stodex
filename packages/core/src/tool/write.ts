@@ -166,9 +166,7 @@ const layer = Layer.effectDiscard(
                 Effect.mapError((error) =>
                   error instanceof FileMutation.StaleContentError
                     ? new ToolFailure({ message: "File changed after permission approval. Read it again before writing." })
-                    : error instanceof ToolFailure
-                      ? error
-                      : new ToolFailure({ message: `Unable to write ${input.path}` }),
+                    : Tool.executionFailure(error, `Unable to write ${input.path}`),
                 ),
               ),
           }),

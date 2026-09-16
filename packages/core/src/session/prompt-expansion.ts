@@ -19,6 +19,7 @@ import { Token } from "../util/token"
 import { FileAttachment, Prompt } from "./prompt"
 import { tryParseShellCommand } from "./shell-quote"
 import { collectBoundedResponseBody } from "../tool/http-body"
+import { BatchPrompt } from "../plugin/command/batch"
 
 const ATTACHMENT_TIMEOUT = "1 second"
 const MAX_DIR_ENTRIES = 1_000
@@ -125,6 +126,10 @@ const expandTemplate = Effect.fn("PromptExpansion.expandTemplate")(function* (
   if (!match?.[1]) return input
   const command = yield* commands.get(match[1])
   if (!command) return input
+  if (match[1] === "batch" && command.template === BatchPrompt.template) {
+    const location = yield* Location.Service
+    return BatchPrompt.command(match[2], location.vcs?.type === "git")
+  }
   if (match[1] === "statusline") return StatusLine.commandPrompt(match[2])
   return substituteArguments(command.template, match[2])
 })

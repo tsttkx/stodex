@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { Effect, Layer, Option } from "effect"
+import { HttpRouter, HttpServer } from "effect/unstable/http"
+import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { Database } from "@opencode-ai/core/database/database"
+import { Global } from "@opencode-ai/core/global"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
+import { AbsolutePath } from "@opencode-ai/core/schema"
+import { SessionV2 } from "@opencode-ai/core/session"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
+import { TeamStore } from "@opencode-ai/core/team-store"
+import { makeSessionGroup } from "@opencode-ai/protocol/groups/session"
+import { SessionHandler } from "../src/handlers/session"
+import { SessionLocationMiddleware, sessionLocationLayer } from "../src/middleware/session-location"
+import { authorizationLayer } from "../src/middleware/authorization"
+import { schemaErrorLayer } from "../src/middleware/schema-error"
+import { ServerAuth } from "../src/auth"
+import { tmpdir } from "../../core/test/fixture/tmpdir"
+
+test("runtime HTTP endpoints open and close the existing Session without resuming input", async () => {
+  await using directory = await tmpdir()
+  const previous = process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+  process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "1"
+  try {
+    const services = AppNodeBuilder.build(
+      LayerNode.group([SessionV2.node, TeamStore.node, Database.node, LocationServiceMap.node, FSUtil.node]),
+      [
+        [Database.node, Database.layerFromPath(":memory:")],
+        [
+          Global.node,
+          Global.layerWith({
+            data: directory.path,
+            state: directory.path,
+            config: path.join(directory.path, "config"),
+          }),
+        ],
+        [SessionExecution.node, SessionExecution.noopLayer],
+      ],
+    )
+    const routes = HttpApiBuilder.layer(HttpApi.make("server").add(makeSessionGroup(SessionLocationMiddleware))).pipe(
+      Layer.provide(SessionHandler),
+      Layer.provide(sessionLocationLayer),
+      Layer.provide(authorizationLayer),
+      Layer.provide(schemaErrorLayer),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() })),
+      HttpRouter.provideRequest(Layer.effect(FSUtil.Service, FSUtil.Service)),
+      Layer.provide(services),
+      Layer.provide(HttpServer.layerServices),
+    )
+    const server = HttpRouter.toWebHandler(routes, { disableLogger: true })
+    try {
+      const created = await server.handler(
+        new Request("http://localhost/api/session", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ location: { directory: AbsolutePath.make(directory.path) } }),
+        }),
+      )
+      expect(created.status).toBe(200)
+      const lead = ((await created.json()) as { data: { id: string } }).data
+      const open = await server.handler(
+        new Request(`http://localhost/api/session/${lead.id}/runtime/open`, { method: "POST" }),
+      )
+      expect(open.status).toBe(200)
+      expect(await open.json()).toEqual({ data: true })
+      const close = await server.handler(
+        new Request(`http://localhost/api/session/${lead.id}/runtime/close`, { method: "POST" }),
+      )
+      expect(close.status).toBe(200)
+      expect(await close.json()).toEqual({ data: true })
+      const existing = await server.handler(new Request(`http://localhost/api/session/${lead.id}`))
+      expect(existing.status).toBe(200)
+      expect(await existing.json()).toMatchObject({ data: { id: lead.id, metadata: { interactive: false } } })
+      const context = await server.handler(new Request(`http://localhost/api/session/${lead.id}/context`))
+      expect(context.status).toBe(200)
+      expect(await context.json()).toEqual({ data: [] })
+      const missing = await server.handler(
+        new Request("http://localhost/api/session/ses_runtime_missing/runtime/open", { method: "POST" }),
+      )
+      expect(missing.status).toBe(404)
+    } finally {
+      await server.dispose()
+    }
+  } finally {
+    if (previous === undefined) delete process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+    if (previous !== undefined) process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = previous
+  }
+}, 20_000)

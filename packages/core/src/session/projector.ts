@@ -412,8 +412,14 @@ const layer = Layer.effectDiscard(
           delivery: event.data.delivery,
           timeCreated: event.data.timestamp,
           agentTaskID: event.data.agentTask?.taskID,
+          held: event.data.held,
         })
       }),
+    )
+    yield* events.project(SessionEvent.PromptDecided, (event) =>
+      event.durable === undefined
+        ? Effect.die("Durable Session event is missing aggregate sequence")
+        : SessionInput.projectDecided(db, { ...event.data, seq: event.durable.seq }),
     )
     yield* events.project(SessionEvent.AgentTask.Reserved, (event) =>
       SessionAgentTask.projectReserved(db, event.data.task, event.data.receipt, event.data.sessionID),
@@ -437,6 +443,7 @@ const layer = Layer.effectDiscard(
             sessionID: event.data.sessionID,
             childID: event.data.childID,
             notification: event.data.notification,
+            worktree: event.data.worktree,
             seq: event.durable.seq,
           }),
     )
@@ -450,6 +457,7 @@ const layer = Layer.effectDiscard(
       ),
     )
     yield* events.project(SessionEvent.ContextUpdated, (event) => run(db, event))
+    yield* events.project(SessionEvent.MessageCopied, (event) => run(db, event))
     yield* events.project(SessionEvent.Synthetic, (event) => run(db, event))
     yield* events.project(SessionEvent.ContentReplacement, (event) => run(db, event))
     yield* events.project(SessionEvent.Shell.Started, (event) => run(db, event))

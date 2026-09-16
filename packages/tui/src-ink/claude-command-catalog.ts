@@ -20,7 +20,27 @@ type StaticCommand = {
 const COMMANDS: StaticCommand[] = [
   { type: "local-jsx", name: "add-dir", description: "Add a new working directory", argumentHint: "<path>" },
   { type: "local-jsx", name: "agents", description: "Manage agent configurations" },
-  { type: "local-jsx", name: "branch", aliases: ["fork"], description: "Create a branch of the current conversation at this point", argumentHint: "[name]" },
+  { type: "local-jsx", name: "teams", description: "View and message this session's teammates" },
+  {
+    type: "local-jsx",
+    name: "branch",
+    description: "Create a branch of the current conversation at this point",
+    argumentHint: "[name]",
+  },
+  {
+    type: "local-jsx",
+    name: "fork",
+    description: "Fork the conversation into an independent background session",
+    argumentHint: "[task]",
+  },
+  {
+    type: "local-jsx",
+    name: "subtask",
+    description: "Run a foreground subagent with the current conversation context",
+    argumentHint: "task",
+  },
+  { type: "local-jsx", name: "bg", aliases: ["background"], description: "Continue this session in Agent View" },
+  { type: "local-jsx", name: "stop", description: "Stop the current session's work" },
   { type: "local-jsx", name: "btw", description: "Ask a quick side question without interrupting the main conversation", argumentHint: "<question>" },
   { type: "local", name: "clear", aliases: ["reset", "new"], description: "Clear conversation history and free up context" },
   { type: "local-jsx", name: "color", description: "Set the prompt bar color for this session", argumentHint: "<color|default>" },

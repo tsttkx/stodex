@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "152b0cb6-d48d-4e94-9a9d-817ff076c970",
+  "id": "114a2d1c-9b55-4da8-a934-9768f6a1606d",
   "prevIds": [
-    "f14a9b18-8207-487e-a3d3-227e629ba9ad"
+    "152b0cb6-d48d-4e94-9a9d-817ff076c970"
   ],
   "ddl": [
     {
@@ -1117,6 +1117,16 @@
       "default": null,
       "generated": null,
       "name": "cancelled_seq",
+      "entityType": "columns",
+      "table": "session_input"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "held",
       "entityType": "columns",
       "table": "session_input"
     },

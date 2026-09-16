@@ -6,6 +6,7 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { QuestionV2 } from "@opencode-ai/core/question"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { testEffect } from "./lib/effect"
+import { TestClock } from "effect/testing"
 
 const questions = AppNodeBuilder.build(LayerNode.group([EventV2.node, QuestionV2.node]))
 const it = testEffect(questions)
@@ -34,6 +35,62 @@ const waitForAsk = Effect.fn("QuestionV2Test.waitForAsk")(function* (
 })
 
 describe("QuestionV2", () => {
+  it.effect("publishes rejection when a real approval expires and clears its UI request", () =>
+    Effect.gen(function* () {
+      const service = yield* QuestionV2.Service
+      const events = yield* EventV2.Service
+      const published: EventV2.Payload[] = []
+      const asked = yield* Deferred.make<void>()
+      const unsubscribe = yield* events.listen((event) =>
+        Effect.gen(function* () {
+          if (!event.type.startsWith("question.v2.")) return
+          published.push(event)
+          if (event.type === QuestionV2.Event.Asked.type) yield* Deferred.succeed(asked, undefined)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const fiber = yield* service
+        .ask({ sessionID, questions: [question] })
+        .pipe(Effect.timeoutOption("1 second"), Effect.forkScoped)
+      yield* Deferred.await(asked)
+      yield* TestClock.adjust("1 second")
+      expect((yield* Fiber.join(fiber)).valueOrUndefined).toBeUndefined()
+      expect(yield* service.list()).toEqual([])
+      expect(published.map((event) => event.type)).toEqual([
+        QuestionV2.Event.Asked.type,
+        QuestionV2.Event.Rejected.type,
+      ])
+    }),
+  )
+
+  it.effect("does not overwrite a committed reply when approval interruption races delivery", () =>
+    Effect.gen(function* () {
+      const service = yield* QuestionV2.Service
+      const events = yield* EventV2.Service
+      const replied = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const rejected: EventV2.Payload[] = []
+      const unsubscribe = yield* events.listen((event) =>
+        Effect.gen(function* () {
+          if (event.type === QuestionV2.Event.Rejected.type) rejected.push(event)
+          if (event.type !== QuestionV2.Event.Replied.type) return
+          yield* Deferred.succeed(replied, undefined)
+          yield* Deferred.await(release)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const pending = yield* waitForAsk(service, { sessionID, questions: [question] })
+      const reply = yield* service.reply({ requestID: pending.request.id, answers: [["One"]] }).pipe(Effect.forkScoped)
+      yield* Deferred.await(replied)
+      const cancel = yield* Fiber.interrupt(pending.fiber).pipe(Effect.forkScoped)
+      expect(rejected).toHaveLength(0)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(reply)
+      yield* Fiber.join(cancel)
+      expect(rejected).toHaveLength(0)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
   it.effect("publishes lifecycle events and settles a pending reply", () =>
     Effect.gen(function* () {
       const service = yield* QuestionV2.Service

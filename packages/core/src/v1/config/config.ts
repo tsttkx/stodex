@@ -6,6 +6,7 @@ import { ConfigExperimental } from "../../config/experimental"
 import { ConfigModelAPI } from "../../config/model-api"
 import { ConfigReference } from "../../config/reference"
 import { ConfigAgentV1 } from "./agent"
+import { ConfigMCP } from "../../config/mcp"
 import { ConfigAttachmentV1 } from "./attachment"
 import { ConfigCommandV1 } from "./command"
 import { ConfigFormatterV1 } from "./formatter"
@@ -142,6 +143,9 @@ export const Info = Schema.Struct({
   mcp: Schema.optional(
     Schema.Record(Schema.String, Schema.Union([ConfigMCPV1.Info, Schema.Struct({ enabled: Schema.Boolean })])),
   ).annotate({ description: "MCP (Model Context Protocol) server configurations" }),
+  allowedMcpServers: Schema.mutable(Schema.Array(ConfigMCP.PolicyEntry)).pipe(Schema.optional),
+  deniedMcpServers: Schema.mutable(Schema.Array(ConfigMCP.PolicyEntry)).pipe(Schema.optional),
+  allowManagedMcpServersOnly: Schema.Boolean.pipe(Schema.optional),
   formatter: Schema.optional(ConfigFormatterV1.Info).annotate({
     description:
       "Enable or configure formatters. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides.",

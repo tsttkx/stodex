@@ -19,6 +19,7 @@ import type { BackgroundJob } from "../background-job"
 export type ExecuteInput = {
   readonly sessionID: SessionSchema.ID
   readonly agent: AgentV2.ID
+  readonly model?: Tool.Context["model"]
   readonly assistantMessageID: SessionMessage.ID
   readonly call: ToolCall
   readonly definitions?: ReadonlyArray<ToolDefinition>
@@ -28,6 +29,8 @@ export type ExecuteInput = {
   readonly onMonitorEvent?: (event: MonitorEvent) => Effect.Effect<void>
   readonly isMainConversation?: boolean
   readonly subagentPolicy?: Tool.Context["subagentPolicy"]
+  readonly agentSource?: Tool.Context["agentSource"]
+  readonly permissionSource?: Tool.Context["permissionSource"]
   readonly spawnAgent?: (input: SpawnInput) => Effect.Effect<SpawnResult, unknown>
   readonly sendAgentMessage?: Tool.Context["sendAgentMessage"]
   readonly sendTeamMessage?: Tool.Context["sendTeamMessage"]
@@ -45,6 +48,7 @@ export interface Interface {
 }
 
 export interface Materialization {
+  readonly aliases?: ReadonlyMap<string, ReadonlyArray<string>>
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly settle: (input: ExecuteInput) => Effect.Effect<Settlement, ToolOutputStore.Error>
 }
@@ -52,6 +56,7 @@ export interface Materialization {
 /** Claude AgentTool removes recursive/control tools from child-agent adverts. */
 export function without(materialization: Materialization, names: ReadonlySet<string>): Materialization {
   return {
+    ...materialization,
     definitions: materialization.definitions.filter((definition) => !names.has(definition.name)),
     settle: (input) =>
       names.has(input.call.name)
@@ -97,15 +102,18 @@ const registryLayer = Layer.effect(
       const pending = yield* settle(registration.tool, input.call, {
         sessionID: input.sessionID,
         agent: input.agent,
+        model: input.model,
         assistantMessageID: input.assistantMessageID,
         toolCallID: input.call.id,
         tools: input.definitions ?? definitions,
         skills: input.skills,
         ...(input.onProgress ? { onProgress: input.onProgress } : {}),
-          onBackgroundTask: input.onBackgroundTask,
-          onMonitorEvent: input.onMonitorEvent,
+        onBackgroundTask: input.onBackgroundTask,
+        onMonitorEvent: input.onMonitorEvent,
         isMainConversation: input.isMainConversation,
         spawnAgent: input.spawnAgent,
+        agentSource: input.agentSource,
+        permissionSource: input.permissionSource,
         sendAgentMessage: input.sendAgentMessage,
         sendTeamMessage: input.sendTeamMessage,
         interruptSession: input.interruptSession,
@@ -152,6 +160,7 @@ const registryLayer = Layer.effect(
         if (!isVisible(permission(registration.tool, name), permissions)) sorted.delete(name)
       const definitions = Array.from(sorted, ([name, registration]) => definition(name, registration.tool))
       return {
+        aliases: new Map(Array.from(sorted, ([name, registration]) => [name, Tool.aliases(registration.tool)])),
         definitions,
         settle: (input: ExecuteInput) => {
           const registration = sorted.get(input.call.name)

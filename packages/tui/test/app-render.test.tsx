@@ -32,6 +32,992 @@ async function waitFor(check: () => boolean, timeoutMs = 4000) {
   throw new Error(`Timed out after ${timeoutMs}ms`)
 }
 
+test("Team footer keeps idle peers while work runs, expands collapsed rows and hides only after the panel is idle", async () => {
+  const now = Date.now()
+  const root = { ...session("team-idle-root", "IDLE_LEAD"), agent: "general" }
+  const children = Array.from({ length: 6 }, (_, i) => ({
+    ...session("team-idle-" + i, "TEAM_UNIT_" + i, root.id),
+    time: { created: now - 90000, updated: now - 60000 },
+  }))
+  const team = {
+    name: "idle-team",
+    leadSessionID: root.id,
+    leadAgentId: "lead",
+    createdAt: now,
+    members: children.map((child, i) => ({
+      name: "peer-" + i,
+      agentId: "member-" + i,
+      agentType: "general",
+      sessionID: child.id,
+      cwd: "D:/techCode",
+      joinedAt: now - 90000,
+      status: i === 5 ? ("active" as const) : ("idle" as const),
+    })),
+  }
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/teams") return Response.json([team])
+      if (pathname === "/session") return Response.json([root, ...children])
+      if (pathname === "/session/status")
+        return Response.json({ [root.id]: { type: "idle" }, [children[5]!.id]: { type: "busy" } })
+      if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "IDLE_ROSTER_TEST")])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("2idleagents") && frame.includes("peer-5"))
+    expect(buildTaskViewModel(harness.appState()!, now, undefined, undefined, undefined, [team]).agents).toHaveLength(6)
+    for (let i = 0; i < 6; i++) {
+      harness.stdin.write("\x1b[B")
+      await Bun.sleep(40)
+    }
+    await waitForFrame(harness, (frame) => frame.includes("❯2idleagents"))
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("peer-3") && frame.includes("peer-4") && !frame.includes("2idleagents"),
+    )
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, (frame) => frame.includes("2idleagents"))
+    const state = harness.appState()!
+    const idle = {
+      ...state,
+      status: {},
+      sessions: state.sessions.map((item) =>
+        item.id === children[5]!.id ? { ...item, time: { ...item.time, updated: now } } : item,
+      ),
+    }
+    const roster = { ...team, members: team.members.map((member) => ({ ...member, status: "idle" as const })) }
+    expect(buildTaskViewModel(idle, now + 29000, undefined, undefined, undefined, [roster]).agents).toHaveLength(6)
+    expect(buildTaskViewModel(idle, now + 31000, undefined, undefined, undefined, [roster]).agents).toHaveLength(0)
+    expect(
+      buildTaskViewModel(idle, now + 31000, undefined, undefined, children[0]!.id, [roster]).agents.map(
+        (item) => item.id,
+      ),
+    ).toEqual([children[0]!.id])
+    expect(
+      buildTaskViewModel(state, now, undefined, undefined, undefined, [{ ...team, leadSessionID: "another-root" }])
+        .agents,
+    ).toHaveLength(0)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
+test("Team panel opens the real member transcript, messages its Session and interrupts only that member", async () => {
+  const now = Date.now()
+  const root = { ...session("team-ui-root", "TEAM_LEAD"), agent: "general", model: { providerID: "test", id: "model" } }
+  const child = {
+    ...session("team-ui-child", "TEAM_WORKER", root.id, undefined, "explore"),
+    model: { providerID: "test", id: "model" },
+    time: { created: now - 60000, updated: now - 60000 },
+    permission: [{ permission: "bash", pattern: "rm *", action: "deny" as const }],
+    metadata: { teamTaskBinding: { leadSessionID: root.id, teamName: "ui-team", listID: "ui-team" } },
+  }
+  const team = {
+    name: "ui-team",
+    leadSessionID: root.id,
+    leadAgentId: "lead",
+    createdAt: now,
+    members: [
+      {
+        name: "team-lead",
+        agentId: "lead",
+        agentType: "general",
+        sessionID: root.id,
+        cwd: "D:/techCode",
+        joinedAt: now,
+        status: "active",
+      },
+      {
+        name: "evidence-worker",
+        agentId: "member",
+        agentType: "explore",
+        sessionID: child.id,
+        cwd: "D:/techCode",
+        joinedAt: now - 60000,
+        status: "active",
+      },
+    ],
+  }
+  const requests: Request[] = []
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      requests.push(value.clone())
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/teams") return Response.json([team])
+      if (pathname === "/session") return Response.json([root, child])
+      if (pathname === "/session/status")
+        return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+      if (pathname === `/session/${child.id}` && value.method === "PATCH") {
+        Object.assign(child, await value.json())
+        return Response.json(child)
+      }
+      if (pathname === `/session/${child.id}`) return Response.json(child)
+      if (pathname === `/session/${root.id}/message`)
+        return Response.json([userMessage(root.id, "LEAD_ORIGINAL_PROMPT")])
+      if (pathname === `/session/${child.id}/message`)
+        return Response.json([
+          userMessage(child.id, "MEMBER_INITIAL_TASK"),
+          assistantMessage(child.id, "TEAM_REAL_TRANSCRIPT", 10, 2, 0),
+        ])
+      if (pathname === `/api/session/${child.id}/prompt`)
+        return Response.json({ data: { sessionID: child.id, id: "msg-team-ui" } })
+      if (pathname === `/api/session/${child.id}/interrupt`) return new Response(null, { status: 204 })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("evidence-worker"))
+    harness.stdin.write("/teams")
+    await Bun.sleep(120)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("ui-team") && frame.includes("Enteropen"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Entertranscript/message"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("TEAM_REAL_TRANSCRIPT"))
+    expect(harness.appState()?.sessionID).toBe(root.id)
+    await waitForFrame(harness, (frame) => frame.includes("manualmodeon"))
+    const rootUpdates = requests.filter(
+      (request) => request.method === "PATCH" && request.url.endsWith(`/session/${root.id}`),
+    ).length
+    harness.stdin.write("\x1b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("accepteditson"))
+    await waitFor(() =>
+      requests.some((request) => request.method === "PATCH" && request.url.endsWith(`/session/${child.id}`)),
+    )
+    expect(harness.appState()?.permissionMode).toBe("default")
+    harness.stdin.write("\x1b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("planmodeon"))
+    await waitFor(
+      () =>
+        requests.filter((request) => request.method === "PATCH" && request.url.endsWith(`/session/${child.id}`))
+          .length === 2,
+    )
+    const policy = await requests
+      .filter((request) => request.method === "PATCH" && request.url.endsWith(`/session/${child.id}`))
+      .at(-1)!
+      .json()
+    expect(policy.metadata.permissionMode).toBe("plan")
+    expect(policy.permission).toContainEqual({ permission: "bash", pattern: "rm *", action: "deny" })
+    expect(policy.permission).toContainEqual({ permission: "edit", pattern: "*", action: "deny", origin: "mode" })
+    expect(
+      requests.filter((request) => request.method === "PATCH" && request.url.endsWith(`/session/${root.id}`)),
+    ).toHaveLength(rootUpdates)
+    harness.stdin.write("DIRECT_MEMBER_FOLLOWUP")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => requests.some((request) => request.url.endsWith(`/api/session/${child.id}/prompt`)))
+    const prompt = requests.find((request) => request.url.endsWith(`/api/session/${child.id}/prompt`))!
+    expect((await prompt.json()).prompt.text).toBe("DIRECT_MEMBER_FOLLOWUP")
+    expect(
+      requests.filter((request) => request.method === "POST" && request.url.endsWith(`/api/session/${root.id}/prompt`)),
+    ).toHaveLength(0)
+    harness.stdin.write("\x1b")
+    await waitFor(() => requests.some((request) => request.url.endsWith(`/api/session/${child.id}/interrupt`)))
+    expect(
+      requests.filter(
+        (request) => request.method === "POST" && request.url.endsWith(`/api/session/${root.id}/interrupt`),
+      ),
+    ).toHaveLength(0)
+    harness.stdin.write("\x1b[D")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("LEAD_ORIGINAL_PROMPT") && !frame.includes("TEAM_REAL_TRANSCRIPT"),
+    )
+    harness.stdin.write("\x1b[1;2B")
+    await waitForFrame(harness, (frame) => frame.includes("TEAM_REAL_TRANSCRIPT"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
+test("Agent View keyboard owns selection, scrolling, peek, editing, pin and rename", async () => {
+  const fallback = agentsFetch()
+  const items = Array.from({ length: 22 }, (_, i) => ({
+    sessionID: `ses_view_${i}`,
+    title: `LOCAL_AGENT_${i}`,
+    directory: `D:/project-${i}`,
+    sourceDirectory: "D:/project",
+    status: "working",
+    pinned: false,
+    connected: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }))
+  const replies: Array<{ path: string; body: Record<string, unknown> }> = []
+  const attached: string[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    rows: 12,
+    navigateSession: async (id) => {
+      attached.push(id)
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: items })
+      const item = items.find((item) => pathname.includes(item.sessionID + "/") || pathname.endsWith(item.sessionID))
+      if (item && pathname.endsWith("/peek"))
+        return Response.json({
+          data: {
+            info: item,
+            text: `OUTPUT_${item.sessionID}\n` + Array.from({ length: 30 }, (_, i) => `LINE_${i}`).join("\n"),
+          },
+        })
+      if (item && value.method === "PATCH") {
+        Object.assign(item, await value.json())
+        return new Response(null, { status: 204 })
+      }
+      if (pathname.endsWith("/reply")) {
+        replies.push({ path: pathname, body: await value.json() })
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("LOCAL_AGENT_0"))
+    for (let i = 0; i < 15; i++) {
+      harness.stdin.write("\x1b[B")
+      await Bun.sleep(25)
+    }
+    await waitForFrame(harness, (frame) => frame.includes("❯◌LOCAL_AGENT_15"))
+    harness.stdin.write(" ")
+    await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_15"))
+    harness.stdin.write("\x1b[6~")
+    await waitForFrame(harness, (frame) => frame.includes("LINE_8") && !frame.includes("OUTPUT_ses_view_15"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_16"))
+    harness.stdin.write("hello teammate")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitFor(() => replies.length === 1)
+    expect(replies[0]!.path).toBe("/api/agent-view/ses_view_16/reply")
+    expect(replies[0]!.body.text).toBe("hello teammate")
+    await Bun.sleep(100)
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, (frame) => frame.includes("Spacepeek"))
+    harness.stdin.write("\x14")
+    await waitFor(() => items[16]!.pinned)
+    await Bun.sleep(100)
+    harness.stdin.write("\x12")
+    await waitForFrame(harness, (frame) => frame.includes("Enterrename"))
+    harness.stdin.write("\x15")
+    await Bun.sleep(50)
+    harness.stdin.write("RENAMED_AGENT")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitFor(() => items[16]!.title === "RENAMED_AGENT")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => attached.length === 1)
+    expect(attached).toEqual(["ses_view_16"])
+  } finally {
+    harness.instance.unmount()
+  }
+}, 15000)
+
+test("Agent View retries failed dispatch with the same admission and clears recovered refresh errors", async () => {
+  const fallback = agentsFetch()
+  const dispatches: Array<{ sessionID: string; messageID: string; prompt: string }> = []
+  let lists = 0
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view" && value.method === "GET") {
+        lists++
+        return lists === 1
+          ? Response.json({ message: "REFRESH_TEMPORARY" }, { status: 500 })
+          : Response.json({ data: [] })
+      }
+      if (pathname === "/api/agent-view" && value.method === "POST") {
+        dispatches.push(await value.json())
+        if (dispatches.length === 1) return Response.json({ message: "DISPATCH_TEMPORARY" }, { status: 500 })
+        return Response.json({ data: { sessionID: dispatches.at(-1)!.sessionID, title: "Started" } })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("REFRESH_TEMPORARY"))
+    await waitForFrame(harness, (frame) => lists > 1 && !frame.includes("REFRESH_TEMPORARY"))
+    harness.stdin.write("EXACT_DISPATCH_RETRY")
+    await Bun.sleep(80)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("DISPATCH_TEMPORARY"))
+    harness.stdin.write("\r")
+    await waitFor(() => dispatches.length === 2)
+    expect(dispatches[1]).toEqual(dispatches[0])
+  } finally {
+    harness.instance.unmount()
+  }
+}, 12000)
+
+test("Agent View pending approvals call the real answer endpoint, while yes remains a normal reply", async () => {
+  const fallback = agentsFetch()
+  const item = {
+    sessionID: "ses_review_root",
+    title: "APPROVAL_WORKER",
+    directory: "D:/review",
+    sourceDirectory: "D:/review",
+    status: "needs_input",
+    pinned: false,
+    connected: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const requests = {
+    permissions: [
+      {
+        id: "permission-child",
+        sessionID: "ses_review_child",
+        action: "Bash",
+        resources: ["git status"],
+        save: ["git *"],
+      },
+    ],
+    questions: [
+      {
+        id: "question-child",
+        sessionID: "ses_review_child",
+        questions: [
+          {
+            header: "Parts",
+            question: "SELECT_REVIEW_PARTS",
+            multiple: true,
+            custom: false,
+            options: [
+              { label: "API", description: "Review API" },
+              { label: "UI", description: "Review UI" },
+            ],
+          },
+          {
+            header: "Depth",
+            question: "SELECT_REVIEW_DEPTH",
+            custom: false,
+            options: [
+              { label: "Thorough", description: "Inspect deeply" },
+              { label: "Brief", description: "Summarize" },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const answered: unknown[] = []
+  const replied: unknown[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+      if (pathname.endsWith("/peek")) return Response.json({ data: { info: item, text: "REVIEW_OUTPUT", requests } })
+      if (pathname.endsWith("/reply")) {
+        replied.push(await value.json())
+        return new Response(null, { status: 204 })
+      }
+      if (pathname.endsWith("/answer")) {
+        const body = (await value.json()) as { answer: { kind: string } }
+        answered.push(body.answer)
+        if (body.answer.kind === "permission") requests.permissions = []
+        if (body.answer.kind === "question") requests.questions = []
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("APPROVAL_WORKER"))
+    harness.stdin.write(" ")
+    await waitForFrame(harness, (frame) => frame.includes("Tabreviewpendingrequests"))
+    harness.stdin.write("yes")
+    await Bun.sleep(70)
+    harness.stdin.write("\r")
+    await waitFor(() => replied.length === 1)
+    expect(answered).toHaveLength(0)
+    await Bun.sleep(100)
+    harness.stdin.write("\t")
+    await waitForFrame(harness, (frame) => frame.includes("Allowonce") && frame.includes("gitstatus"))
+    harness.stdin.write("\r")
+    await waitFor(() => answered.length === 1)
+    expect(answered[0]).toEqual({ kind: "permission", requestID: "permission-child", reply: "once" })
+    await Bun.sleep(150)
+    harness.stdin.write("\t")
+    await waitForFrame(harness, (frame) => frame.includes("Question1of2"))
+    harness.stdin.write(" ")
+    await Bun.sleep(50)
+    harness.stdin.write("\x1b[B")
+    await Bun.sleep(50)
+    harness.stdin.write(" ")
+    await Bun.sleep(50)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("SELECT_REVIEW_DEPTH"))
+    harness.stdin.write("\r")
+    await waitFor(() => answered.length === 2)
+    expect(answered[1]).toEqual({
+      kind: "question",
+      requestID: "question-child",
+      answers: [["API", "UI"], ["Thorough"]],
+    })
+    expect(replied).toHaveLength(1)
+  } finally {
+    harness.instance.unmount()
+  }
+}, 15000)
+
+test("Agent View retries a failed stop before arming removal and Escape cancels deletion", async () => {
+  const fallback = agentsFetch()
+  const item = {
+    sessionID: "ses_stop",
+    title: "STOP_RETRY_WORKER",
+    directory: "D:/review",
+    sourceDirectory: "D:/review",
+    status: "failed",
+    pinned: false,
+    connected: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const deleted: unknown[] = []
+  let stops = 0
+  let exits = 0
+  const harness = renderTestApp({
+    args: { agentView: true },
+    onExit: () => {
+      exits++
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: deleted.length ? [] : [item] })
+      if (pathname.endsWith("/stop")) {
+        stops++
+        if (stops === 1) return Response.json({ message: "STOP_UNAVAILABLE" }, { status: 500 })
+        return new Response(null, { status: 204 })
+      }
+      if (value.method === "PATCH") {
+        deleted.push(await value.json())
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("STOP_RETRY_WORKER"))
+    harness.stdin.write("\x18")
+    await waitForFrame(harness, (frame) => frame.includes("STOP_UNAVAILABLE") && !frame.includes("Connecting…"))
+    expect(deleted).toHaveLength(0)
+    harness.stdin.write("\x18")
+    await waitFor(() => stops === 2)
+    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, (frame) => !frame.includes("againtoremovethissession"))
+    expect(exits).toBe(0)
+    expect(deleted).toHaveLength(0)
+    harness.stdin.write("\x18")
+    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    harness.stdin.write("\x18")
+    await waitFor(() => deleted.length === 1)
+    expect(stops).toBe(3)
+    expect(deleted).toEqual([{ removed: true }])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent View starts the removal window after a slow stop completes", async () => {
+  const fallback = agentsFetch()
+  const stopped = Promise.withResolvers<void>()
+  const item = {
+    sessionID: "ses_slow_stop",
+    title: "SLOW_STOP_WORKER",
+    directory: "D:/review",
+    sourceDirectory: "D:/review",
+    status: "working",
+    pinned: false,
+    connected: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const operations: string[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: operations.includes("removed") ? [] : [item] })
+      if (pathname.endsWith("/stop")) {
+        operations.push("stop")
+        await stopped.promise
+        operations.push("stopped")
+        item.status = "stopped"
+        return new Response(null, { status: 204 })
+      }
+      if (value.method === "PATCH") {
+        expect(await value.json()).toEqual({ removed: true })
+        operations.push("removed")
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("SLOW_STOP_WORKER"))
+    harness.stdin.write("\x18")
+    await waitFor(() => operations.length === 1)
+    // Exercise the real two-second confirmation lifetime while stop is still pending.
+    await Bun.sleep(2200)
+    expect(operations).toEqual(["stop"])
+    stopped.resolve()
+    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    harness.stdin.write("\x18")
+    await waitFor(() => operations.includes("removed"))
+    expect(operations).toEqual(["stop", "stopped", "removed"])
+  } finally {
+    stopped.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
+
+test("Agent View new root connect failure retries the same ID without executing on the previous host", async () => {
+  const old = session("ses_original_host", "Original host")
+  const created = session("ses_new_host", "Created root")
+  const fallback = agentsFetch()
+  const navigation: string[] = []
+  const requests: string[] = []
+  let creates = 0
+  const harness = renderTestApp({
+    args: { sessionID: old.id },
+    trackActions: true,
+    trackState: true,
+    navigateSession: async (id) => {
+      navigation.push(id)
+      if (navigation.length === 1) throw new Error("CONNECT_RETRY")
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      requests.push(`${value.method} ${pathname}`)
+      if (pathname === "/session" && value.method === "POST") {
+        creates++
+        return Response.json(created)
+      }
+      if (pathname === "/session") return Response.json([old])
+      if (pathname === `/session/${old.id}`) return Response.json(old)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !!harness.appActions() && !harness.appState()?.loading)
+    harness.appActions()!.newSession()
+    await harness.appActions()!.send("HOST_RETRY_PROMPT")
+    await waitFor(() => harness.appState()?.sessionID === created.id)
+    expect(harness.appState()?.sessionID).toBe(created.id)
+    await harness.appActions()!.send("HOST_RETRY_PROMPT")
+    expect(creates).toBe(1)
+    expect(navigation).toEqual([created.id, created.id])
+    expect(
+      requests.filter((entry) => entry.startsWith("POST ") && entry.includes(`/api/session/${created.id}`)),
+    ).toEqual([])
+  } finally {
+    harness.instance.unmount()
+  }
+})
+
+test("Agent View new goal uses the target host before navigating", async () => {
+  const old = session("ses_goal_old", "Original host")
+  const created = session("ses_goal_new", "New goal root")
+  const fallback = agentsFetch()
+  const targetRequests: string[] = []
+  const sourceRequests: string[] = []
+  const navigation: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      targetRequests.push(new URL(request.url).pathname)
+      if (request.url.endsWith("/goal"))
+        return Response.json({ goal: null, message: "Goal admitted", shouldQuery: true, needsConfirmation: false })
+      return new Response(null, { status: 204 })
+    },
+  })
+  const harness = renderTestApp({
+    args: { sessionID: old.id },
+    trackActions: true,
+    trackState: true,
+    host: { connect: async () => ({ url: server.url.toString(), headers: {} }), release: async () => {} },
+    navigateSession: async (id) => {
+      navigation.push(id)
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      sourceRequests.push(`${value.method} ${pathname}`)
+      if (pathname === "/session" && value.method === "POST") return Response.json(created)
+      if (pathname === "/session") return Response.json([old])
+      if (pathname === `/session/${old.id}`) return Response.json(old)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !!harness.appActions() && !harness.appState()?.loading)
+    harness.appActions()!.newSession()
+    const result = await harness.appActions()!.goalCommand("Implement the requested feature")
+    expect(result.message).toBe("Goal admitted")
+    expect(targetRequests).toEqual([`/api/session/${created.id}/runtime/open`, `/session/${created.id}/goal`])
+    expect(sourceRequests.filter((entry) => entry.startsWith("POST ") && entry.includes(created.id))).toEqual([])
+    expect(navigation).toEqual([created.id])
+  } finally {
+    harness.instance.unmount()
+    await server.stop(true)
+  }
+})
+
+test.each([false, true])("Agent View /stop preserves the actual owner for background=%s", async (background) => {
+  const current = session("ses_stop_command", "Stop owner", undefined, { agentView: { background } })
+  const fallback = agentsFetch()
+  const stopped: string[] = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "STOP_OWNER_HISTORY")])
+      if (pathname.endsWith("/stop") || pathname.endsWith("/interrupt")) {
+        stopped.push(pathname)
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("STOP_OWNER_HISTORY"))
+    for (const character of "/stop") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => stopped.length === 1)
+    expect(stopped).toEqual([
+      background ? `/api/agent-view/${current.id}/stop` : `/api/session/${current.id}/interrupt`,
+    ])
+  } finally {
+    harness.instance.unmount()
+  }
+})
+
+test.each(["/fork", "/subtask"])("Agent View %s uses the corresponding native admission", async (command) => {
+  const current = session("ses_fork_command", "Fork owner")
+  const fallback = agentsFetch()
+  const requests: Array<{ path: string; body: unknown }> = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    host: { connect: async () => ({ url: "http://never-connect.invalid", headers: {} }), release: async () => {} },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "FORK_OWNER_HISTORY")])
+      if (pathname.endsWith("/fork") || pathname.endsWith("/prompt")) {
+        requests.push({ path: pathname, body: await value.json() })
+        return pathname.endsWith("/fork")
+          ? Response.json({ data: { sessionID: "ses_copy", title: "Copied task" } })
+          : new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("FORK_OWNER_HISTORY"))
+    for (const character of `${command} inspect context`) harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => requests.length === 1)
+    if (command === "/fork") {
+      expect(requests[0]!.path).toBe(`/api/agent-view/${current.id}/fork`)
+      expect(requests[0]!.body).toMatchObject({ prompt: "inspect context" })
+    } else {
+      expect(requests[0]!.path).toBe(`/api/session/${current.id}/prompt`)
+      expect(requests[0]!.body).toMatchObject({
+        prompt: {
+          execution: { interactive: true },
+          subtask: { agent: "fork", prompt: "inspect context", command: "subtask" },
+        },
+      })
+    }
+  } finally {
+    harness.instance.unmount()
+  }
+})
+
+test("Agent View /bg detaches its lease and Escape reattaches without closing the runtime", async () => {
+  const current = session("ses_background_owner", "Background owner")
+  const item = {
+    sessionID: current.id,
+    title: current.title,
+    directory: current.directory,
+    sourceDirectory: current.directory,
+    status: "working",
+    pinned: false,
+    connected: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const fallback = agentsFetch()
+  const leases: string[] = []
+  const closed: string[] = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    host: {
+      connect: async (id) => {
+        leases.push(`attach:${id}`)
+        return { url: "http://same-host.invalid", headers: {} }
+      },
+      release: async (id) => {
+        leases.push(`detach:${id}`)
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "BACKGROUND_OWNER_HISTORY")])
+      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+      if (pathname.endsWith("/background")) return Response.json({ data: item })
+      if (pathname.endsWith("/runtime/close")) closed.push(pathname)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
+    for (const character of "/bg") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("AgentView") && frame.includes("Backgroundowner"))
+    expect(leases).toEqual([`detach:${current.id}`])
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
+    expect(leases).toEqual([`detach:${current.id}`, `attach:${current.id}`])
+    expect(closed).toEqual([])
+  } finally {
+    harness.instance.unmount()
+  }
+})
+
+test("Agent View held inbound input never starts an optimistic busy turn", async () => {
+  const current = session("ses_inbound_hold", "Held input")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "HELD_INPUT_HISTORY")])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("HELD_INPUT_HISTORY"))
+    emit({
+      directory: current.directory,
+      payload: {
+        type: "session.next.prompt.admitted",
+        properties: {
+          sessionID: current.id,
+          timestamp: Date.now(),
+          messageID: "msg_hold_input",
+          prompt: { text: "UNAPPROVED_MESSAGE" },
+          delivery: "steer",
+          held: true,
+        },
+      },
+    })
+    await Bun.sleep(100)
+    expect(harness.appState()?.pendingInputs[current.id] ?? []).toEqual([])
+    expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+    emit({
+      directory: current.directory,
+      payload: {
+        type: "session.next.prompt.decided",
+        properties: {
+          sessionID: current.id,
+          timestamp: Date.now(),
+          messageID: "msg_hold_input",
+          decision: "cancel",
+        },
+      },
+    })
+    await Bun.sleep(100)
+    expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+  } finally {
+    harness.instance.unmount()
+  }
+})
+
+test.each([false, true])(
+  "runtime lifecycle: real /exit waits for close and permits retry after failure: %s",
+  async (fail) => {
+    const current = session("runtime-exit", "Runtime exit")
+    const pending = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    const requests: string[] = []
+    const exits: string[] = []
+    const closePath = `POST /api/session/${current.id}/runtime/close`
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      onExit: () => exits.push("exit"),
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        requests.push(`${value.method} ${pathname}`)
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "RUNTIME_EXIT_HISTORY")])
+        if (pathname === `/api/session/${current.id}/runtime/open`) return new Response(null, { status: 204 })
+        if (pathname === `/api/session/${current.id}/runtime/close`)
+          return requests.filter((item) => item === closePath).length === 1
+            ? pending.promise
+            : new Response(null, { status: 204 })
+        return fallback(value)
+      },
+    })
+    const exit = () => {
+      for (const character of "/exit") harness.stdin.write(character)
+      harness.stdin.write("\r")
+    }
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("RUNTIME_EXIT_HISTORY"))
+      expect(requests.filter((item) => item.endsWith("/runtime/open"))).toEqual([
+        `POST /api/session/${current.id}/runtime/open`,
+      ])
+      exit()
+      await waitFor(() => requests.includes(closePath))
+      expect(exits).toEqual([])
+      exit()
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      expect(requests.filter((item) => item === closePath)).toHaveLength(1)
+      expect(exits).toEqual([])
+      pending.resolve(
+        fail
+          ? Response.json({ message: "Runtime still settling" }, { status: 503 })
+          : new Response(null, { status: 204 }),
+      )
+      if (fail) {
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes("Failedtocloseagentruntime:") && frame.includes("Runtimestillsettling"),
+        )
+        expect(exits).toEqual([])
+        expect(harness.appState()?.sessionID).toBe(current.id)
+        exit()
+      }
+      await waitFor(() => exits.length === 1)
+      expect(requests.filter((item) => item === closePath)).toHaveLength(fail ? 2 : 1)
+      expect(requests.filter((item) => item.endsWith("/runtime/open"))).toHaveLength(1)
+    } finally {
+    pending.resolve(new Response(null, { status: 204 }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+  },
+  15_000,
+)
+
+test("runtime lifecycle: the first root prompt opens once before admission and later rendering stays attached", async () => {
+  const current = session("runtime-created", "New runtime")
+  const pending = Promise.withResolvers<Response>()
+  const fallback = agentsFetch()
+  const requests: string[] = []
+  const harness = renderTestApp({
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      requests.push(`${value.method} ${pathname}`)
+      if (pathname === "/session") return Response.json(value.method === "POST" ? current : [])
+      if (pathname === `/api/session/${current.id}/runtime/open`) return pending.promise
+      if (pathname === `/api/session/${current.id}/prompt`) return new Response(null, { status: 204 })
+      return fallback(value)
+    },
+  })
+  const send = (input: string) => {
+    for (const character of input) harness.stdin.write(character)
+    harness.stdin.write("\r")
+  }
+  try {
+    await waitFor(() => (harness.appState()?.models.length ?? 0) > 0)
+    send("FIRST_RUNTIME_PROMPT")
+    await waitFor(() => requests.some((item) => item.endsWith("/runtime/open")))
+    expect(requests).toContain("POST /session")
+    expect(requests.some((item) => item.endsWith("/prompt"))).toBe(false)
+    pending.resolve(new Response(null, { status: 204 }))
+    await waitFor(() => requests.filter((item) => item.endsWith("/prompt")).length === 1)
+    send("SECOND_RUNTIME_PROMPT")
+    await waitFor(() => requests.filter((item) => item.endsWith("/prompt")).length === 2)
+    harness.stdin.write("UNSENT_RUNTIME_DRAFT")
+    await waitForFrame(harness, (frame) => frame.includes("UNSENT_RUNTIME_DRAFT"))
+    expect(requests.filter((item) => item === "POST /session")).toHaveLength(1)
+    expect(requests.filter((item) => item.endsWith("/runtime/open"))).toEqual([
+      `POST /api/session/${current.id}/runtime/open`,
+    ])
+    expect(requests.filter((item) => item.endsWith("/runtime/close"))).toEqual([])
+  } finally {
+    pending.resolve(new Response(null, { status: 204 }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+  expect(requests.filter((item) => item.endsWith("/runtime/close"))).toEqual([])
+}, 15_000)
+
+test("runtime lifecycle: viewing an Agent and returning preserves the resumed root attachment", async () => {
+  const requests: string[] = []
+  const harness = renderChildAgentApp(1, false, false, { requests })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
+    expect(harness.appState()?.sessionID).toBe(harness.root.id)
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+    expect(requests.filter((item) => item.endsWith("/runtime/open"))).toEqual([
+      `POST /api/session/${harness.root.id}/runtime/open`,
+    ])
+    expect(requests.filter((item) => item.endsWith("/runtime/close"))).toEqual([])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("the real app tree renders the full-width CCB status line and inline slash suggestions", async () => {
   const harness = renderTestApp()
   try {
@@ -527,8 +1513,15 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
     let historyReads = 0
     let contextReads = 0
     const harness = renderTestApp({
-      args: { sessionID: current.id }, trackState: true,
-      events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler, onReconnect) => {
+          emit = handler
+          reconnect = onReconnect
+          return () => {}
+        },
+      },
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
@@ -540,7 +1533,7 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
           return Response.json({ data: history[target], cursor: {} })
         }
         if (pathname === "/config/statusline") {
-          const body = await value.json() as { input: typeof inputs[number] }
+          const body = (await value.json()) as { input: (typeof inputs)[number] }
           inputs.push(body.input)
           return Response.json({ configured: true, text: "custom usage" })
         }
@@ -624,7 +1617,8 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
       if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
       else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
     }
-  }, 15_000,
+  },
+  15_000,
 )
 
 test.each([false, true])("resumed old compaction estimates retained context once without overwriting new usage (race: %s)", async (race) => {
@@ -12887,6 +13881,7 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
 
 function renderTestApp(options?: {
   args?: TuiInput["args"]
+  onExit?: () => void
   configDirectory?: string
   fetch?: typeof fetch
   trackPermissionMode?: boolean
@@ -12898,6 +13893,8 @@ function renderTestApp(options?: {
   keybindings?: boolean
   version?: string
   onSnapshot?: TuiInput["onSnapshot"]
+  host?: TuiInput["host"]
+  navigateSession?: TuiInput["navigateSession"]
   saveSyntaxHighlightingDisabled?: TuiInput["saveSyntaxHighlightingDisabled"]
   onFrame?: (event: FrameEvent) => void
 }) {
@@ -12923,6 +13920,8 @@ function renderTestApp(options?: {
     configDirectory: options?.configDirectory,
     version: options?.version,
     onSnapshot: options?.onSnapshot,
+    host: options?.host,
+    navigateSession: options?.navigateSession,
     saveSyntaxHighlightingDisabled: options?.saveSyntaxHighlightingDisabled,
     config: TuiConfig.resolve({}, { terminalSuspend: false }),
     fetch:
@@ -12941,7 +13940,7 @@ function renderTestApp(options?: {
         {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
         {options?.trackState ? <AppStateProbe onChange={(state) => (appState = state)} /> : null}
         {options?.trackActions ? <AppActionsProbe onChange={(actions) => (appActions = actions)} /> : null}
-        <TuiApp input={input} onExit={() => {}} />
+        <TuiApp input={input} onExit={options?.onExit ?? (() => {})} />
       </AppStateProvider>
     </ClaudeAppStateProvider>
   )
@@ -14549,7 +15548,6 @@ test("automatic compact progress resets the spinner counter and preserves normal
   }
 }, 20_000)
 
-
 for (const fullscreen of ["0", "1"]) test(`automatic compact keeps restore hooks visible until the next turn in fullscreen=${fullscreen}`, async () => {
   const previous = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
@@ -14970,7 +15968,6 @@ for (const fullscreen of ["0", "1"]) for (const columns of [80, 120]) test(`hist
   }
 }, 15000)
 
-
 for (const fullscreen of ["0", "1"]) test(`goal replacement uses native confirmation and submits only after accepting in fullscreen=${fullscreen}`, async () => {
   const before = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
@@ -15016,7 +16013,6 @@ for (const fullscreen of ["0", "1"]) test(`goal replacement uses native confirma
     if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER; else process.env.CLAUDE_CODE_NO_FLICKER = before
   }
 }, 15000)
-
 
 for (const fullscreen of ["0", "1"]) test(`goal indicator and completion card match the transcript lifecycle in fullscreen=${fullscreen}`, async () => {
   const before = process.env.CLAUDE_CODE_NO_FLICKER
@@ -15102,7 +16098,6 @@ for (const enabled of [true, false]) test(`turn recap is generated after complet
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
 }, 15000)
 
-
 test("recap preferences round-trip through the native settings boundary", async () => {
   const { createSettingsBoundary } = await import("../src-ink/claude-config-panel")
   const patches: Array<{ scope: string; patch: Record<string, unknown> }> = []
@@ -15152,7 +16147,6 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
     expect(frontScreen(harness)).not.toContain("recap:")
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
 }, 15000)
-
 
 for (const fullscreen of ["0", "1"]) {
   for (const pending of ["bootstrap", "history"] as const) {

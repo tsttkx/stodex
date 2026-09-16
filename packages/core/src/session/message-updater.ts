@@ -123,6 +123,8 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
         )
       },
       "session.next.message.removed": () => Effect.void,
+      "session.next.message.copied": (event) => adapter.appendMessage(event.data.message),
+      "session.next.prompt.decided": () => Effect.void,
       "session.next.moved": () => Effect.void,
       "session.next.title.updated": () => Effect.void,
       "session.next.agent-task.reserved": () => Effect.void,

@@ -14,6 +14,7 @@ import PROMPT_REVIEW from "./template/review.txt"
 import { LegacyEvent } from "@opencode-ai/schema/legacy-event"
 import { MemoryPaths } from "@/memory/paths"
 import { StatusLine } from "@opencode-ai/core/status-line"
+import { BatchPrompt } from "@opencode-ai/core/plugin/command/batch"
 
 type State = {
   commands: Record<string, Info>
@@ -79,6 +80,13 @@ const layer = Layer.effect(
       const globalConfig = yield* config.getGlobal()
       const bridge = yield* EffectBridge.make()
       const commands: Record<string, Info> = {}
+      commands.batch = {
+        name: "batch",
+        description: BatchPrompt.description,
+        source: "command",
+        template: BatchPrompt.template,
+        hints: ["<instruction>"],
+      }
 
       commands[Default.INIT] = {
         name: Default.INIT,

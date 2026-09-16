@@ -69,7 +69,10 @@ describe("Claude command catalog source consistency", () => {
     expect(staticMetadata(commands.find((command) => command.name === "cost")!)).toEqual(staticMetadata(cost))
     expect(staticMetadata(commands.find((command) => command.name === "stats")!)).toEqual(staticMetadata(stats))
     expect(staticMetadata(commands.find((command) => command.name === "permissions")!)).toEqual(staticMetadata(permissions))
-    expect(staticMetadata(commands.find((command) => command.name === "branch")!)).toEqual(staticMetadata(branch))
+    expect(staticMetadata(commands.find((command) => command.name === "branch")!)).toEqual({
+      ...staticMetadata(branch),
+      aliases: undefined,
+    })
     expect(staticMetadata(commands.find((command) => command.name === "output-style")!)).toEqual(staticMetadata(outputStyle))
   })
 
@@ -89,9 +92,10 @@ describe("Claude command catalog source consistency", () => {
     expect(commands.find((command) => command.name === "cost")?.aliases).toBeUndefined()
     expect(commands.find((command) => command.name === "stats")?.aliases).toBeUndefined()
     expect(commands.find((command) => command.name === "permissions")?.aliases).toEqual(["allowed-tools"])
-    expect(commands.find((command) => command.name === "branch")?.aliases).toEqual(branch.aliases)
+    expect(commands.find((command) => command.name === "branch")?.aliases).toBeUndefined()
+    expect(commands.find((command) => command.name === "fork")?.type).toBe("local-jsx")
     expect(commands.find((command) => command.name === "model")?.aliases).toBeUndefined()
-    expect(commands.some((command) => ["new", "allowed-tools", "fork", "models"].includes(command.name))).toBe(false)
+    expect(commands.some((command) => ["new", "allowed-tools", "models"].includes(command.name))).toBe(false)
   })
 
   test("applies Claude availability and enablement before exposing commands", () => {
