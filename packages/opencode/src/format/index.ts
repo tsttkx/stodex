@@ -79,7 +79,7 @@ const layer = Layer.effect(
 
             for (const { item, cmd } of formatters) {
               yield* Effect.logInfo("running", { command: cmd })
-              const replaced = cmd.map((x) => x.replace("$FILE", filepath))
+              const replaced = cmd.map((x) => x.replaceAll("$FILE", () => filepath))
               const dir = yield* InstanceState.directory
               const result = yield* appProcess
                 .run(
@@ -97,7 +97,6 @@ const layer = Layer.effect(
                     Effect.logError("failed to format file", {
                       error: "spawn failed",
                       command: cmd,
-                      ...item.environment,
                       file: filepath,
                       cause: errorMessage(error.cause ?? error),
                     }).pipe(Effect.as(undefined)),
@@ -106,7 +105,6 @@ const layer = Layer.effect(
               if (result && result.exitCode !== 0) {
                 yield* Effect.logError("failed", {
                   command: cmd,
-                  ...item.environment,
                 })
               }
             }

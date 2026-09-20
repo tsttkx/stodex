@@ -467,8 +467,10 @@ const layer = Layer.effectDiscard(
       run(db, event).pipe(
         Effect.andThen(
           applyUsage(db, event.data.sessionID, {
-            cost: event.data.cost,
-            tokens: event.data.tokens,
+            cost: event.data.costKnown === false ? 0 : event.data.cost,
+            tokens: event.data.usageKnown === false
+              ? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+              : event.data.tokens,
           }),
         ),
       ),

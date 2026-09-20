@@ -54,9 +54,17 @@ export function BackgroundTasksDialog({
     }),
     [tasks],
   )
-  const activeAgents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent" && task.status !== "completed")
-  const completedAgents = sorted.filter((task): task is LocalAgentTask => task.type === "local_agent" && task.status === "completed")
-  const agents = [...activeAgents, ...completedAgents]
+  const activeAgents = sorted.filter(
+    (task): task is LocalAgentTask =>
+      task.type === "local_agent" && ["running", "paused", "permission"].includes(task.status),
+  )
+  const completedAgents = sorted.filter(
+    (task): task is LocalAgentTask => task.type === "local_agent" && task.status === "completed",
+  )
+  const finishedAgents = sorted.filter(
+    (task): task is LocalAgentTask => task.type === "local_agent" && ["failed", "killed"].includes(task.status),
+  )
+  const agents = [...activeAgents, ...completedAgents, ...finishedAgents]
   const bashTasks = sorted.filter((task): task is LocalShellTask => task.type === "local_bash")
   const workflows = sorted.filter((task): task is LocalWorkflowTask => task.type === "local_workflow")
   const dreams = sorted.filter((task): task is LocalDreamTask => task.type === "dream")
@@ -215,6 +223,9 @@ export function BackgroundTasksDialog({
             ) : null}
             {completedAgents.length > 0 ? (
               <Box marginTop={bashTasks.length > 0 || activeAgents.length > 0 ? 1 : 0}><TaskGroup title="Completed" tasks={completedAgents} selectedID={currentSelection?.id} /></Box>
+            ) : null}
+            {finishedAgents.length > 0 ? (
+              <Box marginTop={bashTasks.length > 0 || activeAgents.length > 0 || completedAgents.length > 0 ? 1 : 0}><TaskGroup title="Finished" tasks={finishedAgents} selectedID={currentSelection?.id} /></Box>
             ) : null}
             {workflows.length > 0 ? (
               <Box marginTop={bashTasks.length > 0 || agents.length > 0 ? 1 : 0}>

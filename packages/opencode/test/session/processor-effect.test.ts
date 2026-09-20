@@ -2,6 +2,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { expect } from "bun:test"
 import { tool } from "ai"
@@ -180,7 +181,7 @@ const replacements = [
   [SessionSummary.node, summary],
   [RuntimeFlags.node, RuntimeFlags.layer({ experimentalEventSystem: true })],
 ] as const
-const env = LayerNode.compile(
+const env = AppNodeBuilder.build(
   LayerNode.group([root, LayerNode.make({ service: TestLLMServer, layer: TestLLMServer.layer, deps: [] })]),
   replacements,
 )
@@ -207,7 +208,7 @@ const providerErrorLLM = Layer.succeed(
       ),
   }),
 )
-const providerErrorEnv = LayerNode.compile(root, [...replacements, [LLM.node, providerErrorLLM]])
+const providerErrorEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, providerErrorLLM]])
 const itProviderError = testEffect(providerErrorEnv)
 
 const permissionRejectedLLM = Layer.succeed(
@@ -232,7 +233,7 @@ const permissionRejectedLLM = Layer.succeed(
     },
   }),
 )
-const permissionRejectedEnv = LayerNode.compile(root, [...replacements, [LLM.node, permissionRejectedLLM]])
+const permissionRejectedEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, permissionRejectedLLM]])
 const itPermissionRejected = testEffect(permissionRejectedEnv)
 
 const fragmentFailureLLM = Layer.succeed(
@@ -249,7 +250,7 @@ const fragmentFailureLLM = Layer.succeed(
       ),
   }),
 )
-const fragmentFailureEnv = LayerNode.compile(root, [...replacements, [LLM.node, fragmentFailureLLM]])
+const fragmentFailureEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, fragmentFailureLLM]])
 const itFragmentFailure = testEffect(fragmentFailureEnv)
 
 const emptyUnknownLLM = Layer.mock(LLM.Service, {
@@ -260,7 +261,7 @@ const emptyUnknownLLM = Layer.mock(LLM.Service, {
       LLMEvent.finish({ reason: "unknown" }),
     ),
 })
-const emptyUnknownEnv = LayerNode.compile(root, [...replacements, [LLM.node, emptyUnknownLLM]])
+const emptyUnknownEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, emptyUnknownLLM]])
 const itEmptyUnknown = testEffect(emptyUnknownEnv)
 
 const emptyStopLLM = Layer.mock(LLM.Service, {
@@ -271,7 +272,7 @@ const emptyStopLLM = Layer.mock(LLM.Service, {
       LLMEvent.finish({ reason: "unknown" }),
     ),
 })
-const emptyStopEnv = LayerNode.compile(root, [...replacements, [LLM.node, emptyStopLLM]])
+const emptyStopEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, emptyStopLLM]])
 const itEmptyStop = testEffect(emptyStopEnv)
 
 const boot = Effect.fn("test.boot")(function* () {

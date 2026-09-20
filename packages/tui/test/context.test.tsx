@@ -9,6 +9,7 @@ import React from "react"
 import stripAnsi from "strip-ansi"
 import { ContextVisualization } from "../src-ink/context/ContextVisualization"
 import { analyzeContext, estimateContextMessages } from "../src-ink/context/data"
+import { contextUsageMessage } from "../src-ink/context-progress"
 import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
 import { adaptSessionMessages } from "../src-ink/state"
@@ -128,6 +129,35 @@ test("context analysis uses the status-line provider total and counts tool input
   expect(compact).toContain("Estimatedusagebycategory")
   expect(output).toContain("⛝")
   expectGridRowsContiguous(output, data.gridRows.length)
+})
+
+test("context usage preserves a known zero settlement and rejects explicit unknown usage", async () => {
+  const old = assistantMessage("session", 50_000, 0)
+  const zero = assistantMessage("session", 0, 0)
+  const unknown = assistantMessage("session", 90_000, 0)
+  zero.info.usageKnown = true
+  unknown.info.usageKnown = false
+  const messages = [old, zero, unknown]
+  const data = await analyzeContext({
+    messages,
+    model: model(128_000),
+    modelName: "Test model",
+    agents: [],
+    memoryFiles: [],
+    skills: [],
+    tools: [],
+  })
+
+  expect(contextUsageMessage(messages)?.info.id).toBe(zero.info.id)
+  expect(data.apiUsage).toEqual({
+    input_tokens: 0,
+    output_tokens: 1,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  })
+  expect(data.totalTokens).toBe(0)
+  expect(data.categories.filter((category) => category.name !== "Free space" && category.name !== "Autocompact buffer")
+    .reduce((total, category) => total + category.tokens, 0)).toBe(0)
 })
 
 test("context analysis keeps the CCB narrow grid dimensions and handles a missing context limit", async () => {

@@ -103,12 +103,9 @@ const SearchOutput = Schema.Struct({
   remaining: NonNegativeInt,
   next: Schema.NullOr(Schema.Struct({ offset: NonNegativeInt })),
 })
-const toolExpression = (path: string) =>
+const toolExpression = (path: ReadonlyArray<string>) =>
   "tools" +
-  path
-    .split(".")
-    .map((segment) => (identifierSegment.test(segment) ? `.${segment}` : `[${JSON.stringify(segment)}]`))
-    .join("")
+  path.map((segment) => (identifierSegment.test(segment) ? `.${segment}` : `[${JSON.stringify(segment)}]`)).join("")
 
 export class ToolReference {
   constructor(readonly path: ReadonlyArray<string>) {}
@@ -316,18 +313,18 @@ export const copyOut = (value: unknown, undefinedAsNull = false): unknown => {
 const definitions = <R>(
   tools: HostTools<R>,
   path: ReadonlyArray<string> = [],
-): Array<{ path: string; definition: Definition<R> }> => {
-  const entries: Array<{ path: string; definition: Definition<R> }> = []
+): Array<{ path: ReadonlyArray<string>; definition: Definition<R> }> => {
+  const entries: Array<{ path: ReadonlyArray<string>; definition: Definition<R> }> = []
   for (const [name, value] of Object.entries(tools)) {
     const next = [...path, name]
-    if (isDefinition(value)) entries.push({ path: next.join("."), definition: value })
+    if (isDefinition(value)) entries.push({ path: next, definition: value })
     else if (typeof value !== "function") entries.push(...definitions(value, next))
   }
   return entries
 }
 
-const describeDefinition = <R>(path: string, definition: Definition<R>): ToolDescription => ({
-  path,
+const describeDefinition = <R>(path: ReadonlyArray<string>, definition: Definition<R>): ToolDescription => ({
+  path: path.some((segment) => segment.includes(".")) ? toolExpression(path).replace(/^tools\.?/, "") : path.join("."),
   description: definition.description,
   signature: `${toolExpression(path)}(input: ${inputTypeScript(definition, true)}): Promise<${outputTypeScript(definition, true)}>`,
 })
@@ -350,6 +347,7 @@ export type DiscoveryPlan = {
 
 export type SearchEntry = {
   readonly description: ToolDescription
+  readonly expression: string
   /** Top-level namespace (first path segment), matched by the search `namespace` option. */
   readonly namespace: string
   /** Lowercased path + description + input property names/descriptions, for substring matching. */
@@ -404,9 +402,7 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Definition => 
       const exact =
         pathQuery === ""
           ? undefined
-          : scoped.find(
-              (entry) => entry.description.path === pathQuery || toolExpression(entry.description.path) === trimmed,
-            )
+          : scoped.find((entry) => entry.description.path === pathQuery || entry.expression === trimmed)
       const terms = tokenize(query).map(termForms)
       // Additive field-weighted scoring, summed across terms: exact path or path segment
       // (20) > path substring (8) > description substring (4) > any searchable text,
@@ -435,10 +431,12 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Definition => 
                   right.score - left.score || left.entry.description.path.localeCompare(right.entry.description.path),
               )
               .map(({ entry }) => entry)
-      const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
-        ...description,
-        path: toolExpression(description.path),
-      }))
+      const items = ranked
+        .slice(offset, offset + (request.limit ?? defaultSearchLimit))
+        .map(({ description, expression }) => ({
+          ...description,
+          path: expression,
+        }))
       const remaining = Math.max(0, ranked.length - offset - items.length)
       return {
         items,
@@ -448,7 +446,7 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Definition => 
     }),
 })
 
-const searchDescription = describeDefinition(`${reservedNamespace}.search`, makeSearchTool([]))
+const searchDescription = describeDefinition([reservedNamespace, "search"], makeSearchTool([]))
 
 const catalogLine = (tool: ToolDescription) => {
   // Keep the tool description concise; the full schema documentation remains in the signature.
@@ -457,11 +455,16 @@ const catalogLine = (tool: ToolDescription) => {
   return description === "" ? `  - ${tool.signature}` : `  - ${tool.signature} // ${description}`
 }
 
-const toSearchEntry = <R>(path: string, definition: Definition<R>, description: ToolDescription): SearchEntry => ({
+const toSearchEntry = <R>(
+  path: ReadonlyArray<string>,
+  definition: Definition<R>,
+  description: ToolDescription,
+): SearchEntry => ({
   description,
-  namespace: path.split(".", 1)[0]!,
+  expression: toolExpression(path),
+  namespace: path[0]!,
   searchText: [
-    path,
+    path.join("."),
     definition.description,
     ...inputProperties(definition).flatMap(({ name, description: property }) =>
       property === undefined ? [name] : [name, property],
@@ -500,10 +503,10 @@ export const prepare = <R>(tools: HostTools<R>, catalogBudget = defaultCatalogBu
   const described = visible.map(({ description }) => description)
 
   const namespaces = new Map<string, Array<ToolDescription>>()
-  for (const tool of described) {
-    const [namespace = tool.path] = tool.path.split(".")
+  for (const entry of visible) {
+    const namespace = entry.path[0]!
     const group = namespaces.get(namespace) ?? []
-    group.push(tool)
+    group.push(entry.description)
     namespaces.set(namespace, group)
   }
   const ordered = [...namespaces].sort(([left], [right]) => left.localeCompare(right))

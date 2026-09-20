@@ -45,6 +45,22 @@ const withStore = <A, E, R>(
 const it = testEffect(Layer.empty)
 
 describe("ToolOutputStore", () => {
+  it.live("measures persisted Unicode output and limits previews in UTF-8 bytes", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const contents = ["界".repeat(2000), "🙂".repeat(1001), "x".repeat(1999) + "🙂tail"]
+        for (const [index, content] of contents.entries()) {
+          const result = yield* store.persist({ sessionID, toolCallID: `call-unicode-${index}`, content })
+          expect(result.originalSize).toBe(Buffer.byteLength(content, "utf8"))
+          expect(Buffer.byteLength(result.preview, "utf8")).toBeLessThanOrEqual(ToolOutputStore.PREVIEW_SIZE_BYTES)
+          expect(result.preview).not.toContain("\ufffd")
+          expect(content.startsWith(result.preview)).toBe(true)
+          expect(result.hasMore).toBe(true)
+          expect(yield* fs.readFileString(result.filepath)).toBe(content)
+        }
+      }),
+    ),
+  )
   it.live("bounds the provider-facing text channel with one managed file", () =>
     withStore(({ store, fs }) =>
       Effect.gen(function* () {

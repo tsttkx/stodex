@@ -55,16 +55,17 @@ export const Plugin = define({
 })
 
 function validAlias(name: string) {
-  return name.length > 0 && !/[\/\s`,]/.test(name)
+  return name.length > 0 && !/[\\/\s`,]/.test(name)
 }
 
 function local(entry: ConfigReference.Entry): entry is string | ConfigReference.Local {
   return typeof entry === "string"
-    ? entry.startsWith(".") || entry.startsWith("/") || entry.startsWith("~")
+    ? path.isAbsolute(entry) || entry.startsWith(".") || entry.startsWith("~")
     : "path" in entry
 }
 
 function localPath(directory: string, home: string, value: string) {
-  if (value.startsWith("~/")) return path.join(home, value.slice(2))
+  if (value === "~") return home
+  if (value.startsWith("~/") || value.startsWith(`~${path.sep}`)) return path.join(home, value.slice(2))
   return path.isAbsolute(value) ? value : path.resolve(directory, value)
 }

@@ -842,7 +842,8 @@ function processedStatsToClaudeCodeStats(
  * Get the next day after a given date string (YYYY-MM-DD format).
  */
 function getNextDay(dateStr: string): string {
-  const date = new Date(dateStr)
+  const [year, month, day] = dateStr.split('-').map(Number)
+  const date = new Date(year!, month! - 1, day!, 12)
   date.setDate(date.getDate() + 1)
   return toDateString(date)
 }
@@ -890,8 +891,10 @@ function calculateStreaks(dailyActivity: DailyActivity[]): StreakInfo {
     let tempStart = sortedDates[0]!
 
     for (let i = 1; i < sortedDates.length; i++) {
-      const prevDate = new Date(sortedDates[i - 1]!)
-      const currDate = new Date(sortedDates[i]!)
+      const previous = sortedDates[i - 1]!.split('-').map(Number)
+      const current = sortedDates[i]!.split('-').map(Number)
+      const prevDate = new Date(previous[0]!, previous[1]! - 1, previous[2]!, 12)
+      const currDate = new Date(current[0]!, current[1]! - 1, current[2]!, 12)
 
       const dayDiff = Math.round(
         (currDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24),

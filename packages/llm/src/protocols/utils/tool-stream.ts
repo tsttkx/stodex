@@ -39,6 +39,8 @@ export interface AppendOutcome<K extends StreamKey> {
 /** Create empty accumulator state for one provider stream. */
 export const empty = <K extends StreamKey>(): State<K> => ({})
 
+const getTool = <K extends StreamKey>(tools: State<K>, key: K) => Object.hasOwn(tools, key) ? tools[key] : undefined
+
 const withTool = <K extends StreamKey>(tools: State<K>, key: K, tool: PendingTool): State<K> => {
   return { ...tools, [key]: tool }
 }
@@ -85,7 +87,7 @@ const appendTool = <K extends StreamKey>(
   text: string,
 ): AppendOutcome<K> => {
   const events: LLMEvent[] = []
-  if (!tools[key]) events.push(inputStart(tool))
+  if (!getTool(tools, key)) events.push(inputStart(tool))
   if (text.length > 0) events.push(inputDelta(tool, text))
   return {
     tools: withTool(tools, key, tool),
@@ -121,7 +123,7 @@ export const appendOrStart = <K extends StreamKey>(
   delta: { readonly id?: string; readonly name?: string; readonly text: string },
   missingToolMessage: string,
 ): AppendOutcome<K> | LLMError => {
-  const current = tools[key]
+  const current = getTool(tools, key)
   const id = delta.id ?? current?.id
   const name = delta.name ?? current?.name
   if (!id || !name) return eventError(route, missingToolMessage)
@@ -150,7 +152,7 @@ export const appendExisting = <K extends StreamKey>(
   text: string,
   missingToolMessage: string,
 ): AppendOutcome<K> | LLMError => {
-  const current = tools[key]
+  const current = getTool(tools, key)
   if (!current) return eventError(route, missingToolMessage)
   if (text.length === 0) return { tools, tool: current, events: [] }
   return appendTool(tools, key, { ...current, input: `${current.input}${text}` }, text)
@@ -163,7 +165,7 @@ export const appendExisting = <K extends StreamKey>(
  */
 export const finish = <K extends StreamKey>(route: string, tools: State<K>, key: K) =>
   Effect.gen(function* () {
-    const tool = tools[key]
+    const tool = getTool(tools, key)
     if (!tool) return { tools }
     return {
       tools: withoutTool(tools, key),
@@ -181,7 +183,7 @@ export const finish = <K extends StreamKey>(route: string, tools: State<K>, key:
  */
 export const finishWithInput = <K extends StreamKey>(route: string, tools: State<K>, key: K, input: string) =>
   Effect.gen(function* () {
-    const tool = tools[key]
+    const tool = getTool(tools, key)
     if (!tool) return { tools }
     return {
       tools: withoutTool(tools, key),

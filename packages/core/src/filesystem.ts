@@ -73,8 +73,14 @@ const baseLayer = Layer.effect(
     })
     return Service.of({
       find: search.find,
-      glob: search.glob,
-      grep: search.grep,
+      glob: Effect.fn("FileSystem.glob")(function* (input) {
+        yield* resolve(input.path)
+        return yield* search.glob(input)
+      }),
+      grep: Effect.fn("FileSystem.grep")(function* (input) {
+        yield* resolve(input.path)
+        return yield* search.grep(input)
+      }),
       read: Effect.fn("FileSystem.read")(function* (input) {
         const target = yield* resolve(input.path)
         const info = yield* fs.stat(target.real).pipe(Effect.orDie)

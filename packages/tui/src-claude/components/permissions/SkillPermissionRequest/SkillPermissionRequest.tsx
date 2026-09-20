@@ -328,7 +328,7 @@ export function SkillPermissionRequest(props: PermissionRequestProps): React.Rea
   const t12 = `Use skill "${skill}"?`;
   let t13;
   if ($[33] === MEMO_CACHE_SENTINEL) {
-    t13 = <Text>Claude may use instructions, code, or files from this Skill.</Text>;
+    t13 = <Text>Stodex may use instructions, code, or files from this Skill.</Text>;
     $[33] = t13;
   } else {
     t13 = $[33];

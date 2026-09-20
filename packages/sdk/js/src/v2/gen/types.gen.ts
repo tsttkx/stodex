@@ -2708,6 +2708,7 @@ export type Provider = {
 
 export type WorkflowSavePayload = {
   runId: string
+  sessionID: string
   name: string
   scope: "project" | "personal"
 }
@@ -2795,6 +2796,18 @@ export type CoordinatorControlOutcome = {
   reason?: string
 }
 
+export type DynamicWorkflowRelaunchPayload = {
+  runId: string
+  sessionID: string
+  mode: "resume" | "rerun"
+}
+
+export type DynamicWorkflowRelaunchOutcome = {
+  ok: boolean
+  runId?: string
+  reason?: string
+}
+
 export type DynamicWorkflowAgentProgress = {
   id: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   label?: string
@@ -2838,6 +2851,7 @@ export type DynamicWorkflowState = {
 export type DynamicWorkflowControlPayload = {
   action: "kill" | "kill_agent" | "restart_agent" | "pause" | "resume"
   runId: string
+  sessionID: string
   agentId?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
@@ -10430,6 +10444,36 @@ export type ExperimentalCoordinatorControlResponses = {
 export type ExperimentalCoordinatorControlResponse =
   ExperimentalCoordinatorControlResponses[keyof ExperimentalCoordinatorControlResponses]
 
+export type ExperimentalDynamicWorkflowRelaunchData = {
+  body?: DynamicWorkflowRelaunchPayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/dynamic-workflow/relaunch"
+}
+
+export type ExperimentalDynamicWorkflowRelaunchErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalDynamicWorkflowRelaunchError =
+  ExperimentalDynamicWorkflowRelaunchErrors[keyof ExperimentalDynamicWorkflowRelaunchErrors]
+
+export type ExperimentalDynamicWorkflowRelaunchResponses = {
+  /**
+   * DynamicWorkflowRelaunchOutcome
+   */
+  200: DynamicWorkflowRelaunchOutcome
+}
+
+export type ExperimentalDynamicWorkflowRelaunchResponse =
+  ExperimentalDynamicWorkflowRelaunchResponses[keyof ExperimentalDynamicWorkflowRelaunchResponses]
+
 export type ExperimentalDynamicWorkflowSaveData = {
   body?: WorkflowSavePayload
   path?: never
@@ -16408,7 +16452,9 @@ export type V2SessionInterruptData = {
   path: {
     sessionID: string
   }
-  query?: never
+  query?: {
+    inputIDs?: Array<string> | string
+  }
   url: "/api/session/{sessionID}/interrupt"
 }
 
@@ -16431,9 +16477,11 @@ export type V2SessionInterruptError = V2SessionInterruptErrors[keyof V2SessionIn
 
 export type V2SessionInterruptResponses = {
   /**
-   * <No Content>
+   * Success
    */
-  204: void
+  200: {
+    cancelled: Array<string>
+  }
 }
 
 export type V2SessionInterruptResponse = V2SessionInterruptResponses[keyof V2SessionInterruptResponses]

@@ -483,9 +483,14 @@ const Endpoint5_25 = (raw: RawClient["server.session"]) => (input: Endpoint5_25I
   )
 
 type Endpoint5_26Request = Parameters<RawClient["server.session"]["session.interrupt"]>[0]
-type Endpoint5_26Input = { readonly sessionID: Endpoint5_26Request["params"]["sessionID"] }
+type Endpoint5_26Input = {
+  readonly sessionID: Endpoint5_26Request["params"]["sessionID"]
+  readonly inputIDs?: Endpoint5_26Request["query"]["inputIDs"]
+}
 const Endpoint5_26 = (raw: RawClient["server.session"]) => (input: Endpoint5_26Input) =>
-  raw["session.interrupt"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError))
+  raw["session.interrupt"]({ params: { sessionID: input["sessionID"] }, query: { inputIDs: input["inputIDs"] } }).pipe(
+    Effect.mapError(mapClientError),
+  )
 
 type Endpoint5_27Request = Parameters<RawClient["server.session"]["session.message"]>[0]
 type Endpoint5_27Input = {
@@ -1006,8 +1011,8 @@ const adaptGroup19 = (raw: RawClient["server.projectCopy"]) => ({
 
 const adaptClient = (raw: RawClient) => ({
   health: adaptGroup0(raw["server.health"]),
-  "server.agentView": adaptGroup1(raw["server.agentView"]),
-  "server.localMessage": adaptGroup2(raw["server.localMessage"]),
+  agentViews: adaptGroup1(raw["server.agentView"]),
+  localMessages: adaptGroup2(raw["server.localMessage"]),
   location: adaptGroup3(raw["server.location"]),
   agents: adaptGroup4(raw["server.agent"]),
   sessions: adaptGroup5(raw["server.session"]),

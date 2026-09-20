@@ -5,6 +5,7 @@ import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect
 import { LLMClient, LLMEvent, LLMResponse, Model } from "@opencode-ai/llm"
 import { route } from "@opencode-ai/llm/protocols/openai-chat"
 import { AgentV2 } from "../src/agent"
+import { BackgroundJob } from "../src/background-job"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNodePlatform } from "../src/effect/app-node-platform"
 import { LayerNode } from "../src/effect/layer-node"
@@ -464,3 +465,114 @@ test("Agent View uses the live runner and questions, survives detach, and preser
     Effect.runPromise,
   )
 }, 60_000)
+
+test("Agent View keeps running Bash, Monitor, and ordinary jobs scoped to the root and its descendants", async () => {
+  await using temp = await tmpdir()
+  const config = path.join(temp.path, "config")
+  await mkdir(config)
+  await Bun.write(
+    path.join(config, "stodex.json"),
+    JSON.stringify({ autoMemoryEnabled: false, autoDreamEnabled: false }),
+  )
+  await Effect.gen(function* () {
+    const sessions = yield* SessionV2.Service
+    const events = yield* EventV2.Service
+    const view = yield* AgentView.Service
+    const jobs = yield* BackgroundJob.Service
+    const root = yield* sessions.create({
+      location: { directory: AbsolutePath.make(temp.path) },
+      metadata: {
+        agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false },
+      },
+    })
+    const child = yield* sessions.create({ location: root.location, parentID: root.id })
+    const descendant = yield* sessions.create({ location: root.location, parentID: child.id })
+    const unrelated = yield* sessions.create({ location: root.location })
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* events.publish(SessionEvent.Step.Started, {
+      sessionID: root.id,
+      assistantMessageID,
+      agent: "build",
+      model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("agent-view-test") },
+      timestamp: yield* DateTime.now,
+    })
+    yield* events.publish(SessionEvent.Step.Ended, {
+      sessionID: root.id,
+      assistantMessageID,
+      finish: "stop",
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      timestamp: yield* DateTime.now,
+    })
+    expect((yield* sessions.active).size).toBe(0)
+    expect((yield* view.status(root.id)).status).toBe("completed")
+    const unrelatedJobs = yield* Effect.forEach(
+      [
+        { type: "bash", metadata: { sessionID: unrelated.id } },
+        { type: "monitor", metadata: { sessionID: unrelated.id } },
+        { type: "agent", metadata: { sessionId: unrelated.id, parentSessionId: unrelated.id } },
+      ],
+      (input) => jobs.start({ ...input, run: Effect.never }),
+    )
+    expect((yield* view.status(root.id)).status).toBe("completed")
+    for (const input of [
+      { type: "bash", metadata: { sessionID: root.id } },
+      { type: "monitor", metadata: { sessionID: root.id } },
+      { type: "bash", metadata: { sessionID: descendant.id } },
+      { type: "monitor", metadata: { sessionID: descendant.id } },
+      { type: "agent", metadata: { sessionId: descendant.id } },
+      { type: "agent", metadata: { sessionId: SessionSchema.ID.create(), parentSessionId: root.id } },
+    ]) {
+      const release = yield* Deferred.make<void>()
+      const job = yield* jobs.start({ ...input, run: Deferred.await(release).pipe(Effect.as("finished")) })
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      expect((yield* sessions.active).size).toBe(0)
+      expect((yield* view.status(root.id)).status).toBe("working")
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* jobs.wait({ id: job.id })).toMatchObject({ info: { status: "completed" }, timedOut: false })
+      expect((yield* view.status(root.id)).status).toBe("completed")
+    }
+    const stopping = yield* jobs.start({
+      type: "agent",
+      metadata: { parentSessionId: root.id, sessionId: descendant.id },
+      run: Effect.never,
+    })
+    expect((yield* view.status(root.id)).status).toBe("working")
+    yield* view.stop(root.id)
+    expect((yield* jobs.get(stopping.id))?.status).toBe("cancelled")
+    expect((yield* view.status(root.id)).status).toBe("stopped")
+    expect(unrelatedJobs).toHaveLength(3)
+    for (const job of unrelatedJobs) {
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      yield* jobs.cancel(job.id)
+    }
+    expect((yield* view.status(root.id)).status).toBe("stopped")
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(
+        LayerNode.group([AgentView.node, SessionV2.node, EventV2.node, BackgroundJob.node]),
+        [
+          [Global.node, Global.layerWith({ config, data: path.join(temp.path, "data") })],
+          [
+            AgentHost.node,
+            Layer.succeed(
+              AgentHost.Service,
+              AgentHost.Service.of({
+                ensure: () => Effect.die("unused"),
+                list: () => Effect.succeed([]),
+                retain: () => Effect.die("unused"),
+                stop: () => Effect.die("unused"),
+              }),
+            ),
+          ],
+          [SessionExecution.node, SessionExecutionLocal.node],
+          [Snapshot.node, Snapshot.noopLayer],
+          [SystemContextBuiltIns.node, Layer.empty],
+        ],
+      ),
+    ),
+    Effect.scoped,
+    Effect.timeout("20 seconds"),
+    Effect.runPromise,
+  )
+}, 30_000)

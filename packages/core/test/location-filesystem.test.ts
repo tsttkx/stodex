@@ -4,6 +4,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FileSystem } from "@opencode-ai/core/filesystem"
+import { FileSystemSearch } from "@opencode-ai/core/filesystem/search"
 import { Location } from "@opencode-ai/core/location"
 import { AbsolutePath, RelativePath } from "@opencode-ai/core/schema"
 import { location } from "./fixture/location"
@@ -13,6 +14,7 @@ import { it } from "./lib/effect"
 const provide = (directory: string) =>
   Effect.provide(
     LayerNode.compile(FileSystem.node, [
+      [FileSystemSearch.node, { ...FileSystemSearch.node, implementation: FileSystemSearch.ripgrepLayer }],
       [
         Location.node,
         Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
@@ -63,6 +65,55 @@ describe("FileSystem", () => {
           .read({ path: RelativePath.make("../outside.txt") })
           .pipe(Effect.exit)
         expect(Exit.isFailure(result)).toBe(true)
+      }).pipe(provide(directory)),
+    ),
+  )
+
+  for (const operation of ["glob", "grep"] as const) {
+    it.live(`rejects ${operation} paths outside the location, including junctions`, () =>
+      withTmp((directory) =>
+        Effect.gen(function* () {
+          const root = path.join(directory, "project")
+          const outside = path.join(directory, "outside")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(root)
+            await fs.mkdir(outside)
+            await fs.writeFile(path.join(outside, "secret.txt"), "private-marker")
+            await fs.symlink(outside, path.join(root, "linked"), "junction")
+          })
+          yield* Effect.gen(function* () {
+            const service = yield* FileSystem.Service
+            for (const target of ["../outside", outside, "linked"]) {
+              const rejected = yield* operation === "glob"
+                ? service
+                    .glob({ path: RelativePath.make(target), pattern: "*.txt" })
+                    .pipe(Effect.exit, Effect.map(Exit.isFailure))
+                : service
+                    .grep({ path: RelativePath.make(target), pattern: "private-marker" })
+                    .pipe(Effect.exit, Effect.map(Exit.isFailure))
+              expect(rejected).toBe(true)
+            }
+          }).pipe(provide(root))
+        }),
+      ),
+    )
+  }
+
+  it.live("searches nested files and permits links within the location", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, "nested"))
+          await fs.writeFile(path.join(directory, "nested", "example.txt"), "local-marker")
+          await fs.symlink(path.join(directory, "nested"), path.join(directory, "linked"), "junction")
+        })
+        const service = yield* FileSystem.Service
+        for (const target of ["nested", "linked"]) {
+          const files = yield* service.glob({ path: RelativePath.make(target), pattern: "*.txt" })
+          const matches = yield* service.grep({ path: RelativePath.make(target), pattern: "local-marker" })
+          expect(files.map((entry) => entry.path)).toEqual([RelativePath.make(path.join(target, "example.txt"))])
+          expect(matches.map((match) => match.text.trim())).toEqual(["local-marker"])
+        }
       }).pipe(provide(directory)),
     ),
   )

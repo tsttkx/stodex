@@ -120,7 +120,7 @@ const layer = Layer.effect(
         return credential
       }),
       update: Effect.fn("Credential.update")(function* (id, updates) {
-        if (!updates.label && !updates.value) return
+        if (updates.label === undefined && updates.value === undefined) return
         yield* db
           .update(CredentialTable)
           .set({ label: updates.label, value: updates.value })

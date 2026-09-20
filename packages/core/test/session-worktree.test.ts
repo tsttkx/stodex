@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { mkdir, symlink } from "node:fs/promises"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { AgentV2 } from "../src/agent"
 import { LayerNode } from "../src/effect/layer-node"
@@ -54,6 +54,10 @@ test.each([
   "close-dirty-children",
   "cancel-commit",
   "cancel-hook",
+  "cancel-lazy-hook",
+  "cancel-lazy-waiter",
+  "cancel-lazy-commit",
+  "monitor-guard",
 ] as const)(
   "session worktree actual Git and permission boundary: %s",
   async (scenario) => {
@@ -79,7 +83,7 @@ test.each([
             agents: {
               build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
             },
-            ...(scenario === "cancel-hook"
+            ...(["cancel-hook", "cancel-lazy-hook", "cancel-lazy-waiter"].includes(scenario)
               ? {
                   hooks: {
                     WorktreeCreate: [
@@ -90,10 +94,10 @@ test.each([
               : {}),
           }),
         )
-        if (scenario === "cancel-hook")
+        if (["cancel-hook", "cancel-lazy-hook", "cancel-lazy-waiter"].includes(scenario))
           await Bun.write(
             path.join(temp.path, "create.cjs"),
-            `require('node:fs').writeFileSync(${JSON.stringify(path.join(temp.path, "hook-ready"))}, String(process.pid)); setInterval(() => {}, 60000)`,
+            `require('node:fs').writeFileSync(${JSON.stringify(path.join(temp.path, "hook-ready"))}, String(process.pid)); setTimeout(() => process.exit(3), 15000)`,
           )
       })
       const layer = AppNodeBuilder.build(
@@ -133,6 +137,11 @@ test.each([
             scenario === "workflow"
               ? { staticWorkflow: {} }
               : {
+                  ...(
+                    scenario.startsWith("cancel-lazy") || scenario === "monitor-guard"
+                      ? { agentView: { background: true } }
+                      : {}
+                  ),
                   permissionMode:
                     scenario === "bypass" ? "bypassPermissions" : scenario === "auto" ? "auto" : "default",
                 },
@@ -187,6 +196,51 @@ test.each([
           }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
           return
         }
+        if (scenario === "monitor-guard") {
+          const jobs = yield* BackgroundJob.Service
+          const gate = yield* Effect.gen(function* () {
+            return yield* AgentViewWorktree.make
+          }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+          const firstRelease = yield* Deferred.make<void>()
+          const first = yield* jobs.start({
+            type: "monitor",
+            metadata: { sessionID: parent.id },
+            run: Deferred.await(firstRelease).pipe(Effect.as("finished")),
+          })
+          expect(
+            (yield* gate
+              .run(
+                { sessionID: parent.id, callID: "blocked-write", name: "write", args: { path: "result" } },
+                () => Effect.void,
+              )
+              .pipe(Effect.result))._tag,
+          ).toBe("Failure")
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+          yield* Deferred.succeed(firstRelease, undefined)
+          yield* jobs.wait({ id: first.id })
+          yield* gate.run(
+            { sessionID: parent.id, callID: "move", name: "write", args: { path: "result" } },
+            () => Effect.void,
+          )
+          const moved = yield* sessions.get(parent.id)
+          expect(String(moved.location.directory)).not.toBe(source)
+          const secondRelease = yield* Deferred.make<void>()
+          const second = yield* jobs.start({
+            type: "monitor",
+            metadata: { sessionID: parent.id },
+            run: Deferred.await(secondRelease).pipe(Effect.as("finished")),
+          })
+          expect((yield* gate.withMovement(parent.id, Effect.void).pipe(Effect.result))._tag).toBe("Failure")
+          expect(yield* gate.finish(parent.id)).toBeUndefined()
+          expect(yield* Effect.promise(() => Bun.file(path.join(moved.location.directory, ".git")).exists())).toBe(
+            true,
+          )
+          yield* Deferred.succeed(secondRelease, undefined)
+          yield* jobs.wait({ id: second.id })
+          expect(yield* gate.finish(parent.id)).toMatchObject({ retained: false })
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+          return
+        }
         if (scenario === "workflow") {
           expect((yield* sessions.enterWorktree(parent.id, { name: "blocked" }).pipe(Effect.result))._tag).toBe(
             "Failure",
@@ -194,7 +248,14 @@ test.each([
           expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
           return
         }
-        if (scenario === "cancel-commit") {
+        const lazyWrite = Effect.gen(function* () {
+          const gate = yield* AgentViewWorktree.make
+          return yield* gate.run(
+            { sessionID: parent.id, callID: "first-write", name: "write", args: { path: "proof", content: "proof" } },
+            () => Effect.die("A cancelled write must not execute"),
+          )
+        }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+        if (scenario === "cancel-commit" || scenario === "cancel-lazy-commit") {
           const child = yield* sessions.create({ parentID: parent.id, location: parent.location })
           const moved = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
@@ -205,34 +266,75 @@ test.each([
               ? Deferred.succeed(moved, undefined).pipe(Effect.andThen(Deferred.await(release)))
               : Effect.void,
           )
-          const entering = yield* sessions.enterWorktree(parent.id, { name: "cancel-commit" }).pipe(Effect.forkScoped)
+          const entering = yield* (
+            scenario === "cancel-lazy-commit" ? lazyWrite : sessions.enterWorktree(parent.id, { name: "cancel-commit" })
+          ).pipe(Effect.forkScoped)
           yield* Deferred.await(moved).pipe(Effect.timeout("15 seconds"))
           yield* Effect.sync(() => entering.interruptUnsafe())
           yield* Deferred.succeed(release, undefined)
-          yield* Fiber.await(entering)
+          const cancelled = yield* Fiber.await(entering)
+          if (scenario === "cancel-lazy-commit")
+            expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
           const current = yield* sessions.get(parent.id)
           expect(yield* Effect.promise(() => Bun.file(path.join(current.location.directory, "seed")).exists())).toBe(
             true,
           )
           expect((yield* sessions.get(child.id)).location).toEqual(current.location)
           if (current.location.directory !== source) {
-            expect(current.metadata?.sessionWorktree).toBeDefined()
-            expect((yield* sessions.exitWorktree(parent.id, {})).retained).toBe(false)
+            if (scenario === "cancel-lazy-commit") {
+              expect(current.metadata?.taskIsolation).toBeDefined()
+              yield* Effect.gen(function* () {
+                const gate = yield* AgentViewWorktree.make
+                yield* gate.withMovement(parent.id, Effect.void)
+                expect((yield* gate.finish(parent.id))?.retained).toBe(false)
+              }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+            }
+            if (scenario === "cancel-commit") {
+              expect(current.metadata?.sessionWorktree).toBeDefined()
+              expect((yield* sessions.exitWorktree(parent.id, {})).retained).toBe(false)
+            }
           }
           expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
           expect(String((yield* sessions.get(child.id)).location.directory)).toBe(source)
           expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain("locked")
           return
         }
-        if (scenario === "cancel-hook") {
-          const entering = yield* sessions.enterWorktree(parent.id, { name: "cancel-hook" }).pipe(Effect.forkScoped)
+        if (["cancel-hook", "cancel-lazy-hook", "cancel-lazy-waiter"].includes(scenario)) {
+          const entering = yield* (
+            scenario === "cancel-hook" ? sessions.enterWorktree(parent.id, { name: "cancel-hook" }) : lazyWrite
+          ).pipe(Effect.forkScoped)
           yield* Effect.promise(() => Bun.file(path.join(temp.path, "hook-ready")).exists()).pipe(
             Effect.delay("20 millis"),
             Effect.repeat({ until: (ready) => ready }),
             Effect.timeout("15 seconds"),
           )
+          if (scenario === "cancel-lazy-waiter") {
+            const waiting = yield* Deferred.make<void>()
+            const store = yield* SessionStore.Service
+            const reader = yield* Effect.gen(function* () {
+              const gate = yield* AgentViewWorktree.make
+              return yield* gate.run(
+                { sessionID: parent.id, callID: "waiting-read", name: "read", args: { path: "seed" } },
+                () => Effect.die("A cancelled reader must not execute"),
+              )
+            }).pipe(
+              Effect.provideService(SessionStore.Service, {
+                ...store,
+                get: (id) => store.get(id).pipe(Effect.tap(() => Deferred.succeed(waiting, undefined))),
+              }),
+              Effect.provide(locations.get(parent.location).pipe(Layer.orDie)),
+              Effect.forkScoped,
+            )
+            yield* Deferred.await(waiting)
+            yield* Fiber.interrupt(reader).pipe(Effect.timeout("2 seconds"))
+            const cancelled = yield* Fiber.await(reader)
+            expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
+            expect(entering.pollUnsafe()).toBeUndefined()
+          }
           const started = performance.now()
           yield* Fiber.interrupt(entering).pipe(Effect.timeout("5 seconds"))
+          const cancelled = yield* Fiber.await(entering)
+          expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
           expect(performance.now() - started).toBeLessThan(5000)
           const pid = Number(yield* Effect.promise(() => Bun.file(path.join(temp.path, "hook-ready")).text()))
           expect(
@@ -242,6 +344,13 @@ test.each([
           expect(String(current.location.directory)).toBe(source)
           expect(current.metadata?.sessionWorktree).toBeUndefined()
           expect(current.metadata?.taskIsolation).toBeUndefined()
+          yield* Effect.gen(function* () {
+            const gate = yield* AgentViewWorktree.make
+            yield* gate.run(
+              { sessionID: parent.id, callID: "after-cancel", name: "read", args: { path: "seed" } },
+              (session) => Effect.sync(() => expect(String(session.location.directory)).toBe(source)),
+            )
+          }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
           expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain(
             "cancel-hook",
           )

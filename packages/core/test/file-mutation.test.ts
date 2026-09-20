@@ -66,6 +66,27 @@ function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
 }
 
 describe("FileMutation", () => {
+  it.live("publishes an unlink event only when a file is actually removed", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => Bun.write(path.join(directory, "removed.txt"), "content"))
+        const events = yield* EventV2.Service
+        const changes: unknown[] = []
+        const unsubscribe = yield* events.listen((event) => {
+          if (event.type === FileSystemWatcher.Event.Updated.type) changes.push(event.data)
+          return Effect.void
+        })
+        yield* Effect.addFinalizer(() => unsubscribe)
+        const locations = yield* LocationMutation.Service
+        const files = yield* FileMutation.Service
+        const target = yield* locations.resolve({ path: "removed.txt" })
+        expect((yield* files.remove({ target })).existed).toBe(true)
+        expect((yield* files.remove({ target })).existed).toBe(false)
+        expect(changes).toEqual([{ file: target.canonical, event: "unlink" }])
+      }).pipe(provideWithEvents(directory)),
+    ),
+  )
+
   it.live("runs the optional host hook after text writes and returns diagnostics", () =>
     withTmp((directory) => {
       const calls: Array<{ path: string; content: string; operation: string }> = []

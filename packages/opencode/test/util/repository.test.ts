@@ -17,6 +17,18 @@ import {
 } from "../../src/util/repository"
 
 describe("util.repository", () => {
+  for (const reference of [
+    "../owner/repo",
+    "./owner/repo",
+    "..:owner/repo",
+    "host:owner/repo.",
+    "host:owner/repo\u0000",
+  ]) {
+    test(`rejects unsafe cache components in ${JSON.stringify(reference)}`, () => {
+      expect(() => parseRemoteRepositoryReference(reference)).toThrow(InvalidRepositoryReferenceError)
+    })
+  }
+
   test("parses github shorthand and preserves cache path", () => {
     const reference = parseRemoteRepositoryReference("owner/repo")
 

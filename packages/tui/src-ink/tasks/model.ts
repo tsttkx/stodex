@@ -1,8 +1,9 @@
 import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle, TeamInfo } from "../state"
 import { toolPresentation } from "../tool-message"
+import { teamMemberName, visibleTeamMember } from "../team-member"
 import { staticWorkflowAgentStatus, staticWorkflowStatus } from "../workflow/status"
-import { workflowContextTokens } from "../workflow/usage"
+import { agentProgressTokens, workflowContextTokens } from "../workflow/usage"
 import { sessionWorkflowRuns } from "../workflow/session"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
 
@@ -86,10 +87,13 @@ export function buildTaskViewModel(
   const memberIDs = new Set(members.map((member) => member.sessionID))
   const teammates = members.flatMap((member): LocalAgentTask[] => {
     const id = member.sessionID!
+    if (dismissedAgentIDs.has(id)) return []
     const session = sessionByID.get(id)
-    if (session && (workflowID(session, "dynamicWorkflow") || workflowID(session, "staticWorkflow"))) return []
+    // Old Team rosters may contain internal maintenance forks registered before the boundary was fixed.
+    if (!visibleTeamMember(member, session)) return []
     const messages = state.messages[id] ?? []
-    const live = isSessionRunning(state.status[id]) || member.status === "active"
+    const stopped = stoppedAgentIDs.has(id) || member.status === "stopped"
+    const live = !stopped && (isSessionRunning(state.status[id]) || member.status === "active")
     const projected = ordinary.find((task) => task.id === id)
     const error = live ? undefined : (messageError(messages) ?? projected?.error)
     const toolParts = messages.flatMap((message) => message.parts.filter((part) => part.type === "tool"))
@@ -98,14 +102,14 @@ export function buildTaskViewModel(
         type: "local_agent",
         id,
         isBackgrounded: true,
-        name: member.name,
+        name: teamMemberName(member, session, projected?.name),
         description: session?.title ?? member.agentType,
         model: member.model,
         status: live
           ? "running"
           : error || projected?.status === "failed"
             ? "failed"
-            : member.status === "stopped"
+            : stopped
               ? "killed"
               : "completed",
         startTime: Number(member.joinedAt),
@@ -125,7 +129,7 @@ export function buildTaskViewModel(
   const agents = allAgents.filter(
     (task) =>
       !memberIDs.has(task.id) ||
-      task.status !== "completed" ||
+      ["running", "paused", "permission"].includes(task.status) ||
       task.id === retainedAgentID ||
       panelWorking ||
       now - lastIdle <= PANEL_GRACE_MS,
@@ -229,7 +233,11 @@ function dreamTasks(state: AppState, now: number, retainedTaskID?: string): Loca
     .flatMap((session): LocalDreamTask[] => {
       const metadata = recordValue(session.metadata?.memoryDream)
       if (!metadata) return []
-      const status = dreamStatus(stringValue(metadata.status), state.status[session.id])
+      const status = dreamStatus(
+        stringValue(metadata.status),
+        state.status[session.id],
+        state.inactiveSessions?.[session.id] === true,
+      )
       if (!status) return []
       const endTime = status === "running" ? undefined : numberValue(metadata.endTime) || session.time.updated
       if (session.id !== retainedTaskID && endTime && now - endTime > PANEL_GRACE_MS) return []
@@ -318,8 +326,8 @@ function localAgent(
     const live = isSessionRunning(state.status[id])
     const error = live
       ? undefined
-      : (output?.error ??
-        messageError(messages) ??
+      : (messageError(messages) ??
+        output?.error ??
         (notification?.status === "failed" ? notification.summary : undefined))
     // Task admission and earlier TaskOutput polls are historical snapshots.
     // Completion evidence overrides them; a live child can still be resumed.
@@ -625,9 +633,17 @@ function isSessionRunning(status: AppState["status"][string]) {
   return status?.type === "busy" || status?.type === "retry"
 }
 
-function dreamStatus(status: string | undefined, sessionStatus: AppState["status"][string]) {
+function dreamStatus(
+  status: string | undefined,
+  sessionStatus: AppState["status"][string],
+  inactive: boolean,
+) {
   if (status === "completed" || status === "failed" || status === "killed") return status
-  if (status === "running" || isSessionRunning(sessionStatus)) return "running" as const
+  if (status === "running") {
+    if (inactive || sessionStatus?.type === "idle") return "killed" as const
+    return "running" as const
+  }
+  if (isSessionRunning(sessionStatus)) return "running" as const
 }
 
 function workflowID(session: Session, key: "dynamicWorkflow" | "staticWorkflow") {
@@ -648,20 +664,7 @@ function agentModel(messages: MessageBundle[], session?: Session) {
 }
 
 function tokenCount(messages: MessageBundle[]) {
-  const assistants = messages.flatMap((message) => (message.info.role === "assistant" ? [message.info] : []))
-  const withUsage = assistants.filter((message) =>
-    Boolean(message.finish) ||
-    message.tokens.input +
-      message.tokens.output +
-      message.tokens.reasoning +
-      message.tokens.cache.read +
-      message.tokens.cache.write > 0
-  )
-  const latest = withUsage.at(-1)
-  return (
-    (latest ? latest.tokens.input + latest.tokens.cache.read + latest.tokens.cache.write : 0) +
-    withUsage.reduce((total, message) => total + message.tokens.output + message.tokens.reasoning, 0)
-  )
+  return agentProgressTokens(messages)
 }
 
 function messageError(messages: MessageBundle[]) {

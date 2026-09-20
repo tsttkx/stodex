@@ -1,4 +1,5 @@
 const editableSelector = "input, textarea, select, [contenteditable=''], [contenteditable='true']"
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 export function handleDocumentSearchKeydown(
   input: HTMLInputElement | undefined,
@@ -32,12 +33,12 @@ export function handleDocumentSearchKeydown(
   }
 
   if (action.type === "home") {
-    setBoundarySelection(input, start, 0, event.shiftKey)
+    setBoundarySelection(input, input.selectionDirection === "backward" ? end : start, 0, event.shiftKey)
     return true
   }
 
   if (action.type === "end") {
-    setBoundarySelection(input, start, inputValue.length, event.shiftKey)
+    setBoundarySelection(input, input.selectionDirection === "backward" ? end : start, inputValue.length, event.shiftKey)
     return true
   }
 
@@ -45,14 +46,15 @@ export function handleDocumentSearchKeydown(
     if (start !== end)
       return updateValue(input, inputValue.slice(0, start) + inputValue.slice(end), start, setInputValue)
     if (start === 0) return true
-    return updateValue(input, inputValue.slice(0, start - 1) + inputValue.slice(end), start - 1, setInputValue)
+    const previous = moveCaret(inputValue, start, -1)
+    return updateValue(input, inputValue.slice(0, previous) + inputValue.slice(end), previous, setInputValue)
   }
 
   if (action.type === "deleteForward") {
     if (start !== end)
       return updateValue(input, inputValue.slice(0, start) + inputValue.slice(end), start, setInputValue)
     if (end === inputValue.length) return true
-    return updateValue(input, inputValue.slice(0, start) + inputValue.slice(end + 1), start, setInputValue)
+    return updateValue(input, inputValue.slice(0, start) + inputValue.slice(moveCaret(inputValue, end, 1)), start, setInputValue)
   }
 
   return updateValue(
@@ -68,7 +70,8 @@ function searchKeyAction(event: KeyboardEvent) {
     return { type: "selectAll" } as const
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return undefined
-  if (event.key.length === 1) return { type: "insert", value: event.key } as const
+  if (event.key && segmenter.segment(event.key).containing(0)?.segment === event.key)
+    return { type: "insert", value: event.key } as const
   if (event.key === "Backspace") return { type: "deleteBackward" } as const
   if (event.key === "Delete") return { type: "deleteForward" } as const
   if (event.key === "ArrowLeft") return { type: "move", delta: -1 } as const
@@ -88,7 +91,7 @@ function moveSelection(input: HTMLInputElement, inputValue: string, delta: -1 | 
   }
 
   if (!extend) {
-    const caret = Math.max(0, Math.min(inputValue.length, start + delta))
+    const caret = moveCaret(inputValue, start, delta)
     input.setSelectionRange(caret, caret)
     return
   }
@@ -96,8 +99,14 @@ function moveSelection(input: HTMLInputElement, inputValue: string, delta: -1 | 
   const backward = input.selectionDirection === "backward"
   const anchor = backward ? end : start
   const focus = backward ? start : end
-  const next = Math.max(0, Math.min(inputValue.length, focus + delta))
+  const next = moveCaret(inputValue, focus, delta)
   input.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? "backward" : "forward")
+}
+
+function moveCaret(value: string, caret: number, delta: -1 | 1) {
+  const segment = segmenter.segment(value).containing(delta < 0 ? caret - 1 : caret)
+  if (!segment) return delta < 0 ? 0 : value.length
+  return delta < 0 ? segment.index : segment.index + segment.segment.length
 }
 
 function setBoundarySelection(input: HTMLInputElement, anchor: number, focus: number, extend: boolean) {

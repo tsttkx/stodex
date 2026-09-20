@@ -2,6 +2,46 @@ import { expect, test } from "bun:test"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { createSessionRuntime } from "../src-ink/session-runtime"
 
+test("hosted runtime exit delegates lease retirement without directly closing the shared runtime", async () => {
+  const closing = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const releases: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      requests.push(new URL(request.url).pathname)
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    const runtime = createSessionRuntime(
+      createOpencodeClient({ baseUrl: server.url.toString() }),
+      async (sessionID) => {
+        releases.push(sessionID)
+        entered.resolve()
+        await closing.promise
+        if (releases.length === 1) throw new Error("Last attachment still settling")
+      },
+    )
+    await runtime.open("ses_shared")
+    const pending = runtime.close()
+    const failed = pending.catch((error: unknown) => error)
+    expect(runtime.close()).toBe(pending)
+    await entered.promise
+    expect(requests).toEqual(["/api/session/ses_shared/runtime/open"])
+    closing.resolve()
+    expect(await failed).toMatchObject({ message: "Last attachment still settling" })
+    await runtime.close()
+    await runtime.close()
+    expect(releases).toEqual(["ses_shared", "ses_shared"])
+    expect(requests).toEqual(["/api/session/ses_shared/runtime/open"])
+  } finally {
+    closing.resolve()
+    await server.stop(true)
+  }
+})
+
 test("runtime SDK coalesces open requests and close waits for both server acknowledgements", async () => {
   const opening = Promise.withResolvers<void>()
   const openStarted = Promise.withResolvers<void>()

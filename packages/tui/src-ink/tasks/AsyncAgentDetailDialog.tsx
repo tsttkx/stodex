@@ -20,6 +20,7 @@ export function AsyncAgentDetailDialog({
   onForeground?: () => void
 }) {
   const elapsedTime = useElapsedTime(agent.startTime, agent.status === "running", 1000, 0, agent.endTime)
+  const stoppable = agent.status === "running" || agent.status === "paused" || agent.status === "permission"
   useKeybindings(
     {
       "confirm:yes": onDone,
@@ -37,7 +38,7 @@ export function AsyncAgentDetailDialog({
       onBack()
       return
     }
-    if (event.key === "x" && agent.status === "running" && onKillAgent) {
+    if (event.key === "x" && stoppable && onKillAgent) {
       event.preventDefault()
       onKillAgent()
       return
@@ -60,7 +61,7 @@ export function AsyncAgentDetailDialog({
             {agent.status !== "running" ? (
               <Text color={taskStatusColor(agent.status)}>
                 {taskStatusIcon(agent.status)}{" "}
-                {agent.status === "completed" ? "Completed" : agent.status === "failed" ? "Failed" : "Stopped"}
+                {taskStatusLabel(agent.status)}
                 {" · "}
               </Text>
             ) : null}
@@ -83,7 +84,7 @@ export function AsyncAgentDetailDialog({
             <Byline>
               {onBack ? <KeyboardShortcutHint shortcut="←" action="go back" /> : null}
               <KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />
-              {agent.status === "running" && onKillAgent
+              {stoppable && onKillAgent
                 ? <KeyboardShortcutHint shortcut="x" action="stop" />
                 : null}
               {onForeground ? <KeyboardShortcutHint shortcut="f" action="foreground" /> : null}
@@ -166,6 +167,15 @@ function taskStatusColor(status: TaskStatus) {
   if (status === "failed") return "error" as const
   if (status === "killed" || status === "permission") return "warning" as const
   return "background" as const
+}
+
+function taskStatusLabel(status: TaskStatus) {
+  if (status === "completed") return "Completed"
+  if (status === "failed") return "Failed"
+  if (status === "killed") return "Stopped"
+  if (status === "paused") return "Paused"
+  if (status === "permission") return "Waiting for permission"
+  return "Running"
 }
 
 function formatNumber(value: number) {

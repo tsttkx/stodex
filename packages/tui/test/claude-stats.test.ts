@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { aggregateStats } from "../src-ink/claude-stats-panel"
+import { fillDailyModelTokens } from "../src-claude/components/Stats"
+import { toDateString } from "../src-claude/utils/statsCache"
 
 test("Claude stats boundary aggregates session messages by model", () => {
   const now = Date.UTC(2026, 8, 12, 12)
@@ -32,3 +34,89 @@ test("Claude stats boundary aggregates session messages by model", () => {
   expect(all.totalSessions).toBe(2)
   expect(all.modelUsage.gpt).toMatchObject({ inputTokens: 100, outputTokens: 200, costUSD: 1 })
 })
+
+test("Claude stats excludes explicitly unknown token placeholders while preserving cost", () => {
+  const now = Date.UTC(2026, 8, 12, 12)
+  const history = [{
+    session: { id: "usage", time: { created: now, updated: now + 3_000 } },
+    messages: [
+      assistant(now, 100, 25, 10, 5, 0.1, true),
+      assistant(now + 1_000, 40, 15, 4, 2, 0.2),
+      assistant(now + 2_000, 900_000, 800_000, 700_000, 600_000, 0.3, false, true),
+      assistant(now + 3_000, 0, 0, 0, 0, 999, true, false),
+    ],
+  }] as Parameters<typeof aggregateStats>[0]
+  const stats = aggregateStats(history, "all", now)
+  expect(stats.modelUsage.sonnet).toMatchObject({
+    inputTokens: 140,
+    outputTokens: 40,
+    cacheReadInputTokens: 14,
+    cacheCreationInputTokens: 7,
+  })
+  expect(stats.modelUsage.sonnet?.costUSD).toBeCloseTo(0.6)
+  expect(stats.dailyModelTokens).toEqual([{ date: "2026-09-12", tokensByModel: { sonnet: 180 } }])
+})
+
+test("model chart fills missing local calendar days through today", () => {
+  const now = new Date(2026, 8, 18, 12).getTime()
+  expect(fillDailyModelTokens([
+    { date: "2026-09-14", tokensByModel: { sonnet: 10 } },
+    { date: "2026-09-16", tokensByModel: { sonnet: 20 } },
+  ], "all", now)).toEqual([
+    { date: "2026-09-14", tokensByModel: { sonnet: 10 } },
+    { date: "2026-09-15", tokensByModel: {} },
+    { date: "2026-09-16", tokensByModel: { sonnet: 20 } },
+    { date: "2026-09-17", tokensByModel: {} },
+    { date: "2026-09-18", tokensByModel: {} },
+  ])
+})
+
+test("stats date keys preserve the local calendar day near midnight", () => {
+  expect(toDateString(new Date(2026, 8, 18, 0, 30))).toBe("2026-09-18")
+  expect(toDateString(new Date(2026, 8, 18, 23, 30))).toBe("2026-09-18")
+})
+
+test("Claude stats assigns resumed-session tokens to each message's local day", () => {
+  const first = new Date(2026, 8, 15, 10).getTime()
+  const resumed = new Date(2026, 8, 18, 10).getTime()
+  const history = [{
+    session: { id: "resumed", time: { created: first, updated: resumed } },
+    messages: [
+      assistant(first, 100, 20, 0, 0, 0.1),
+      assistant(resumed, 200, 30, 0, 0, 0.2),
+    ],
+  }] as Parameters<typeof aggregateStats>[0]
+  expect(aggregateStats(history, "all", resumed).dailyModelTokens).toEqual([
+    { date: "2026-09-15", tokensByModel: { sonnet: 120 } },
+    { date: "2026-09-18", tokensByModel: { sonnet: 230 } },
+  ])
+  expect(aggregateStats(history, "7d", resumed).dailyModelTokens).toEqual([
+    { date: "2026-09-15", tokensByModel: { sonnet: 120 } },
+    { date: "2026-09-18", tokensByModel: { sonnet: 230 } },
+  ])
+})
+
+function assistant(
+  created: number,
+  input: number,
+  output: number,
+  read: number,
+  write: number,
+  cost: number,
+  usageKnown?: boolean,
+  costKnown?: boolean,
+) {
+  return {
+    info: {
+      role: "assistant",
+      providerID: "anthropic",
+      modelID: "sonnet",
+      time: { created },
+      tokens: { input, output, reasoning: 0, cache: { read, write } },
+      cost,
+      ...(usageKnown === undefined ? {} : { usageKnown }),
+      ...(costKnown === undefined ? {} : { costKnown }),
+    },
+    parts: [],
+  }
+}

@@ -298,7 +298,7 @@ function Install({ onDone, force, target }: InstallProps): React.ReactNode {
 export const install = {
   type: 'local-jsx' as const,
   name: 'install',
-  description: 'Install Claude Code native build',
+  description: 'Install the Stodex native build',
   argumentHint: '[options]',
   async call(
     onDone: (

@@ -3,7 +3,7 @@ export type ConfigInvalidError = {
   data: {
     path?: string
     message?: string
-    issues?: Array<{ message: string; path: string[] }>
+    issues?: Array<{ message: string; path: Array<string | number> }>
   }
 }
 
@@ -66,13 +66,24 @@ export function isSessionNotFoundError(error: unknown, sessionID: string) {
 function isConfigInvalidErrorLike(error: unknown): error is ConfigInvalidError {
   if (typeof error !== "object" || error === null) return false
   const o = error as Record<string, unknown>
-  return o.name === "ConfigInvalidError" && typeof o.data === "object" && o.data !== null
+  if (o.name !== "ConfigInvalidError" || typeof o.data !== "object" || o.data === null) return false
+  const data = o.data as Record<string, unknown>
+  return (data.path === undefined || typeof data.path === "string") &&
+    (data.message === undefined || typeof data.message === "string") &&
+    (data.issues === undefined || (Array.isArray(data.issues) && data.issues.every((issue: unknown) => {
+      if (typeof issue !== "object" || issue === null || !("message" in issue) || !("path" in issue)) return false
+      return typeof issue.message === "string" && Array.isArray(issue.path) &&
+        issue.path.every((part: unknown) => typeof part === "string" || typeof part === "number")
+    })))
 }
 
 function isProviderModelNotFoundErrorLike(error: unknown): error is ProviderModelNotFoundError {
   if (typeof error !== "object" || error === null) return false
   const o = error as Record<string, unknown>
-  return o.name === "ProviderModelNotFoundError" && typeof o.data === "object" && o.data !== null
+  if (o.name !== "ProviderModelNotFoundError" || typeof o.data !== "object" || o.data === null) return false
+  const data = o.data as Record<string, unknown>
+  return typeof data.providerID === "string" && typeof data.modelID === "string" &&
+    (data.suggestions === undefined || (Array.isArray(data.suggestions) && data.suggestions.every((value: unknown) => typeof value === "string")))
 }
 
 export function parseReadableConfigInvalidError(errorInput: ConfigInvalidError, translator?: Translator) {

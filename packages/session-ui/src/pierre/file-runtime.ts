@@ -1,5 +1,6 @@
 type ReadyWatcher = {
   observer?: MutationObserver
+  frame?: number
   token: number
 }
 
@@ -8,8 +9,11 @@ export function createReadyWatcher(): ReadyWatcher {
 }
 
 export function clearReadyWatcher(state: ReadyWatcher) {
+  state.token += 1
   state.observer?.disconnect()
   state.observer = undefined
+  if (state.frame !== undefined) cancelAnimationFrame(state.frame)
+  state.frame = undefined
 }
 
 export function getViewerHost(container: HTMLElement | undefined) {
@@ -57,22 +61,24 @@ export function notifyShadowReady(opts: {
   settleFrames?: number
 }) {
   clearReadyWatcher(opts.state)
-  opts.state.token += 1
 
   const token = opts.state.token
   const settle = Math.max(0, opts.settleFrames ?? 0)
 
   const runReady = () => {
+    opts.state.observer?.disconnect()
+    opts.state.observer = undefined
     const step = (left: number) => {
       if (token !== opts.state.token) return
+      opts.state.frame = undefined
       if (left <= 0) {
         opts.onReady()
         return
       }
-      requestAnimationFrame(() => step(left - 1))
+      opts.state.frame = requestAnimationFrame(() => step(left - 1))
     }
 
-    requestAnimationFrame(() => step(settle))
+    opts.state.frame = requestAnimationFrame(() => step(settle))
   }
 
   const observeRoot = (root: ShadowRoot) => {
@@ -83,12 +89,11 @@ export function notifyShadowReady(opts: {
 
     if (typeof MutationObserver === "undefined") return
 
-    clearReadyWatcher(opts.state)
+    opts.state.observer?.disconnect()
     opts.state.observer = new MutationObserver(() => {
       if (token !== opts.state.token) return
       if (!opts.isReady(root)) return
 
-      clearReadyWatcher(opts.state)
       runReady()
     })
     opts.state.observer.observe(root, { childList: true, subtree: true })

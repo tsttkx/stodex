@@ -264,7 +264,7 @@ export function ConfirmStep(t0: Props): ReactNode {
     }
     t11 = memoryDisplayElement;
     if ($[54] === MEMO_CACHE_SENTINEL) {
-      t12 = <Box marginTop={1}><Text><Text bold={true}>Description</Text> (tells Claude when to use this agent):</Text></Box>;
+      t12 = <Box marginTop={1}><Text><Text bold={true}>Description</Text> (tells Stodex when to use this agent):</Text></Box>;
       $[54] = t12;
     } else {
       t12 = $[54];

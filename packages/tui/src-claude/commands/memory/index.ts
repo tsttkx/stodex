@@ -3,7 +3,7 @@ import type { Command } from '../../types/command.js'
 const memory: Command = {
   type: 'local-jsx',
   name: 'memory',
-  description: 'Edit Claude memory files',
+  description: 'Edit Stodex memory files',
   load: () => import('./memory.js'),
 }
 

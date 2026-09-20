@@ -8,6 +8,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Schedule,
   Schema,
@@ -20,6 +21,10 @@ import { Credential } from "./credential"
 import { State } from "./state"
 import { EventV2 } from "./event"
 import { IntegrationConnection } from "./integration/connection"
+import { KeyedMutex } from "./effect/keyed-mutex"
+
+// Integration is Location-scoped, but every Location shares durable credentials.
+const refreshLocks = KeyedMutex.makeUnsafe<Credential.ID>()
 
 export const ID = Integration.ID
 export type ID = Integration.ID
@@ -321,27 +326,46 @@ export const locationLayer = Layer.effect(
 
     const settle = Effect.fnUntraced(function* (attemptID: AttemptID, exit: Exit.Exit<Credential.OAuth, unknown>) {
       const now = yield* Clock.currentTimeMillis
-      const result = yield* SynchronizedRef.modify(attempts, (current) => {
-        const attempt = current.get(attemptID)
-        if (!attempt || attempt.status !== "pending") return [undefined, current]
-        const terminal: TerminalAttempt = Exit.isSuccess(exit)
-          ? { status: "complete", time: attempt.time, removeAt: now + terminalRetention }
-          : { status: "failed", message: message(exit.cause), time: attempt.time, removeAt: now + terminalRetention }
-        return [attempt, new Map(current).set(attemptID, terminal)]
-      })
+      const result = yield* SynchronizedRef.modifyEffect(attempts, (current) =>
+        Effect.gen(function* () {
+          const attempt = current.get(attemptID)
+          if (!attempt || attempt.status !== "pending") return [undefined, current] as const
+          // Serialize persistence with cancellation; success is visible only after the write commits.
+          const persisted = Exit.isSuccess(exit)
+            ? yield* Effect.gen(function* () {
+                const implementation = state
+                  .get()
+                  .integrations.get(attempt.integrationID)
+                  ?.implementations.get(attempt.methodID)
+                yield* credentials.create({
+                  integrationID: attempt.integrationID,
+                  label: attempt.label ?? implementation?.label?.(exit.value),
+                  value: exit.value,
+                })
+              }).pipe(Effect.exit)
+            : exit
+          const terminal: TerminalAttempt = Exit.isSuccess(persisted)
+            ? { status: "complete", time: attempt.time, removeAt: now + terminalRetention }
+            : {
+                status: "failed",
+                message: message(persisted.cause),
+                time: attempt.time,
+                removeAt: now + terminalRetention,
+              }
+          return [{ attempt, persisted }, new Map(current).set(attemptID, terminal)] as const
+        }),
+      )
       if (!result) return
-      if (Exit.isSuccess(exit)) {
-        const implementation = state.get().integrations.get(result.integrationID)?.implementations.get(result.methodID)
-        yield* credentials.create({
-          integrationID: result.integrationID,
-          label: result.label ?? implementation?.label?.(exit.value),
-          value: exit.value,
-        })
-        yield* events.publish(Event.ConnectionUpdated, { integrationID: result.integrationID })
+      yield* Effect.gen(function* () {
+        if (Exit.isFailure(result.persisted)) {
+          if (Exit.isSuccess(exit))
+            return yield* new AuthorizationError({ cause: Cause.squash(result.persisted.cause) })
+          return
+        }
+        yield* events.publish(Event.ConnectionUpdated, { integrationID: result.attempt.integrationID })
         yield* events.publish(Event.Updated, {})
-      }
-      yield* close(result.scope)
-    })
+      }).pipe(Effect.ensuring(close(result.attempt.scope)))
+    }, Effect.uninterruptible)
 
     const scrub = Effect.fnUntraced(function* () {
       const now = yield* Clock.currentTimeMillis
@@ -387,19 +411,21 @@ export const locationLayer = Layer.effect(
             const key = process.env[connection.name]
             return key ? Credential.Key.make({ type: "key", key }) : undefined
           }
-          const credential = yield* credentials.get(connection.id)
-          if (!credential) return undefined
-          if (credential.value.type === "key") return credential.value
-          const implementation = state
-            .get()
-            .integrations.get(credential.integrationID)
-            ?.implementations.get(credential.value.methodID)
-          if (!implementation?.refresh) return credential.value
-          const now = yield* Clock.currentTimeMillis
-          if (credential.value.expires > now + Duration.toMillis(Duration.minutes(5))) return credential.value
-          const value = yield* authorize(implementation.refresh(credential.value))
-          yield* credentials.update(credential.id, { value })
-          return value
+          return yield* refreshLocks.withLock(connection.id)(Effect.gen(function* () {
+            const credential = yield* credentials.get(connection.id)
+            if (!credential) return undefined
+            if (credential.value.type === "key") return credential.value
+            const implementation = state
+              .get()
+              .integrations.get(credential.integrationID)
+              ?.implementations.get(credential.value.methodID)
+            if (!implementation?.refresh) return credential.value
+            const now = yield* Clock.currentTimeMillis
+            if (credential.value.expires > now + Duration.toMillis(Duration.minutes(5))) return credential.value
+            const value = yield* authorize(implementation.refresh(credential.value))
+            yield* credentials.update(credential.id, { value })
+            return value
+          }))
         }),
         key: Effect.fn("Integration.connection.key")(function* (input) {
           const method = state
@@ -498,7 +524,11 @@ export const locationLayer = Layer.effect(
             attempt.authorization.mode === "auto"
               ? attempt.authorization.callback
               : attempt.authorization.callback(input.code as string)
-          const exit = yield* authorize(callback).pipe(Effect.exit)
+          const exchange = yield* authorize(callback).pipe(Effect.forkIn(attempt.scope))
+          const exit = yield* Fiber.join(exchange).pipe(
+            Effect.onInterrupt(() => Fiber.interrupt(exchange)),
+            Effect.exit,
+          )
           yield* settle(input.attemptID, exit)
           if (Exit.isFailure(exit)) return yield* exit
         }),

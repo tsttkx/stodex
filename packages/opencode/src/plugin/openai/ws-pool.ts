@@ -15,6 +15,7 @@ export interface CreateWebSocketFetchOptions {
 }
 
 interface PoolEntry {
+  lifetime: AbortController
   socket?: WebSocket
   connectedAt?: number
   lastUsedAt: number
@@ -69,7 +70,13 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
     }
     const key = `${sessionID}:conversation`
 
-    const entry = pool.get(key) ?? { lastUsedAt: Date.now(), busy: false, fallback: false, streamFailures: 0 }
+    const entry = pool.get(key) ?? {
+      lifetime: new AbortController(),
+      lastUsedAt: Date.now(),
+      busy: false,
+      fallback: false,
+      streamFailures: 0,
+    }
     pool.set(key, entry)
 
     if (entry.fallback) {
@@ -88,8 +95,9 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
         OpenAIWebSocket.normalizeHeaders(httpInit?.headers),
         connectTimeout,
         maxConnectionAge,
-        init?.signal,
+        init?.signal ? AbortSignal.any([init.signal, entry.lifetime.signal]) : entry.lifetime.signal,
       )
+      entry.lifetime.signal.throwIfAborted()
       let resolveFirstEvent: (event: boolean | OpenAIWebSocket.WrappedError) => void = () => {}
       let rejectFirstEvent: (error: Error) => void = () => {}
       const firstEvent = new Promise<boolean | OpenAIWebSocket.WrappedError>((resolve, reject) => {
@@ -138,6 +146,7 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
           headers: { "content-type": "application/json", ...first.headers },
         })
       }
+      entry.lifetime.signal.throwIfAborted()
       if (!entry.fallback) return response
       return httpFetch(input, httpInit)
     } catch (error) {
@@ -179,7 +188,10 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
 
   function close() {
     clearInterval(pruneTimer)
-    for (const entry of pool.values()) invalidate(entry)
+    for (const entry of pool.values()) {
+      entry.lifetime.abort()
+      invalidate(entry)
+    }
     pool.clear()
   }
 
@@ -187,6 +199,7 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
     const key = `${sessionID}:conversation`
     const entry = pool.get(key)
     if (!entry) return
+    entry.lifetime.abort()
     invalidate(entry)
     pool.delete(key)
   }

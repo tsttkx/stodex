@@ -347,7 +347,7 @@ test.each([false, true])("Esc interruption renders cancelled V2 tools in the nat
   expect(output).toContain("我去查一下B站当前热搜。")
   expect(output).toContain("B站热搜排行榜")
   expect(output).toContain("bilibili热搜今日")
-  expect(output.match(/Interrupted·WhatshouldClaudedoinstead\?/g)).toHaveLength(2)
+  expect(output.match(/Interrupted·WhatshouldStodexdoinstead\?/g)).toHaveLength(2)
   expect(output).toContain("PRESERVED_OUTPUT")
   expect(output).not.toMatch(/Toolexecutioninterrupted|Providerturninterrupted|Did0searches|NaN/)
   expect(adapted.inProgressToolUseIDs.size).toBe(0)
@@ -366,7 +366,7 @@ test.each(["Provider turn interrupted", "HTTP 400: invalid request"])("provider 
       isMessageSelectorVisible={false} conversationId="provider-interrupt" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
   </ClaudeAppStateProvider>)
   expect(output).toContain("PARTIAL_ANSWER")
-  expect(output).toContain(message === "Provider turn interrupted" ? "Interrupted·WhatshouldClaudedoinstead?" : "HTTP400:invalidrequest")
+  expect(output).toContain(message === "Provider turn interrupted" ? "Interrupted·WhatshouldStodexdoinstead?" : "HTTP400:invalidrequest")
   expect(output).not.toContain("Providerturninterrupted")
 })
 
@@ -389,7 +389,7 @@ test.each([
       toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
       isMessageSelectorVisible={false} conversationId="cancel-tool" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
   </ClaudeAppStateProvider>)
-  expect(output).toContain("Interrupted·WhatshouldClaudedoinstead?")
+  expect(output).toContain("Interrupted·WhatshouldStodexdoinstead?")
   expect(output).not.toContain("Toolexecutioninterrupted")
 })
 

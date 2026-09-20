@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { LLMError } from "../src/schema"
 import { ToolStream } from "../src/protocols/utils/tool-stream"
@@ -7,6 +7,18 @@ import { it } from "./lib/effect"
 const ADAPTER = "test-route"
 
 describe("ToolStream", () => {
+  test.each(["constructor", "__proto__", "toString"])("tool stream keys cannot resolve inherited properties: %s", async (key) => {
+    const empty = ToolStream.empty<string>()
+    expect(ToolStream.appendExisting(ADAPTER, empty, key, "{}", "missing tool")).toBeInstanceOf(LLMError)
+    expect(await Effect.runPromise(ToolStream.finish(ADAPTER, empty, key))).toEqual({ tools: {} })
+    const started = ToolStream.appendOrStart(ADAPTER, empty, key, { id: "call_1", name: "lookup", text: "{}" }, "missing tool")
+    if (ToolStream.isError(started)) throw started
+    expect(started.events.map((event) => event.type)).toEqual(["tool-input-start", "tool-input-delta"])
+    expect(await Effect.runPromise(ToolStream.finish(ADAPTER, started.tools, key))).toMatchObject({
+      tools: {}, events: [{ type: "tool-input-end" }, { type: "tool-call", input: {} }],
+    })
+  })
+
   it.effect("starts from OpenAI-style deltas and finalizes parsed input", () =>
     Effect.gen(function* () {
       const first = ToolStream.appendOrStart(

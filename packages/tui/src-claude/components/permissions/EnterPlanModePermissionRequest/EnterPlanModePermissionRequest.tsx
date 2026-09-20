@@ -61,14 +61,14 @@ export function EnterPlanModePermissionRequest(t0: PermissionRequestProps): Reac
   const handleResponse = t1;
   let t2;
   if ($[5] === MEMO_CACHE_SENTINEL) {
-    t2 = <Text>Claude wants to enter plan mode to explore and design an implementation approach.</Text>;
+    t2 = <Text>Stodex wants to enter plan mode to explore and design an implementation approach.</Text>;
     $[5] = t2;
   } else {
     t2 = $[5];
   }
   let t3;
   if ($[6] === MEMO_CACHE_SENTINEL) {
-    t3 = <Box marginTop={1} flexDirection="column"><Text dimColor={true}>In plan mode, Claude will:</Text><Text dimColor={true}> · Explore the codebase thoroughly</Text><Text dimColor={true}> · Identify existing patterns</Text><Text dimColor={true}> · Design an implementation strategy</Text><Text dimColor={true}> · Present a plan for your approval</Text></Box>;
+    t3 = <Box marginTop={1} flexDirection="column"><Text dimColor={true}>In plan mode, Stodex will:</Text><Text dimColor={true}> · Explore the codebase thoroughly</Text><Text dimColor={true}> · Identify existing patterns</Text><Text dimColor={true}> · Design an implementation strategy</Text><Text dimColor={true}> · Present a plan for your approval</Text></Box>;
     $[6] = t3;
   } else {
     t3 = $[6];

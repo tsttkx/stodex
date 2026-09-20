@@ -3,6 +3,7 @@ import path from "node:path"
 import { Effect, Fiber } from "effect"
 import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { SessionHost } from "../../src/cli/session-host"
+import { TuiSessionHost } from "../../src/cli/tui/session-host"
 import { cliIt, isolatedEnv } from "../lib/cli-process"
 import { testProviderConfig } from "../lib/test-provider"
 import { pollWithTimeout } from "../lib/effect"
@@ -30,6 +31,117 @@ function cleanup(hosts: ReturnType<typeof SessionHost.manager>, sessionID: Sessi
 }
 
 describe("independent Session hosts (real CLI processes)", () => {
+  for (const background of [false, true])
+    cliIt.live(
+      `terminal leases preserve the shared provider and last exit respects background=${background}`,
+      ({ home, llm }) =>
+        Effect.gen(function* () {
+          const sessionID = SessionSchema.ID.create()
+          const stateDirectory = path.join(home, "hosts")
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const previous = process.env.STODEX_AGENT_HOST_STATE
+              process.env.STODEX_AGENT_HOST_STATE = stateDirectory
+              return previous
+            }),
+            (previous) =>
+              Effect.sync(() => {
+                if (previous === undefined) delete process.env.STODEX_AGENT_HOST_STATE
+                else process.env.STODEX_AGENT_HOST_STATE = previous
+              }),
+          )
+          const hosts = SessionHost.manager({
+            stateDirectory,
+            env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))),
+          })
+          yield* Effect.addFinalizer(() => cleanup(hosts, sessionID, stateDirectory))
+          const gate = Promise.withResolvers<void>()
+          yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+          yield* llm.pushMatch(
+            (hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0,
+            reply().wait(gate.promise).text("SHARED_PROVIDER_FINISHED").stop(),
+          )
+          const host = yield* hosts.ensure({ sessionID, directory: home })
+          const send = (route: string, body: unknown) =>
+            Effect.promise(async () => {
+              const response = await fetch(host.url + route, {
+                method: "POST",
+                headers: { ...host.headers, "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              })
+              if (!response.ok) throw new Error(`${route}: ${await response.text()}`)
+            })
+          yield* send("/api/session", {
+            id: sessionID,
+            location: { directory: home },
+            model: { providerID: "test", id: "test-model" },
+          })
+          yield* send(`/api/session/${sessionID}/runtime/open`, {})
+          if (background) yield* send(`/api/agent-view/${sessionID}/background`, {})
+          const first = yield* Effect.promise(() => TuiSessionHost.prepare({ directory: home, sessionID }))
+          const second = yield* Effect.promise(() => TuiSessionHost.prepare({ directory: home, sessionID }))
+          yield* Effect.addFinalizer(() =>
+            Effect.promise(async () => {
+              await first.host.release(sessionID)
+              await second.host.release(sessionID)
+            }),
+          )
+          yield* send(`/api/session/${sessionID}/prompt`, {
+            prompt: { text: "Keep working while one of two terminals leaves" },
+          })
+          yield* pollWithTimeout(
+            llm.hits.pipe(
+              Effect.map((hits) =>
+                hits.some((hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0) ? true : undefined,
+              ),
+            ),
+            "provider did not start",
+            "30 seconds",
+          )
+          yield* Effect.promise(async () => {
+            await first.host.close(sessionID)
+            await first.stop()
+          })
+          expect((yield* hosts.ensure({ sessionID, directory: home })).hostID).toBe(host.hostID)
+          expect((yield* Effect.promise(() => SessionHost.attachment(sessionID, { stateDirectory }))).attached).toBe(true)
+          const status = yield* Effect.promise(
+            async () =>
+              (await (await fetch(`${host.url}/api/agent-view/${sessionID}/status`, { headers: host.headers })).json())
+                .data.status,
+          )
+          expect(status).toBe("working")
+          expect(
+            (yield* llm.hits).filter((hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0),
+          ).toHaveLength(1)
+          yield* Effect.promise(() => second.stop())
+          expect((yield* Effect.promise(() => SessionHost.attachment(sessionID, { stateDirectory }))).attached).toBe(
+            false,
+          )
+          if (!background) {
+            expect(yield* hosts.list()).toEqual([])
+            expect(() => process.kill(host.pid, 0)).toThrow()
+            return
+          }
+          expect((yield* hosts.ensure({ sessionID, directory: home })).pid).toBe(host.pid)
+          gate.resolve()
+          yield* pollWithTimeout(
+            Effect.promise(async () =>
+              (
+                await (await fetch(`${host.url}/api/session/${sessionID}/message`, { headers: host.headers })).text()
+              ).includes("SHARED_PROVIDER_FINISHED")
+                ? true
+                : undefined,
+            ),
+            "background provider did not finish",
+            "30 seconds",
+          )
+          expect(
+            (yield* llm.hits).filter((hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0),
+          ).toHaveLength(1)
+        }),
+      150_000,
+    )
+
   cliIt.live(
     "concurrent ensure reuses a healthy source host and distinct complete IDs own distinct processes",
     ({ home, llm }) =>

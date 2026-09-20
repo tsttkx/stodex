@@ -16,3 +16,8 @@ export function getAgentSourceDisplayName(
   }
   return capitalize(getSettingSourceName(source))
 }
+
+export function getAgentTypeDisplayName(agentType: string): string {
+  if (agentType === 'claude-code-guide') return 'stodex-guide'
+  return agentType
+}

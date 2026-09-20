@@ -13,10 +13,14 @@ import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNodePlatform } from "../src/effect/app-node-platform"
 import { LayerNode } from "../src/effect/layer-node"
 import { EventV2 } from "../src/event"
+import { FSUtil } from "../src/fs-util"
+import { Git } from "../src/git"
 import { Global } from "../src/global"
 import { Hook } from "../src/hook"
 import { Location } from "../src/location"
 import { LocationServiceMap } from "../src/location-service-map"
+import { AppProcess } from "../src/process"
+import { ProjectDirectories } from "../src/project/directories"
 import { AbsolutePath } from "../src/schema"
 import { SessionV2 } from "../src/session"
 import { SessionAgentTask } from "../src/session/agent-task"
@@ -30,6 +34,7 @@ import { SessionProjector } from "../src/session/projector"
 import { SessionRunnerModel } from "../src/session/runner/model"
 import { SessionSchema } from "../src/session/schema"
 import { SessionStore } from "../src/session/store"
+import { TaskIsolation } from "../src/session/task-isolation"
 import { Snapshot } from "../src/snapshot"
 import { SystemContextBuiltIns } from "../src/system-context/builtins"
 import { TeamStore } from "../src/team-store"
@@ -424,7 +429,7 @@ test.each([
               database.db,
               SessionMessage.ID.make(`msg_task_notification_${job.id}`),
             )
-            expect(notification?.prompt.text).toContain("Background shell tasks still running")
+            expect(notification?.prompt.text).toContain("Background tasks still running")
           }
           if (scenario === "late-write")
             expect(yield* Effect.promise(() => git(directory, ["status", "--porcelain"]))).toBe("")
@@ -484,3 +489,68 @@ test.each([
   },
   60000,
 )
+
+test("worktree cleanup retains a checkout used by a running monitor", async () => {
+  await Effect.gen(function* () {
+    const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) =>
+      Effect.promise(() => temp[Symbol.asyncDispose]()),
+    )
+    const source = path.join(temp.path, "source")
+    yield* Effect.promise(async () => {
+      await mkdir(source)
+      await Bun.write(path.join(source, "seed.txt"), "original\n")
+      await git(source, ["init"])
+      await git(source, ["config", "user.name", "Isolation Test"])
+      await git(source, ["config", "user.email", "isolation@example.test"])
+      await git(source, ["add", "."])
+      await git(source, ["commit", "-m", "initial"])
+    })
+    const layer = AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        EventV2.node,
+        SessionProjector.node,
+        SessionStore.node,
+        Git.node,
+        AppProcess.node,
+        FSUtil.node,
+        ProjectDirectories.node,
+        Global.node,
+        BackgroundJob.node,
+        SessionV2.node,
+        LocationServiceMap.node,
+      ]),
+      [
+        [Snapshot.node, Snapshot.noopLayer],
+        [SystemContextBuiltIns.node, Layer.empty],
+        [Global.node, Global.layerWith({ config: path.join(temp.path, "config"), data: path.join(temp.path, "data") })],
+        [SessionExecution.node, SessionExecutionLocal.node],
+      ],
+    )
+    yield* Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const locations = yield* LocationServiceMap.Service
+      const jobs = yield* BackgroundJob.Service
+      const parent = yield* sessions.create({
+        title: "Monitor isolation",
+        location: Location.Ref.make({ directory: AbsolutePath.make(source) }),
+      })
+      yield* Effect.gen(function* () {
+        const isolation = yield* TaskIsolation.make
+        const tree = yield* isolation.prepare({ parent, childID: parent.id })
+        yield* Effect.addFinalizer(() => tree.release.pipe(Effect.orDie))
+        const gate = yield* Deferred.make<void>()
+        const monitor = yield* jobs.start({
+          type: "monitor",
+          metadata: { sessionID: parent.id },
+          run: Deferred.await(gate).pipe(Effect.as("completed")),
+        })
+        const result = yield* tree.finish
+        expect(result).toEqual({ directory: tree.state.directory, retained: true, backgroundTaskIDs: [monitor.id] })
+        expect(yield* Effect.promise(() => Bun.file(path.join(tree.state.directory, ".git")).exists())).toBe(true)
+        yield* Deferred.succeed(gate, undefined)
+        expect((yield* jobs.wait({ id: monitor.id })).info?.status).toBe("completed")
+      }).pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+    }).pipe(Effect.provide(layer))
+  }).pipe(Effect.scoped, Effect.runPromise)
+}, 30_000)

@@ -11,7 +11,7 @@ import { requireWorkflowRunId } from '../engine/paths.js'
  *
  * Mirrors engine/journal.ts: writes directly via node:fs/promises (no port) to
  * `<cwd>/<WORKFLOW_RUNS_DIR>/<runId>/script.js` — the same directory as
- * journal.jsonl, so journalStore.truncate(runId) cleans it up alongside the journal.
+ * journal.jsonl. Journal invalidation preserves this script for later resume/save.
  *
  * Fixed filename `script.js`: parseScript ignores the extension and the runId
  * already makes the directory unique, so a stable name aids muscle memory.

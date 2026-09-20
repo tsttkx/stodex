@@ -6,12 +6,14 @@ import { Database } from "../src/database/database"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
 import { Global } from "../src/global"
+import { Location } from "../src/location"
 import { PermissionV2 } from "../src/permission"
 import { ProjectTable } from "../src/project/sql"
 import { AbsolutePath } from "../src/schema"
 import { SessionMessage } from "../src/session/message"
 import { SessionSchema } from "../src/session/schema"
 import { SessionTable } from "../src/session/sql"
+import { SubagentPolicy } from "../src/session/subagent-policy"
 import { TeamStore } from "../src/team-store"
 import { ToolOutputStore } from "../src/tool-output-store"
 import { ToolRegistry } from "../src/tool/registry"
@@ -28,6 +30,7 @@ describe("Task branch authorization", () => {
       LayerNode.group([Database.node, AgentV2.node, TeamStore.node, ToolRegistry.node, TaskTool.node]),
       [
         [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+        [Location.node, Location.boundNode({ directory: AbsolutePath.make(tmp.path) })],
         [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
         [
           PermissionV2.node,
@@ -60,6 +63,7 @@ describe("Task branch authorization", () => {
         yield* database.db
           .insert(ProjectTable)
           .values({ id: Project.ID.global, worktree: AbsolutePath.make(tmp.path), sandboxes: [] })
+          .onConflictDoNothing()
           .run()
         yield* database.db
           .insert(SessionTable)
@@ -86,6 +90,10 @@ describe("Task branch authorization", () => {
           sessionID,
           agent: AgentV2.ID.make("build"),
           assistantMessageID: SessionMessage.ID.create(),
+          subagentPolicy: SubagentPolicy.resolve(mode === "team", {
+            STODEX_EXPERIMENTAL_AGENT_TEAMS: mode === "team" ? "1" : "0",
+            STODEX_FORK_SUBAGENT: "0",
+          }),
           spawnAgent: (input) =>
             Effect.sync(() => {
               spawned.push(input)
@@ -106,6 +114,7 @@ describe("Task branch authorization", () => {
               prompt: "Inspect parser",
               description: "Inspect parser",
               subagent_type: "general",
+              ...(mode === "team" ? { name: "parser-teammate" } : {}),
               run_in_background: true,
             },
           },
@@ -118,6 +127,7 @@ describe("Task branch authorization", () => {
         }
         expect(spawned).toHaveLength(1)
         expect(spawned[0]?.authorization).toBeUndefined()
+        expect(spawned[0]?.teammate).toBe(mode === "team")
         expect(requests).toHaveLength(1)
         expect(result.result).toEqual({
           type: "text",

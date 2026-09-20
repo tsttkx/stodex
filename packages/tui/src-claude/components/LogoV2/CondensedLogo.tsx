@@ -103,7 +103,7 @@ export function CondensedLogo(): ReactNode {
   }
   let t5;
   if ($[8] === MEMO_CACHE_SENTINEL) {
-    t5 = <Text bold={true}>Claude Code</Text>;
+    t5 = <Text bold={true}>Stodex</Text>;
     $[8] = t5;
   } else {
     t5 = $[8];

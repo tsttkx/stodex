@@ -44,13 +44,11 @@ function reset() {
 export function evictContentLru(keep: Set<string> | undefined, evict: (path: string) => void) {
   const set = keep ?? new Set<string>()
 
-  while (lru.size > MAX_FILE_CONTENT_ENTRIES || total > MAX_FILE_CONTENT_BYTES) {
-    const path = lru.keys().next().value
-    if (!path) return
-
+  if (lru.size <= MAX_FILE_CONTENT_ENTRIES && total <= MAX_FILE_CONTENT_BYTES) return
+  for (const path of [...lru.keys()]) {
+    if (lru.size <= MAX_FILE_CONTENT_ENTRIES && total <= MAX_FILE_CONTENT_BYTES) return
     if (set.has(path)) {
       touch(path)
-      if (lru.size <= set.size) return
       continue
     }
 

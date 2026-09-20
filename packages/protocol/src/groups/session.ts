@@ -494,7 +494,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.interrupt", "/api/session/:sessionID/interrupt", {
         params: { sessionID: Session.ID },
-        success: HttpApiSchema.NoContent,
+        query: { inputIDs: Schema.Array(SessionMessage.ID).pipe(optional) },
+        success: Schema.Struct({ cancelled: Schema.Array(SessionMessage.ID) }),
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
@@ -502,7 +503,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.interrupt",
             summary: "Interrupt session execution",
-            description: "Interrupt active execution owned by this OpenCode process. Idle interruption is a no-op.",
+            description: "Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.",
           }),
         ),
     )

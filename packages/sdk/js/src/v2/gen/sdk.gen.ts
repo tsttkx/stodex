@@ -43,6 +43,7 @@ import type {
   CrossSessionReceive,
   CrossSessionWake,
   DynamicWorkflowControlPayload,
+  DynamicWorkflowRelaunchPayload,
   EventSubscribeResponses,
   EventTuiCommandExecute,
   EventTuiPromptAppend,
@@ -67,6 +68,8 @@ import type {
   ExperimentalDynamicWorkflowControlResponses,
   ExperimentalDynamicWorkflowNamedErrors,
   ExperimentalDynamicWorkflowNamedResponses,
+  ExperimentalDynamicWorkflowRelaunchErrors,
+  ExperimentalDynamicWorkflowRelaunchResponses,
   ExperimentalDynamicWorkflowSaveErrors,
   ExperimentalDynamicWorkflowSaveResponses,
   ExperimentalDynamicWorkflowStateErrors,
@@ -899,6 +902,45 @@ export class Coordinator extends HeyApiClient {
 }
 
 export class DynamicWorkflow extends HeyApiClient {
+  /**
+   * Resume or rerun a terminated Dynamic Workflow in its host session
+   */
+  public relaunch<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      dynamicWorkflowRelaunchPayload?: DynamicWorkflowRelaunchPayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "dynamicWorkflowRelaunchPayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ExperimentalDynamicWorkflowRelaunchResponses,
+      ExperimentalDynamicWorkflowRelaunchErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/dynamic-workflow/relaunch",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
   /**
    * Save the executed Dynamic Workflow script for reuse
    */
@@ -7524,15 +7566,26 @@ export class Session4 extends HeyApiClient {
   /**
    * Interrupt session execution
    *
-   * Interrupt active execution owned by this OpenCode process. Idle interruption is a no-op.
+   * Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.
    */
   public interrupt<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
+      inputIDs?: Array<string> | string
     },
     options?: Options<never, ThrowOnError>,
   ) {
-    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "inputIDs" },
+          ],
+        },
+      ],
+    )
     return (options?.client ?? this.client).post<V2SessionInterruptResponses, V2SessionInterruptErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/interrupt",
       ...options,

@@ -32,6 +32,55 @@ function makeInput() {
 }
 
 describe("plugin.snowflake-cortex", () => {
+  test.each(["cancel", "error"])("SSE transformation propagates transport %s", async (action) => {
+    const fixture = makeInput()
+    const hooks = await SnowflakeCortexAuthPlugin(fixture.input)
+    const options = await hooks.auth!.loader!(
+      fixture.getAuth,
+      {} as Parameters<NonNullable<NonNullable<typeof hooks.auth>["loader"]>>[1],
+    )
+    const cancelled = Promise.withResolvers<unknown>()
+    const release = Promise.withResolvers<void>()
+    const source = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              source.resolve(controller)
+              controller.enqueue(new TextEncoder().encode('data: {"role":""}\n\n'))
+            },
+            cancel(reason) {
+              cancelled.resolve(reason)
+              return release.promise
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      { preconnect: originalFetch.preconnect },
+    )
+    try {
+      const response = await options.fetch("https://example.test/v1/chat")
+      const reader = response.body!.getReader()
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('"role":"assistant"')
+      if (action === "error") {
+        const error = new Error("transport disconnected")
+        ;(await source.promise).error(error)
+        expect(await reader.read().catch((error: unknown) => error)).toBe(error)
+        return
+      }
+      const reason = new Error("reader stopped")
+      const done = reader.cancel(reason)
+      expect(await cancelled.promise).toBe(reason)
+      release.resolve()
+      await done
+    } finally {
+      release.resolve()
+      globalThis.fetch = originalFetch
+    }
+  })
+
   test("oauthScope uses Snowflake-compatible scope values", () => {
     expect(oauthScope(undefined)).toBe("refresh_token")
     expect(oauthScope("PUBLIC")).toBe("refresh_token session:role:PUBLIC")
@@ -240,17 +289,19 @@ describe("plugin.snowflake-cortex", () => {
     }
   })
 
-  test("loader fixes empty role in SSE stream", async () => {
+  test.each([1, 29, 31, 35, 39, 51, 1024])("loader fixes empty role across SSE chunks of %i bytes", async (size) => {
     const { input, getAuth } = makeInput()
     const hooks = await SnowflakeCortexAuthPlugin(input)
     const options = await hooks.auth!.loader!(getAuth as any, {} as any)
 
     const originalFetch = globalThis.fetch
-    const sseChunk = `data: {"choices":[{"delta":{"role":"","content":"hello"}}]}\n\n`
+    const sseChunk = `data: {"choices":[{"delta":{"role":"","content":"你好"}}]}\r\n\r\ndata: [DONE]`
     globalThis.fetch = (async () => {
       const stream = new ReadableStream({
         start(ctrl) {
-          ctrl.enqueue(new TextEncoder().encode(sseChunk))
+          // Control byte boundaries at the transport edge, including inside UTF-8 and the role field.
+          const bytes = new TextEncoder().encode(sseChunk)
+          for (let offset = 0; offset < bytes.length; offset += size) ctrl.enqueue(bytes.slice(offset, offset + size))
           ctrl.close()
         },
       })
@@ -266,11 +317,7 @@ describe("plugin.snowflake-cortex", () => {
         body: JSON.stringify({ model: "test", messages: [], stream: true }),
       })
       expect(response.status).toBe(200)
-      const reader = response.body!.getReader()
-      const { value } = await reader.read()
-      const text = new TextDecoder().decode(value)
-      expect(text).not.toContain('"role":""')
-      expect(text).toContain('"role":"assistant"')
+      expect(await response.text()).toBe(sseChunk.replace('"role":""', '"role":"assistant"'))
     } finally {
       globalThis.fetch = originalFetch
     }

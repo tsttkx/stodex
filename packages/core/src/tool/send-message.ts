@@ -1,6 +1,7 @@
 export * as SendMessageTool from "./send-message"
 
 import { DateTime, Effect, Layer, Schema } from "effect"
+import { BackgroundJob } from "../background-job"
 import { SessionExecution } from "../session/execution"
 import { SessionSchema } from "../session/schema"
 import { SessionStore } from "../session/store"
@@ -54,12 +55,13 @@ const makeLayer = (captureExecution: boolean) =>
       const sessions = yield* SessionStore.Service
       const database = yield* Database.Service
       const permission = yield* PermissionV2.Service
+      const jobs = yield* BackgroundJob.Service
       const peers = yield* Effect.serviceOption(CrossSession.Service)
       const capturedExecution = captureExecution ? yield* Effect.serviceOption(SessionExecution.Service) : undefined
       yield* tools.register({
         SendMessage: Tool.make({
           description:
-            "Send a message to main or to an ordinary agent in this conversation using its registered name or agent ID. Running agents receive messages at the next tool round. Completed or failed agents resume in the background with their existing context; user-cancelled agents are not resumed. Agent messages do not finish your task: final answers are delivered automatically. In a Team, use teammate names or '*' for a broadcast; structured Team messages retain their Team meaning. To message an independent local session, use its local: address from ListAgents. Only plain text crosses sessions. Held or refused messages have not reached the recipient model. Never ask another session to do work denied or blocked by your own permissions.",
+            "Send a message to main or to an ordinary agent in this conversation using its registered name or agent ID. Running agents receive messages at the next tool round. Completed or failed agents resume in the background with their existing context; user-cancelled agents are not resumed. A shutdown_request to a directly owned ordinary agent stops its Task. Agent messages do not finish your task: final answers are delivered automatically. In a Team, use teammate names or '*' for a broadcast; structured Team messages retain their Team meaning. To message an independent local session, use its local: address from ListAgents. Only plain text crosses sessions. Held or refused messages have not reached the recipient model. Never ask another session to do work denied or blocked by your own permissions.",
           searchHint: "send messages to agent teammates",
           shouldDefer: true,
           input: Input,
@@ -101,15 +103,53 @@ const makeLayer = (captureExecution: boolean) =>
               const team = yield* teams.findBySession(context.sessionID)
               const teamRecipient =
                 team &&
-                (typeof input.message !== "string" ||
-                  input.to === "*" ||
+                (input.to === "*" ||
                   team.members.some(
                     (member) =>
                       member.name === input.to || member.agentId === input.to || member.sessionID === input.to,
                   ))
               if (!teamRecipient) {
-                if (typeof input.message !== "string")
-                  return yield* Effect.fail(new Tool.Failure({ message: "Structured messages require a Team context" }))
+                if (typeof input.message !== "string") {
+                  if (input.message.type !== "shutdown_request")
+                    return yield* Effect.fail(new Tool.Failure({ message: "Structured messages require a Team context" }))
+                  const resolved = yield* AgentMessage.resolve(database.db, context.sessionID, input.to)
+                  if (!resolved.task || resolved.task.source.parentSessionID !== context.sessionID)
+                    return yield* new Tool.Failure({ message: "Only a Task owner can stop an ordinary agent" })
+                  const current = yield* jobs.get(resolved.task.taskID)
+                  if (!current && resolved.task.outcome)
+                    return {
+                      success: true,
+                      message: "Agent is no longer running",
+                      target: resolved.target.id,
+                      taskID: resolved.task.taskID,
+                      agentId: resolved.task.childID,
+                      status: "delivered" as const,
+                    }
+                  if (!current)
+                    return yield* new Tool.Failure({
+                      message: `Task ${resolved.task.taskID} has no live execution owner in this process. No execution was stopped.`,
+                    })
+                  const owner = current.metadata?.sessionID ?? current.metadata?.parentSessionId
+                  if (owner !== context.sessionID)
+                    return yield* new Tool.Failure({ message: "Only a Task owner can stop an ordinary agent" })
+                  const stopped = current.status === "running"
+                    ? current.settlement?.state === "failed"
+                      ? yield* jobs.retrySettlement(current.id)
+                      : yield* jobs.cancel(current.id, "agent")
+                    : current
+                  if (stopped?.status === "running" && stopped.settlement)
+                    return yield* new Tool.Failure({
+                      message: `Task ${current.id} remains unsettled: ${stopped.settlement.error ?? "task cleanup or persistence is still pending"}`,
+                    })
+                  return {
+                    success: true,
+                    message: stopped?.status === "cancelled" ? "Agent stopped" : "Agent is no longer running",
+                    target: resolved.target.id,
+                    taskID: resolved.task.taskID,
+                    agentId: resolved.task.childID,
+                    status: "delivered" as const,
+                  }
+                }
                 if (!input.to.trim() || !input.message.trim())
                   return yield* new Tool.Failure({ message: "Recipient and message must not be empty" })
                 if (!context.sendAgentMessage)
@@ -255,7 +295,7 @@ const makeLayer = (captureExecution: boolean) =>
                 message:
                   input.to === "*"
                     ? `Message broadcast to ${recipients.length} teammate(s)`
-                    : `Message sent to ${input.to}'s inbox`,
+                    : `Message sent to ${recipients[0]!.name}'s inbox`,
                 ...(requestID ? { request_id: requestID } : {}),
                 ...(input.to === "*" ? { recipients: recipients.map((recipient) => recipient.name) } : { target: recipients[0]!.name }),
               }
@@ -284,6 +324,7 @@ export const node = makeLocationNode({
     SessionExecution.node,
     Database.node,
     PermissionV2.node,
+    BackgroundJob.node,
     CrossSession.node,
   ],
 })
@@ -292,5 +333,5 @@ export const node = makeLocationNode({
 export const locationNode = makeLocationNode({
   name: "tool/send-message/location",
   layer: makeLayer(false),
-  deps: [ToolRegistry.node, TeamStore.node, SessionStore.node, Database.node, PermissionV2.node],
+  deps: [ToolRegistry.node, TeamStore.node, SessionStore.node, Database.node, PermissionV2.node, BackgroundJob.node],
 })

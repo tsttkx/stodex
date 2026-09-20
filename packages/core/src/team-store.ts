@@ -2,7 +2,7 @@ export * as TeamStore from "./team-store"
 
 import path from "node:path"
 import { randomUUID } from "node:crypto"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schedule, Schema } from "effect"
 import { TaskList } from "@opencode-ai/schema/task-list"
 import { eq } from "drizzle-orm"
 import { Database } from "./database/database"
@@ -162,7 +162,6 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const root = path.join(global.data, "teams")
     const sessionKey = (sessionID: string) => `${root}:${sessionID}`
-    const sanitize = (value: string) => value.trim().replace(/[^A-Za-z0-9_-]/g, "-")
     const teamDirectory = (name: string) => path.join(root, sanitize(name))
     const teamFile = (name: string) => path.join(teamDirectory(name), "team.json")
     const mailboxDirectory = (name: string, recipient: string) =>
@@ -198,6 +197,30 @@ const layer = Layer.effect(
       if (Option.isNone(raw)) return
       return Option.getOrUndefined(Schema.decodeUnknownOption(Info)(raw.value))
     })
+
+    // Readers do not hold the writer lock, so only publish complete JSON files.
+    const write = (file: string, value: Info | Message) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => `${file}.${randomUUID()}.tmp`),
+        (temporary) =>
+          fs.writeWithDirs(temporary, JSON.stringify(value, null, 2)).pipe(
+            Effect.andThen(
+              fs.rename(temporary, file).pipe(
+                // Windows readers can briefly prevent replacement of the destination.
+                Effect.retry({
+                  times: 5,
+                  schedule: Schedule.exponential("20 millis"),
+                  while: (error) => {
+                    const cause = error.reason.cause
+                    return process.platform === "win32" && typeof cause === "object" && cause !== null &&
+                      "code" in cause && ["EPERM", "EACCES", "EBUSY"].includes(String(cause.code))
+                  },
+                }),
+              ),
+            ),
+          ),
+        (temporary) => fs.remove(temporary, { force: true }).pipe(Effect.orDie),
+      ).pipe(Effect.orDie)
 
     const list = Effect.fn("TeamStore.list")(function* () {
       const entries = yield* fs.readDirectoryEntries(root).pipe(Effect.catch(() => Effect.succeed([])))
@@ -277,7 +300,7 @@ const layer = Layer.effect(
           yield* fs.ensureDir(path.join(global.data, "tasks", sanitize(binding.listID))).pipe(Effect.orDie)
           if (existing && !retained)
           yield* fs.remove(teamDirectory(name), { recursive: true }).pipe(Effect.orDie)
-          if (!retained) yield* fs.writeWithDirs(teamFile(name), JSON.stringify(info, null, 2)).pipe(Effect.orDie)
+          if (!retained) yield* write(teamFile(name), info)
           initializedSessions.add(sessionKey(input.sessionID))
           yield* invalidateTaskLists([input.sessionID, binding.listID, name])
               return { info, path: teamFile(name) }
@@ -376,7 +399,7 @@ const layer = Layer.effect(
                 ],
               }
               yield* fs.ensureDir(teamDirectory(name)).pipe(Effect.orDie)
-              yield* fs.writeJson(teamFile(name), info).pipe(Effect.orDie)
+              yield* write(teamFile(name), info)
               initializedSessions.add(sessionKey(input.leadSessionID))
               // Cached task lists still use the pre-membership Session identity.
               yield* invalidateTaskLists([input.leadSessionID, name])
@@ -402,7 +425,7 @@ const layer = Layer.effect(
           const current = yield* read(name)
           if (!current) return
           const next = update(current)
-          yield* fs.writeJson(teamFile(name), next).pipe(Effect.orDie)
+          yield* write(teamFile(name), next)
           return next
         }),
       )
@@ -425,7 +448,7 @@ const layer = Layer.effect(
           previous?.agentId ?? (input.requestedName === undefined ? input.member.agentId : `${name}@${current.name}`)
         if (
           current.members.some(
-            (member) => member.agentId !== agentId && member.name.toLowerCase() === name.toLowerCase(),
+            (member) => member.agentId !== agentId && sanitize(member.name).toLowerCase() === sanitize(name).toLowerCase(),
           )
         )
           throw new Error(`Teammate name "${name}" is already registered`)
@@ -527,7 +550,7 @@ const layer = Layer.effect(
               })
             return previous
           }
-          yield* fs.writeWithDirs(file, JSON.stringify(message, null, 2)).pipe(Effect.orDie)
+          yield* write(file, message)
           return message
         }),
       )
@@ -548,7 +571,7 @@ const layer = Layer.effect(
           ),
       )
       return messages
-        .flatMap((message) => (message ? [message] : []))
+        .flatMap((message) => (message?.teamName === team.name && message.to === input.recipient ? [message] : []))
         .toSorted((left, right) => left.timestamp.localeCompare(right.timestamp))
     })
 
@@ -587,11 +610,15 @@ export const node = makeGlobalNode({
 function availableMemberName(team: Info, requested: string) {
   const base = requested.trim().replaceAll("@", "-")
   if (!base) throw new Error("Teammate name must not be empty")
-  const existing = new Set(team.members.map((member) => member.name.toLowerCase()))
-  if (!existing.has(base.toLowerCase())) return base
+  const existing = new Set(team.members.map((member) => sanitize(member.name).toLowerCase()))
+  if (!existing.has(sanitize(base).toLowerCase())) return base
   const next = Array.from({ length: team.members.length + 1 }, (_, index) => `${base}-${index + 2}`).find(
-    (candidate) => !existing.has(candidate.toLowerCase()),
+    (candidate) => !existing.has(sanitize(candidate).toLowerCase()),
   )
   if (!next) throw new Error("Unable to allocate teammate name")
   return next
+}
+
+function sanitize(value: string) {
+  return value.trim().replace(/[^A-Za-z0-9_-]/g, "-")
 }

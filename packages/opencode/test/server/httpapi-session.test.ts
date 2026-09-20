@@ -79,6 +79,21 @@ function createSession(input?: Session.CreateInput) {
   return Session.use.create(input)
 }
 
+function summaryEdit(body: Record<string, unknown>, marker: string) {
+  const messages = body.messages as { content: string | { text?: string }[] | null }[]
+  const prompt = messages.flatMap((message) =>
+    typeof message.content === "string" ? [message.content] : message.content?.map((part) => part.text ?? "") ?? [],
+  ).join("\n")
+  // Session memory edits a private draft before atomically publishing summary.md.
+  const destination = prompt.match(/Use the Edit tool with path: (.+)/)?.[1]?.trim()
+  expect(destination).toBeDefined()
+  return reply().tool("edit", {
+    path: destination,
+    oldString: "# Task specification",
+    newString: `# Task specification\n${marker}`,
+  })
+}
+
 function createTextMessage(sessionID: SessionIDType, text: string) {
   return Effect.gen(function* () {
     const svc = yield* Session.Service
@@ -1236,12 +1251,22 @@ describe("session HttpApi", () => {
       if (mixed) yield* requestJson(`/session/${session.id}/command`, {
         method: "POST", headers, body: JSON.stringify({ command: "lm", arguments: "", runtime: "v2" }),
       })
+      const notes = path.join(
+        Global.Path.config,
+        "projects",
+        directory.replace(/[^a-zA-Z0-9]/g, "-"),
+        session.id,
+        "session-memory",
+        "summary.md",
+      )
+      yield* llm.push((hit) => summaryEdit(hit.body, "LEGACY_SUMMARY_SAVED"))
       yield* llm.text("Summary reviewed")
       const result = yield* requestJson(`/session/${session.id}/command`, {
         method: "POST", headers, body: JSON.stringify({ command: "summary", arguments: "", runtime: "v2" }),
       })
       expect(JSON.stringify(result)).not.toContain("No messages to summarize")
       expect(JSON.stringify(result)).not.toContain("Failed to generate")
+      expect(yield* Effect.promise(() => Bun.file(notes).text())).toContain("LEGACY_SUMMARY_SAVED")
       expect(JSON.stringify((yield* llm.inputs)[0]?.messages)).toContain("LEGACY_SUMMARY_SOURCE")
       const context = yield* requestJson(`/api/session/${session.id}/context`, { headers })
       expect(JSON.stringify(context)).toContain("LEGACY_SUMMARY_SOURCE")
@@ -1325,11 +1350,7 @@ describe("session HttpApi", () => {
           )
           if (fails) yield* llm.error(400, { error: { message: "SUMMARY_EXPECTED_FAILURE" } })
           if (!fails) {
-            yield* llm.tool("edit", {
-              path: notes,
-              oldString: "# Task specification",
-              newString: "# Task specification\nV2_FORCED_SUMMARY",
-            })
+            yield* llm.push((hit) => summaryEdit(hit.body, "V2_FORCED_SUMMARY"))
             yield* llm.text("summary saved")
           }
           const result = yield* request(`/session/${session.id}/command`, {
@@ -1464,7 +1485,7 @@ describe("session HttpApi", () => {
               yield* requestJson("/experimental/dynamic-workflow/control", {
                 method: "POST",
                 headers,
-                body: JSON.stringify({ action: "kill", runId: run.runId }),
+                body: JSON.stringify({ action: "kill", runId: run.runId, sessionID: session.id }),
               }),
             ).toMatchObject({ ok: true })
           }
@@ -1489,11 +1510,154 @@ describe("session HttpApi", () => {
       { timeout: 90_000 },
     )
 
-  it.live(
-    "restarts a V2 Dynamic Workflow child through the HTTP control boundary",
+  for (const stop of [false, true]) it.live(
+    `Dynamic Workflow provider limit wait ${stop ? "can be stopped" : "continues after reset"}`,
     () => Effect.gen(function* () {
       const llm = yield* TestLLMServer
-      yield* llm.tool("workflow", { script: 'return await agent("RESTART_CHILD", { agentType: "general", maxTokens: 128 })', title: "Restart integration" })
+      yield* llm.tool("workflow", { script: 'return await agent("LIMITED_CHILD", { agentType: "general" })', title: "quota-wait" })
+      yield* llm.error(429, { error: { message: "Rate limit reached, retry after reset", type: "rate_limit_error" } })
+      if (!stop) yield* llm.text("RECOVERED_AFTER_LIMIT")
+      yield* llm.text("LIMIT_NOTIFICATION")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const session = yield* createSession({
+        title: "Quota host", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+      }).pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* request(`/api/session/${session.id}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: { text: "Start quota workflow" } }) })
+      const child = yield* pollWithTimeout(
+        requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers }).pipe(Effect.map((children) => children[0])),
+        "Quota child missing", "20 seconds",
+      )
+      const database = yield* Database.Service
+      const retry = yield* pollWithTimeout(database.db.select().from(EventTable).where(eq(EventTable.aggregate_id, child.id)).all().pipe(
+        Effect.orDie, Effect.map((events) => events.find((event) => event.type === "session.next.retried.1")),
+      ), "Provider wait did not reach durable session events", "20 seconds")
+      expect(retry.data.attempt).toBe(1)
+      expect(retry.data.delayMs).toBeGreaterThan(0)
+      const state = requestJson<{ runs: { runId: string; status: string; returnValue?: unknown }[] }>("/experimental/dynamic-workflow/state", { headers })
+      const run = (yield* state).runs[0]!
+      if (stop) {
+        expect(run.status).toBe("running")
+        expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "kill", runId: run.runId, sessionID: session.id }) })).toMatchObject({ ok: true })
+      }
+      const result = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs.find((run) => run.status !== "running"))), "Quota workflow did not settle", "20 seconds")
+      expect(result.status).toBe(stop ? "killed" : "completed")
+      if (!stop) expect(JSON.stringify(result.returnValue)).toContain("RECOVERED_AFTER_LIMIT")
+      expect(yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })).toHaveLength(1)
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 90_000 },
+  )
+
+  for (const mode of ["shared", "worktree", "worktree-early-stop"] as const) it.live(
+    `resumes and reruns a terminated Dynamic Workflow through the native V2 panel boundary (${mode})`,
+    () => Effect.gen(function* () {
+      const isolation = mode === "shared" ? undefined : "worktree"
+      const llm = yield* TestLLMServer
+      yield* llm.tool("workflow", { script: 'return await agent(args.task, { agentType: "general", maxTokens: 128, isolation: args.isolation })', args: { task: "PANEL_CHILD", isolation }, title: "panel-relaunch" })
+      yield* llm.text("ORIGINAL_RESULT")
+      yield* llm.text("ORIGINAL_NOTIFICATION")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const session = yield* createSession({
+        title: "Panel host", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }],
+      }).pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* request(`/api/session/${session.id}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: { text: "Launch" } }) })
+      const state = requestJson<{ runs: { runId: string; status: string; returnValue?: unknown; hostSessionID: string }[] }>("/experimental/dynamic-workflow/state", { headers })
+      const original = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs.find((run) => run.status !== "running"))), "Original workflow missing", "40 seconds")
+      expect(original).toMatchObject({ status: "completed" })
+      expect(JSON.stringify(original.returnValue)).toContain("ORIGINAL_RESULT")
+      if (isolation) {
+        const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+        expect(children).toHaveLength(1)
+        expect(children[0]!.metadata?.taskIsolation).toMatchObject({ phase: "removed", origin: { directory } })
+      }
+      const launch = (mode: string, sessionID = session.id) => requestJson<{ ok: boolean; runId?: string; reason?: string }>("/experimental/dynamic-workflow/relaunch", {
+        method: "POST", headers, body: JSON.stringify({ runId: original.runId, sessionID, mode }),
+      })
+      const other = yield* createSession({ title: "Other host" }).pipe(provideInstanceEffect(directory))
+      expect((yield* launch("resume", other.id)).ok).toBe(false)
+      const save = (sessionID: string) => requestJson<{ ok: boolean; reason?: string }>(
+        "/experimental/dynamic-workflow/save",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ runId: original.runId, sessionID, name: "saved-original", scope: "project" }),
+        },
+      )
+      expect(yield* save(other.id)).toMatchObject({ ok: false, reason: "Workflow was not found in this session" })
+      expect(yield* save(session.id)).toMatchObject({ ok: true })
+      yield* request(`/session/${session.id}`, { method: "PATCH", headers, body: JSON.stringify({
+        permission: [],
+      }) })
+      const approve = (reply: "always" | "reject") => Effect.gen(function* () {
+        const requestFiber = yield* launch("resume").pipe(Effect.forkChild)
+        const approval = yield* pollWithTimeout(
+          requestJson<{ data: { id: string; action: string; metadata: Record<string, unknown> }[] }>(`/api/session/${session.id}/permission`, { headers }).pipe(
+            Effect.map(({ data }) => data.find((item) => item.action === "workflow.start")),
+          ), "Panel launch approval missing", "15 seconds",
+        )
+        expect(approval.metadata).toMatchObject({ dynamicWorkflow: true, approvalSessionID: session.id })
+        expect((yield* launch("rerun")).ok).toBe(false)
+        yield* request(`/api/session/${session.id}/permission/${approval.id}/reply`, { method: "POST", headers, body: JSON.stringify({ reply }) })
+        return yield* Fiber.join(requestFiber)
+      })
+      expect((yield* approve("reject")).ok).toBe(false)
+      const resumed = yield* approve("always")
+      expect(resumed).toMatchObject({ ok: true, runId: original.runId })
+      yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs.find((run) => run.runId === original.runId && run.status === "completed"))), "Resume did not complete", "20 seconds")
+      expect(yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })).toHaveLength(1)
+      // Completion inputs are durable and unique even when the run ID is reused.
+      const database = yield* Database.Service
+      const notifications = yield* pollWithTimeout(
+        database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(
+          Effect.orDie,
+          Effect.map((rows) => rows.length >= 3 ? rows : undefined),
+        ), "Resume completion notification missing", "15 seconds",
+      )
+      expect(notifications).toHaveLength(3)
+      // The main host may consume its notification asynchronously; wait before supplying the next child reply.
+      yield* pollWithTimeout(requestJson<Record<string, { type: string }>>("/session/status", { headers }).pipe(Effect.map((status) => status[session.id]?.type !== "busy" ? true : undefined)), "Host still busy", "20 seconds")
+      yield* llm.text("RERUN_RESULT")
+      // The session-scoped approval also admits reruns; no persisted allow rule is added.
+      const rerun = yield* launch("rerun")
+      expect(rerun.ok).toBe(true)
+      expect(rerun.runId).not.toBe(original.runId)
+      const final = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs.find((run) => run.runId === rerun.runId && run.status !== "running"))), "Rerun did not complete", "20 seconds")
+      expect(final).toMatchObject({ status: "completed", hostSessionID: session.id })
+      expect(JSON.stringify(final.returnValue)).toContain("RERUN_RESULT")
+      expect(yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })).toHaveLength(2)
+      yield* pollWithTimeout(requestJson<Record<string, { type: string }>>("/session/status", { headers }).pipe(Effect.map((status) => status[session.id]?.type !== "busy" ? true : undefined)), "Host still busy after rerun", "20 seconds")
+      yield* llm.toolHang("read", '{"path":')
+      const stopping = yield* launch("rerun")
+      expect(stopping.ok).toBe(true)
+      const runningChild = yield* pollWithTimeout(requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers }).pipe(
+        Effect.map((children) => children.length === 3 ? children.find((child) => child.metadata?.dynamicWorkflow && typeof child.metadata.dynamicWorkflow === "object" && "workflowID" in child.metadata.dynamicWorkflow && child.metadata.dynamicWorkflow.workflowID === stopping.runId) : undefined),
+      ), "Rerun child was not created", "15 seconds")
+      if (mode !== "worktree-early-stop") yield* pollWithTimeout(requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${runningChild.id}/message`, { headers }).pipe(
+        Effect.map(({ data }) => data.some((message) => message.type === "assistant") ? true : undefined)), "Isolated child provider did not start", "20 seconds")
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "kill", runId: stopping.runId, sessionID: other.id }) })).toMatchObject({ ok: false, reason: "Workflow belongs to another session" })
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "kill", runId: stopping.runId, sessionID: session.id }) })).toMatchObject({ ok: true })
+      const stopped = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs.find((run) => run.runId === stopping.runId && run.status !== "running"))), "Rerun did not stop", "15 seconds")
+      expect(stopped.status).toBe("killed")
+      yield* request(`/session/${session.id}`, { method: "PATCH", headers, body: JSON.stringify({
+        permission: [{ permission: "workflow.start", pattern: "*", action: "deny" }],
+      }) })
+      expect((yield* launch("resume")).ok).toBe(false)
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 90_000 },
+  )
+
+  for (const isolation of [undefined, "worktree"] as const) it.live(
+    `restarts a V2 Dynamic Workflow child through the HTTP control boundary (${isolation ?? "shared"})`,
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.tool("workflow", { script: 'return await agent("RESTART_CHILD", { agentType: "general", maxTokens: 128, isolation: args.isolation })', args: { isolation }, title: "Restart integration" })
       yield* llm.toolHang("read", '{"path":')
       yield* llm.text("REPLACEMENT_RESULT", { usage: { input: 20, output: 7 } })
       yield* llm.text("RESTART_NOTIFICATION")
@@ -1512,17 +1676,163 @@ describe("session HttpApi", () => {
       const oldChild = (yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers }))[0]!
       yield* pollWithTimeout(requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${oldChild.id}/message`, { headers }).pipe(
         Effect.map(({ data }) => data.some((message) => message.type === "assistant") ? true : undefined)), "Child did not start", "10 seconds")
-      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0 }) })).toMatchObject({ ok: true })
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0, sessionID: session.id }) })).toMatchObject({ ok: true })
       const finished = yield* pollWithTimeout(state.pipe(Effect.map(({ runs }) => runs[0]?.status === "completed" ? runs[0] : undefined)), "Restarted workflow did not complete", "20 seconds")
       expect(finished.returnValue).toBe("REPLACEMENT_RESULT")
       const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
       expect(children).toHaveLength(2)
+      if (isolation) {
+        const placements = children.map((child) => child.metadata?.taskIsolation)
+        placements.forEach((placement) => expect(placement).toMatchObject({ phase: "removed" }))
+        expect(new Set(placements.map((placement) => JSON.stringify(placement))).size).toBe(2)
+      }
       const old = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${oldChild.id}/message`, { headers })
       expect(old.data.some((message) => message.type === "assistant" && message.error?.message.includes("interrupted"))).toBe(true)
-      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0 }) })).toMatchObject({ ok: false })
+      expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "restart_agent", runId: run.runId, agentId: 0, sessionID: session.id }) })).toMatchObject({ ok: false })
     }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
     { timeout: 90_000 },
   )
+
+  for (const scenario of ["dirty", "dirty-cancel", "source", "deny", "non-git", "hook-failed"] as const) it.live(
+    `Dynamic Workflow worktree uses actual filesystem and permission boundaries: ${scenario}`,
+    () => Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const directory = yield* tmpdirScoped({ git: scenario !== "non-git" })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      if (scenario === "hook-failed") yield* Effect.promise(async () => {
+        const file = Bun.file(path.join(directory, "stodex.json"))
+        await Bun.write(file, JSON.stringify({ ...await file.json(), hooks: {
+          WorktreeCreate: [{ hooks: [{ type: "command", command: 'node -e "process.exit(1)"' }] }],
+        } }))
+      })
+      yield* llm.tool("workflow", {
+        script: 'return await agent("ISOLATED_CHILD", { agentType: "general", isolation: "worktree" })',
+        title: "isolated-write",
+      })
+      if (scenario !== "non-git" && scenario !== "hook-failed") {
+        yield* llm.tool("write", {
+          path: scenario === "source" ? path.join(directory, "result.txt") : "result.txt",
+          content: "ISOLATED_CONTENT",
+        })
+        if (scenario === "dirty-cancel") yield* llm.hang
+        if (scenario !== "dirty-cancel") yield* llm.text("ISOLATED_RESULT")
+      }
+      yield* llm.text("WORKFLOW_NOTIFICATION")
+      const session = yield* createSession({
+        title: "Worktree host", agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        permission: [
+          { permission: "workflow.start", pattern: "*", action: "allow" },
+          { permission: "edit", pattern: "*", action: scenario === "deny" ? "deny" : "allow" },
+        ],
+      }).pipe(provideInstanceEffect(directory))
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* request(`/api/session/${session.id}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: { text: "Launch" } }) })
+      if (scenario === "dirty-cancel") {
+        yield* llm.wait(3)
+        const state = yield* requestJson<{ runs: { runId: string }[] }>("/experimental/dynamic-workflow/state", { headers })
+        expect(yield* requestJson("/experimental/dynamic-workflow/control", { method: "POST", headers, body: JSON.stringify({ action: "kill", runId: state.runs[0]!.runId, sessionID: session.id }) })).toMatchObject({ ok: true })
+      }
+      const finished = yield* pollWithTimeout(
+        requestJson<{ runs: { status: string; error?: string; returnValue?: unknown }[] }>("/experimental/dynamic-workflow/state", { headers }).pipe(
+          Effect.map(({ runs }) => runs.find((run) => run.status !== "running")),
+        ), "Worktree workflow did not settle", "40 seconds",
+      )
+      const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).exists())).toBe(false)
+      if (scenario === "non-git" || scenario === "hook-failed") {
+        expect(finished.status).toBe("failed")
+        expect(finished.error).toContain("worktree-failed")
+        expect(children).toHaveLength(0)
+        return
+      }
+      expect(finished).toMatchObject(scenario === "dirty-cancel" ? { status: "killed" } : { status: "completed", returnValue: "ISOLATED_RESULT" })
+      expect(children).toHaveLength(1)
+      const placement = children[0]!.metadata?.taskIsolation
+      expect(placement).toMatchObject({ phase: scenario === "dirty" || scenario === "dirty-cancel" ? "active" : "removed", origin: { directory } })
+      const tree = placement && typeof placement === "object" && "directory" in placement ? String(placement.directory) : ""
+      expect(tree).not.toBe(directory)
+      expect(tree.length).toBeGreaterThan(0)
+      if (scenario === "dirty" || scenario === "dirty-cancel") {
+        expect(yield* Effect.promise(() => Bun.file(path.join(tree, "result.txt")).text())).toBe("ISOLATED_CONTENT")
+        const worktrees = yield* Effect.promise(async () => {
+          const git = Bun.spawn(["git", "-C", directory, "worktree", "list", "--porcelain"], { stdout: "pipe", stderr: "pipe" })
+          const output = await new Response(git.stdout).text()
+          expect(await git.exited).toBe(0)
+          return output
+        })
+        expect(worktrees.replaceAll("\\", "/")).toContain(tree.replaceAll("\\", "/"))
+        expect(worktrees).not.toContain("locked")
+        // The product deliberately retains changed work; only this fixture owns deletion.
+        yield* Effect.promise(async () => {
+          const git = Bun.spawn(["git", "-C", directory, "worktree", "remove", "--force", tree], { stdout: "pipe", stderr: "pipe" })
+          expect(await git.exited).toBe(0)
+        })
+      }
+      if (scenario === "source" || scenario === "deny") {
+        const transcript = yield* requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${children[0]!.id}/message`, { headers })
+        expect(JSON.stringify(transcript.data)).toContain(scenario === "source" ? "original checkout" : "Unknown tool: write")
+      }
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    { timeout: 90_000 },
+  )
+
+  it.live("concurrent Dynamic Workflow agents own distinct locked worktrees", () => Effect.gen(function* () {
+    const llm = yield* TestLLMServer
+    const directory = yield* tmpdirScoped({ git: true })
+    yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+    yield* llm.tool("workflow", {
+      script: 'return await Promise.all(args.tasks.map(task => agent(task, { agentType: "general", isolation: "worktree" })))',
+      args: { tasks: ["ISOLATED_ALPHA", "ISOLATED_BETA"] }, title: "parallel-isolation", maxConcurrency: 2,
+    })
+    const barrier = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => barrier.resolve()))
+    for (const label of ["ISOLATED_ALPHA", "ISOLATED_BETA"]) {
+      const match = (hit: { body: Record<string, unknown> }) => {
+        const messages = hit.body.messages
+        return Array.isArray(messages) && JSON.stringify(messages.findLast((message) => message?.role === "user")?.content).includes(label)
+      }
+      yield* llm.pushMatch(match, reply().wait(barrier.promise).tool("write", { path: "parallel.txt", content: label }))
+      yield* llm.textMatch(match, `${label}_DONE`)
+    }
+    yield* llm.text("PARALLEL_NOTIFICATION")
+    const session = yield* createSession({
+      title: "Parallel host", agent: "general",
+      model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      permission: [{ permission: "workflow.start", pattern: "*", action: "allow" }, { permission: "edit", pattern: "*", action: "allow" }],
+    }).pipe(provideInstanceEffect(directory))
+    const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+    yield* request(`/api/session/${session.id}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: { text: "Launch" } }) })
+    yield* llm.wait(3)
+    const children = yield* requestJson<SessionV1.SessionInfo[]>(`/session/${session.id}/children`, { headers })
+    expect(children).toHaveLength(2)
+    expect(new Set(children.map((child) => child.directory)).size).toBe(2)
+    for (const child of children) {
+      expect(child.directory).not.toBe(directory)
+      expect(yield* Effect.promise(() => Bun.file(path.join(child.directory, ".git")).exists())).toBe(true)
+    }
+    const before = yield* Effect.promise(async () => {
+      const git = Bun.spawn(["git", "-C", directory, "worktree", "list", "--porcelain"], { stdout: "pipe", stderr: "pipe" })
+      const text = await new Response(git.stdout).text()
+      expect(await git.exited).toBe(0)
+      return text
+    })
+    children.forEach((child) => expect(before).toContain(`locked stodex:${child.id}:`))
+    barrier.resolve()
+    const finished = yield* pollWithTimeout(requestJson<{ runs: { status: string; returnValue?: unknown }[] }>("/experimental/dynamic-workflow/state", { headers }).pipe(
+      Effect.map(({ runs }) => runs.find((run) => run.status !== "running")),
+    ), "Parallel workflow did not settle", "40 seconds")
+    expect(finished).toMatchObject({ status: "completed", returnValue: ["ISOLATED_ALPHA_DONE", "ISOLATED_BETA_DONE"] })
+    expect(yield* Effect.promise(() => Bun.file(path.join(directory, "parallel.txt")).exists())).toBe(false)
+    const contents = yield* Effect.promise(() => Promise.all(children.map((child) => Bun.file(path.join(child.directory, "parallel.txt")).text())))
+    expect(contents.sort()).toEqual(["ISOLATED_ALPHA", "ISOLATED_BETA"])
+    yield* Effect.promise(async () => {
+      for (const child of children) {
+        const git = Bun.spawn(["git", "-C", directory, "worktree", "remove", "--force", child.directory], { stdout: "pipe", stderr: "pipe" })
+        expect(await git.exited).toBe(0)
+      }
+    })
+  }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 90_000 })
 
   it.live(
     "runs Dynamic Workflow children and completion notifications through V2",
@@ -1747,6 +2057,24 @@ describe("session HttpApi", () => {
         expect(transcript).toContain("coordinator_graph")
         expect(transcript).toContain("执行状态：paused")
         expect(transcript).toContain("执行已取消")
+        const state = yield* requestJson<{ executions: { execution: { id: string } }[] }>(
+          `/experimental/coordinator/state?sessionID=${session.id}&history=include`,
+          { headers },
+        )
+        const executionID = state.executions[0]!.execution.id
+        const other = yield* createSession({ title: "Other static host" }).pipe(provideInstanceEffect(directory))
+        const save = (sessionID: string) => requestJson<{ ok: boolean; reason?: string }>(
+          "/experimental/coordinator/save",
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ runId: executionID, sessionID, name: "saved-static", scope: "project" }),
+          },
+        )
+        expect(yield* save(other.id)).toMatchObject({ ok: false, reason: "Workflow was not found in this session" })
+        const owned = yield* save(session.id)
+        expect(owned.ok).toBe(false)
+        expect(owned.reason).toContain("no published task graph")
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
     { timeout: 60_000 },
   )

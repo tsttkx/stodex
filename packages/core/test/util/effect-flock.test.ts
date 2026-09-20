@@ -3,7 +3,7 @@ import { spawn } from "child_process"
 import fs from "fs/promises"
 import path from "path"
 import os from "os"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect"
 import { testEffect } from "../lib/effect"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -118,6 +118,59 @@ const testLayer = AppNodeBuilder.build(EffectFlock.node, [[Global.node, testGlob
 
 describe("util.effect-flock", () => {
   const it = testEffect(testLayer)
+
+  it.live("cancels a waiting acquisition without waiting for the owner's release", () =>
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = yield* Effect.acquireRelease(
+        Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "eflock-cancel-"))),
+        (dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true })),
+      )
+      const owner = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(owner, Exit.void))
+      yield* flock.acquire("cancel-waiter", tmp).pipe(Scope.provide(owner))
+      const started = yield* Deferred.make<void>()
+      const waiter = yield* Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(flock.acquire("cancel-waiter", tmp)),
+        Effect.scoped,
+        Effect.forkChild,
+      )
+      yield* Deferred.await(started)
+      yield* Effect.sleep("150 millis")
+      const interrupt = yield* Fiber.interrupt(waiter).pipe(Effect.forkChild)
+      const cancelled = yield* Fiber.join(interrupt).pipe(
+        Effect.as(true),
+        Effect.race(Effect.sleep("1 second").pipe(Effect.as(false))),
+      )
+      const retained = yield* Effect.promise(() => exists(lock(tmp, "cancel-waiter")))
+      // Release before asserting so the broken implementation cannot hang teardown.
+      yield* Scope.close(owner, Exit.void)
+      yield* Fiber.join(interrupt)
+      expect(cancelled).toBe(true)
+      expect(retained).toBe(true)
+      expect(yield* Effect.promise(() => exists(lock(tmp, "cancel-waiter")))).toBe(false)
+    }),
+  )
+
+  it.live(
+    "refreshes the heartbeat timestamp while the lock is held",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = yield* Effect.acquireRelease(
+        Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "eflock-heartbeat-"))),
+        (dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true })),
+      )
+      const dir = path.join(tmp, "locks")
+      const key = "eflock:heartbeat"
+      const heartbeat = path.join(lock(dir, key), "heartbeat")
+      yield* flock.acquire(key, dir)
+      const first = yield* Effect.promise(() => fs.stat(heartbeat))
+      yield* Effect.sleep("21 seconds")
+      const next = yield* Effect.promise(() => fs.stat(heartbeat))
+      expect(next.mtimeMs).toBeGreaterThan(first.mtimeMs + 1000)
+    }),
+    30_000,
+  )
 
   it.live(
     "acquire and release via scoped Effect",

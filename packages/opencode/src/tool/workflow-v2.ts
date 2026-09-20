@@ -11,6 +11,7 @@ import { Location } from "@opencode-ai/core/location"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { PermissionV2 } from "@opencode-ai/core/permission"
 import { SessionInput } from "@opencode-ai/core/session/input"
+import { SessionFork } from "@opencode-ai/core/session/fork"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Prompt } from "@opencode-ai/core/session/prompt"
 import { SessionStore } from "@opencode-ai/core/session/store"
@@ -18,6 +19,7 @@ import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { Tool } from "@opencode-ai/core/tool/tool"
 import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { Tools } from "@opencode-ai/core/tool/tools"
+import { Wildcard } from "@opencode-ai/core/util/wildcard"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { Project } from "@/project/project"
@@ -56,11 +58,13 @@ export const make = (input: Input) =>
           const parent = yield* sessions.get(context.sessionID)
           if (!parent) return yield* new Tool.Failure({ message: "Workflow host session was not found" })
           const assistant = yield* sessions.message(context.assistantMessageID)
-          const parentModel = assistant?.message.type === "assistant" ? assistant.message.model : parent.model
+          const parentModel =
+            context.model ?? (assistant?.message.type === "assistant" ? assistant.message.model : parent.model)
           if (!parentModel) return yield* new Tool.Failure({ message: "Workflow host model was not found" })
           const project = yield* projects.get(location.project.id)
           if (!project) return yield* new Tool.Failure({ message: "Workflow project was not found" })
           const inherited = yield* sessions.permissions(context.sessionID)
+          const definitionRules = (yield* agents.get(context.agent))?.permissions ?? []
           return yield* Effect.gen(function* () {
             const definition = yield* input.definition()
             const bridge = yield* EffectBridge.make()
@@ -108,6 +112,7 @@ export const make = (input: Input) =>
                       model,
                       permissions: inherited,
                       metadata,
+                      isolation: childContext.extra?.dynamicWorkflowIsolation === "worktree" ? "worktree" : undefined,
                       maxOutputTokens: typeof budget === "number" ? budget : undefined,
                     }).pipe(Effect.raceFirst(stopped), Effect.exit)
                     if (Exit.isFailure(outcome)) {
@@ -134,8 +139,10 @@ export const make = (input: Input) =>
                         metadata: { sessionId: id },
                         output: "",
                         error: Cause.pretty(outcome.cause),
+                        errorReason: Cause.squash(outcome.cause) instanceof SessionFork.WorktreeCreationError
+                          ? "worktree-failed" as const : "runagent-threw" as const,
                         usage: {
-                          outputTokens: tokens?.output ?? 0,
+                          outputTokens: tokens ? tokens.output + tokens.reasoning : 0,
                           tokenCount: tokens
                             ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
                             : 0,
@@ -153,11 +160,11 @@ export const make = (input: Input) =>
                     const tokens = child?.tokens
                     return {
                       title: task.description,
-                      metadata: { sessionId: result.taskID },
+                      metadata: { sessionId: result.taskID, worktree: result.worktree },
                       output: result.output,
                       error: last?.type === "assistant" ? last.error?.message : undefined,
                       usage: {
-                        outputTokens: tokens?.output ?? result.usage.output_tokens,
+                        outputTokens: tokens ? tokens.output + tokens.reasoning : result.usage.output_tokens,
                         tokenCount: tokens
                           ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
                           : result.totalTokens,
@@ -171,7 +178,7 @@ export const make = (input: Input) =>
               notifyFinished(run, message) {
                 bridge.fork(
                   SessionInput.admit(database.db, events, {
-                    id: SessionMessage.ID.make(`msg_workflow_${run.runId}`),
+                    id: SessionMessage.ID.create(),
                     sessionID: context.sessionID,
                     prompt: Prompt.make({ text: message }),
                     delivery: "steer",
@@ -188,19 +195,38 @@ export const make = (input: Input) =>
               abort: new AbortController().signal,
               messages: [],
               metadata: () => Effect.void,
-              extra: { workflowHost: host },
+              extra: { workflowHost: host, dynamicWorkflowInteractive: context.subagentPolicy?.interactive === true },
               ask: (request) =>
-                permission
-                  .assert({
-                    sessionID: context.sessionID,
-                    agent: context.agent,
-                    action: request.permission,
-                    resources: request.patterns,
-                    save: request.always,
-                    metadata: request.metadata,
-                    source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-                  })
-                  .pipe(Effect.orDie),
+                Effect.gen(function* () {
+                  // Pre-mode sessions have no launch rule. The Agent's generic default allow is not a UI launch grant.
+                  // This call-local ask still yields to deny rules and an existing session-scoped Workflow grant.
+                  if (
+                    request.permission === "workflow.start" &&
+                    context.subagentPolicy?.interactive === true &&
+                    parent.metadata?.permissionMode !== "bypassPermissions" &&
+                    ![...inherited, ...definitionRules.filter((rule) => rule.action === "workflow.start")].some(
+                      (rule) =>
+                        Wildcard.match(request.permission, rule.action) &&
+                        request.patterns.some((resource) => Wildcard.match(resource, rule.resource)),
+                    )
+                  )
+                    yield* permission.setToolHookDecision?.({
+                      sessionID: context.sessionID,
+                      callID: context.toolCallID,
+                      behavior: "ask",
+                    }) ?? Effect.void
+                  yield* permission
+                    .assert({
+                      sessionID: context.sessionID,
+                      agent: context.agent,
+                      action: request.permission,
+                      resources: request.patterns,
+                      save: request.always,
+                      metadata: request.metadata,
+                      source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                    })
+                    .pipe(Effect.orDie)
+                }),
             })
           }).pipe(
             Effect.provideService(InstanceRef, { directory: location.directory, worktree: project.worktree, project }),

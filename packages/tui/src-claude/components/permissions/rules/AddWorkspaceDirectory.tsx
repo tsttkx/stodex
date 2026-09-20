@@ -43,7 +43,7 @@ function PermissionDescription(): React.ReactNode {
 };
   let t0;
   if ($[0] === MEMO_CACHE_SENTINEL) {
-    t0 = <Text dimColor={true}>Claude Code will be able to read files in this directory and make edits when auto-accept edits is on.</Text>;
+    t0 = <Text dimColor={true}>Stodex will be able to read files in this directory and make edits when auto-accept edits is on.</Text>;
     $[0] = t0;
   } else {
     t0 = $[0];

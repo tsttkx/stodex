@@ -243,4 +243,56 @@ describe("TaskOutput durable ordinary Task recovery", () => {
       yield* Deferred.succeed(gate, undefined)
     }))
   }, 30_000)
+
+  test("accepts an owned ordinary Agent ID for TaskOutput and TaskStop", async () => {
+    await using temp = await tmpdir()
+    const env = fixture(temp.path, "running")
+    const first = await env.run(env.seed)
+    await env.run((ctx) => Effect.gen(function* () {
+      yield* ctx.jobs.start({
+        id: first.task.taskID,
+        type: "task",
+        metadata: { parentSessionId: first.task.source.parentSessionID, sessionId: first.task.childID },
+        run: Effect.never,
+      })
+      const output = yield* settleTool(ctx.registry, {
+        sessionID: first.task.source.parentSessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "read-by-agent-id",
+          name: "TaskOutput",
+          input: { task_id: first.task.childID, block: false },
+        },
+      })
+      expect(output.output?.structured).toMatchObject({
+        retrieval_status: "not_ready",
+        task: { task_id: first.task.taskID, status: "running" },
+      })
+      const stopped = yield* settleTool(ctx.registry, {
+        sessionID: first.task.source.parentSessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "stop-by-agent-id",
+          name: "TaskStop",
+          input: { task_id: first.task.childID },
+        },
+      })
+      expect(stopped.output?.structured).toEqual({ task_id: first.task.taskID, stopped: true })
+      expect((yield* ctx.jobs.get(first.task.taskID))?.status).toBe("cancelled")
+
+      const unrelated = yield* settleTool(ctx.registry, {
+        sessionID: SessionSchema.ID.create(),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "unauthorized-agent-id",
+          name: "TaskOutput",
+          input: { task_id: first.task.childID, block: false },
+        },
+      })
+      expect(unrelated.result).toEqual({ type: "error", value: `Unknown task: ${first.task.childID}` })
+    }))
+  }, 30_000)
 })

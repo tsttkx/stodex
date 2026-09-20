@@ -11,7 +11,7 @@ test("Claude permissions panel uses the upstream tabs and save destination menu"
   try {
     const list = await waitForFrame(harness, (value) => value.includes("Permissions:") && value.includes("Bash(git*)"))
     expect(list).toContain("RecentlydeniedAllowAskDenyWorkspace")
-    expect(list).toContain("ClaudeCodewon'taskbeforeusingallowedtools.")
+    expect(list).toContain("Stodexwon'taskbeforeusingallowedtools.")
     expect(list).toContain("Addanewrule…")
 
     await Bun.sleep(50)

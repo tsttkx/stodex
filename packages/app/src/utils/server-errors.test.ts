@@ -68,6 +68,20 @@ describe("parseReadableConfigInvalidError", () => {
 })
 
 describe("formatServerError", () => {
+  test.each([
+    { name: "ConfigInvalidError", data: { message: 42 } },
+    { name: "ConfigInvalidError", data: { path: {} } },
+    { name: "ConfigInvalidError", data: { issues: {} } },
+    { name: "ConfigInvalidError", data: { issues: [null] } },
+    { name: "ConfigInvalidError", data: { issues: [{ message: "bad", path: "field" }] } },
+    { name: "ProviderModelNotFoundError", data: {} },
+    { name: "ProviderModelNotFoundError", data: { providerID: "x", modelID: "y", suggestions: [null] } },
+    { name: "ProviderModelNotFoundError", data: { providerID: "x", modelID: 2 } },
+  ])("falls back safely for malformed named errors: %j", (body) => {
+    expect(formatServerError(body, language.t, "Invalid response")).toBe("Invalid response")
+    expect(formatServerError(new Error("Request failed", { cause: { body } }), language.t)).toBe("Request failed")
+  })
+
   test("formats config invalid errors", () => {
     const error = {
       name: "ConfigInvalidError",

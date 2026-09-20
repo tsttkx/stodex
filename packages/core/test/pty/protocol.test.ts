@@ -24,4 +24,17 @@ describe("pty protocol", () => {
     expect(frames[0].length).toBe(PtyProtocol.REPLAY_CHUNK)
     expect(frames.join("")).toBe(big)
   })
+
+  test("replay preserves Unicode when each frame is encoded for the websocket", () => {
+    const text = "x".repeat(PtyProtocol.REPLAY_CHUNK - 1) + "😀" + "中文😀".repeat(PtyProtocol.REPLAY_CHUNK)
+    const frames = PtyProtocol.chunks(text)
+    const encoded = frames.map((frame) => new TextEncoder().encode(frame))
+    expect(encoded.map((frame) => new TextDecoder("utf-8", { fatal: true }).decode(frame)).join("") === text).toBe(true)
+    expect(encoded.every((frame) => frame.byteLength <= PtyProtocol.REPLAY_CHUNK)).toBe(true)
+  })
+
+  test("replay retains BOM characters at frame boundaries", () => {
+    const text = "\uFEFF" + "x".repeat(PtyProtocol.REPLAY_CHUNK - 3) + "\uFEFFremaining"
+    expect(PtyProtocol.chunks(text).join("") === text).toBe(true)
+  })
 })

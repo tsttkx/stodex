@@ -288,10 +288,13 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
     return handlers
       .handle("save", (ctx) =>
         Effect.gen(function* () {
+          const directory = (yield* InstanceState.context).directory
+          const execution = getCoordinatorExecution(directory, ctx.payload.runId)
+          if (!execution || execution.root_session_id !== ctx.payload.sessionID)
+            return { ok: false, reason: "Workflow was not found in this session" }
           const conflict = yield* commands.workflowNameConflict(ctx.payload.name)
           if (conflict) return { ok: false, reason: conflict }
           const { saveWorkflow } = yield* Effect.promise(() => import("@/dynamic-workflow/save"))
-          const directory = (yield* InstanceState.context).directory
           const result = yield* Effect.tryPromise({
             try: async () => ({ ok: true, ...(await saveWorkflow(directory, { ...ctx.payload, kind: "static" })) }),
             catch: (cause) => new Error(String(cause)),

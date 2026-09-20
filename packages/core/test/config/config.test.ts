@@ -52,6 +52,24 @@ const provider = {
 }
 
 describe("Config", () => {
+  it.live("permission updates preserve malformed or non-object configuration files", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((tmp) => Effect.gen(function* () {
+      const config = yield* Config.Service
+      const file = path.join(tmp.path, "stodex.json")
+      for (const content of ["null", "[]", '"original"', '{"model":"keep",']) {
+        yield* Effect.promise(() => Bun.write(file, content))
+        const result = yield* config.updatePermissionSource!({
+          source: "projectSettings", settings: { permission: { read: "allow" } },
+        }).pipe(Effect.exit)
+        expect(result._tag).toBe("Failure")
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe(content)
+      }
+    }).pipe(Effect.provide(testLayer(tmp.path))))), 30_000,
+  )
+
   it.effect("returns the latest defined scalar from priority-ordered documents", () =>
     Effect.sync(() => {
       const entries = [
@@ -129,6 +147,19 @@ describe("Config", () => {
         }),
         { numRuns: 100 },
       )
+    }),
+  )
+
+  it.effect("migrates partial model capabilities and decoded inline MCP optional fields", () =>
+    Effect.sync(() => {
+      const legacy = Schema.decodeUnknownSync(ConfigV1.Info)({
+        agent: { inspect: { mcpServers: [{ docs: { type: "sse", url: "https://mcp.example.test" } }] } },
+        provider: { local: { models: { partial: { tool_call: false } } } },
+      })
+      const migrated = Schema.decodeUnknownSync(Config.Info)(ConfigMigrateV1.migrate(legacy))
+      expect(migrated.agents?.inspect?.mcpServers).toMatchObject([{ docs: { type: "sse", url: "https://mcp.example.test" } }])
+      expect(migrated.providers?.local?.models?.partial?.capabilities?.tools).toBe(false)
+      expect(migrated.providers?.local?.models?.partial?.capabilities?.reasoning).toBeUndefined()
     }),
   )
 

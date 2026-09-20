@@ -12,30 +12,48 @@ import type { TranscriptLocalOutput } from "./transcript"
 const RECAP_PROMPT = "The user stepped away and is coming back. Recap in under 40 words, 1-2 plain sentences, no markdown. Lead with the overall goal and current task, then the one next action. Skip root-cause narrative, fix internals, secondary to-dos, and em-dash tangents. Use the user's language."
 
 export function useTurnRecap(sessionID: string | undefined, busy: boolean, startedAt: number,
-  setOutputs: Dispatch<SetStateAction<TranscriptLocalOutput[]>>, enabled: boolean) {
+  setOutputs: Dispatch<SetStateAction<TranscriptLocalOutput[]>>, enabled: boolean, hasRunningAgents: boolean) {
   const actions = useAppActions()
   const showRecaps = useAppState(state => state.showRecaps)
   const messages = useAppState(state => state.messages[sessionID ?? ""])
   const previous = useRef({ sessionID, busy: false })
   const pending = useRef<{ startedAt: number; baseline?: string } | undefined>(undefined)
+  const deferredForAgents = useRef(false)
+  const postAgentBusy = useRef(false)
   const controllerRef = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
     if (busy || !showRecaps || !enabled) controllerRef.current?.abort()
     return () => controllerRef.current?.abort()
   }, [busy, sessionID, showRecaps, enabled])
   useEffect(() => {
-    if (previous.current.sessionID !== sessionID) pending.current = undefined
-    if (enabled && busy && (!previous.current.busy || previous.current.sessionID !== sessionID)) {
+    if (previous.current.sessionID !== sessionID) {
+      pending.current = undefined
+      deferredForAgents.current = false
+      postAgentBusy.current = false
+    }
+    if (enabled && hasRunningAgents) {
+      deferredForAgents.current = true
+      const last = messages?.at(-1)
+      pending.current ??= {
+        startedAt,
+        baseline: last?.info.role === "assistant" && last.info.time.completed ? last.info.id : undefined,
+      }
+    }
+    if (deferredForAgents.current && !hasRunningAgents && busy) postAgentBusy.current = true
+    if (enabled && busy && !pending.current && (!previous.current.busy || previous.current.sessionID !== sessionID)) {
       const last = messages?.at(-1)
       pending.current = { startedAt, baseline: last?.info.role === "assistant" && last.info.time.completed ? last.info.id : undefined }
     }
     previous.current = { sessionID, busy }
-    if (!enabled || busy || !pending.current || !sessionID) return
+    if (!enabled || busy || hasRunningAgents || !pending.current || !sessionID) return
+    if (deferredForAgents.current && !postAgentBusy.current) return
     const last = messages?.at(-1)
     if (last?.info.role !== "assistant" || last.info.id === pending.current.baseline || !last.info.time.completed) return
     const completedAt = last.info.time.completed
     const durationMs = Math.max(0, completedAt - pending.current.startedAt)
     pending.current = undefined
+    deferredForAgents.current = false
+    postAgentBusy.current = false
     if (last.info.error) return
     const id = Date.now()
     setOutputs(outputs => [...outputs, { id, afterMessageID: last.info.id, messages: [{
@@ -50,7 +68,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
       const message = { type: "system" as const, subtype: "turn_recap" as const, uuid: randomUUID(), content: text.trim(), timestamp: new Date().toISOString() }
       setOutputs(outputs => outputs.map(output => output.id === id ? { ...output, messages: [...(output.messages ?? []), message] } : output))
     }).catch(() => undefined)
-  }, [actions.sideQuestion, sessionID, busy, messages, showRecaps, enabled, setOutputs])
+  }, [actions.sideQuestion, sessionID, busy, messages, showRecaps, enabled, hasRunningAgents, setOutputs])
 }
 
 // Claude's TurnDurationMessage and away_summary surfaces, with the requested labels.

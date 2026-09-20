@@ -75,27 +75,35 @@ export function makeHooks(
       (opts.phase as string | undefined) ?? ctx.currentPhase ?? undefined
     const agentType = params.agentType
 
-    // Journal hit -> return cached result directly
-    if (!ctx.journalInvalidated && ctx.journalIndex < ctx.journal.length) {
-      const entry = ctx.journal[ctx.journalIndex]!
-      if (entry.key === key) {
-        ctx.journalIndex++
-        ctx.resources.budget.addOutputTokens(resultOutputTokens(entry.result))
+    const journalIndex = ctx.journalIndex
+    const previous = ctx.journalInvalidated ? undefined : ctx.journal[journalIndex]
+    const cached = previous?.key === key ? previous : undefined
+    if (cached) {
+      ctx.journalIndex++
+      // Explicit resume retries failures, but preserves successful work and intentional stops.
+      if (cached.result.kind !== 'dead' || cached.result.reason === 'stopped') {
+        // Replayed agents still belong to this run; resume must not grant another full cap.
+        r.agentCountBox.value++
         emit({
           type: 'agent_done',
           agentId,
           label,
           phase,
           agentType,
-          result: entry.result,
+          result: cached.result,
         })
-        return resultToOutput(entry.result, label ?? `#${agentId}`)
+        return resultToOutput(cached.result, label ?? `#${agentId}`)
       }
+    }
+    if (previous && !cached) {
       // Divergence: discard subsequent journal entries; everything from here on runs live
       ctx.journalInvalidated = true
       ctx.journal = ctx.journal.slice(0, ctx.journalIndex)
-      await ctx.ports.journalStore.truncate(ctx.runId)
+      ctx.journalRewrite = ctx.ports.journalStore.truncate(ctx.runId, ctx.journal)
     }
+
+    // Concurrent calls must not append while truncation is still replacing the replay prefix.
+    await ctx.journalRewrite
 
     let release: () => void
     let reservation: BudgetReservation | undefined
@@ -225,15 +233,20 @@ export function makeHooks(
           }
         }
       }
-      result = withCumulativeUsage(result, consumedOutputTokens)
+      result = withCumulativeUsage(result, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0))
       if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
       emit({ type: 'agent_done', agentId, label, phase, agentType, result })
 
       const entry: JournalEntry = { key, seq: agentId, result }
       // Key point: push order = completion order (not call order); read() already re-sorts by seq,
       // so during resume the call order aligns with the journal order and the key index stays stable.
-      ctx.journal.push(entry)
-      ctx.journalIndex++
+      if (cached) ctx.journal[journalIndex] = entry
+      if (!cached) {
+        ctx.journal.push(entry)
+        ctx.journalIndex++
+      }
+      // A later call can diverge while this cached failure is being retried.
+      await ctx.journalRewrite
       await ctx.ports.journalStore.append(ctx.runId, entry)
       await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
       return resultToOutput(result, label ?? `#${agentId}`)

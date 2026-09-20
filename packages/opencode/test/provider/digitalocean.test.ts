@@ -41,7 +41,7 @@ const withAuth = <A, E, R>(metadata: Record<string, string> | undefined, effect:
   )
 
 it.instance(
-  "digitalocean provider autoloads from DIGITALOCEAN_ACCESS_TOKEN",
+  "configured digitalocean provider reads DIGITALOCEAN_ACCESS_TOKEN",
   () =>
     withEnv(
       { DIGITALOCEAN_ACCESS_TOKEN: "test-token" },
@@ -49,7 +49,8 @@ it.instance(
         const provider = yield* Provider.Service
         const providers = yield* provider.list()
         expect(providers[DIGITALOCEAN]).toBeDefined()
-        expect(providers[DIGITALOCEAN].source).toBe("env")
+        expect(providers[DIGITALOCEAN].source).toBe("config")
+        expect(providers[DIGITALOCEAN].key).toBe("test-token")
         const baseModel = Object.values(providers[DIGITALOCEAN].models)[0]
         expect(baseModel.api.url).toBe("https://inference.do-ai.run/v1")
         expect(baseModel.api.npm).toBe("@ai-sdk/openai-compatible")
@@ -57,11 +58,11 @@ it.instance(
         expect(routerEntries.length).toBe(0)
       }),
     ),
-  { config: {} },
+  { config: { provider: { digitalocean: {} } } },
 )
 
 it.instance(
-  "digitalocean provider.models surfaces cached routers from auth metadata",
+  "configured digitalocean models ignore routers from legacy auth metadata",
   () =>
     withAuth(
       {
@@ -77,18 +78,16 @@ it.instance(
         const provider = yield* Provider.Service
         const providers = yield* provider.list()
         const models = providers[DIGITALOCEAN].models
-        expect(models["router:my-router"]).toBeDefined()
-        expect(models["router:my-router"].api.id).toBe("router:my-router")
-        expect(models["router:my-router"].api.url).toBe("https://inference.do-ai.run/v1")
-        expect(models["router:my-router"].api.npm).toBe("@ai-sdk/openai-compatible")
-        expect(models["router:other-router"]).toBeDefined()
+        expect(Object.keys(models).length).toBeGreaterThan(0)
+        expect(models["router:my-router"]).toBeUndefined()
+        expect(models["router:other-router"]).toBeUndefined()
       }),
     ),
-  { config: {} },
+  { config: { provider: { digitalocean: {} } } },
 )
 
 it.instance(
-  "digitalocean provider.models skips refresh when oauth bearer is expired",
+  "legacy OAuth bearer metadata does not enable an unconfigured provider",
   () =>
     withAuth(
       {
@@ -100,8 +99,7 @@ it.instance(
       Effect.gen(function* () {
         const provider = yield* Provider.Service
         const providers = yield* provider.list()
-        const models = providers[DIGITALOCEAN].models
-        expect(models["router:stale-router"]).toBeDefined()
+        expect(providers[DIGITALOCEAN]).toBeUndefined()
       }),
     ),
   { config: {} },
@@ -120,5 +118,5 @@ it.instance(
         expect(Object.keys(models).filter((id) => id.startsWith("router:")).length).toBe(0)
       }),
     ),
-  { config: {} },
+  { config: { provider: { digitalocean: {} } } },
 )

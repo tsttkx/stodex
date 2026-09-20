@@ -1,5 +1,6 @@
 import { Global } from "@opencode-ai/core/global"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
 import { ServerAuth } from "@opencode-ai/server/auth"
 import { Context, Effect, FileSystem, Layer, Option, Schedule, Schema, Scope } from "effect"
@@ -42,22 +43,38 @@ export const layer = Layer.effect(
     const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Registration))
 
     const password = Effect.fn("cli.daemon.password")(function* (value?: string) {
-      const existing = yield* fs.readFileString(passwordFile).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      yield* Flock.effect(passwordFile, { dir: path.join(directory, "locks") })
+      const existing = yield* fs
+        .readFileString(passwordFile)
+        .pipe(
+          Effect.catch((error) => (error.reason._tag === "NotFound" ? Effect.succeed(undefined) : Effect.fail(error))),
+        )
       if (value === undefined && existing) return existing
 
       // Keep one private credential across server restarts so discovered clients
       // can reconnect without exposing a password flag or environment variable.
       const generated = value ?? randomBytes(32).toString("base64url")
-      const temp = passwordFile + ".tmp"
+      const temp = passwordFile + "." + randomUUID() + ".tmp"
       yield* fs.makeDirectory(directory, { recursive: true })
+      yield* Effect.addFinalizer(() => fs.remove(temp).pipe(Effect.ignore))
       yield* fs.writeFileString(temp, generated, { mode: 0o600 })
       yield* fs.rename(temp, passwordFile)
       return generated
-    })
+    }, Effect.scoped)
 
     const registration = Effect.fnUntraced(function* () {
       return yield* fs.readFileString(file).pipe(Effect.flatMap(decodeRegistration))
     })
+
+    const removeRegistration = Effect.fn("cli.daemon.removeRegistration")(
+      function* (expected: string) {
+        yield* Flock.effect(file, { dir: path.join(directory, "locks") })
+        const current = yield* fs.readFileString(file).pipe(Effect.option)
+        if (Option.isSome(current) && current.value === expected) yield* fs.remove(file)
+      },
+      Effect.scoped,
+      Effect.ignore(),
+    )
 
     const createClient = Effect.fnUntraced(function* (url: string) {
       return createOpencodeClient({ baseUrl: url, headers: ServerAuth.headers({ password: yield* password() }) })
@@ -145,45 +162,47 @@ export const layer = Layer.effect(
     })
 
     const status = Effect.fn("cli.daemon.status")(function* () {
+      const before = yield* fs.readFileString(file).pipe(Effect.option)
       const existing = yield* healthy().pipe(Effect.option)
       const found = Option.getOrUndefined(existing)
       if (found?.version === InstallationVersion) return found.url
       if (found) return undefined
-      yield* fs.remove(file).pipe(Effect.ignore)
+      if (Option.isSome(before)) yield* removeRegistration(before.value)
       return undefined
     })
 
     const stop = Effect.fn("cli.daemon.stop")(function* () {
+      const before = yield* fs.readFileString(file).pipe(Effect.option)
       const existing = yield* healthy().pipe(Effect.option)
       // A stale registration may point at a PID that has since been reused by
       // another process. Only signal the PID after authenticating the server.
-      if (Option.isNone(existing)) return yield* fs.remove(file).pipe(Effect.ignore)
-      yield* stopProcess(existing.value)
-      yield* fs.remove(file).pipe(Effect.ignore)
+      if (Option.isSome(existing)) yield* stopProcess(existing.value)
+      if (Option.isSome(before)) yield* removeRegistration(before.value)
     })
 
     const register = Effect.fn("cli.daemon.register")(function* (address: HttpServer.Address) {
       const id = randomUUID()
       const temp = file + "." + id + ".tmp"
-      yield* fs.makeDirectory(directory, { recursive: true })
-      yield* fs.writeFileString(
-        temp,
-        JSON.stringify({ id, version: InstallationVersion, url: HttpServer.formatAddress(address), pid: process.pid }),
-        { mode: 0o600 },
-      )
-      yield* fs.rename(temp, file)
+      const content = JSON.stringify({
+        id,
+        version: InstallationVersion,
+        url: HttpServer.formatAddress(address),
+        pid: process.pid,
+      })
+      yield* Effect.gen(function* () {
+        yield* Flock.effect(file, { dir: path.join(directory, "locks") })
+        yield* fs.makeDirectory(directory, { recursive: true })
+        yield* Effect.addFinalizer(() => fs.remove(temp).pipe(Effect.ignore))
+        yield* fs.writeFileString(temp, content, { mode: 0o600 })
+        yield* fs.rename(temp, file)
+      }).pipe(Effect.scoped)
       yield* registration().pipe(
         Effect.flatMap((info) => (info.id === id ? Effect.void : signal(process.pid, "SIGTERM"))),
         Effect.catch(() => signal(process.pid, "SIGTERM")),
         Effect.repeat(Schedule.spaced("10 seconds")),
         Effect.forkScoped,
       )
-      yield* Effect.addFinalizer(() =>
-        registration().pipe(
-          Effect.flatMap((info) => (info.id === id ? fs.remove(file) : Effect.void)),
-          Effect.ignore,
-        ),
-      )
+      yield* Effect.addFinalizer(() => removeRegistration(content))
     })
 
     return Service.of({ client, transport, start, status, stop, password, register })

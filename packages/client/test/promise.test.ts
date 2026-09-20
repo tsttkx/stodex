@@ -6,6 +6,8 @@ test("exposes every standard HTTP API group", () => {
 
   expect(Object.keys(client)).toEqual([
     "health",
+    "agentViews",
+    "localMessages",
     "location",
     "agents",
     "sessions",
@@ -25,6 +27,10 @@ test("exposes every standard HTTP API group", () => {
     "projectCopies",
   ])
   expect(Object.keys(client.messages)).toEqual(["list"])
+  expect(Object.keys(client.agentViews)).toEqual([
+    "list", "dispatch", "background", "fork", "status", "peek", "requests", "answer", "reply", "stop", "update",
+  ])
+  expect(Object.keys(client.localMessages)).toEqual(["roots", "receive", "wake"])
   expect(Object.keys(client.integrations)).toEqual([
     "list",
     "get",
@@ -103,6 +109,7 @@ test("session methods use the public HTTP contract", async () => {
         )
       }
       if (url.includes("/prompt")) return Response.json(admission)
+      if (url.includes("/interrupt")) return Response.json({ cancelled: ["msg_test"] })
       if (url.includes("/context")) return Response.json({ data: [] })
       if (url.includes("/message/")) return Response.json({ data: modelSwitchedMessage })
       if (url.endsWith("/api/session/active")) return Response.json({ data: { ses_test: { type: "running" } } })
@@ -135,7 +142,7 @@ test("session methods use the public HTTP contract", async () => {
     : undefined
   const events = []
   for await (const event of client.sessions.events({ sessionID: "ses_test", after: 0 })) events.push(event)
-  await client.sessions.interrupt({ sessionID: "ses_test" })
+  expect(await client.sessions.interrupt({ sessionID: "ses_test", inputIDs: ["msg_test", "msg_new"] })).toEqual({ cancelled: ["msg_test"] })
   const message = await client.sessions.message({ sessionID: "ses_test", messageID: "msg_model" })
 
   expect(page.cursor.next).toBe("next")
@@ -160,7 +167,7 @@ test("session methods use the public HTTP contract", async () => {
     ["GET", "http://localhost:3000/api/session/ses_test/history?limit=1&after=0"],
     ["GET", "http://localhost:3000/api/session/ses_test/history?limit=2&after=1"],
     ["GET", "http://localhost:3000/api/session/ses_test/event?after=0"],
-    ["POST", "http://localhost:3000/api/session/ses_test/interrupt"],
+    ["POST", "http://localhost:3000/api/session/ses_test/interrupt?inputIDs=msg_test&inputIDs=msg_new"],
     ["GET", "http://localhost:3000/api/session/ses_test/message/msg_model"],
   ])
   const body = requests.find((request) => request.url.endsWith("/api/session/ses_test/prompt"))?.init?.body

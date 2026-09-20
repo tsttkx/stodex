@@ -15,6 +15,59 @@ function createTestJwt(payload: object): string {
 }
 
 describe("plugin.codex", () => {
+  test("OAuth fetch preserves Request bodies and headers without mutating caller headers", async () => {
+    using server = Bun.serve({
+      port: 0,
+      fetch: async (request) =>
+        Response.json({
+          method: request.method,
+          body: await request.text(),
+          original: request.headers.get("x-original"),
+          authorization: request.headers.get("authorization"),
+          extra: request.headers.get("x-extra"),
+        }),
+    })
+    const hooks = await CodexAuthPlugin({} as never, { codexApiEndpoint: new URL("/capture", server.url).href })
+    const loaded = await hooks.auth!.loader!(
+      async () => ({
+        type: "oauth",
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: Date.now() + 60000,
+      }),
+      {} as never,
+    )
+    const headers = new Headers({ authorization: "Bearer caller-header", "x-extra": "extra" })
+    const response = await loaded.fetch!(
+      new Request(new URL("/v1/responses", server.url), {
+        method: "POST",
+        body: "request-body",
+        headers: { "x-original": "original" },
+      }),
+      { headers },
+    )
+    expect(await response.json()).toEqual({
+      method: "POST",
+      body: "request-body",
+      original: "original",
+      authorization: "Bearer fixture-access",
+      extra: "extra",
+    })
+    expect(headers.get("authorization")).toBe("Bearer caller-header")
+  })
+
+  test("an OAuth loader preserves API key authorization after switching auth mode", async () => {
+    using server = Bun.serve({ port: 0, fetch: (request) => new Response(request.headers.get("authorization")) })
+    const hooks = await CodexAuthPlugin({} as never)
+    const states = [
+      { type: "oauth" as const, access: "fixture-access", refresh: "fixture-refresh", expires: Date.now() + 60000 },
+      { type: "api" as const, key: "fixture-key" },
+    ]
+    const loaded = await hooks.auth!.loader!(async () => states.shift()!, {} as never)
+    const response = await loaded.fetch!(server.url, { headers: { Authorization: "Bearer fixture-key" } })
+    expect(await response.text()).toBe("Bearer fixture-key")
+  })
+
   test("escapes provider errors in callback HTML", () => {
     const error = `</div><script>alert("xss" & 'more')</script>`
     const html = renderOAuthError(error)

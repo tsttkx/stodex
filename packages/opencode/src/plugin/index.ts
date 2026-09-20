@@ -7,7 +7,7 @@ import type {
   WorkspaceAdapter as PluginWorkspaceAdapter,
 } from "@opencode-ai/plugin"
 import { Config } from "@/config/config"
-import { createOpencodeClient } from "@opencode-ai/sdk"
+import { createOpencodeClient, type Event } from "@opencode-ai/sdk"
 import { ServerAuth } from "@/server/auth"
 import { CodexAuthPlugin } from "./openai/codex"
 import { Session } from "@/session/session"
@@ -249,14 +249,28 @@ const layer = Layer.effect(
           )
         }
 
-        const unsubscribe = yield* events.listen((event) => {
-          if (event.location?.directory !== ctx.directory) return Effect.void
-          return Effect.sync(() => {
-            for (const hook of hooks) {
-              void hook["event"]?.({ event: { id: event.id, type: event.type, properties: event.data } as any })
-            }
+        const unsubscribe =
+          yield *
+          events.listen((event) => {
+            if (event.location?.directory !== ctx.directory) return Effect.void
+            return Effect.sync(() => {
+              for (const hook of hooks) {
+                if (!hook.event) continue
+                bridge.fork(
+                  Effect.tryPromise({
+                    try: () =>
+                      Promise.resolve(
+                        hook.event?.({ event: { id: event.id, type: event.type, properties: event.data } as Event }),
+                      ),
+                    catch: errorMessage,
+                  }).pipe(
+                    Effect.tapError((error) => Effect.logError("plugin event hook failed", { error })),
+                    Effect.ignore,
+                  ),
+                )
+              }
+            })
           })
-        })
         yield* Effect.addFinalizer(() => unsubscribe)
 
         yield* Effect.addFinalizer(() =>

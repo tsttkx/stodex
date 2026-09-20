@@ -5,6 +5,7 @@ import React from "react"
 import stripAnsi from "strip-ansi"
 import { CoordinatorTaskPanel } from "../src-ink/CoordinatorAgentStatus"
 import { TuiConfig } from "../src-ink/config"
+import { ClaudeTeamsPanel } from "../src-ink/claude-teams-panel"
 import { AppStateProvider, AppStoreContext, settleProjectedAssistantMessage, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState, MessageBundle } from "../src-ink/state"
 import { TeammateViewHeader } from "../src-ink/TeammateViewHeader"
@@ -61,6 +62,87 @@ test("task model admits running foreground and background Agents while excluding
   expect(view.dialogTasks.map((task) => task.id)).toEqual(["agent-background", "static-active", "run-active"])
 })
 
+test("automatic Team panel renders the English task name instead of its internal Session key", async () => {
+  const team = {
+    name: "session-ses_example",
+    createdAt: 1,
+    leadAgentId: "lead",
+    leadSessionID: "ses_example",
+    members: [
+      { agentId: "lead", name: "team-lead", agentType: "general", sessionID: "ses_example",
+        cwd: "D:/ts4", joinedAt: 1, status: "active" as const },
+      { agentId: "inventory", name: "ts3-inventory", agentType: "explore", sessionID: "ses_inventory",
+        cwd: "D:/ts4", joinedAt: 2, status: "active" as const },
+    ],
+  }
+  const output = await renderText(
+    <ClaudeTeamsPanel teams={[team]} onDone={() => {}} onOpen={() => {}} onStop={async () => {}} />,
+  )
+
+  expect(output).toContain("ts3-inventory")
+  expect(output).not.toContain("session-ses_example")
+})
+
+test("Team projection hides internal forks, displays roles and honors confirmed stops and clears", () => {
+  const now = Date.now()
+  const sources = ["side_question", "extract_memories", "session_memory", "auto_dream", "agent:builtin:explore"]
+  const children = sources.map((source, i) => session(`ses_child_${i}`, source, "root", now, {
+    forkTranscript: { querySource: source },
+  }))
+  const state = taskState(now, [], children)
+  const team = {
+    name: "review", leadSessionID: "root", leadAgentId: "lead", createdAt: now,
+    members: children.map(child => ({
+      name: child.id, agentId: child.id, sessionID: child.id, agentType: "explore",
+      cwd: "D:/techCode", joinedAt: now, status: "active",
+    })),
+  }
+  const id = children[4].id
+  const view = buildTaskViewModel(state, now, undefined, undefined, undefined, [team])
+  expect(view.agents).toHaveLength(1)
+  expect(view.agents[0]).toMatchObject({ id, name: "explore", status: "running" })
+  expect(view.dialogTasks.filter(task => task.type === "local_agent")).toHaveLength(1)
+  expect(buildTaskViewModel(state, now, new Set([id]), undefined, undefined, [team]).agents[0].status).toBe("killed")
+  expect(buildTaskViewModel(state, now, undefined, new Set([id]), undefined, [team]).agents).toHaveLength(0)
+})
+
+test("terminal Team agents expire after 30 seconds unless another member is active or the row is viewed", () => {
+  const now = Date.now()
+  const statuses = ["idle", "idle", "stopped"] as const
+  const children = statuses.map((_, index) => session(`team-terminal-${index}`, `Terminal ${index}`, "root", now - PANEL_GRACE_MS - 1))
+  const state = taskState(now, [], children)
+  state.messages[children[1]!.id] = [{
+    info: {
+      id: "failed-team-message",
+      sessionID: children[1]!.id,
+      role: "assistant",
+      error: { name: "UnknownError", data: { message: "Provider rejected the request" } },
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now - PANEL_GRACE_MS - 1, completed: now - PANEL_GRACE_MS - 1 },
+    },
+    parts: [],
+  } as MessageBundle]
+  const team = {
+    name: "terminal-team", leadSessionID: "root", leadAgentId: "lead", createdAt: now,
+    members: children.map((child, index) => ({
+      name: `worker-${index}`, agentId: `worker-${index}`, sessionID: child.id, agentType: "explore",
+      cwd: "D:/techCode", joinedAt: now - PANEL_GRACE_MS - 1, status: statuses[index]!,
+    })),
+  }
+
+  expect(buildTaskViewModel(state, now - PANEL_GRACE_MS, undefined, undefined, undefined, [team]).agents.map((task) => task.status))
+    .toEqual(["completed", "failed", "killed"])
+  expect(buildTaskViewModel(state, now, undefined, undefined, undefined, [team]).agents).toHaveLength(0)
+  expect(buildTaskViewModel(state, now, undefined, undefined, children[1]!.id, [team]).agents)
+    .toMatchObject([{ id: children[1]!.id, status: "failed", error: "Provider rejected the request" }])
+
+  const activeTeam = {
+    ...team,
+    members: team.members.map((member, index) => index === 0 ? { ...member, status: "active" as const } : member),
+  }
+  expect(buildTaskViewModel(state, now, undefined, undefined, undefined, [activeTeam]).agents).toHaveLength(3)
+})
+
 test("completed foreground Agents leave the CCB coordinator panel immediately", () => {
   const now = Date.now()
   const state = taskState(
@@ -70,6 +152,36 @@ test("completed foreground Agents leave the CCB coordinator panel immediately", 
   )
 
   expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+})
+
+test("a persisted Dream cannot remain running after its process-local owner is gone", () => {
+  const now = Date.now()
+  const dream = session("dream-stale", "auto_dream", "root", now - 20 * 60 * 60 * 1_000, {
+    memoryInternal: "dream",
+    memoryDream: {
+      status: "running",
+      sessionsReviewing: 5,
+      startTime: now - 20 * 60 * 60 * 1_000,
+    },
+  })
+  const stale = {
+    ...taskState(now, [], []),
+    dreamSessions: [dream],
+    inactiveSessions: { "dream-stale": true },
+    status: { "dream-stale": { type: "idle" } },
+  } as AppState
+
+  expect(buildTaskViewModel(stale, now).dreams).toEqual([])
+  expect(buildTaskViewModel(stale, now, undefined, undefined, "dream-stale").dreams).toMatchObject([
+    { id: "dream-stale", status: "killed", endTime: dream.time.updated },
+  ])
+
+  const active = {
+    ...stale,
+    inactiveSessions: {},
+    status: { "dream-stale": { type: "busy" } },
+  } as AppState
+  expect(buildTaskViewModel(active, now).dreams).toMatchObject([{ id: "dream-stale", status: "running" }])
 })
 
 test("background Agent model comes from its own latest response or session, not the host selection", () => {
@@ -655,6 +767,7 @@ test("unsettled V2 placeholder does not reset CCB Agent token progress", () => {
     "tool-calls",
     0.01,
     { input: 200, output: 60, reasoning: 20, cache: { read: 1_800, write: 100 } },
+    true,
   )
 
   expect(buildTaskViewModel(state, now + 1_000).agents[0]?.tokenCount).toBe(2_230)
@@ -681,11 +794,15 @@ test("step settlement replaces the partial output-only Agent token count with co
     "stop",
     0.01,
     { input: 2_600, output: 158, reasoning: 23, cache: { read: 400, write: 0 } },
+    true,
+    false,
   )
 
   expect(buildTaskViewModel(state, now + 1_000).agents[0]?.tokenCount).toBe(3_181)
   expect(state.messages["agent-settled"]?.[0]?.info).toMatchObject({
     finish: "stop",
+    usageKnown: true,
+    costKnown: false,
     cost: 0.01,
     tokens: { input: 2_600, output: 158, reasoning: 23, cache: { read: 400, write: 0 } },
     time: { completed: now + 1_000 },
@@ -817,6 +934,38 @@ test("CCB async Agent detail shortcuts close, go back, and stop from the focused
   }
 })
 
+test.each([
+  ["paused", "Paused"],
+  ["permission", "Waitingforpermission"],
+] as const)("CCB %s Agent detail remains stoppable and reports its real state", async (status, label) => {
+  const task: LocalAgentTask = {
+    type: "local_agent",
+    id: `detail-${status}`,
+    isBackgrounded: true,
+    name: "explore",
+    description: "Inspect active detail state",
+    status,
+    startTime: Date.now() - 5_000,
+    toolUseCount: 0,
+    queuedCount: 0,
+  }
+  expect(await renderText(<AsyncAgentDetailDialog agent={task} onDone={() => {}} onKillAgent={() => {}} />))
+    .toContain(label)
+  const calls: string[] = []
+  const harness = renderInteractive(
+    <AsyncAgentDetailDialog agent={task} onDone={() => {}} onKillAgent={() => calls.push("stop")} />,
+  )
+  try {
+    await Bun.sleep(30)
+    harness.stdin.write("x")
+    await waitFor(() => calls.length === 1)
+    expect(calls).toEqual(["stop"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("CCB background task list navigation opens the selected Agent and left returns to the list", async () => {
   const tasks = ["first", "second"].map((id): LocalAgentTask => ({
     type: "local_agent",
@@ -932,6 +1081,25 @@ test("official completed Agent group opens its detail and foreground action", as
     harness.instance.unmount()
     harness.instance.cleanup()
   }
+})
+
+test("failed Agents leave the active group and the footer counts only live Agents", async () => {
+  const now = Date.now()
+  const tasks: LocalAgentTask[] = [
+    { type: "local_agent", id: "live", name: "general", isBackgrounded: true, description: "Live review",
+      status: "running", startTime: now - 5_000, toolUseCount: 0, queuedCount: 0 },
+    { type: "local_agent", id: "failed", name: "explore", isBackgrounded: true, description: "Failed review",
+      status: "failed", startTime: now - 10_000, endTime: now, toolUseCount: 0, queuedCount: 0,
+      error: "upstream_error: usage window limit reached" },
+  ]
+  const dialog = await renderText(<BackgroundTasksDialog tasks={tasks} onDone={() => {}}
+    onLoadAgent={() => {}} onStopAgent={() => {}} onStopWorkflow={() => {}}
+    onStopDream={() => {}} onOpenWorkflow={() => {}} />)
+  expect(dialog).toContain("Localagents(1)")
+  expect(dialog).toContain("Finished(1)")
+  const footer = await renderText(<BackgroundTaskStatus tasks={tasks} selected={false} onOpenDialog={() => {}} />)
+  expect(footer).toContain("1localagent")
+  expect(footer).not.toContain("2localagents")
 })
 
 test("Agent completion regrouping preserves the selected task", async () => {
@@ -1104,6 +1272,7 @@ test("completed coordinator rows show the official elapsed and usage format", as
 
 test("TaskOutput renders Claude waiting and expanded result states instead of empty arrays", async () => {
   const now = Date.now()
+  const taskID = "ses_team_f4c47092affeYHOq9wxNO8MePD"
   const running = {
     id: "part-task-output-running",
     sessionID: "root",
@@ -1113,7 +1282,7 @@ test("TaskOutput renders Claude waiting and expanded result states instead of em
     tool: "TaskOutput",
     state: {
       status: "running",
-      input: { task_id: "agent-v2", block: true, timeout: 30_000 },
+      input: { task_id: taskID, block: true, timeout: 30_000 },
       title: "TaskOutput",
       metadata: {
         type: "waiting_for_task",
@@ -1134,7 +1303,7 @@ test("TaskOutput renders Claude waiting and expanded result states instead of em
       metadata: {
         retrieval_status: "success",
         task: {
-          task_id: "agent-v2",
+          task_id: taskID,
           task_type: "local_agent",
           status: "completed",
           description: "Inspect V2 runner",
@@ -1147,12 +1316,58 @@ test("TaskOutput renders Claude waiting and expanded result states instead of em
     },
   } as Extract<MessageBundle["parts"][number], { type: "tool" }>
 
-  expect(await renderText(<ToolMessage part={running} contentExpanded={false} suppressExpandHint={false} />))
-    .toContain("Waitingfortask(esctogiveadditionalinstructions)")
-  expect(await renderText(<ToolMessage part={completed} contentExpanded={false} suppressExpandHint={false} />))
-    .toContain("Readoutput(ctrl+otoexpand)")
+  const pending = {
+    ...running,
+    id: "part-task-output-pending",
+    state: {
+      status: "pending",
+      input: running.state.input,
+      raw: "",
+    },
+  } as Extract<MessageBundle["parts"][number], { type: "tool" }>
+  const queued = await renderText(<ToolMessage part={pending} contentExpanded={false} suppressExpandHint={false} />)
+  const waiting = await renderText(<ToolMessage part={running} contentExpanded={false} suppressExpandHint={false} />)
+  const result = await renderText(<ToolMessage part={completed} contentExpanded={false} suppressExpandHint={false} />)
+  expect(queued).toContain("TaskOutput")
+  expect(queued).not.toContain(taskID)
+  expect(waiting).toContain("TaskOutput(InspectV2runner)")
+  expect(waiting).toContain("Waitingfortask(esctogiveadditionalinstructions)")
+  expect(waiting).not.toContain(taskID)
+  expect(result).toContain("TaskOutput(InspectV2runner)")
+  expect(result).toContain("Readoutput(ctrl+otoexpand)")
+  expect(result).not.toContain(taskID)
   expect(await renderText(<ToolMessage part={completed} contentExpanded suppressExpandHint={false} />))
     .toContain("FoundtheV2runner")
+})
+
+test("Agent messaging tool headings hide internal IDs and show readable summaries", async () => {
+  const taskID = "ses_team_f4c47092affeYHOq9wxNO8MePD"
+  const part = (tool: "SendMessage" | "TaskStop", input: Record<string, unknown>) => ({
+    id: `part-${tool}`,
+    sessionID: "root",
+    messageID: `message-${tool}`,
+    type: "tool" as const,
+    callID: `call-${tool}`,
+    tool,
+    state: { status: "pending" as const, input, raw: "" },
+  }) as Extract<MessageBundle["parts"][number], { type: "tool" }>
+
+  const message = await renderText(<ToolMessage
+    part={part("SendMessage", { to: taskID, summary: "Review TS3 structure", message: "Inspect the files" })}
+    contentExpanded={false}
+    suppressExpandHint={false}
+  />)
+  const stop = await renderText(<ToolMessage
+    part={part("TaskStop", { task_id: taskID })}
+    contentExpanded={false}
+    suppressExpandHint={false}
+  />)
+
+  expect(message).toContain("SendMessage(ReviewTS3structure)")
+  expect(message).not.toContain(taskID)
+  expect(message).not.toContain("Inspectthefiles")
+  expect(stop).toContain("TaskStop")
+  expect(stop).not.toContain(taskID)
 })
 
 test("explicit child steer keeps the host session and does not inject its permission prompt", async () => {
@@ -1272,13 +1487,15 @@ test("explicit child steer keeps the host session and does not inject its permis
     expect(body).toEqual({
       id: expect.any(String),
       delivery: "steer",
-      prompt: { text: "STEER_CHILD" },
+      prompt: { text: "STEER_CHILD", execution: { interactive: true } },
     })
     expect(
       requests.filter(
-        (request) => request.method === "POST" && new URL(request.url).pathname.startsWith("/api/session/"),
+        (request) => request.method === "POST" && new URL(request.url).pathname.endsWith("/prompt"),
       ),
     ).toEqual([prompt!])
+    expect(requests.filter((request) => new URL(request.url).pathname.endsWith("/runtime/open"))
+      .map((request) => new URL(request.url).pathname)).toEqual(["/api/session/root/runtime/open"])
     expect(
       requests.some(
         (request) => new URL(request.url).pathname === `/session/${child.id}/message` && request.method === "POST",

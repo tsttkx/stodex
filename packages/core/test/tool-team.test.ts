@@ -106,10 +106,13 @@ describe("Claude Team tools", () => {
             type: "tool-call",
             id: "send-message",
             name: "SendMessage",
-            input: { to: "worker-1", summary: "inspect parser", message: "Please inspect the parser" },
+            input: { to: workerSessionID, summary: "inspect parser", message: "Please inspect the parser" },
           },
         })
-        expect(Schema.decodeUnknownSync(SendMessageTool.Output)(sent.output?.structured).target).toBe("worker-1")
+        expect(Schema.decodeUnknownSync(SendMessageTool.Output)(sent.output?.structured)).toMatchObject({
+          message: "Message sent to worker-1's inbox",
+          target: "worker-1",
+        })
         expect(deliveries).toMatchObject([{ targetSessionID: workerSessionID, message: "Please inspect the parser" }])
         const shutdown = yield* settleTool(registry, {
           sessionID,

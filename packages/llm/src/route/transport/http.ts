@@ -191,6 +191,7 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
     Stream.unwrap(
       Effect.gen(function* () {
         const watchdog = yield* StreamIdleWatchdog
+        const redactedNames = yield* Headers.CurrentRedactedNames
         const route = `${request.model.provider}/${request.model.route.id}`
         const direct = new URL(prepared.request.url).hostname === "api.anthropic.com"
         const anthropic = request.model.route.protocol === "anthropic-messages"
@@ -238,7 +239,7 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
                       timeoutMs: Math.min(byteEnabled ? byteTimeout : Infinity, bodyEnabled ? 300_000 : Infinity),
                     }).pipe(
                       Stream.mapError((error) =>
-                        error instanceof LLMError ? error : streamReadError(prepared.request, route, error),
+                        error instanceof LLMError ? error : streamReadError(prepared.request, route, error, redactedNames),
                       ),
                     ),
                   ),

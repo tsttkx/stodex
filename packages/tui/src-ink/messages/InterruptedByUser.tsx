@@ -6,7 +6,7 @@ export function InterruptedByUser() {
   return (
     <>
       <Text dimColor>Interrupted </Text>
-      <Text dimColor>· What should Claude do instead?</Text>
+      <Text dimColor>· What should Stodex do instead?</Text>
     </>
   )
 }

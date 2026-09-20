@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createUpdaterController, type UpdaterBackend, type UpdaterReadyRecord } from "./updater-controller"
 
-function setup(input?: { currentVersion?: string; ready?: UpdaterReadyRecord }) {
+function setup(input?: { currentVersion?: string; ready?: UpdaterReadyRecord; stop?: () => Promise<void> }) {
   const calls: string[] = []
   const backend: UpdaterBackend = {
     async checkForUpdates() {
@@ -31,12 +31,28 @@ function setup(input?: { currentVersion?: string; ready?: UpdaterReadyRecord }) 
     },
     stop: async () => {
       calls.push("stop")
+      await input?.stop?.()
     },
   })
   return { controller, calls, getReady: () => ready }
 }
 
 describe("updater controller", () => {
+  test("checks cannot replace the downloaded update while installation is stopping the server", async () => {
+    const gate = Promise.withResolvers<void>()
+    const app = setup({ stop: () => gate.promise })
+    await app.controller.start()
+    const installing = app.controller.install()
+    try {
+      expect(await app.controller.check()).toEqual({ status: "installing", version: "2.0.0" })
+      expect(app.calls).toEqual(["check", "download", "stop"])
+    } finally {
+      gate.resolve()
+      await installing
+    }
+    expect(app.calls).toEqual(["check", "download", "stop", "install"])
+  })
+
   test("checks, downloads, persists, and publishes one authoritative ready state", async () => {
     const app = setup()
     const states: ReturnType<typeof app.controller.getState>[] = []

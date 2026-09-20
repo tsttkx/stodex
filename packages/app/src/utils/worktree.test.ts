@@ -6,6 +6,23 @@ const dir = (name: string) => `/tmp/opencode-worktree-${name}-${crypto.randomUUI
 
 describe("Worktree", () => {
   const scope = ServerScope.local
+  test("shares Windows worktree readiness across path separators", async () => {
+    const native = `C:\\worktree-${crypto.randomUUID()}\\nested`
+    const normalized = native.replaceAll("\\", "/")
+    Worktree.pending(scope, native)
+    const first = Worktree.wait(scope, native)
+    const second = Worktree.wait(scope, normalized)
+    try {
+      expect(first).toBe(second)
+      Worktree.ready(scope, normalized)
+      expect(await first).toEqual({ status: "ready" })
+      expect(Worktree.get(scope, native)).toEqual({ status: "ready" })
+    } finally {
+      Worktree.ready(scope, native)
+      Worktree.ready(scope, normalized)
+    }
+  })
+
   test("normalizes trailing slashes", () => {
     const key = dir("normalize")
     Worktree.ready(scope, `${key}/`)

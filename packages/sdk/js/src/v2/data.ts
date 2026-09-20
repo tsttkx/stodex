@@ -1,4 +1,5 @@
 import type { Part, UserMessage } from "./client.js"
+import { ascending } from "../identifier.js"
 
 export const message = {
   user(input: Omit<UserMessage, "role" | "time" | "id"> & { parts: Omit<Part, "id" | "sessionID" | "messageID">[] }): {
@@ -9,7 +10,7 @@ export const message = {
 
     const info: UserMessage = {
       ...rest,
-      id: "asdasd",
+      id: ascending("msg"),
       time: {
         created: Date.now(),
       },
@@ -22,7 +23,7 @@ export const message = {
         (part) =>
           ({
             ...part,
-            id: "asdasd",
+            id: ascending("prt"),
             messageID: info.id,
             sessionID: info.sessionID,
           }) as Part,

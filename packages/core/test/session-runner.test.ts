@@ -86,6 +86,7 @@ import { SkillV2 } from "@opencode-ai/core/skill"
 import { SkillGuidance } from "@opencode-ai/core/skill/guidance"
 import { ReferenceGuidance } from "@opencode-ai/core/reference/guidance"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { Catalog } from "@opencode-ai/core/catalog"
 import { Location } from "@opencode-ai/core/location"
 import { MCPInstructions } from "@opencode-ai/core/mcp-instructions"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -460,6 +461,10 @@ const hook = Layer.succeed(
       return runTeammateIdleHook(input)
     },
     stop: (input) => {
+      hookInputs.push(input)
+      return runStopHook(input)
+    },
+    subagentStop: (input) => {
       hookInputs.push(input)
       return runStopHook(input)
     },
@@ -2652,25 +2657,31 @@ describe("SessionRunnerLLM", () => {
       const database = yield* Database.Service
       yield* database.db
         .update(SessionTable)
-        .set({ tokens_output: 4, metadata: { dynamicWorkflow: { outputTokenBudget: 10 } } })
+        .set({ tokens_output: 4, tokens_reasoning: 1, metadata: { dynamicWorkflow: { outputTokenBudget: 10 } } })
         .where(eq(SessionTable.id, sessionID))
         .run()
         .pipe(Effect.orDie)
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue within budget" }), resume: false })
-      responses = [3, 3, 3].map((outputTokens, index) => [
+      responses = [1, 0, 0].map((reasoningTokens, index) => [
         LLMEvent.stepStart({ index: 0 }),
         LLMEvent.toolCall({ id: `budget_${index}`, name: "echo", input: { text: `step_${index}` } }),
         LLMEvent.stepFinish({
           index: 0,
           reason: "tool-calls",
-          usage: { inputTokens: 0, nonCachedInputTokens: 0, outputTokens, reasoningTokens: 0, cacheReadInputTokens: 0 },
+          usage: {
+            inputTokens: 0,
+            nonCachedInputTokens: 0,
+            outputTokens: index === 0 ? 3 : 2,
+            reasoningTokens,
+            cacheReadInputTokens: 0,
+          },
         }),
         LLMEvent.finish({ reason: "tool-calls" }),
       ])
       requests.length = 0
       yield* runner.query({ sessionID, force: true, querySource: "agent:builtin:general" })
-      expect(requests.map((request) => request.generation?.maxTokens)).toEqual([6, 3])
-      expect((yield* session.get(sessionID)).tokens.output).toBe(10)
+      expect(requests.map((request) => request.generation?.maxTokens)).toEqual([5, 2])
+      expect((yield* session.get(sessionID)).tokens).toMatchObject({ output: 8, reasoning: 2 })
       const last = (yield* session.context(sessionID)).findLast((message) => message.type === "assistant")
       expect(last).toMatchObject({ finish: "error", error: { type: "unknown" } })
       expect(last?.type === "assistant" && last.error?.message).toContain("output token budget exhausted")
@@ -3438,7 +3449,7 @@ describe("SessionRunnerLLM", () => {
       expect(addedSessionHooks).toMatchObject([
         {
           sessionID: forked.session.id,
-          event: "Stop",
+          event: "SubagentStop",
           hook: { type: "command", command: "agent-finished" },
         },
         {
@@ -3583,8 +3594,28 @@ describe("SessionRunnerLLM", () => {
       yield* runner.query({ sessionID, force: true, querySource: "repl_main_thread" })
       const cacheSafeParams = yield* runner.cacheSafeParams(sessionID)
       responses = [
-        fragmentFixture("text", "text-teammate-first", ["First attempt"]).completeEvents,
-        fragmentFixture("text", "text-teammate-second", ["Second attempt"]).completeEvents,
+        [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "text-teammate-first" }),
+          LLMEvent.textDelta({ id: "text-teammate-first", text: "First attempt" }),
+          LLMEvent.textEnd({ id: "text-teammate-first" }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop", usage: {
+            inputTokens: 1_000, nonCachedInputTokens: 300, outputTokens: 100, reasoningTokens: 20,
+            cacheReadInputTokens: 600, cacheWriteInputTokens: 100,
+          } }),
+          LLMEvent.finish({ reason: "stop" }),
+        ],
+        [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "text-teammate-second" }),
+          LLMEvent.textDelta({ id: "text-teammate-second", text: "Second attempt" }),
+          LLMEvent.textEnd({ id: "text-teammate-second" }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop", usage: {
+            inputTokens: 1_500, nonCachedInputTokens: 400, outputTokens: 80, reasoningTokens: 10,
+            cacheReadInputTokens: 900, cacheWriteInputTokens: 200,
+          } }),
+          LLMEvent.finish({ reason: "stop" }),
+        ],
       ]
       requests.length = 0
       const sessionStatuses: Array<{ sessionID: string; type: SessionStatusEvent.Info["type"] }> = []
@@ -3642,6 +3673,12 @@ describe("SessionRunnerLLM", () => {
         { sessionID: forked.session.id, type: "busy" },
         { sessionID: forked.session.id, type: "idle" },
       ])
+      expect(forked.totalUsage.tokens).toEqual({
+        input: 400,
+        output: 70,
+        reasoning: 10,
+        cache: { read: 900, write: 200 },
+      })
       expect(
         forked.messages.flatMap((message) =>
           message.type === "assistant"
@@ -4769,7 +4806,7 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("interrupts a source Location runner after a Session moves", () =>
+  it.effect("interrupts a source Location provider turn after a Session moves", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
@@ -4794,7 +4831,11 @@ describe("SessionRunnerLLM", () => {
       ).toBeUndefined()
 
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Second" }), resume: false })
-      const exit = yield* session.resume(sessionID).pipe(Effect.exit)
+      const runner = yield* SessionRunner.Service
+      // Session execution may route to the destination, but the old Location cannot run a turn.
+      const exit = yield* runner.runTurn!(sessionID, "steer", 1, "repl_main_thread",
+        undefined, undefined, undefined, undefined, undefined, undefined,
+        { consecutiveCapacityFailures: 0, used: false }).pipe(Effect.scoped, Effect.exit)
 
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
       expect(requests).toHaveLength(1)
@@ -6110,6 +6151,11 @@ describe("SessionRunnerLLM", () => {
               .run()
               .pipe(Effect.orDie)
             const agents = yield* AgentV2.Service.pipe(Effect.provide(locations.get(location)))
+            const catalog = yield* Catalog.Service.pipe(Effect.provide(locations.get(location)))
+            yield* catalog.transform((draft) => {
+              for (const id of ["fake-model", "replacement"])
+                draft.model.update(ProviderV2.ID.make("fake"), ModelV2.ID.make(id), () => {})
+            })
             yield* agents.transform((draft) => {
               draft.update(AgentV2.defaultID, (agent) => {
                 agent.system = "PARENT_ROLE_ONLY"
@@ -7931,7 +7977,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(1)
-      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo"])
+      expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["defect", "echo", "GoalTool"])
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Use tools" },
         {
@@ -8146,11 +8192,11 @@ describe("SessionRunnerLLM", () => {
       expect(requests[0]?.messages.filter((message) => message.metadata?.deferredToolsDelta)).toMatchObject([
         {
           role: "user",
-          metadata: { deferredToolsDelta: { addedNames: ["deferred_delta"], removedNames: [] } },
+          metadata: { deferredToolsDelta: { addedNames: ["GoalTool", "deferred_delta"], removedNames: [] } },
         },
       ])
       expect((yield* session.context(sessionID)).filter((message) => message.type === "synthetic")).toMatchObject([
-        { metadata: { deferredToolsDelta: { addedNames: ["deferred_delta"], removedNames: [] } } },
+        { metadata: { deferredToolsDelta: { addedNames: ["GoalTool", "deferred_delta"], removedNames: [] } } },
       ])
 
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Second drain" }), resume: false })
@@ -9243,7 +9289,8 @@ describe("SessionRunnerLLM", () => {
       streamFailure = undefined
       streamGate = undefined
       streamStarted = undefined
-      yield* Effect.yieldNow
+      const execution = yield* SessionExecution.Service
+      yield* execution.wait(sessionID)
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[1]!)).toEqual(["Start working", "Recover with this"])
@@ -9467,8 +9514,9 @@ describe("SessionRunnerLLM", () => {
       })
 
       requests.length = 0
-      yield* (yield* SessionExecution.Service).wake(sessionID)
-      yield* Effect.yieldNow
+      const execution = yield* SessionExecution.Service
+      yield* execution.wake(sessionID)
+      yield* execution.wait(sessionID)
 
       expect(requests).toHaveLength(1)
       expect(userTexts(requests[0]!)).toEqual(["Wait in queue"])
@@ -9801,7 +9849,7 @@ describe("SessionRunnerLLM", () => {
             {
               type: "tool",
               id: "call-declined",
-              state: { status: "error", error: { message: "Permission to use declined has been denied." } },
+              state: { status: "error", error: { message: expect.stringContaining("The tool use was rejected") } },
             },
           ],
         },
@@ -10204,6 +10252,50 @@ describe("SessionRunnerLLM", () => {
         { type: "user", text: "Fail durably" },
         { type: "assistant", finish: "error", error: { type: "unknown", message: "Provider unavailable" } },
       ])
+    }),
+  )
+
+  it.effect("explains that partial tool input was never executed after a provider error", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Write in durable batches" }), resume: false })
+
+      response = [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolInputStart({ id: "call-partial-patch", name: "apply_patch" }),
+        LLMEvent.toolInputDelta({
+          id: "call-partial-patch",
+          name: "apply_patch",
+          text: '{"patchText":"*** Begin Patch\\n*** Add File: first.txt\\n+partial',
+        }),
+        LLMEvent.providerError({ message: "upstream_stream_break: safe to retry" }),
+      ]
+
+      yield* session.resume(sessionID)
+
+      expect(yield* session.context(sessionID)).toMatchObject([
+        { type: "user", text: "Write in durable batches" },
+        {
+          type: "assistant",
+          finish: "error",
+          error: { message: "upstream_stream_break: safe to retry" },
+          content: [
+            {
+              type: "tool",
+              id: "call-partial-patch",
+              state: {
+                status: "error",
+                error: {
+                  message:
+                    "Provider stream ended before this tool call completed. The tool was not executed and made no changes. Retry using smaller, independently verifiable batches.",
+                },
+              },
+            },
+          ],
+        },
+      ])
+      expect(executions).toEqual([])
     }),
   )
 
@@ -10681,7 +10773,7 @@ it.effect("does not auto compact a normal conversation when Grok's output limit 
   }),
 )
 
-it.effect("uses a complete fallback summary after an incomplete shared-cache attempt", () =>
+it.effect("preserves context after an incomplete summary and permits an explicit compaction retry", () =>
   Effect.gen(function* () {
     yield* setup
     const session = yield* SessionV2.Service
@@ -10694,11 +10786,15 @@ it.effect("uses a complete fallback summary after an incomplete shared-cache att
     yield* session.resume(sessionID)
     const runner = yield* SessionRunner.Service
     expect(yield* runner.contextRequest(sessionID)).toBeDefined()
+    const before = yield* session.context(sessionID)
     requests.length = 0
     responses = [
       [LLMEvent.textDelta({ id: "incomplete-summary", text: "Partial" })],
       fragmentFixture("text", "complete-summary", ["Complete preserved context"]).completeEvents,
     ]
+    expect(Exit.isFailure(yield* session.compact({ sessionID }).pipe(Effect.exit))).toBeTrue()
+    expect(requests).toHaveLength(1)
+    expect((yield* session.context(sessionID)).filter((message) => !message.metadata?.compactionFailure)).toEqual(before)
     yield* session.compact({ sessionID })
     expect(yield* runner.contextRequest(sessionID)).toBeUndefined()
     expect(requests).toHaveLength(2)

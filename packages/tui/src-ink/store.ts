@@ -20,12 +20,13 @@ export function createStore<T>(initialState: T, onChange?: OnChange<T>): Store<T
       if (Object.is(next, prev)) return
       state = next
       onChange?.({ newState: next, oldState: prev })
-      for (const listener of listeners) listener()
+      for (const listener of [...listeners]) listener()
     },
 
     subscribe: (listener: Listener) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
+      const subscription = () => listener()
+      listeners.add(subscription)
+      return () => listeners.delete(subscription)
     },
   }
 }

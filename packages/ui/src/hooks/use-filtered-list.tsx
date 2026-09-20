@@ -64,10 +64,12 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
 
   function initialActive() {
     if (props.noInitialSelection) return ""
-    if (props.current) return props.key(props.current)
-
     const items = flat()
     if (items.length === 0) return ""
+    if (!store.filter && props.current) {
+      const key = props.key(props.current)
+      if (items.some((item) => props.key(item) === key)) return key
+    }
     return props.key(items[0])
   }
 
@@ -78,13 +80,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
   })
 
   const reset = () => {
-    if (props.noInitialSelection) {
-      list.setActive("")
-      return
-    }
-    const all = flat()
-    if (all.length === 0) return
-    list.setActive(props.key(all[0]))
+    list.setActive(initialActive())
   }
 
   const onKeyDown = (event: KeyboardEvent) => {

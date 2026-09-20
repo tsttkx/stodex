@@ -53,6 +53,7 @@ import { Worktree } from "@/worktree"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { MoveSession } from "@opencode-ai/core/control-plane/move-session"
 import { Database } from "@opencode-ai/core/database/database"
+import { SessionStore } from "@opencode-ai/core/session/store"
 import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
 import { SessionGoal } from "@opencode-ai/core/session/goal"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -229,6 +230,7 @@ const app = LayerNode.group([
   AppProcess.node,
   FSUtil.node,
   Database.node,
+  SessionStore.node,
   Auth.node,
   Account.node,
   Config.node,

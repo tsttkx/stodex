@@ -67,7 +67,9 @@ export const WorkflowTool = Tool.define(
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           })
           const session = yield* sessions.get(ctx.sessionID)
-          const interactive = isDynamicWorkflowInteractive(flags.client, prepared.grantKey, session.permission ?? [])
+          const interactive =
+            ctx.extra?.dynamicWorkflowInteractive === true ||
+            isDynamicWorkflowInteractive(flags.client, prepared.grantKey, session.permission ?? [])
           if (
             !interactive &&
             Permission.evaluate("workflow.start", prepared.grantKey, session.permission ?? []).action !== "allow"

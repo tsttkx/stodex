@@ -5,10 +5,39 @@ import { LocationServiceMap } from "../src/location-service-map"
 import { Location } from "../src/location"
 import { AbsolutePath } from "../src/schema"
 import { WorkspaceV2 } from "../src/workspace"
+import { SessionExecution } from "../src/session/execution"
+import { Database } from "../src/database/database"
+import { Global } from "../src/global"
+import { makeLocationNode } from "../src/effect/app-node"
+import { tmpdir } from "./fixture/tmpdir"
 
 class Value extends Context.Service<Value, { id: number; location: Location.Ref }>()("test/LocationMapValue") {}
+class ExecutionOwner extends Context.Service<ExecutionOwner, SessionExecution.Interface>()("test/LocationExecutionOwner") {}
 
 const directory = AbsolutePath.make(process.platform === "win32" ? "D:\\startup-project" : "/startup-project")
+
+test("standalone location maps bind one execution owner shared by different directories", async () => {
+  await using first = await tmpdir()
+  await using second = await tmpdir()
+  const { buildLocationServiceMap } = await import("../src/location-services")
+  const layer = buildLocationServiceMap([
+    [Database.node, Database.layerFromPath(":memory:")],
+    [Global.node, Global.layerWith({ data: first.path, state: first.path, config: path.join(first.path, "config") })],
+  ], [makeLocationNode({
+    service: ExecutionOwner,
+    layer: Layer.effect(ExecutionOwner, SessionExecution.Service),
+    deps: [SessionExecution.node],
+  })])
+  await Effect.runPromise(Effect.gen(function* () {
+    const locations = yield* LocationServiceMap.Service
+    const owners = yield* Effect.forEach([first.path, second.path], (directory) =>
+      Effect.serviceOption(ExecutionOwner).pipe(Effect.provide(locations.get({ directory: AbsolutePath.make(directory) }))),
+    )
+    expect(owners[0]._tag).toBe("Some")
+    expect(owners[1]._tag).toBe("Some")
+    if (owners[0]._tag === "Some" && owners[1]._tag === "Some") expect(owners[0].value).toBe(owners[1].value)
+  }).pipe(Effect.scoped, Effect.provide(layer)))
+}, 30_000)
 
 test("fresh location refs share initialization across concurrent layer and context lookups", async () => {
   let initialized = 0

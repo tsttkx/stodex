@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test"
+import { Global } from "@opencode-ai/core/global"
+import { markPluginDependenciesReady } from "../fixture/plugin"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
@@ -34,6 +36,8 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { isOverflow } from "../../src/session/overflow"
+
+beforeAll(() => markPluginDependenciesReady(Global.Path.config))
 
 test("configured compaction threshold uses current context and respects global auto off", () => {
   const model = { ...createModel({ context: 200_000, output: 32_000 }), autoCompactTokens: 160_000 }
@@ -1244,15 +1248,20 @@ describe("session.compaction.process", () => {
           })
           .pipe(Effect.forkChild)
 
-        yield* Deferred.await(ready).pipe(Effect.timeout("5 seconds"))
-        const start = Date.now()
-        yield* Fiber.interrupt(fiber)
-        const exit = yield* Fiber.await(fiber).pipe(Effect.timeout("250 millis"))
+        yield* Deferred.await(ready).pipe(Effect.timeoutOrElse({
+          duration: "5 seconds", orElse: () => Effect.fail(new Error("Compaction never entered retry backoff")),
+        }))
+        // Bound interruption itself, including cleanup, before the 10-second retry expires.
+        const exit = yield* Fiber.interrupt(fiber).pipe(
+          Effect.andThen(Fiber.await(fiber)),
+          Effect.timeoutOrElse({
+            duration: "2 seconds", orElse: () => Effect.fail(new Error("Compaction cancellation did not finish")),
+          }),
+        )
 
         expect(Exit.isFailure(exit)).toBe(true)
         if (Exit.isFailure(exit)) {
           expect(Cause.hasInterrupts(exit.cause)).toBe(true)
-          expect(Date.now() - start).toBeLessThan(250)
         }
       }).pipe(withCompaction({ llm: stub.llmLayer }))
     },

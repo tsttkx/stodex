@@ -75,6 +75,33 @@ beforeEach(() => {
 })
 
 describe("persist localStorage resilience", () => {
+  test.each([false, true])("does not resurrect externally removed values with prefix=%p", (prefixed) => {
+    const key = `removed-${prefixed}`
+    const api = prefixed
+      ? persistTesting.localStorageWithPrefix("opencode.removal")
+      : persistTesting.localStorageDirect()
+    api.setItem(key, '{"value":1}')
+    expect(api.getItem(key)).toBe('{"value":1}')
+    storage.removeItem(prefixed ? `opencode.removal:${key}` : key)
+    expect(api.getItem(key)).toBeNull()
+  })
+
+  test("normalization preserves dictionary keys that match Object prototype names", () => {
+    const raw = '{"file":{"__proto__":{"scrollTop":42},"constructor":{"scrollTop":7}}}'
+    expect(persistTesting.normalize({ file: {} }, raw)).toBe(raw)
+  })
+
+  test.each(["throw", "quota"])("retains legacy data when migration destination fails with %s", (failure) => {
+    const legacy = persistTesting.localStorageWithPrefix(`opencode.legacy-${failure}`)
+    const current = persistTesting.localStorageWithPrefix(`opencode.${failure}.migration`)
+    legacy.setItem("value", '{"value":2}')
+    expect(
+      persistTesting.migrateLegacy({ current, stores: [legacy], keys: [], key: "value", defaults: { value: 1 } }),
+    ).toBe('{"value":2}')
+    expect(storage.getItem(`opencode.legacy-${failure}:value`)).toBe('{"value":2}')
+    expect(legacy.getItem("value")).toBe('{"value":2}')
+  })
+
   test("does not cache values as persisted when quota write and eviction fail", () => {
     const storageApi = persistTesting.localStorageWithPrefix("opencode.quota.scope")
     storageApi.setItem("value", '{"value":1}')

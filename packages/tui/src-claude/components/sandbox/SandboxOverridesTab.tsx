@@ -180,7 +180,7 @@ function OverridesSelect(t0: Props & { currentMode: OverrideMode }): React.React
   }
   let t11;
   if ($[20] === MEMO_CACHE_SENTINEL) {
-    t11 = <Text dimColor={true}><Text bold={true} dimColor={true}>Allow unsandboxed fallback:</Text>{" "}When a command fails due to sandbox restrictions, Claude can retry with dangerouslyDisableSandbox to run outside the sandbox (falling back to default permissions).</Text>;
+    t11 = <Text dimColor={true}><Text bold={true} dimColor={true}>Allow unsandboxed fallback:</Text>{" "}When a command fails due to sandbox restrictions, Stodex can retry with dangerouslyDisableSandbox to run outside the sandbox (falling back to default permissions).</Text>;
     $[20] = t11;
   } else {
     t11 = $[20];

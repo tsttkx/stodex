@@ -4,12 +4,12 @@ export function memo<T>(fn: () => T, cleanup?: (input: T) => Promise<void>) {
 
   const result = (): T => {
     if (loaded) return value as T
-    loaded = true
     value = fn()
+    loaded = true
     return value as T
   }
   result.reset = async () => {
-    if (cleanup && value) await cleanup(value)
+    if (cleanup && loaded) await cleanup(value as T)
     loaded = false
     value = undefined
   }

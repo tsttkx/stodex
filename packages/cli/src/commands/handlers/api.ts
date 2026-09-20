@@ -54,6 +54,9 @@ export function resolveOperation(spec: OpenApi, operationID: string, params: Rec
 
 export function rawRequest(input: readonly string[]) {
   if (input.length !== 2 || !methods.has(input[0].toLowerCase()) || !input[1].startsWith("/")) return
+  // WHATWG URLs strip tabs/newlines and treat backslashes as authority separators.
+  if (/^\/[\t\r\n]*[\\/]/.test(input[1])) return
+  if (URL.parse(input[1], "http://daemon.local")?.origin !== "http://daemon.local") return
   return { method: input[0].toUpperCase(), path: input[1] }
 }
 

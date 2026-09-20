@@ -17,7 +17,7 @@ export function RejectedPlanMessage(t0: Props): React.ReactNode {
   } = t0;
   let t1;
   if ($[0] === MEMO_CACHE_SENTINEL) {
-    t1 = <Text color="subtle">User rejected Claude's plan:</Text>;
+    t1 = <Text color="subtle">User rejected Stodex's plan:</Text>;
     $[0] = t1;
   } else {
     t1 = $[0];

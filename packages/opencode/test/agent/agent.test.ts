@@ -124,7 +124,7 @@ it.instance("Static Workflow coordinator is a hidden background control role", (
     expect(general?.prompt).toContain("For every separately requested Workflow")
     expect(general?.prompt).toContain("create every execution and launch one coordinator task per execution")
     expect(general?.prompt).toContain("the exact returned `execution_id`")
-    expect(general?.prompt).toContain("`task_id` set to the planning session ID")
+    expect(general?.prompt).toContain("only that Workflow's full requirement")
   }),
 )
 

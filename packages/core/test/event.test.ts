@@ -84,6 +84,47 @@ const it = testEffect(
 const itWithoutLocation = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node])))
 
 describe("EventV2", () => {
+  it.effect("unsubscribes each registration at most once even for the same callback", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const received: string[] = []
+      const callback = () =>
+        Effect.sync(() => {
+          received.push("event")
+        })
+      const first = yield* events.listen(callback)
+      const second = yield* events.listen(callback)
+      yield* first
+      yield* first
+      yield* events.publish(Message, { text: "one" })
+      expect(received).toEqual(["event"])
+      yield* second
+      yield* events.publish(Message, { text: "two" })
+      expect(received).toEqual(["event"])
+    }),
+  )
+
+  it.effect("keeps the remaining listeners when one unsubscribes during delivery", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const received: string[] = []
+      const unsubscribe: EventV2.Unsubscribe = yield* events.listen(() =>
+        Effect.gen(function* () {
+          received.push("first")
+          yield* unsubscribe
+        }),
+      )
+      yield* events.listen(() =>
+        Effect.sync(() => {
+          received.push("second")
+        }),
+      )
+      yield* events.publish(Message, { text: "one" })
+      yield* events.publish(Message, { text: "two" })
+      expect(received).toEqual(["first", "second", "second"])
+    }),
+  )
+
   it.effect("publishes events with the current location", () =>
     Effect.gen(function* () {
       const events = yield* EventV2.Service

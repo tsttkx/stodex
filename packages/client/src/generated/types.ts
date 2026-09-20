@@ -103,7 +103,7 @@ export const isProjectCopyError = (value: unknown): value is ProjectCopyError =>
 
 export type HealthGetOutput = { readonly healthy: true }
 
-export type ServerAgentViewListOutput = {
+export type AgentViewsListOutput = {
   readonly data: ReadonlyArray<{
     readonly sessionID: string
     readonly title: string
@@ -118,7 +118,7 @@ export type ServerAgentViewListOutput = {
   }>
 }["data"]
 
-export type ServerAgentViewDispatchInput = {
+export type AgentViewsDispatchInput = {
   readonly sessionID?: {
     readonly sessionID?: string
     readonly messageID?: string
@@ -265,7 +265,7 @@ export type ServerAgentViewDispatchInput = {
   }["permissions"]
 }
 
-export type ServerAgentViewDispatchOutput = {
+export type AgentViewsDispatchOutput = {
   readonly data: {
     readonly sessionID: string
     readonly title: string
@@ -280,9 +280,9 @@ export type ServerAgentViewDispatchOutput = {
   }
 }["data"]
 
-export type ServerAgentViewBackgroundInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type AgentViewsBackgroundInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type ServerAgentViewBackgroundOutput = {
+export type AgentViewsBackgroundOutput = {
   readonly data: {
     readonly sessionID: string
     readonly title: string
@@ -297,7 +297,7 @@ export type ServerAgentViewBackgroundOutput = {
   }
 }["data"]
 
-export type ServerAgentViewForkInput = {
+export type AgentViewsForkInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly id?: {
     readonly id?: string
@@ -325,7 +325,7 @@ export type ServerAgentViewForkInput = {
   }["title"]
 }
 
-export type ServerAgentViewForkOutput = {
+export type AgentViewsForkOutput = {
   readonly data: {
     readonly sessionID: string
     readonly title: string
@@ -340,9 +340,9 @@ export type ServerAgentViewForkOutput = {
   }
 }["data"]
 
-export type ServerAgentViewStatusInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type AgentViewsStatusInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type ServerAgentViewStatusOutput = {
+export type AgentViewsStatusOutput = {
   readonly data: {
     readonly sessionID: string
     readonly title: string
@@ -357,9 +357,9 @@ export type ServerAgentViewStatusOutput = {
   }
 }["data"]
 
-export type ServerAgentViewPeekInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type AgentViewsPeekInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type ServerAgentViewPeekOutput = {
+export type AgentViewsPeekOutput = {
   readonly data: {
     readonly info: {
       readonly sessionID: string
@@ -404,9 +404,9 @@ export type ServerAgentViewPeekOutput = {
   }
 }["data"]
 
-export type ServerAgentViewRequestsInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type AgentViewsRequestsInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type ServerAgentViewRequestsOutput = {
+export type AgentViewsRequestsOutput = {
   readonly data: {
     readonly questions: ReadonlyArray<{
       readonly id: string
@@ -436,7 +436,7 @@ export type ServerAgentViewRequestsOutput = {
   }
 }["data"]
 
-export type ServerAgentViewAnswerInput = {
+export type AgentViewsAnswerInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly answer: {
     readonly answer:
@@ -449,21 +449,21 @@ export type ServerAgentViewAnswerInput = {
   }["answer"]
 }
 
-export type ServerAgentViewAnswerOutput = void
+export type AgentViewsAnswerOutput = void
 
-export type ServerAgentViewReplyInput = {
+export type AgentViewsReplyInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly messageID: { readonly messageID: string; readonly text: string }["messageID"]
   readonly text: { readonly messageID: string; readonly text: string }["text"]
 }
 
-export type ServerAgentViewReplyOutput = void
+export type AgentViewsReplyOutput = void
 
-export type ServerAgentViewStopInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type AgentViewsStopInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type ServerAgentViewStopOutput = void
+export type AgentViewsStopOutput = void
 
-export type ServerAgentViewUpdateInput = {
+export type AgentViewsUpdateInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly title?: {
     readonly title?: string | undefined
@@ -482,11 +482,11 @@ export type ServerAgentViewUpdateInput = {
   }["removed"]
 }
 
-export type ServerAgentViewUpdateOutput = void
+export type AgentViewsUpdateOutput = void
 
-export type ServerLocalMessageRootsOutput = { readonly data: ReadonlyArray<string> }["data"]
+export type LocalMessagesRootsOutput = { readonly data: ReadonlyArray<string> }["data"]
 
-export type ServerLocalMessageReceiveInput = {
+export type LocalMessagesReceiveInput = {
   readonly sender: {
     readonly sender: {
       readonly sessionID: string
@@ -549,7 +549,7 @@ export type ServerLocalMessageReceiveInput = {
   }["targetSessionID"]
 }
 
-export type ServerLocalMessageReceiveOutput = {
+export type LocalMessagesReceiveOutput = {
   readonly data: {
     readonly inputID: string
     readonly target: string
@@ -558,12 +558,12 @@ export type ServerLocalMessageReceiveOutput = {
   }
 }["data"]
 
-export type ServerLocalMessageWakeInput = {
+export type LocalMessagesWakeInput = {
   readonly sessionID: { readonly sessionID: string; readonly inputID: string }["sessionID"]
   readonly inputID: { readonly sessionID: string; readonly inputID: string }["inputID"]
 }
 
-export type ServerLocalMessageWakeOutput = void
+export type LocalMessagesWakeOutput = void
 
 export type LocationGetInput = {
   readonly location?: {
@@ -5155,9 +5155,12 @@ export type SessionsEventsOutput =
       readonly data: { readonly timestamp: number; readonly sessionID: string; readonly messageID: string }
     }
 
-export type SessionsInterruptInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type SessionsInterruptInput = {
+  readonly sessionID: { readonly sessionID: string }["sessionID"]
+  readonly inputIDs?: { readonly inputIDs?: ReadonlyArray<string> | undefined }["inputIDs"]
+}
 
-export type SessionsInterruptOutput = void
+export type SessionsInterruptOutput = { readonly cancelled: ReadonlyArray<string> }
 
 export type SessionsMessageInput = {
   readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]

@@ -8,6 +8,12 @@ import { Reference } from "@opencode-ai/core/reference"
 import { Repository } from "@opencode-ai/core/repository"
 import { RepositoryCache } from "@opencode-ai/core/repository-cache"
 import { it } from "./lib/effect"
+import path from "node:path"
+import { Config } from "@opencode-ai/core/config"
+import { ConfigReferencePlugin } from "@opencode-ai/core/config/plugin/reference"
+import { Location } from "@opencode-ai/core/location"
+import { host } from "./plugin/host"
+import { location } from "./fixture/location"
 
 const cache = Layer.mock(RepositoryCache.Service, {
   ensure: () => Effect.die("unexpected Git materialization"),
@@ -15,6 +21,60 @@ const cache = Layer.mock(RepositoryCache.Service, {
 const referenceLayer = AppNodeBuilder.build(Reference.node, [[RepositoryCache.node, cache]])
 
 describe("Reference", () => {
+  it.effect("configuration references keep absolute and home paths local", () =>
+    Effect.gen(function* () {
+      const references = yield* Reference.Service
+      yield* ConfigReferencePlugin.Plugin.effect(
+        host({
+          reference: {
+            transform: references.transform,
+            reload: references.reload,
+          },
+        }),
+      )
+      const sources = new Map((yield* references.list()).map((entry) => [entry.name, entry.source]))
+      expect(sources.get("absolute")).toMatchObject({ type: "local", path: path.resolve("reference-docs") })
+      expect(sources.get("home")).toMatchObject({ type: "local", path: path.resolve("reference-home") })
+      expect(sources.get("child")).toMatchObject({ type: "local", path: path.resolve("reference-home", "docs") })
+      expect(sources.has("nested\\alias")).toBe(false)
+      expect(sources.has("nested/alias")).toBe(false)
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        AppNodeBuilder.build(Reference.node, [
+          [RepositoryCache.node, cache],
+          [Global.node, Global.layerWith({ home: path.resolve("reference-home") })],
+        ]),
+      ),
+      Effect.provide(
+        Layer.mock(Config.Service, {
+          entries: () =>
+            Effect.succeed([
+              new Config.Document({
+                type: "document",
+                info: new Config.Info({
+                  references: {
+                    absolute: path.resolve("reference-docs"),
+                    home: "~",
+                    child: `~${path.sep}docs`,
+                    "nested\\alias": path.resolve("reference-docs"),
+                    "nested/alias": path.resolve("reference-docs"),
+                  },
+                }),
+              }),
+            ]),
+        }),
+      ),
+      Effect.provide(
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of(location({ directory: AbsolutePath.make(path.resolve("project")) })),
+        ),
+      ),
+      Effect.provide(Global.layerWith({ home: path.resolve("reference-home") })),
+    ),
+  )
+
   it.effect("registers normalized sources for the owning scope", () =>
     Effect.gen(function* () {
       const references = yield* Reference.Service

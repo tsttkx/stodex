@@ -242,7 +242,9 @@ export function make(input: {
   })
 
   const listSessions = Effect.fn("ACP.listSessions")(function* (params: ListSessionsRequest) {
-    const cursor = params.cursor ? Number(params.cursor) : undefined
+    const separator = params.cursor?.indexOf(":") ?? -1
+    const cursor = params.cursor ? Number(separator < 0 ? params.cursor : params.cursor.slice(0, separator)) : undefined
+    const boundaryID = separator < 0 ? undefined : params.cursor?.slice(separator + 1)
     const limit = 100
     const sessions = yield* request(
       () =>
@@ -273,17 +275,27 @@ export function make(input: {
         }),
       )
     const sorted = [...liveEntries, ...serverEntries].toSorted(
-      (a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime(),
+      (a, b) =>
+        new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime() ||
+        a.sessionId.localeCompare(b.sessionId),
     )
     const filtered =
       cursor === undefined || !Number.isFinite(cursor)
         ? sorted
-        : sorted.filter((item) => new Date(item.updatedAt ?? 0).getTime() < cursor)
+        : sorted.filter((item) => {
+            const updated = new Date(item.updatedAt ?? 0).getTime()
+            return (
+              updated < cursor ||
+              (updated === cursor && boundaryID !== undefined && item.sessionId.localeCompare(boundaryID) > 0)
+            )
+          })
     const page = filtered.slice(0, limit)
     const last = page.at(-1)
     return {
       sessions: page,
-      ...(filtered.length > limit && last ? { nextCursor: String(new Date(last.updatedAt ?? 0).getTime()) } : {}),
+      ...(filtered.length > limit && last
+        ? { nextCursor: `${new Date(last.updatedAt ?? 0).getTime()}:${last.sessionId}` }
+        : {}),
     }
   })
 
@@ -779,7 +791,12 @@ function defaultModelFromConfig(
   providers: Record<ProviderV2.ID, Provider.Info>,
 ): Directory.DefaultModel | undefined {
   const configured = configuredModel ? Provider.parseModel(configuredModel) : undefined
-  if (configured && providers[configured.providerID]?.models[configured.modelID]) return configured
+  if (
+    configured &&
+    Object.hasOwn(providers, configured.providerID) &&
+    Object.hasOwn(providers[configured.providerID].models, configured.modelID)
+  )
+    return configured
 
   // First-session ACP startup must not scan historical sessions just to infer
   // a default. Configured model, opencode provider, then sorted best model keep
@@ -903,9 +920,14 @@ function configOptions(snapshot: Directory.Snapshot, session: ConfigState) {
 
 function parseSelectedModel(snapshot: Directory.Snapshot, modelId: string) {
   const selected = parseModelSelection(modelId, Object.values(snapshot.providers))
-  const provider = snapshot.providers[ProviderV2.ID.make(selected.model.providerID)]
-  const model = provider?.models[ModelV2.ID.make(selected.model.modelID)]
-  if (!model) {
+  const provider = Object.hasOwn(snapshot.providers, selected.model.providerID)
+    ? snapshot.providers[ProviderV2.ID.make(selected.model.providerID)]
+    : undefined
+  const model =
+    provider && Object.hasOwn(provider.models, selected.model.modelID)
+      ? provider.models[ModelV2.ID.make(selected.model.modelID)]
+      : undefined
+  if (!provider || !model) {
     return Effect.fail(
       new ACPError.InvalidModelError({
         providerId: selected.model.providerID,
@@ -913,7 +935,7 @@ function parseSelectedModel(snapshot: Directory.Snapshot, modelId: string) {
       }),
     )
   }
-  if (selected.variant && !model.variants?.[selected.variant]) {
+  if (selected.variant && (!model.variants || !Object.hasOwn(model.variants, selected.variant))) {
     return Effect.fail(new ACPError.InvalidEffortError({ effort: selected.variant }))
   }
   return Effect.succeed({
@@ -933,16 +955,18 @@ function sendAvailableCommands(
   if (!connection) return Effect.void
   return Effect.sync(() => {
     setTimeout(() => {
-      void connection.sessionUpdate({
-        sessionId,
-        update: {
-          sessionUpdate: "available_commands_update",
-          availableCommands: snapshot.availableCommands.map((command) => ({
-            name: command.name,
-            description: command.description ?? "",
-          })),
-        },
-      })
+      void connection
+        .sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: snapshot.availableCommands.map((command) => ({
+              name: command.name,
+              description: command.description ?? "",
+            })),
+          },
+        })
+        .catch(() => {})
     }, 0)
   })
 }

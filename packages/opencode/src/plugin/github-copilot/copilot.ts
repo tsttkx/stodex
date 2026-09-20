@@ -104,9 +104,10 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
             if (info.type !== "oauth") return fetch(request, init)
 
             const url = request instanceof URL ? request.href : typeof request === "string" ? request : request.url
-            const { isVision, isAgent } = iife(() => {
+            const { isVision, isAgent } = await iife(async () => {
               try {
-                const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body
+                const raw = init?.body ?? (request instanceof Request ? await request.clone().text() : undefined)
+                const body = typeof raw === "string" ? JSON.parse(raw) : raw
 
                 // Completions API
                 if (body?.messages && url.includes("completions")) {
@@ -157,20 +158,18 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
               return { isVision: false, isAgent: false }
             })
 
-            const headers: Record<string, string> = {
-              "x-initiator": isAgent ? "agent" : "user",
-              ...(init?.headers as Record<string, string>),
-              "User-Agent": `opencode/${InstallationVersion}`,
-              Authorization: `Bearer ${info.refresh}`,
-              "Openai-Intent": "conversation-edits",
-            }
+            const headers = new Headers(request instanceof Request ? request.headers : undefined)
+            new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+            if (!headers.has("x-initiator")) headers.set("x-initiator", isAgent ? "agent" : "user")
+            headers.set("User-Agent", `opencode/${InstallationVersion}`)
+            headers.set("Authorization", `Bearer ${info.refresh}`)
+            headers.set("Openai-Intent", "conversation-edits")
 
             if (isVision) {
-              headers["Copilot-Vision-Request"] = "true"
+              headers.set("Copilot-Vision-Request", "true")
             }
 
-            delete headers["x-api-key"]
-            delete headers["authorization"]
+            headers.delete("x-api-key")
 
             return fetch(request, {
               ...init,

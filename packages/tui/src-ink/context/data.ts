@@ -115,8 +115,7 @@ export async function analyzeContext(input: {
     (message.info.role === "assistant" && message.info.summary && message.info.finish && !message.info.error),
   )
   const lastUsage = input.messages.slice(boundary + 1).findLast(
-    (message) => message.info.role === "assistant" && !message.info.summary &&
-      message.info.tokens.input + message.info.tokens.cache.read + message.info.tokens.cache.write > 0,
+    (message) => message.info.role === "assistant" && !message.info.summary && hasContextUsage(message.info),
   )
   const apiUsage =
     lastUsage?.info.role === "assistant"
@@ -142,8 +141,8 @@ export async function analyzeContext(input: {
     rawMemoryFiles.reduce((sum, file) => sum + file.tokens, 0) +
     rawMcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) +
     rawSkills.reduce((sum, skill) => sum + skill.tokens, 0)
-  const totalTokens = apiTotal || estimatedTotal
-  const scale = apiTotal > 0 && estimatedTotal > apiTotal ? apiTotal / estimatedTotal : 1
+  const totalTokens = apiUsage ? apiTotal : estimatedTotal
+  const scale = apiUsage && estimatedTotal > apiTotal ? apiTotal / estimatedTotal : 1
   const initialBreakdown = scaleBreakdown(rawBreakdown, scale)
   const initialSystemPromptTokens = Math.floor(rawSystemPromptTokens * scale)
   const initialSystemToolsTokens = Math.floor(rawSystemToolsTokens * scale)
@@ -625,6 +624,13 @@ function buildGrid(categories: ContextCategory[], contextWindow: number, termina
     })
   }
   return Array.from({ length: gridHeight }, (_, index) => gridSquares.slice(index * gridWidth, (index + 1) * gridWidth))
+}
+
+export function hasContextUsage(message: Extract<MessageBundle["info"], { role: "assistant" }>) {
+  const known = "usageKnown" in message ? message.usageKnown : undefined
+  if (known === true) return true
+  if (known === false) return false
+  return message.tokens.input + message.tokens.cache.read + message.tokens.cache.write > 0
 }
 
 function estimateTokens(content: string) {

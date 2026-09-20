@@ -1,5 +1,6 @@
 import { describe, expect, test, afterAll } from "bun:test"
 import { Storage } from "../../src/core/storage"
+import { cloud } from "../storage-fixture"
 
 describe("core.storage", () => {
   test("should list files with after and before range", async () => {
@@ -49,6 +50,19 @@ describe("core.storage", () => {
       ["test", "users", "user4"],
       ["test", "users", "user5"],
     ])
+  })
+
+  test("lists every storage page and decodes XML key entities", async () => {
+    cloud.listPageSize = 2
+    try {
+      for (const name of ["amp&name", "less<name", "plain", "z-last"])
+        await Storage.write(["test", "pages", name], { name })
+      expect(await Storage.list({ prefix: ["test", "pages"] })).toEqual(
+        ["amp&name", "less<name", "plain", "z-last"].sort().map((name) => ["test", "pages", name]),
+      )
+    } finally {
+      cloud.listPageSize = undefined
+    }
   })
 
   afterAll(async () => {

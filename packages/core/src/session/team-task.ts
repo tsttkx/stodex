@@ -10,6 +10,7 @@ import { Hook } from "../hook"
 import { Location } from "../location"
 import { TeamStore } from "../team-store"
 import { Tool } from "../tool/tool"
+import { AgentUsage } from "./agent-usage"
 import { SessionExecution } from "./execution"
 import { AgentViewWorktree } from "./agent-view-worktree"
 import { SessionFork } from "./fork"
@@ -32,6 +33,7 @@ type Entry = {
   observation?: SessionExecution.TaskObservation
   result?: QueryResult
   sealed: boolean
+  cancelRequested?: boolean
   messages: Map<SessionMessage.ID, SessionMessage.Message>
   inputIDs: Set<SessionMessage.ID>
 }
@@ -120,7 +122,19 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                     })
                   return entry
                 }
-    entries.set(childID, entry)
+                // Reserve the Session lease before exposing a runnable job. A user
+                // wake during preparation must observe this same, not-yet-ready owner.
+                const observation = yield* input.execution.prepareTask({
+                  sessionID: childID,
+                  taskID: entry.taskID,
+                  cancel: () =>
+                    Effect.sync(() => {
+                      entry.cancelRequested = true
+                    }).pipe(Effect.andThen(jobs.cancel(entry.taskID)), Effect.asVoid),
+                  run: (destination) => run({ sessionID: childID, taskID: entry.taskID }, destination.query),
+                })
+                entry.observation = observation
+                entries.set(childID, entry)
                 yield* jobs
                   .start({
                     id: entry.taskID,
@@ -137,12 +151,7 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                     },
                     run: restore(
                       Effect.gen(function* () {
-                        entry.observation = yield* input.execution.prepareTask!({
-                          sessionID: childID,
-                          taskID: entry.taskID,
-                          cancel: () => jobs.cancel(entry.taskID).pipe(Effect.asVoid),
-                          run: (destination) => run({ sessionID: childID, taskID: entry.taskID }, destination.query),
-                        })
+                        if (entry.cancelRequested) return yield* Effect.interrupt
                         entry.prepared = yield* SessionFork.prepare(
                           {
                             id: childID,
@@ -203,17 +212,23 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                               },
                             },
                           })
-        yield* entry.observation.activate
-        yield* input.execution.wake(childID)
-        const result = yield* entry.observation.wait
-        return { output: result.text, failed: result.reason !== "completed" }
+                        yield* observation.activate
+                        yield* input.execution.wake(childID)
+                        const result = yield* observation.wait
+                        return { output: result.text, failed: result.reason !== "completed" }
                       }),
                     ),
                     settlement: {
                       resolve: (candidate) =>
                         Effect.sync(() => {
                           entry.sealed = true
-          return { ...candidate, output: entry.result?.text ?? candidate.output }
+                          const error = entry.result?.error ??
+                            (entry.result?.reason && entry.result.reason !== "completed" ? entry.result.reason : undefined)
+                          return {
+                            ...candidate,
+                            output: entry.result?.text ?? candidate.output,
+                            ...(error ? { error } : {}),
+                          }
                         }),
                       cleanup: (chosen) =>
                         Effect.gen(function* () {
@@ -266,18 +281,15 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                                     : chosen.status === "cancelled"
                                       ? "killed"
                                       : "failed",
-                                summary: `Teammate "${input.spawn.name ?? input.spawn.description}" ${chosen.status}`,
+                                summary: `Teammate "${input.spawn.name ?? input.spawn.description}" ${
+                                  chosen.status === "error"
+                                    ? `failed: ${chosen.error ?? "Unknown error"}`
+                                    : chosen.status
+                                }`,
                                 ...(chosen.output ? { result: chosen.output } : {}),
                                 usage: {
-                                  totalTokens: (entry.result?.messages ?? []).reduce(
-                                    (total, message) =>
-                                      message.type === "assistant"
-                                        ? total +
-                                          (message.tokens?.input ?? 0) +
-                                          (message.tokens?.output ?? 0) +
-                                          (message.tokens?.reasoning ?? 0)
-                                        : total,
-                                    0,
+                                  totalTokens: AgentUsage.total(
+                                    AgentUsage.summarize(entry.result?.messages ?? []),
                                   ),
                                   toolUses:
                                     entry.result?.messages.flatMap((message) =>
@@ -313,7 +325,12 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                   .pipe(
                     Effect.onError(() =>
                       Effect.gen(function* () {
-      if (!(yield* jobs.get(entry.taskID)) && entries.get(childID) === entry) entries.delete(childID)
+                        if (yield* jobs.get(entry.taskID)) return
+                        if (entries.get(childID) === entry) entries.delete(childID)
+                        if (entry.observation) {
+                          yield* entry.observation.interrupt
+                          yield* entry.observation.release
+                        }
                       }),
                     ),
                   )
@@ -342,19 +359,7 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                 return yield* new TaskExecutionError({
                   message: waited.settlementError ?? waited.info?.error ?? "Team task did not complete",
                 })
-              const tokens = (entry.result?.messages ?? []).reduce(
-                (total, message) =>
-                  message.type !== "assistant"
-                    ? total
-                    : {
-                        input: total.input + (message.tokens?.input ?? 0),
-                        output: total.output + (message.tokens?.output ?? 0),
-                        reasoning: total.reasoning + (message.tokens?.reasoning ?? 0),
-                        cacheRead: total.cacheRead + (message.tokens?.cache.read ?? 0),
-                        cacheWrite: total.cacheWrite + (message.tokens?.cache.write ?? 0),
-                      },
-                { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
-              )
+              const tokens = AgentUsage.summarize(entry.result?.messages ?? [])
               return {
                 status: "completed" as const,
                 teammate: true as const,
@@ -368,12 +373,12 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                     message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
                   ).length ?? 0,
                 totalDurationMs: (waited.info.completed_at ?? Date.now()) - waited.info.started_at,
-                totalTokens: tokens.input + tokens.output + tokens.reasoning,
+                totalTokens: AgentUsage.total(tokens),
                 usage: {
-                  input_tokens: tokens.input,
-                  output_tokens: tokens.output,
-                  cache_creation_input_tokens: tokens.cacheWrite,
-                  cache_read_input_tokens: tokens.cacheRead,
+                  input_tokens: tokens.inputTokens,
+                  output_tokens: tokens.outputTokens + tokens.reasoningTokens,
+                  cache_creation_input_tokens: tokens.cacheWriteTokens,
+                  cache_read_input_tokens: tokens.cacheReadTokens,
                   server_tool_use: null,
                   service_tier: null,
                   cache_creation: null,

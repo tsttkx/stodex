@@ -18,6 +18,7 @@ import { Deferred, Duration, Effect, Fiber, Layer, Schema, Stream } from "effect
 import { TestClock } from "effect/testing"
 import { ChildProcess } from "effect/unstable/process"
 import { testEffect } from "./lib/effect"
+import { tmpdir } from "./fixture/tmpdir"
 
 const sessionID = SessionV2.ID.make("ses_hook_test")
 const calls: Array<{ readonly command: ChildProcess.Command; readonly options?: AppProcess.RunOptions }> = []
@@ -1289,8 +1290,13 @@ describe.serial("Claude Stop command hooks", () => {
   it("backgrounds a real process before it exits after the first-line async response", () =>
     Effect.gen(function* () {
       const completed = yield* Deferred.make<Hook.AsyncCompletion>()
+      const directory = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (directory) => Effect.promise(() => directory[Symbol.asyncDispose]()),
+      )
+      const release = path.join(directory.path, "release")
       const hook = command(
-        `printf '%s\\n' '{"async":true}' 'started'; sleep 1; printf '%s\\n' 'complete' '{"systemMessage":"real context"}'`,
+        `printf '%s\\n' '{"async":true}' 'started'; while [ ! -f '${release.replaceAll("\\", "/").replaceAll("'", "'\\''")}' ]; do sleep 0.05; done; printf '%s\\n' 'complete' '{"systemMessage":"real context"}'`,
       )
       const configLayer = Layer.succeed(
         Config.Service,
@@ -1306,7 +1312,6 @@ describe.serial("Claude Stop command hooks", () => {
             ]),
         }),
       )
-      const started = Date.now()
       yield* Effect.gen(function* () {
         const hooks = yield* Hook.Service
         const value = yield* hooks.stop({
@@ -1314,12 +1319,14 @@ describe.serial("Claude Stop command hooks", () => {
           stopHookActive: false,
           onAsyncComplete: (completion) => Deferred.succeed(completed, completion),
         })
-        expect(Date.now() - started).toBeLessThan(750)
         expect(value.executions).toMatchObject([{ backgrounded: true }])
+        expect(yield* Deferred.isDone(completed)).toBeFalse()
+        yield* Effect.promise(() => Bun.write(release, "continue"))
         expect(yield* Deferred.await(completed)).toMatchObject({
           execution: { outcome: "success", systemMessage: "real context" },
         })
       }).pipe(
+        Effect.ensuring(Effect.promise(() => Bun.write(release, "continue"))),
         Effect.provide(
           AppNodeBuilder.build(Hook.node, [
             [Config.node, configLayer],

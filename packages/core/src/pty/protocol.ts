@@ -21,8 +21,16 @@ export function metaFrame(cursor: number) {
 }
 
 export function chunks(data: string) {
+  const bytes = encoder.encode(data)
+  const replayDecoder = new TextDecoder("utf-8", { ignoreBOM: true })
   const out: string[] = []
-  for (let i = 0; i < data.length; i += REPLAY_CHUNK) out.push(data.slice(i, i + REPLAY_CHUNK))
+  for (let start = 0; start < bytes.length; ) {
+    let end = Math.min(start + REPLAY_CHUNK, bytes.length)
+    // A websocket text frame must contain whole UTF-8 code points.
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--
+    out.push(replayDecoder.decode(bytes.subarray(start, end)))
+    start = end
+  }
   return out
 }
 

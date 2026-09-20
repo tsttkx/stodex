@@ -48,12 +48,13 @@ export function aggregateStats(
         return toDateString(date)
       })()
   const sessions = history.flatMap((entry) => {
-    const messages = entry.messages.toSorted((left, right) => left.info.time.created - right.info.time.created)
+    const messages = entry.messages
+      .filter((message) => !fromDate || toDateString(new Date(message.info.time.created)) >= fromDate)
+      .toSorted((left, right) => left.info.time.created - right.info.time.created)
     const first = messages[0]
     const last = messages.at(-1)
     if (!first || !last) return []
     const date = toDateString(new Date(first.info.time.created))
-    if (fromDate && date < fromDate) return []
     return [{
       ...entry,
       messages,
@@ -68,20 +69,26 @@ export function aggregateStats(
   const hourCounts = new Map<number, number>()
 
   sessions.forEach((entry) => {
-    const activity = dailyActivity.get(entry.date) ?? {
-      date: entry.date,
-      messageCount: 0,
-      sessionCount: 0,
-      toolCallCount: 0,
-    }
-    dailyActivity.set(entry.date, {
-      ...activity,
-      messageCount: activity.messageCount + entry.messages.length,
-      sessionCount: activity.sessionCount + 1,
-      toolCallCount: activity.toolCallCount + entry.messages.reduce(
-        (total, message) => total + message.parts.filter((part) => part.type === "tool").length,
-        0,
-      ),
+    const messagesByDate = Map.groupBy(
+      entry.messages,
+      (message) => toDateString(new Date(message.info.time.created)),
+    )
+    messagesByDate.forEach((messages, date) => {
+      const activity = dailyActivity.get(date) ?? {
+        date,
+        messageCount: 0,
+        sessionCount: 0,
+        toolCallCount: 0,
+      }
+      dailyActivity.set(date, {
+        ...activity,
+        messageCount: activity.messageCount + messages.length,
+        sessionCount: activity.sessionCount + 1,
+        toolCallCount: activity.toolCallCount + messages.reduce(
+          (total, message) => total + message.parts.filter((part) => part.type === "tool").length,
+          0,
+        ),
+      })
     })
     hourCounts.set(entry.hour, (hourCounts.get(entry.hour) ?? 0) + 1)
 
@@ -98,17 +105,20 @@ export function aggregateStats(
         contextWindow: 0,
         maxOutputTokens: 0,
       }
+      const usageKnown = !("usageKnown" in message.info) || message.info.usageKnown !== false
+      const costKnown = !("costKnown" in message.info) || message.info.costKnown !== false
       modelUsage[model] = {
         ...usage,
-        inputTokens: usage.inputTokens + message.info.tokens.input,
-        outputTokens: usage.outputTokens + message.info.tokens.output,
-        cacheReadInputTokens: usage.cacheReadInputTokens + message.info.tokens.cache.read,
-        cacheCreationInputTokens: usage.cacheCreationInputTokens + message.info.tokens.cache.write,
-        costUSD: usage.costUSD + message.info.cost,
+        inputTokens: usage.inputTokens + (usageKnown ? message.info.tokens.input : 0),
+        outputTokens: usage.outputTokens + (usageKnown ? message.info.tokens.output : 0),
+        cacheReadInputTokens: usage.cacheReadInputTokens + (usageKnown ? message.info.tokens.cache.read : 0),
+        cacheCreationInputTokens: usage.cacheCreationInputTokens + (usageKnown ? message.info.tokens.cache.write : 0),
+        costUSD: usage.costUSD + (costKnown ? message.info.cost : 0),
       }
-      const tokens = dailyModelTokens.get(entry.date) ?? {}
-      tokens[model] = (tokens[model] ?? 0) + message.info.tokens.input + message.info.tokens.output
-      dailyModelTokens.set(entry.date, tokens)
+      const date = toDateString(new Date(message.info.time.created))
+      const tokens = dailyModelTokens.get(date) ?? {}
+      tokens[model] = (tokens[model] ?? 0) + (usageKnown ? message.info.tokens.input + message.info.tokens.output : 0)
+      dailyModelTokens.set(date, tokens)
     })
   })
 
@@ -210,5 +220,9 @@ function dayDifference(left: string, right: string) {
 }
 
 function toDateString(date: Date) {
-  return date.toISOString().split("T")[0]!
+  return [
+    String(date.getFullYear()).padStart(4, "0"),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-")
 }

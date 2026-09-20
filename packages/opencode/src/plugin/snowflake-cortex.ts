@@ -32,6 +32,8 @@ interface PendingOAuth {
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
+let oauthServerReady: Promise<void> | undefined
+let oauthState: string | undefined
 let pendingOAuth: PendingOAuth | undefined
 let oauthServerPort: number | undefined
 
@@ -158,11 +160,10 @@ async function refreshAccessToken(account: string, refreshToken: string) {
 }
 
 async function startOAuthServer() {
-  if (oauthServer) return
+  if (oauthServer) return oauthServerReady
 
-  oauthServer = createServer((req, res) => {
-    const host = req.headers.host || `${OAUTH_CALLBACK_HOST}:${oauthServerPort ?? 0}`
-    const url = new URL(req.url || "/", `http://${host}`)
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", `http://${OAUTH_CALLBACK_HOST}`)
 
     if (url.pathname !== OAUTH_CALLBACK_PATH) {
       res.writeHead(404)
@@ -178,8 +179,6 @@ async function startOAuthServer() {
     // CSRF guard: validate state before processing any callback
     if (!pendingOAuth || state !== pendingOAuth.state) {
       const message = "Invalid state - potential CSRF attack"
-      pendingOAuth?.reject(new Error(message))
-      pendingOAuth = undefined
       res.writeHead(400, { "Content-Type": "text/html" })
       res.end(OauthCallbackPage.error(message, { provider: "Snowflake" }))
       return
@@ -212,9 +211,11 @@ async function startOAuthServer() {
     res.end(OauthCallbackPage.success({ provider: "Snowflake" }))
   })
 
-  await new Promise<void>((resolve, reject) => {
-    oauthServer!.listen(0, OAUTH_CALLBACK_HOST, () => {
-      const address = oauthServer!.address()
+  oauthServer = server
+  oauthServerReady = new Promise<void>((resolve, reject) => {
+    server.on("error", reject)
+    server.listen(0, OAUTH_CALLBACK_HOST, () => {
+      const address = server.address()
       if (!address || typeof address === "string") {
         reject(new Error("Unable to resolve Snowflake OAuth callback port"))
         return
@@ -222,7 +223,13 @@ async function startOAuthServer() {
       oauthServerPort = address.port
       resolve()
     })
-    oauthServer!.on("error", reject)
+  })
+  await oauthServerReady.catch((error) => {
+    if (oauthServer === server) {
+      oauthServer = undefined
+      oauthServerReady = undefined
+    }
+    throw error
   })
 }
 
@@ -230,6 +237,8 @@ function stopOAuthServer() {
   if (!oauthServer) return
   oauthServer.close()
   oauthServer = undefined
+  oauthServerReady = undefined
+  oauthState = undefined
   oauthServerPort = undefined
 }
 
@@ -238,12 +247,12 @@ function waitForOAuthCallback(account: string, pkce: PkceCodes, state: string): 
     pendingOAuth.reject(new Error("Superseded by a newer Snowflake authorize request"))
     pendingOAuth = undefined
   }
+  oauthState = state
 
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
-      if (!pendingOAuth) return
-      pendingOAuth = undefined
-      stopOAuthServer()
+      if (pendingOAuth?.state === state) pendingOAuth = undefined
+      if (oauthState === state) stopOAuthServer()
       reject(new Error("Snowflake OAuth callback timeout - authorization took too long"))
     }, OAUTH_TIMEOUT_MS)
 
@@ -414,23 +423,26 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
               }
 
               if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
-                const reader = response.body.getReader()
                 const encoder = new TextEncoder()
-                const decoder = new TextDecoder()
-                const stream = new ReadableStream({
-                  async pull(ctrl) {
-                    const { done, value } = await reader.read()
-                    if (done) {
-                      ctrl.close()
-                      return
-                    }
-                    const text = decoder.decode(value, { stream: true })
-                    ctrl.enqueue(encoder.encode(text.replace(/"role"\s*:\s*""/g, '"role":"assistant"')))
-                  },
-                  cancel() {
-                    reader.cancel()
-                  },
-                })
+                let pending = ""
+                const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(
+                  new TransformStream<string, Uint8Array>({
+                    transform(text, controller) {
+                      pending += text
+                      const end = pending.lastIndexOf("\n") + 1
+                      if (!end) return
+                      controller.enqueue(
+                        encoder.encode(pending.slice(0, end).replace(/"role"\s*:\s*""/g, '"role":"assistant"')),
+                      )
+                      pending = pending.slice(end)
+                    },
+                    flush(controller) {
+                      if (pending) {
+                        controller.enqueue(encoder.encode(pending.replace(/"role"\s*:\s*""/g, '"role":"assistant"')))
+                      }
+                    },
+                  }),
+                )
                 return new Response(stream, { headers: response.headers, status: response.status })
               }
 
@@ -470,6 +482,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
             const role = (inputs.role || "").trim() || undefined
             const url = buildAuthorizeUrl(account, role, state, pkce)
             const callbackPromise = waitForOAuthCallback(account, pkce, state)
+            void callbackPromise.catch(() => {})
             await open(url).catch(() => undefined)
 
             return {
@@ -490,7 +503,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
                 } catch {
                   return { type: "failed" as const }
                 } finally {
-                  stopOAuthServer()
+                  if (oauthState === state) stopOAuthServer()
                 }
               },
             }

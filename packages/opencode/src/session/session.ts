@@ -637,11 +637,14 @@ const layer: Layer.Layer<
               and not exists (select 1 from ${SessionMessageTable}
                 where ${SessionMessageTable}."session_id" = ${SessionTable}."id")
           ) as recent
-          where coalesce(json_extract(recent.data, '$.tokens.input'), 0)
-            + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
-            + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
-            + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
-            + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0) > 0
+          where json_extract(recent.data, '$.usageKnown') = 1 or (
+            json_type(recent.data, '$.usageKnown') is null and
+            coalesce(json_extract(recent.data, '$.tokens.input'), 0)
+              + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
+              + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
+              + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
+              + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0) > 0
+          )
           order by recent.ordinal desc limit 1), 0)` : sql<number>`case when exists (
           select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
         ) then ${SessionTable}."tokens_input" + ${SessionTable}."tokens_output" + ${SessionTable}."tokens_reasoning"

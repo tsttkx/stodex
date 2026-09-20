@@ -97,7 +97,7 @@ export function DescriptionStep(): ReactNode {
   }
   let t5;
   if ($[8] === MEMO_CACHE_SENTINEL) {
-    t5 = <Text>When should Claude use this agent?</Text>;
+    t5 = <Text>When should Stodex use this agent?</Text>;
     $[8] = t5;
   } else {
     t5 = $[8];
@@ -122,7 +122,7 @@ export function DescriptionStep(): ReactNode {
   }
   let t8;
   if ($[15] !== t6 || $[16] !== t7) {
-    t8 = <WizardDialogLayout subtitle="Description (tell Claude when to use this agent)" footerText={t4}><Box flexDirection="column">{t5}{t6}{t7}</Box></WizardDialogLayout>;
+    t8 = <WizardDialogLayout subtitle="Description (tell Stodex when to use this agent)" footerText={t4}><Box flexDirection="column">{t5}{t6}{t7}</Box></WizardDialogLayout>;
     $[15] = t6;
     $[16] = t7;
     $[17] = t8;

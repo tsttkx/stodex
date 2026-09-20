@@ -5247,7 +5247,7 @@ export function REPL({
         ) {
           void sendNotification(
             {
-              message: 'Claude is waiting for your input',
+              message: 'Stodex is waiting for your input',
               notificationType: 'idle_prompt',
             },
             terminal,

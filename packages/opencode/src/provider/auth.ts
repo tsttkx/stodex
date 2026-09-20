@@ -164,7 +164,12 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
       input: { providerID: ProviderV2.ID } & AuthorizeInput,
     ) {
       const { hooks, pending } = yield* InstanceState.get(state)
-      const method = hooks[input.providerID].methods[input.method]
+      const hook = Object.hasOwn(hooks, input.providerID) ? hooks[input.providerID] : undefined
+      if (!hook)
+        return yield* new ValidationFailed({ field: "providerID", message: "Provider has no authentication methods" })
+      const method = Number.isInteger(input.method) && input.method >= 0 ? hook.methods[input.method] : undefined
+      if (!method)
+        return yield* new ValidationFailed({ field: "method", message: "Unknown authentication method" })
       if (method.type !== "oauth") return
 
       if (method.prompts && input.inputs) {
@@ -176,7 +181,10 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         }
       }
 
-      const result = yield* Effect.promise(() => method.authorize(input.inputs))
+      const result = yield* Effect.tryPromise({
+        try: () => method.authorize(input.inputs),
+        catch: () => new ValidationFailed({ field: "method", message: "Authentication authorization failed" }),
+      })
       pending.set(input.providerID, result)
       return {
         url: result.url,
@@ -195,9 +203,10 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         return yield* new OauthCodeMissing({ providerID: input.providerID })
       }
 
-      const result = yield* Effect.promise(() =>
-        match.method === "code" ? match.callback(input.code!) : match.callback(),
-      )
+      const result = yield* Effect.tryPromise({
+        try: () => match.method === "code" ? match.callback(input.code!) : match.callback(),
+        catch: () => new OauthCallbackFailed({}),
+      })
       if (!result || result.type !== "success") return yield* new OauthCallbackFailed({})
 
       if ("key" in result) {

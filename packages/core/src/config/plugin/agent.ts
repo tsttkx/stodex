@@ -68,7 +68,7 @@ export const Plugin = define({
             const files = yield* discover(fs, entry.path)
             return yield* Effect.forEach(files, (file) =>
               fs.readFileStringSafe(file.filepath).pipe(
-                Effect.map((content) => content && decode(file, content)),
+                Effect.map((content) => (content ? decode(file, content) : undefined)),
                 Effect.catch(() => Effect.succeed(undefined)),
               ),
             ).pipe(
@@ -117,7 +117,7 @@ export const Plugin = define({
                 ? {
                     kind: [global.config, path.join(global.home, ".claude")].some((directory) => {
                       const relative = path.relative(directory, document.path!)
-                      return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+                      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
                     })
                       ? "user"
                       : "project",

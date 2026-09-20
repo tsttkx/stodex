@@ -9,6 +9,7 @@ export const cloud = {
   fail: 0,
   omitETag: false,
   barrier: undefined as { remaining: number; waiting: (() => void)[] } | undefined,
+  listPageSize: undefined as number | undefined,
   holdReads(count: number) {
     this.barrier = { remaining: count, waiting: [] }
   },
@@ -19,13 +20,18 @@ export const cloud = {
     if (url.searchParams.get("list-type") === "2") {
       const prefix = url.searchParams.get("prefix") ?? ""
       const after = url.searchParams.get("start-after")
-      const limit = Number(url.searchParams.get("max-keys") ?? 1000)
-      const keys = [...this.objects.keys()]
+      const continuation = url.searchParams.get("continuation-token")
+      const limit = Math.min(Number(url.searchParams.get("max-keys") ?? 1000), this.listPageSize ?? 1000)
+      const all = [...this.objects.keys()]
         .filter((key) => key.startsWith(prefix) && (!after || key > after))
         .sort()
-        .slice(0, limit)
+      const offset = continuation ? Number(continuation) : 0
+      const keys = all.slice(offset, offset + limit)
+      const next = offset + keys.length < all.length ? String(offset + keys.length) : undefined
+      const encode = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
       return new Response(
-        `<ListBucketResult>${keys.map((key) => `<Contents><Key>${key}</Key></Contents>`).join("")}</ListBucketResult>`,
+        `<ListBucketResult>${keys.map((key) => `<Contents><Key>${encode(key)}</Key></Contents>`).join("")}` +
+          `<IsTruncated>${next ? "true" : "false"}</IsTruncated>${next ? `<NextContinuationToken>${next}</NextContinuationToken>` : ""}</ListBucketResult>`,
       )
     }
     const value = this.objects.get(path)

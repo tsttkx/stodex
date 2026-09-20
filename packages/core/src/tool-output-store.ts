@@ -130,14 +130,21 @@ const layer = Layer.effect(
         .writeFileString(file, input.content, { flag: "wx" })
         .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void))
         .pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
-      const truncated = input.content.slice(0, PREVIEW_SIZE_BYTES)
+      const originalSize = Buffer.byteLength(input.content, "utf8")
+      const truncated =
+        originalSize <= PREVIEW_SIZE_BYTES
+          ? input.content
+          : new TextDecoder().decode(
+              Buffer.from(input.content.slice(0, PREVIEW_SIZE_BYTES)).subarray(0, PREVIEW_SIZE_BYTES),
+              { stream: true },
+            )
       const lastNewline = truncated.lastIndexOf("\n")
-      const cutPoint = lastNewline > PREVIEW_SIZE_BYTES * 0.5 ? lastNewline : PREVIEW_SIZE_BYTES
+      const cutPoint = lastNewline > truncated.length * 0.5 ? lastNewline : truncated.length
       return {
         filepath: file,
-        originalSize: input.content.length,
-        preview: input.content.length <= PREVIEW_SIZE_BYTES ? input.content : input.content.slice(0, cutPoint),
-        hasMore: input.content.length > PREVIEW_SIZE_BYTES,
+        originalSize,
+        preview: originalSize <= PREVIEW_SIZE_BYTES ? input.content : truncated.slice(0, cutPoint),
+        hasMore: originalSize > PREVIEW_SIZE_BYTES,
       }
     })
 

@@ -1,31 +1,31 @@
 import type {
   HealthGetOutput,
-  ServerAgentViewListOutput,
-  ServerAgentViewDispatchInput,
-  ServerAgentViewDispatchOutput,
-  ServerAgentViewBackgroundInput,
-  ServerAgentViewBackgroundOutput,
-  ServerAgentViewForkInput,
-  ServerAgentViewForkOutput,
-  ServerAgentViewStatusInput,
-  ServerAgentViewStatusOutput,
-  ServerAgentViewPeekInput,
-  ServerAgentViewPeekOutput,
-  ServerAgentViewRequestsInput,
-  ServerAgentViewRequestsOutput,
-  ServerAgentViewAnswerInput,
-  ServerAgentViewAnswerOutput,
-  ServerAgentViewReplyInput,
-  ServerAgentViewReplyOutput,
-  ServerAgentViewStopInput,
-  ServerAgentViewStopOutput,
-  ServerAgentViewUpdateInput,
-  ServerAgentViewUpdateOutput,
-  ServerLocalMessageRootsOutput,
-  ServerLocalMessageReceiveInput,
-  ServerLocalMessageReceiveOutput,
-  ServerLocalMessageWakeInput,
-  ServerLocalMessageWakeOutput,
+  AgentViewsListOutput,
+  AgentViewsDispatchInput,
+  AgentViewsDispatchOutput,
+  AgentViewsBackgroundInput,
+  AgentViewsBackgroundOutput,
+  AgentViewsForkInput,
+  AgentViewsForkOutput,
+  AgentViewsStatusInput,
+  AgentViewsStatusOutput,
+  AgentViewsPeekInput,
+  AgentViewsPeekOutput,
+  AgentViewsRequestsInput,
+  AgentViewsRequestsOutput,
+  AgentViewsAnswerInput,
+  AgentViewsAnswerOutput,
+  AgentViewsReplyInput,
+  AgentViewsReplyOutput,
+  AgentViewsStopInput,
+  AgentViewsStopOutput,
+  AgentViewsUpdateInput,
+  AgentViewsUpdateOutput,
+  LocalMessagesRootsOutput,
+  LocalMessagesReceiveInput,
+  LocalMessagesReceiveOutput,
+  LocalMessagesWakeInput,
+  LocalMessagesWakeOutput,
   LocationGetInput,
   LocationGetOutput,
   AgentsListInput,
@@ -304,9 +304,9 @@ export function make(options: ClientOptions) {
           requestOptions,
         ),
     },
-    "server.agentView": {
+    agentViews: {
       list: (requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewListOutput }>(
+        request<{ readonly data: AgentViewsListOutput }>(
           {
             method: "GET",
             path: `/api/agent-view`,
@@ -316,8 +316,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      dispatch: (input: ServerAgentViewDispatchInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewDispatchOutput }>(
+      dispatch: (input: AgentViewsDispatchInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsDispatchOutput }>(
           {
             method: "POST",
             path: `/api/agent-view`,
@@ -338,8 +338,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      background: (input: ServerAgentViewBackgroundInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewBackgroundOutput }>(
+      background: (input: AgentViewsBackgroundInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsBackgroundOutput }>(
           {
             method: "POST",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/background`,
@@ -349,8 +349,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      fork: (input: ServerAgentViewForkInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewForkOutput }>(
+      fork: (input: AgentViewsForkInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsForkOutput }>(
           {
             method: "POST",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/fork`,
@@ -361,8 +361,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      status: (input: ServerAgentViewStatusInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewStatusOutput }>(
+      status: (input: AgentViewsStatusInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsStatusOutput }>(
           {
             method: "GET",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/status`,
@@ -372,8 +372,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      peek: (input: ServerAgentViewPeekInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewPeekOutput }>(
+      peek: (input: AgentViewsPeekInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsPeekOutput }>(
           {
             method: "GET",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/peek`,
@@ -383,8 +383,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      requests: (input: ServerAgentViewRequestsInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerAgentViewRequestsOutput }>(
+      requests: (input: AgentViewsRequestsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AgentViewsRequestsOutput }>(
           {
             method: "GET",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/requests`,
@@ -394,8 +394,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      answer: (input: ServerAgentViewAnswerInput, requestOptions?: RequestOptions) =>
-        request<ServerAgentViewAnswerOutput>(
+      answer: (input: AgentViewsAnswerInput, requestOptions?: RequestOptions) =>
+        request<AgentViewsAnswerOutput>(
           {
             method: "POST",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/answer`,
@@ -406,8 +406,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
-      reply: (input: ServerAgentViewReplyInput, requestOptions?: RequestOptions) =>
-        request<ServerAgentViewReplyOutput>(
+      reply: (input: AgentViewsReplyInput, requestOptions?: RequestOptions) =>
+        request<AgentViewsReplyOutput>(
           {
             method: "POST",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/reply`,
@@ -418,8 +418,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
-      stop: (input: ServerAgentViewStopInput, requestOptions?: RequestOptions) =>
-        request<ServerAgentViewStopOutput>(
+      stop: (input: AgentViewsStopInput, requestOptions?: RequestOptions) =>
+        request<AgentViewsStopOutput>(
           {
             method: "POST",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}/stop`,
@@ -429,8 +429,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
-      update: (input: ServerAgentViewUpdateInput, requestOptions?: RequestOptions) =>
-        request<ServerAgentViewUpdateOutput>(
+      update: (input: AgentViewsUpdateInput, requestOptions?: RequestOptions) =>
+        request<AgentViewsUpdateOutput>(
           {
             method: "PATCH",
             path: `/api/agent-view/${encodeURIComponent(input.sessionID)}`,
@@ -442,9 +442,9 @@ export function make(options: ClientOptions) {
           requestOptions,
         ),
     },
-    "server.localMessage": {
+    localMessages: {
       roots: (requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerLocalMessageRootsOutput }>(
+        request<{ readonly data: LocalMessagesRootsOutput }>(
           {
             method: "GET",
             path: `/api/local-message/roots`,
@@ -454,8 +454,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      receive: (input: ServerLocalMessageReceiveInput, requestOptions?: RequestOptions) =>
-        request<{ readonly data: ServerLocalMessageReceiveOutput }>(
+      receive: (input: LocalMessagesReceiveInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: LocalMessagesReceiveOutput }>(
           {
             method: "POST",
             path: `/api/local-message/receive`,
@@ -472,8 +472,8 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      wake: (input: ServerLocalMessageWakeInput, requestOptions?: RequestOptions) =>
-        request<ServerLocalMessageWakeOutput>(
+      wake: (input: LocalMessagesWakeInput, requestOptions?: RequestOptions) =>
+        request<LocalMessagesWakeOutput>(
           {
             method: "POST",
             path: `/api/local-message/wake`,
@@ -832,9 +832,10 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/interrupt`,
-            successStatus: 204,
+            query: { inputIDs: input["inputIDs"] },
+            successStatus: 200,
             declaredStatuses: [404, 400, 401],
-            empty: true,
+            empty: false,
           },
           requestOptions,
         ),

@@ -1,6 +1,6 @@
 import { readdir, readFile, stat, unlink } from "node:fs/promises"
 import { createConnection } from "node:net"
-import { join, resolve, sep } from "node:path"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { getStodexConfigDirectory } from "./stodex-paths"
 
 type LockfileJsonContent = {
@@ -83,18 +83,20 @@ export async function getSortedIdeLockfiles(configHome = getStodexConfigDirector
 export async function readIdeLockfile(file: string): Promise<IdeLockfileInfo | null> {
   try {
     const content = await readFile(file, "utf8")
-    const parsed = (() => {
+    const parsed: unknown = (() => {
       try {
-        return JSON.parse(content) as LockfileJsonContent
+        return JSON.parse(content)
       } catch {
         return { workspaceFolders: content.split("\n").map((line) => line.trim()) }
       }
     })()
     const filename = file.split(sep).pop()
-    if (!filename) return null
+    if (!filename || !/^\d+\.lock$/.test(filename) || !isIdeLockfile(parsed)) return null
+    const port = Number(filename.slice(0, -5))
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null
     return {
       workspaceFolders: parsed.workspaceFolders ?? [],
-      port: Number.parseInt(filename.replace(".lock", ""), 10),
+      port,
       pid: parsed.pid,
       ideName: parsed.ideName,
       useWebSocket: parsed.transport === "ws",
@@ -104,6 +106,17 @@ export async function readIdeLockfile(file: string): Promise<IdeLockfileInfo | n
   } catch {
     return null
   }
+}
+
+function isIdeLockfile(input: unknown): input is LockfileJsonContent {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false
+  if ("workspaceFolders" in input && (!Array.isArray(input.workspaceFolders) || !input.workspaceFolders.every((folder) => typeof folder === "string"))) return false
+  if ("pid" in input && (typeof input.pid !== "number" || !Number.isInteger(input.pid) || input.pid <= 0)) return false
+  if ("ideName" in input && typeof input.ideName !== "string") return false
+  if ("authToken" in input && typeof input.authToken !== "string") return false
+  if ("transport" in input && input.transport !== "ws" && input.transport !== "sse") return false
+  if ("runningInWindows" in input && typeof input.runningInWindows !== "boolean") return false
+  return true
 }
 
 export async function checkIdeConnection(host: string, port: number, timeout = 500) {
@@ -230,11 +243,8 @@ export async function openProjectInIde(ide: DetectedIDEInfo, directory: string) 
 
 function isWorkspaceFolder(folder: string, cwd: string) {
   if (!folder) return false
-  const resolved = resolve(folder).normalize("NFC")
-  if (process.platform !== "win32") return cwd === resolved || cwd.startsWith(resolved + sep)
-  const normalizedCwd = cwd.replace(/^[a-zA-Z]:/, (drive) => drive.toUpperCase())
-  const normalizedResolved = resolved.replace(/^[a-zA-Z]:/, (drive) => drive.toUpperCase())
-  return normalizedCwd === normalizedResolved || normalizedCwd.startsWith(normalizedResolved + sep)
+  const path = relative(resolve(folder).normalize("NFC"), resolve(cwd).normalize("NFC"))
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)
 }
 
 function isProcessRunning(pid: number) {

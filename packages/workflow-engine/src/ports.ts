@@ -92,9 +92,13 @@ export type TaskRegistrar = {
 
 /** Journal persistence. */
 export type JournalStore = {
+  /** Return the latest record per seq in call order; retried calls replace earlier results. */
   read(runId: string): Promise<JournalEntry[]>
+  /** All recorded output spend, including results discarded from replay. */
+  readOutputTokens(runId: string): Promise<number>
   append(runId: string, entry: JournalEntry): Promise<void>
-  truncate(runId: string): Promise<void>
+  /** Atomically retain a replay prefix while preserving all prior output spend. */
+  truncate(runId: string, retained?: JournalEntry[]): Promise<void>
 }
 
 /** Cancellation / permission gate. */

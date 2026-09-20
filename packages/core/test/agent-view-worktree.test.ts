@@ -437,10 +437,12 @@ test.each([
             "locked stodex:",
           )
         }
-        if (scenario === "resume")
+        if (scenario === "resume") {
+          expect(tools.find((part) => part.id === "resume-write")).toMatchObject({ state: { status: "completed" } })
           expect(
             yield* Effect.promise(() => Bun.file(path.join(current.location.directory, "resumed.txt")).text()),
           ).toBe("same identity")
+        }
         if (scenario === "bash" || scenario === "cancel")
           expect(
             yield* Effect.promise(() => Bun.file(path.join(current.location.directory, "result.txt")).text()),

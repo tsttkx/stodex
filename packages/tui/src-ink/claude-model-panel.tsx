@@ -80,7 +80,7 @@ export function ClaudeModelPanel({
           Select model
         </Text>
         <Text dimColor>
-          Switch between Claude models. Applies to this session and future Claude Code sessions. For other/previous
+          Switch between Claude models. Applies to this session and future Stodex sessions. For other/previous
           model names, specify with --model.
         </Text>
       </Box>

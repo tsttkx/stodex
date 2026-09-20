@@ -46,6 +46,7 @@ function makeSessionService() {
 function createHarness(
   requestPermission: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse> = () =>
     Promise.resolve({ outcome: { outcome: "selected", optionId: "once" } }),
+  writeTextFile?: AgentSideConnection["writeTextFile"],
 ) {
   const replies: PermissionReplyParams[] = []
   const requests: RequestPermissionRequest[] = []
@@ -63,6 +64,7 @@ function createHarness(
     },
   } as unknown as OpencodeClient
   const connection = {
+    ...(writeTextFile ? { writeTextFile } : {}),
     requestPermission: (params: RequestPermissionRequest) => {
       requests.push(params)
       return requestPermission(params)
@@ -156,6 +158,72 @@ async function tempFile(name: string, content: string) {
 }
 
 describe("acp permissions", () => {
+  it("still asks for permission when an optional diff preview cannot read the file", async () => {
+    const file = await tempFile("file.ts", "before\n")
+    const directory = path.dirname(file)
+    const harness = createHarness()
+    await createSession(harness.session, "ses_preview")
+    harness.subscription.handle(
+      permissionAsked("ses_preview", "perm_preview", {
+        permission: "edit",
+        metadata: { filepath: directory, diff: createTwoFilesPatch(directory, directory, "before\n", "after\n") },
+      }),
+    )
+    await pollUntil(() => harness.replies.length === 1, "preview failure left the permission pending")
+    expect(harness.requests[0]?.toolCall).toMatchObject({
+      locations: [{ path: directory }],
+      rawInput: { filepath: directory },
+    })
+    expect(harness.replies[0]?.reply).toBe("once")
+  })
+
+  it("settles the client edit before replying to the permission", async () => {
+    const file = await tempFile("file.ts", "before\n")
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const harness = createHarness(undefined, async (params) => {
+      entered.resolve()
+      await release.promise
+      await Bun.write(params.path, params.content)
+      return {}
+    })
+    await createSession(harness.session, "ses_write")
+    try {
+      harness.subscription.handle(
+        permissionAsked("ses_write", "perm_write", {
+          permission: "edit",
+          metadata: { filepath: file, diff: createTwoFilesPatch(file, file, "before\n", "after\n") },
+        }),
+      )
+      await entered.promise
+      // Wait for the queue to get an opportunity to reply while the client write is gated.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(harness.replies).toHaveLength(0)
+    } finally {
+      release.resolve()
+      await pollUntil(() => harness.replies.length === 1, "client edit permission was never replied")
+    }
+    expect(await Bun.file(file).text()).toBe("after\n")
+  })
+
+  it("handles a rejected client write and continues the permission queue", async () => {
+    const file = await tempFile("file.ts", "before\n")
+    const harness = createHarness(undefined, async () => {
+      throw new Error("client write failed")
+    })
+    await createSession(harness.session, "ses_rejected_write")
+    harness.subscription.handle(
+      permissionAsked("ses_rejected_write", "perm_write", {
+        permission: "edit",
+        metadata: { filepath: file, diff: createTwoFilesPatch(file, file, "before\n", "after\n") },
+      }),
+    )
+    harness.subscription.handle(permissionAsked("ses_rejected_write", "perm_next"))
+    await pollUntil(() => harness.replies.length === 2, "client write rejection blocked the permission queue")
+    expect(harness.replies.map((reply) => reply.requestID)).toEqual(["perm_write", "perm_next"])
+    expect(await Bun.file(file).text()).toBe("before\n")
+  })
+
   it("sends requestPermission and replies with the selected outcome", async () => {
     const harness = createHarness()
     await createSession(harness.session, "ses_a")

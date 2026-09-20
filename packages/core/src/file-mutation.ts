@@ -235,6 +235,8 @@ const layer = Layer.effect(
             Effect.as(true),
             Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
           )
+          if (existed && events)
+            yield* events.publish(FileSystemWatcher.Event.Updated, { file: input.target.canonical, event: "unlink" })
           return removeResult(input.target, existed)
         }),
       ),

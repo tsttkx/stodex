@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import type { Configuration } from "electron-builder"
+import path from "node:path"
 
-const legacyDesktopEntry = "resources/linux/opencode-desktop.desktop"
+const legacyDesktopEntry = path.join("resources", "linux", "opencode-desktop.desktop")
 
 const channels = [
   { channel: "dev", appId: "ai.opencode.desktop.dev" },

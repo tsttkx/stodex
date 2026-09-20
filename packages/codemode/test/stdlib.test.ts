@@ -20,6 +20,13 @@ const error = async (code: string) => {
 }
 
 describe("Date", () => {
+  test("parseInt preserves its radix for sandbox values", async () => {
+    expect(await value(`return parseInt(new Date(0), 16)`)).toBe(6512)
+    expect(await value(`return parseInt(new URLSearchParams("10=1"), 2)`)).toBe(2)
+    expect(await value(`return parseInt(new URLSearchParams("10=1"))`)).toBe(10)
+    expect(await value(`return Number.parseInt(new URLSearchParams("10=1"), 2)`)).toBe(2)
+  })
+
   test("Date.now() returns a number", async () => {
     expect(await value(`return typeof Date.now()`)).toBe("number")
   })

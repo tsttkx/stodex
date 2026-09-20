@@ -8,7 +8,7 @@ export function InterruptedByUser() {
 };
   let t0;
   if ($[0] === MEMO_CACHE_SENTINEL) {
-    t0 = <><Text dimColor={true}>Interrupted </Text>{false ? <Text dimColor={true}>· [ANT-ONLY] /issue to report a model issue</Text> : <Text dimColor={true}>· What should Claude do instead?</Text>}</>;
+    t0 = <><Text dimColor={true}>Interrupted </Text>{false ? <Text dimColor={true}>· [ANT-ONLY] /issue to report a model issue</Text> : <Text dimColor={true}>· What should Stodex do instead?</Text>}</>;
     $[0] = t0;
   } else {
     t0 = $[0];

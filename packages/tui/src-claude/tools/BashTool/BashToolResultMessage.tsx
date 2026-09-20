@@ -117,7 +117,7 @@ export default function BashToolResultMessage(t0: Props): React.ReactNode {
       if (isImage) {
         let t8;
         if ($[11] === MEMO_CACHE_SENTINEL) {
-          t8 = <MessageResponse height={1}><Text dimColor={true}>[Image data detected and sent to Claude]</Text></MessageResponse>;
+          t8 = <MessageResponse height={1}><Text dimColor={true}>[Image data detected and sent to Stodex]</Text></MessageResponse>;
           $[11] = t8;
         } else {
           t8 = $[11];

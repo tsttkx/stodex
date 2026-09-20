@@ -3,7 +3,7 @@ import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { eq } from "drizzle-orm"
-import { Effect, Fiber, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AbsolutePath } from "@opencode-ai/core/schema"
@@ -75,6 +75,83 @@ function stored(projectID: Project.ID) {
 }
 
 describe("ProjectCopy", () => {
+  it.live("rejects copy names that escape or replace the selected parent directory", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const copy = yield* ProjectCopy.Service
+      const parent = abs(path.join(input.root.path, "copies"))
+      for (const name of ["../escaped", "..", ".", "", "nested/copy", ...(process.platform === "win32" ? ["..\\escaped", "C:copy"] : [])]) {
+        const result = yield* copy.create({ projectID: input.projectID, strategy: gitWorktree,
+          sourceDirectory: input.sourceDirectory, directory: parent, name }).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(yield* Effect.promise(() => fs.stat(parent).then(() => true, () => false))).toBe(false)
+      }
+      expect(yield* stored(input.projectID)).toEqual([{ directory: input.sourceDirectory, strategy: null }])
+    }), 30_000,
+  )
+
+  for (const scenario of ["clean", "dirty"] as const)
+    it.live(
+      `cleans only its new worktree when cancelled during directory publication: ${scenario}`,
+      () =>
+        Effect.gen(function* () {
+          const input = yield* setup()
+          const copy = yield* ProjectCopy.Service
+          const events = yield* EventV2.Service
+          const parent = abs(path.join(input.root.path, "copies"))
+          const existing = yield* copy.create({
+            projectID: input.projectID,
+            strategy: gitWorktree,
+            sourceDirectory: input.sourceDirectory,
+            directory: parent,
+            name: "copy",
+          })
+          yield* Effect.promise(() => Bun.write(path.join(existing.directory, "existing.txt"), "KEEP_EXISTING"))
+          const target = abs(path.join(parent, "copy-2"))
+          const published = yield* Deferred.make<void>()
+          const stopped = yield* events.listen((event) =>
+            event.type === ProjectCopy.Event.Updated.type
+              ? Effect.gen(function* () {
+                  if (yield* Deferred.isDone(published)) return
+                  if (scenario === "dirty")
+                    yield* Effect.promise(() => Bun.write(path.join(target, "new.txt"), "KEEP_NEW_CHANGES"))
+                  yield* Deferred.succeed(published, undefined)
+                  yield* Effect.never
+                })
+              : Effect.void,
+          )
+          yield* Effect.addFinalizer(() => stopped)
+          const creating = yield* copy
+            .create({
+              projectID: input.projectID,
+              strategy: gitWorktree,
+              sourceDirectory: input.sourceDirectory,
+              directory: parent,
+              name: "copy",
+            })
+            .pipe(Effect.forkScoped)
+          yield* Deferred.await(published).pipe(Effect.timeout("10 seconds"))
+          expect(yield* stored(input.projectID)).toContainEqual({ directory: target, strategy: "git_worktree" })
+          yield* Fiber.interrupt(creating).pipe(Effect.timeout("5 seconds"))
+          const cancelled = yield* Fiber.await(creating)
+          expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
+          const worktrees = yield* Effect.promise(() => $`git worktree list --porcelain`.cwd(input.root.path).text())
+          expect(worktrees.replaceAll("\\", "/")).toContain(existing.directory.replaceAll("\\", "/"))
+          expect(yield* Effect.promise(() => Bun.file(path.join(existing.directory, "existing.txt")).text())).toBe(
+            "KEEP_EXISTING",
+          )
+          expect(worktrees.replaceAll("\\", "/").includes(target.replaceAll("\\", "/"))).toBe(scenario === "dirty")
+          expect((yield* stored(input.projectID)).some((row) => row.directory === target)).toBe(scenario === "dirty")
+          expect(yield* Effect.promise(() => Bun.file(path.join(target, ".git")).exists())).toBe(scenario === "dirty")
+          if (scenario === "dirty") {
+            expect(yield* Effect.promise(() => Bun.file(path.join(target, "new.txt")).text())).toBe("KEEP_NEW_CHANGES")
+            yield* copy.remove({ projectID: input.projectID, directory: target, force: true })
+          }
+          yield* copy.remove({ projectID: input.projectID, directory: existing.directory, force: true })
+        }).pipe(Effect.timeout("25 seconds")),
+      30_000,
+    )
+
   it.effect("accepts arbitrary non-empty strategy ids", () =>
     Effect.sync(() => {
       expect(String(ProjectCopy.StrategyID.make("acme/snapshot"))).toBe("acme/snapshot")

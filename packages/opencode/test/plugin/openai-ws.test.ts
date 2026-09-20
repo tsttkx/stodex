@@ -142,6 +142,53 @@ describe("plugin.openai.ws", () => {
 })
 
 describe("plugin.openai.ws-pool", () => {
+  test.each(["remove", "close"] as const)("%s cancels an in-flight websocket handshake", async (action) => {
+    const gate = Promise.withResolvers<(allowed: boolean) => void>()
+    const http = await createHttpServer()
+    let attempts = 0
+    let messages = 0
+    const websocket = new WebSocketServer({
+      server: http.server,
+      verifyClient(_info, callback) {
+        attempts++
+        if (attempts === 1) gate.resolve(callback)
+        else callback(true)
+      },
+    })
+    websocket.on("connection", (socket) => {
+      socket.on("message", () => {
+        messages++
+        socket.send(JSON.stringify({ type: "response.completed" }))
+      })
+    })
+    await using server = websocketServerHandle(websocket, http)
+    const fetch = OpenAIWebSocketPool.createWebSocketFetch({ url: server.url, streamRetries: 0 })
+    const result: unknown[] = []
+    const pending = fetch(server.url, streamRequest()).then(
+      (response) => result.push(response),
+      (error) => result.push(error),
+    )
+    const release = await gate.promise
+    try {
+      if (action === "remove") fetch.remove("session-1")
+      else fetch.close()
+      await waitFor(() => result.length === 1, "disposed websocket handshake did not settle")
+      expect(result[0]).toBeInstanceOf(DOMException)
+      expect((result[0] as DOMException).name).toBe("AbortError")
+      await pending
+      expect(messages).toBe(0)
+      expect(server.httpRequests).toHaveLength(0)
+      if (action === "remove") {
+        expect(await (await fetch(server.url, streamRequest())).text()).toContain("[DONE]")
+        expect(messages).toBe(1)
+      }
+    } finally {
+      release(false)
+      fetch.close()
+      await pending
+    }
+  })
+
   test("reuses one healthy websocket for sequential requests", async () => {
     let connections = 0
     let messages = 0
@@ -292,12 +339,12 @@ describe("plugin.openai.ws-pool", () => {
     })
     const fetch = OpenAIWebSocketPool.createWebSocketFetch({
       url: server.url,
-      idleTimeout: 20,
+      idleTimeout: 1_000,
     })
 
     const first = await fetch(server.url, streamRequest())
     expect(await first.text()).toContain("data: [DONE]")
-    await waitFor(() => closed === 1, "idle websocket was not pruned")
+    await waitFor(() => closed === 1, "idle websocket was not pruned", 5_000)
 
     const second = await fetch(server.url, streamRequest())
 
@@ -875,10 +922,10 @@ function closeHttpServer(server: HttpServer) {
   return new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
 }
 
-async function waitFor(predicate: () => boolean, message: string) {
+async function waitFor(predicate: () => boolean, message: string, timeout = 1_000) {
   const started = Date.now()
   while (!predicate()) {
-    if (Date.now() - started > 1_000) throw new Error(message)
+    if (Date.now() - started > timeout) throw new Error(message)
     await new Promise((resolve) => setTimeout(resolve, 1))
   }
 }

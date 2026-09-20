@@ -37,11 +37,16 @@ function tauriAppId() {
 // keep their full filename as the electron-store name so they match what the
 // renderer already passes via IPC (e.g. `"default.dat"`, `"opencode.global.dat"`).
 function migrateFile(datPath: string, filename: string) {
-  let data: Record<string, unknown>
+  let data: unknown
   try {
     data = JSON.parse(readFileSync(datPath, "utf-8"))
   } catch (err) {
     log.warn("tauri migration: failed to parse", filename, err)
+    return
+  }
+
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    log.warn("tauri migration: expected an object", filename)
     return
   }
 

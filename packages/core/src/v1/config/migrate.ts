@@ -6,6 +6,9 @@ import { ConfigMCPV1 } from "./mcp"
 import { ConfigPermissionV1 } from "./permission"
 import { ConfigProviderV1 } from "./provider"
 import { ConfigProviderOptionsV1 } from "./provider-options"
+import { Agent } from "@opencode-ai/schema/agent"
+import { ModelThinking } from "@opencode-ai/schema/model-thinking"
+import { Schema } from "effect"
 
 const keys = new Set([
   "logLevel",
@@ -127,7 +130,7 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
     tools: Array.isArray(info.tools) ? info.tools : undefined,
     disallowedTools: info.disallowedTools,
     skills: info.skills,
-    mcpServers: info.mcpServers,
+    mcpServers: info.mcpServers === undefined ? undefined : Schema.encodeSync(Agent.McpServers)(info.mcpServers),
     hooks: info.hooks,
     request: Object.keys(body).length ? { body } : undefined,
     system: info.prompt,
@@ -269,7 +272,7 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, packageName?: st
         ? undefined
         : { id: info.id },
     capabilities,
-    thinking: info.thinking,
+    thinking: info.thinking === undefined ? undefined : Schema.encodeSync(ModelThinking.Config)(info.thinking),
     compat: info.compat,
     requestModelId: info.requestModelId,
     omitMaxOutputTokens: info.omitMaxOutputTokens,

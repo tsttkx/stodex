@@ -39,6 +39,7 @@ export type TuiInput = {
   host?: {
     connect: (sessionID: string, directory: string) => Promise<{ url: string; headers: Record<string, string> }>
     release: (sessionID: string) => Promise<void>
+    close?: (sessionID: string) => Promise<void>
   }
   navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string) => Promise<void>
 }

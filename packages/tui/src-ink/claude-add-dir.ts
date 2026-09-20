@@ -46,8 +46,7 @@ export async function getClaudeDirectoryCompletions(partialPath: string, basePat
   const entries = cached ?? await readdir(directory, { withFileTypes: true })
     .then((items) => items
       .filter((item) => item.isDirectory() && !item.name.startsWith("."))
-      .map((item) => ({ name: item.name, path: path.join(directory, item.name) }))
-      .slice(0, 100))
+      .map((item) => ({ name: item.name, path: path.join(directory, item.name) })))
     .catch(() => [])
   if (!cached) directoryCache.set(directory, entries)
   return entries

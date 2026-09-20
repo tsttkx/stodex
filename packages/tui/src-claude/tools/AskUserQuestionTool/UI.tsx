@@ -25,7 +25,7 @@ export function renderToolResultMessage({ answers }: Output): React.ReactNode {
     <Box flexDirection="column" marginTop={1}>
       <Box flexDirection="row">
         <Text color={getModeColor('default')}>{BLACK_CIRCLE}&nbsp;</Text>
-        <Text>User answered Claude&apos;s questions:</Text>
+        <Text>User answered Stodex&apos;s questions:</Text>
       </Box>
       <MessageResponse>
         <Box flexDirection="column">

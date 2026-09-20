@@ -42,7 +42,7 @@ export function createScopedCache<T>(createValue: (key: string) => T, options: S
     if (options.maxEntries === undefined) return
     while (store.size > options.maxEntries) {
       const key = store.keys().next().value
-      if (!key) return
+      if (key === undefined) return
       const entry = store.get(key)
       store.delete(key)
       if (!entry) continue

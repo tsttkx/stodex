@@ -4,7 +4,7 @@ import { Deferred, Effect, Layer, Context, Stream } from "effect"
 import * as HttpServer from "effect/unstable/http/HttpServer"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 
-export type Usage = { input: number; output: number }
+export type Usage = { input: number; output: number; reasoning?: number }
 
 type Line = Record<string, unknown>
 
@@ -24,7 +24,7 @@ type Hit = {
 type Match = (hit: Hit) => boolean
 
 type Queue = {
-  item: Item
+  item: Item | ((hit: Hit) => Item | Reply)
   match?: Match
 }
 
@@ -64,6 +64,9 @@ function tokens(input?: Usage) {
     prompt_tokens: input.input,
     completion_tokens: input.output,
     total_tokens: input.input + input.output,
+    ...(input.reasoning === undefined
+      ? {}
+      : { completion_tokens_details: { reasoning_tokens: input.reasoning } }),
   }
 }
 
@@ -614,7 +617,7 @@ function isTitleRequest(body: unknown): boolean {
 namespace TestLLMServer {
   export interface Service {
     readonly url: string
-    readonly push: (...input: (Item | Reply)[]) => Effect.Effect<void>
+    readonly push: (...input: (Item | Reply | ((hit: Hit) => Item | Reply))[]) => Effect.Effect<void>
     readonly pushMatch: (match: Match, ...input: (Item | Reply)[]) => Effect.Effect<void>
     readonly textMatch: (match: Match, value: string, opts?: { usage?: Usage }) => Effect.Effect<void>
     readonly toolMatch: (match: Match, name: string, input: unknown) => Effect.Effect<void>
@@ -648,8 +651,8 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
       let waits: Wait[] = []
       let misses: Hit[] = []
 
-      const queue = (...input: (Item | Reply)[]) => {
-        list = [...list, ...input.map((value) => ({ item: item(value) }))]
+      const queue = (...input: (Item | Reply | ((hit: Hit) => Item | Reply))[]) => {
+        list = [...list, ...input.map((value) => ({ item: typeof value === "function" ? value : item(value) }))]
       }
 
       const queueMatch = (match: Match, ...input: (Item | Reply)[]) => {
@@ -668,7 +671,7 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
         if (index === -1) return
         const first = list[index]
         list = [...list.slice(0, index), ...list.slice(index + 1)]
-        return first.item
+        return typeof first.item === "function" ? item(first.item(hit)) : first.item
       }
 
       const handle = Effect.fn("TestLLMServer.handle")(function* (mode: "chat" | "responses") {
@@ -711,7 +714,7 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
           server.address._tag === "TcpAddress"
             ? `http://127.0.0.1:${server.address.port}/v1`
             : `unix://${server.address.path}/v1`,
-        push: Effect.fn("TestLLMServer.push")(function* (...input: (Item | Reply)[]) {
+        push: Effect.fn("TestLLMServer.push")(function* (...input: (Item | Reply | ((hit: Hit) => Item | Reply))[]) {
           queue(...input)
         }),
         pushMatch: Effect.fn("TestLLMServer.pushMatch")(function* (match: Match, ...input: (Item | Reply)[]) {

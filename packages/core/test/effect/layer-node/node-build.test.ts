@@ -19,7 +19,10 @@ class CycleB extends Context.Service<CycleB, { readonly directory: AbsolutePath 
 describe("node build", () => {
   test("global-only graphs do not import the session runner or location service registry", async () => {
     const child = Bun.spawn({
-      cmd: [process.execPath, "-e", `
+      cmd: [
+        process.execPath,
+        "-e",
+        `
         const { Effect } = await import("effect")
         const { AppNodeBuilder } = await import("./src/effect/app-node-builder")
         const { Global } = await import("./src/global")
@@ -28,7 +31,8 @@ describe("node build", () => {
         const unexpected = loaded.filter(file => /core\\/src\\/(?:location-services\\.ts|session\\/runner\\/)/.test(file))
         if (unexpected.length) throw new Error(unexpected.join("\\n"))
         console.log("GLOBAL_ONLY_GRAPH_OK")
-      `],
+      `,
+      ],
       cwd: path.resolve(import.meta.dir, "../../.."),
       stdout: "pipe",
       stderr: "pipe",
@@ -94,6 +98,34 @@ describe("node build", () => {
     expect(() => AppNodeBuilder.build(LayerNode.group([a]), [[LocationServiceMap.node, map]])).toThrow(
       "Cycle detected in layer tree",
     )
+  })
+
+  test("builds location services introduced by a replacement dependency", async () => {
+    const source = Node.makeGlobalNode({
+      service: Result,
+      layer: Layer.succeed(Result, Result.of({ value: "original" })),
+      deps: [],
+    })
+    const replacement = Node.makeGlobalNode({
+      service: Result,
+      layer: Layer.effect(Result, Effect.as(LocationServiceMap.Service, Result.of({ value: "with locations" }))),
+      deps: [LocationServiceMap.node],
+    })
+    expect(
+      await Effect.runPromise(Result.pipe(Effect.provide(AppNodeBuilder.build(source, [[source, replacement]])))),
+    ).toEqual({ value: "with locations" })
+  })
+
+  test("does not build location services removed by a replacement", async () => {
+    const source = Node.makeGlobalNode({
+      service: Result,
+      layer: Layer.effect(Result, Effect.as(LocationServiceMap.Service, Result.of({ value: "with locations" }))),
+      deps: [LocationServiceMap.node],
+    })
+    const replacement = Layer.succeed(Result, Result.of({ value: "plain" }))
+    expect(LayerNode.hasUnbound(source, LocationServiceMap.node, [[source, replacement]])).toBe(false)
+    expect(await Effect.runPromise(Result.pipe(Effect.provide(AppNodeBuilder.build(source, [[source, replacement]])))))
+      .toEqual({ value: "plain" })
   })
 
   test("shares top-level project with location services", async () => {

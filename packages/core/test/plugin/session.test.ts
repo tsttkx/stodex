@@ -46,61 +46,79 @@ const transform = (value = request()) =>
   })
 
 describe("SessionPlugin", () => {
+  it.effect("unloading a plugin preserves another registration of the same session callback", () =>
+    Effect.gen(function* () {
+      const plugins = yield* PluginV2.Service
+      let calls = 0
+      const callback = () => {
+        calls++
+      }
+      const first = PluginV2.ID.make("shared-callback-first")
+      const second = PluginV2.ID.make("shared-callback-second")
+      yield* plugins.add(first, (host) => host.session.system(callback).pipe(Effect.asVoid))
+      yield* plugins.add(second, (host) => host.session.system(callback).pipe(Effect.asVoid))
+      yield* transform()
+      expect(calls).toBe(2)
+      yield* plugins.remove(first)
+      yield* transform()
+      expect(calls).toBe(3)
+      yield* plugins.remove(second)
+      yield* transform()
+      expect(calls).toBe(3)
+    }),
+  )
+
   it.effect("runs V1 message, system, parameter, and header transforms in order", () =>
     Effect.gen(function* () {
       const plugins = yield* PluginV2.Service
       const order: string[] = []
 
-      yield* plugins.add(
-        PluginV2.ID.make("session-first"),
-        (host) =>
-          Effect.gen(function* () {
-            yield* host.session.messages((event) => {
-              order.push("messages:first")
-              event.messages.push({ role: "user", content: [{ type: "text", text: "first message" }] })
-            })
-            yield* host.session.system((event) => {
-              order.push("system:first")
-              event.system.push("first system")
-            })
-            yield* host.session.params((event) => {
-              order.push("params:first")
-              event.temperature = 0.25
-              event.options.first = true
-            })
-            yield* host.session.headers((event) => {
-              order.push("headers:first")
-              event.headers["x-plugin"] = "first"
-            })
-          }),
+      yield* plugins.add(PluginV2.ID.make("session-first"), (host) =>
+        Effect.gen(function* () {
+          yield* host.session.messages((event) => {
+            order.push("messages:first")
+            event.messages.push({ role: "user", content: [{ type: "text", text: "first message" }] })
+          })
+          yield* host.session.system((event) => {
+            order.push("system:first")
+            event.system.push("first system")
+          })
+          yield* host.session.params((event) => {
+            order.push("params:first")
+            event.temperature = 0.25
+            event.options.first = true
+          })
+          yield* host.session.headers((event) => {
+            order.push("headers:first")
+            event.headers["x-plugin"] = "first"
+          })
+        }),
       )
-      yield* plugins.add(
-        PluginV2.ID.make("session-second"),
-        (host) =>
-          Effect.gen(function* () {
-            yield* host.session.messages((event) => {
-              order.push("messages:second")
-              expect(event.messages.at(-1)?.content).toEqual([{ type: "text", text: "first message" }])
-              event.messages.push({ role: "user", content: [{ type: "text", text: "second message" }] })
-            })
-            yield* host.session.system((event) => {
-              order.push("system:second")
-              expect(event.system.at(-1)).toBe("first system")
-              event.system.push("second system")
-            })
-            yield* host.session.params((event) => {
-              order.push("params:second")
-              expect(event.temperature).toBe(0.25)
-              expect(event.options.first).toBe(true)
-              event.topP = 0.5
-              event.options.second = true
-            })
-            yield* host.session.headers((event) => {
-              order.push("headers:second")
-              expect(event.headers["x-plugin"]).toBe("first")
-              event.headers["x-plugin"] = "second"
-            })
-          }),
+      yield* plugins.add(PluginV2.ID.make("session-second"), (host) =>
+        Effect.gen(function* () {
+          yield* host.session.messages((event) => {
+            order.push("messages:second")
+            expect(event.messages.at(-1)?.content).toEqual([{ type: "text", text: "first message" }])
+            event.messages.push({ role: "user", content: [{ type: "text", text: "second message" }] })
+          })
+          yield* host.session.system((event) => {
+            order.push("system:second")
+            expect(event.system.at(-1)).toBe("first system")
+            event.system.push("second system")
+          })
+          yield* host.session.params((event) => {
+            order.push("params:second")
+            expect(event.temperature).toBe(0.25)
+            expect(event.options.first).toBe(true)
+            event.topP = 0.5
+            event.options.second = true
+          })
+          yield* host.session.headers((event) => {
+            order.push("headers:second")
+            expect(event.headers["x-plugin"]).toBe("first")
+            event.headers["x-plugin"] = "second"
+          })
+        }),
       )
 
       const output = yield* transform()
@@ -119,10 +137,7 @@ describe("SessionPlugin", () => {
         [{ type: "text", text: "first message" }],
         [{ type: "text", text: "second message" }],
       ])
-      expect(output.system.map((part) => part.text)).toEqual([
-        "base",
-        "context\nfirst system\nsecond system",
-      ])
+      expect(output.system.map((part) => part.text)).toEqual(["base", "context\nfirst system\nsecond system"])
       expect(output.generation).toMatchObject({ maxTokens: 200, temperature: 0.25, topP: 0.5, topK: 42 })
       expect(output.providerOptions).toEqual({
         openai: {

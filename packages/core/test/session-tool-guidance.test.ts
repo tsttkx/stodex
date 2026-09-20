@@ -33,6 +33,16 @@ test("guidance never advertises absent task or question tools", () => {
   expect(ToolGuidance.render([{ name: "TaskCreate" }, { name: "TaskUpdate" }])).toContain("TaskUpdate")
 })
 
+test("file mutation guidance requires durable batches for large deliverables", () => {
+  for (const name of ["edit", "write", "apply_patch"]) {
+    const guidance = ToolGuidance.render([{ name }])
+    expect(guidance).toContain("small coherent batches")
+    expect(guidance).toContain("do not place the entire deliverable in one oversized tool call")
+    expect(guidance).toContain("Verify each completed batch")
+  }
+  expect(ToolGuidance.render([{ name: "read" }])).not.toContain("oversized tool call")
+})
+
 test("non-Anthropic requests receive deferred builtins directly", () => {
   const tools = ["ToolSearch", "todowrite", "question"].map(
     (name) =>

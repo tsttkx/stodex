@@ -11,6 +11,9 @@ export function render(tools: ReadonlyArray<{ readonly name: string }>, deferred
     names.has("grep") ? "To search file contents, use grep." : undefined,
     names.has("edit") ? "To replace specific text in a file, use edit." : undefined,
     names.has("write") ? "To create files, use write." : undefined,
+    names.has("edit") || names.has("write") || names.has("apply_patch")
+      ? "For large or multi-file deliverables, persist work in small coherent batches that can be independently resumed and verified. Complete each write, edit, or patch call before starting the next batch; do not place the entire deliverable in one oversized tool call. Verify each completed batch before continuing so a stream interruption cannot discard all progress."
+      : undefined,
     names.has("bash")
       ? "Prefer the dedicated tools above for their supported operations. Reserve bash for system commands and terminal operations that require shell execution."
       : undefined,

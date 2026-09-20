@@ -2,6 +2,18 @@ import { describe, expect, test } from "bun:test"
 import { createScopedCache } from "./scoped-cache"
 
 describe("createScopedCache", () => {
+  test("evicts an empty key at the entry limit", () => {
+    const disposed: string[] = []
+    const cache = createScopedCache((key) => ({ key }), {
+      maxEntries: 1,
+      dispose: (value) => disposed.push(value.key),
+    })
+    cache.get("")
+    cache.get("second")
+    expect(cache.peek("")).toBeUndefined()
+    expect(disposed).toEqual([""])
+  })
+
   test("evicts least-recently-used entry when max is reached", () => {
     const disposed: string[] = []
     const cache = createScopedCache((key) => ({ key }), {

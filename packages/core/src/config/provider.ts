@@ -51,7 +51,7 @@ class Model extends Schema.Class<Model>("ConfigV2.Model")({
   api: ModelApi.pipe(Schema.optional),
   capabilities: Schema.Struct({
     tools: ModelV2.Capabilities.fields.tools.pipe(Schema.optional),
-    reasoning: ModelV2.Capabilities.fields.reasoning,
+    reasoning: ModelV2.Capabilities.fields.reasoning.pipe(Schema.optional),
     input: ModelV2.Capabilities.fields.input.pipe(Schema.optional),
     output: ModelV2.Capabilities.fields.output.pipe(Schema.optional),
   }).pipe(Schema.optional),

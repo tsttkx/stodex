@@ -19,6 +19,15 @@ describe("file path helpers", () => {
     expect(path.normalize("C:/repo/src/app.ts")).toBe("src/app.ts")
     expect(path.normalize("file://C:/repo/src/app.ts")).toBe("src/app.ts")
     expect(path.normalize("c:\\repo\\src\\app.ts")).toBe("src\\app.ts")
+    expect(path.normalize("file:///C:/repo/src/app.ts")).toBe("src/app.ts")
+  })
+
+  test("preserves literal filename punctuation while decoding file URL escapes", () => {
+    const path = createPathHelpers(() => "/repo")
+    for (const name of ["file#name.txt", "file?name.txt", "file%23name.txt"]) {
+      expect(path.normalize(`/repo/${name}`)).toBe(name)
+      expect(path.pathFromTab(path.tab(name))).toBe(name)
+    }
   })
 
   test("keeps query/hash stripping behavior stable", () => {
@@ -31,6 +40,8 @@ describe("file path helpers", () => {
     expect(unquoteGitPath('"a/\\303\\251.txt"')).toBe("a/\u00e9.txt")
     expect(unquoteGitPath('"plain\\nname"')).toBe("plain\nname")
     expect(unquoteGitPath("a/b/c.ts")).toBe("a/b/c.ts")
+    expect(unquoteGitPath('"文档/😀\\tname.txt"')).toBe("文档/😀\tname.txt")
+    expect(unquoteGitPath('"文档/\\303\\251.txt"')).toBe("文档/é.txt")
   })
 })
 

@@ -103,7 +103,9 @@ export function formatCatalogLabName(lab: string) {
     zhipu: "Zhipu",
     zhipuai: "Zhipu",
   }
-  return known[catalogSlug(lab)] ?? lab.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  return Object.hasOwn(known, catalogSlug(lab))
+    ? known[catalogSlug(lab)]
+    : lab.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
 export function catalogSlug(value: string) {
@@ -140,7 +142,7 @@ function buildModelCatalog(payload: unknown, pricingPayload?: unknown, labPayloa
           models: [...(result[model.lab]?.models ?? []), model],
         }
         return result
-      }, {}),
+      }, Object.create(null)),
     ).toSorted((a, b) => a.name.localeCompare(b.name)),
   }
 }
@@ -351,7 +353,7 @@ function catalogLabSlug(value: string) {
     zhipu: "zhipuai",
     zai: "zhipuai",
   }
-  return aliases[slug] ?? slug
+  return Object.hasOwn(aliases, slug) ? aliases[slug] : slug
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

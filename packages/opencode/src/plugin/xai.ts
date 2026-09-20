@@ -299,10 +299,15 @@ interface PendingOAuth {
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
+let oauthServerReady: Promise<void> | undefined
+let oauthState: string | undefined
 let pendingOAuth: PendingOAuth | undefined
 
 async function startOAuthServer(): Promise<{ port: number; redirectUri: string }> {
-  if (oauthServer) return { port: OAUTH_PORT, redirectUri: REDIRECT_URI }
+  if (oauthServer) {
+    await oauthServerReady
+    return { port: OAUTH_PORT, redirectUri: REDIRECT_URI }
+  }
 
   const server = createServer((req, res) => {
     const reqUrl = req.url || "/"
@@ -330,6 +335,13 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
       const error = url.searchParams.get("error")
       const errorDescription = url.searchParams.get("error_description")
 
+      if (!pendingOAuth || state !== pendingOAuth.state) {
+        const errorMsg = "Invalid state - potential CSRF attack"
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
+        res.end(OauthCallbackPage.error(errorMsg, { provider: "xAI" }))
+        return
+      }
+
       if (error) {
         const errorMsg = errorDescription || error
         pendingOAuth?.reject(new Error(errorMsg))
@@ -341,15 +353,6 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
 
       if (!code) {
         const errorMsg = "Missing authorization code"
-        pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
-        res.writeHead(400, { "Content-Type": "text/html" })
-        res.end(OauthCallbackPage.error(errorMsg, { provider: "xAI" }))
-        return
-      }
-
-      if (!pendingOAuth || state !== pendingOAuth.state) {
-        const errorMsg = "Invalid state - potential CSRF attack"
         pendingOAuth?.reject(new Error(errorMsg))
         pendingOAuth = undefined
         res.writeHead(400, { "Content-Type": "text/html" })
@@ -381,27 +384,19 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
     res.end("Not found")
   })
 
-  // listen() failures (e.g. EADDRINUSE because Grok-CLI is bound to the same
-  // pinned port) must clear `oauthServer` and remove our error listener,
-  // otherwise the next startOAuthServer() short-circuits on the truthy check
-  // and returns a redirect_uri pointing at nothing.
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error) => {
-      oauthServer = undefined
-      reject(err)
-    }
-    server.once("error", onError)
+  oauthServer = server
+  oauthServerReady = new Promise<void>((resolve, reject) => {
+    server.on("error", reject)
     server.listen(OAUTH_PORT, OAUTH_HOST, () => {
-      server.removeListener("error", onError)
-      // After listen() succeeds, install a permanent log-only listener so
-      // that subsequent server errors (e.g. accept() failures, socket-level
-      // errors) don't trip Node's default "unhandled error event = throw"
-      // behavior and crash the entire opencode process. Matches the silent-
-      // swallow behavior the Codex plugin gets from its permanent
-      // `oauthServer!.on("error", reject)`.
       resolve()
     })
-    oauthServer = server
+  })
+  await oauthServerReady.catch((error) => {
+    if (oauthServer === server) {
+      oauthServer = undefined
+      oauthServerReady = undefined
+    }
+    throw error
   })
 
   return { port: OAUTH_PORT, redirectUri: REDIRECT_URI }
@@ -411,6 +406,8 @@ function stopOAuthServer() {
   if (oauthServer) {
     oauthServer.close()
     oauthServer = undefined
+    oauthServerReady = undefined
+    oauthState = undefined
   }
 }
 
@@ -423,13 +420,12 @@ function waitForOAuthCallback(pkce: PkceCodes, state: string): Promise<TokenResp
     pendingOAuth.reject(new Error("Superseded by a newer xAI authorize request"))
     pendingOAuth = undefined
   }
+  oauthState = state
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => {
-        if (pendingOAuth) {
-          pendingOAuth = undefined
-          reject(new Error("OAuth callback timeout - authorization took too long"))
-        }
+        if (pendingOAuth?.state === state) pendingOAuth = undefined
+        reject(new Error("OAuth callback timeout - authorization took too long"))
       },
       5 * 60 * 1000,
     )
@@ -559,6 +555,8 @@ export async function XaiAuthPlugin(input: PluginInput, options: XaiAuthPluginOp
             const authUrl = buildAuthorizeUrl(pkce, state, nonce, options)
 
             const callbackPromise = waitForOAuthCallback(pkce, state)
+            // The UI may request a replacement before invoking this attempt's callback.
+            void callbackPromise.catch(() => {})
 
             return {
               url: authUrl,
@@ -576,7 +574,7 @@ export async function XaiAuthPlugin(input: PluginInput, options: XaiAuthPluginOp
                 } catch (err) {
                   return { type: "failed" as const }
                 } finally {
-                  stopOAuthServer()
+                  if (oauthState === state) stopOAuthServer()
                 }
               },
             }

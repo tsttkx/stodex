@@ -147,6 +147,7 @@ describe("ACP service sessions", () => {
     options?: {
       abort?: (input: { sessionID: string }) => Promise<{ data: boolean }>
       prompt?: (input: unknown) => Promise<{ data: { info: ReturnType<typeof assistantInfo> } }>
+      sessionUpdate?: (update: SessionNotification) => Promise<void>
     },
   ) => {
     const updates: SessionNotification[] = []
@@ -247,10 +248,12 @@ describe("ACP service sessions", () => {
       },
     } as unknown as OpencodeClient
     const connection = {
-      sessionUpdate: (update: SessionNotification) => {
-        updates.push(update)
-        return Promise.resolve()
-      },
+      sessionUpdate:
+        options?.sessionUpdate ??
+        ((update: SessionNotification) => {
+          updates.push(update)
+          return Promise.resolve()
+        }),
     } as Pick<AgentSideConnection, "sessionUpdate">
     const usage = UsageService.Service.of({
       buildUsage: UsageService.buildUsage,
@@ -265,6 +268,7 @@ describe("ACP service sessions", () => {
 
     return {
       service: ACPService.make({ sdk, connection, usage }),
+      sessions,
       updates,
       mcpAdds,
       aborts,
@@ -275,6 +279,20 @@ describe("ACP service sessions", () => {
       usageUpdates,
     }
   }
+
+  it("handles command-list notification rejection after the client disconnects", async () => {
+    const sent = Promise.withResolvers<void>()
+    const harness = makeService([], {
+      sessionUpdate: async () => {
+        sent.resolve()
+        throw new Error("client disconnected")
+      },
+    })
+    const session = await Effect.runPromise(harness.service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    await sent.promise
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(session.sessionId).toBe("ses_new")
+  })
 
   it("creates a backed session with config options and command update", async () => {
     const { service, updates, mcpAdds } = makeService()
@@ -361,6 +379,21 @@ describe("ACP service sessions", () => {
     ])
   })
 
+  it("does not lose sessions sharing the page boundary timestamp", async () => {
+    const harness = makeService()
+    harness.sessions.forEach((session) => {
+      session.time.updated = 10
+    })
+    const first = await Effect.runPromise(harness.service.listSessions({}))
+    expect(first.sessions).toHaveLength(100)
+    const boundary = harness.sessions.findIndex((session) => session.id === first.sessions.at(-1)?.sessionId)
+    harness.sessions.splice(boundary, 1)
+    const second = await Effect.runPromise(harness.service.listSessions({ cursor: first.nextCursor }))
+    expect(second.sessions).toHaveLength(2)
+    expect(new Set([...first.sessions, ...second.sessions].map((session) => session.sessionId)).size).toBe(102)
+    expect(second.nextCursor).toBeUndefined()
+  })
+
   it("lists sessions sorted by updated time with cursor support", async () => {
     const { service } = makeService()
     const first = await Effect.runPromise(service.listSessions({ cwd: "/workspace" }))
@@ -390,8 +423,9 @@ describe("ACP service sessions", () => {
     expect(first.sessions).toHaveLength(100)
     expect(first.sessions[0]?.sessionId).toBe("ses_102")
     expect(first.sessions.at(-1)?.sessionId).toBe("ses_3")
-    expect(first.nextCursor).toBe("3")
+    expect(first.nextCursor).toBe("3:ses_3")
     expect(second.sessions.map((session) => session.sessionId)).toEqual(["ses_2", "ses_1"])
+    expect((await Effect.runPromise(service.listSessions({ cursor: "3" }))).sessions).toEqual(second.sessions)
   })
 
   it("resumes a session and stores restored state without replaying transcript chunks", async () => {
@@ -778,6 +812,23 @@ describe("ACP service sessions", () => {
     )
     expect(results.map((error) => error.code)).toEqual([-32602, -32602, -32602, -32602])
   })
+
+  for (const value of ["test/constructor", "test/toString", "constructor/missing", "test/test-model/constructor"]) {
+    it(`rejects inherited model or effort entries: ${value}`, async () => {
+      const harness = makeService()
+      const session = await Effect.runPromise(harness.service.newSession({ cwd: "/workspace", mcpServers: [] }))
+      const result = await Effect.runPromise(
+        harness.service
+          .setSessionConfigOption({
+            sessionId: session.sessionId,
+            configId: "model",
+            value,
+          })
+          .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+      )
+      expect(result.code).toBe(-32602)
+    })
+  }
 
   it("does not refetch providers modes or commands when switching effort from session snapshot", async () => {
     const calls = {

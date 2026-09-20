@@ -54,6 +54,9 @@ export function WorkflowStatusRows({
               {task.tokenCount
                 ? ` · ↓ ${task.tokenCount >= 1000 ? `${(task.tokenCount / 1000).toFixed(1)}k` : task.tokenCount} tokens`
                 : ""}
+              {selectedID === task.id && ["running", "paused", "permission"].includes(task.status)
+                ? " · x to stop"
+                : ""}
             </Text>
           </Box>
         </Box>

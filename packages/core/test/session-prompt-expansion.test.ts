@@ -69,6 +69,12 @@ describe("Claude prompt expansion", () => {
     expect(substituteArguments("Keep $ARGUMENTS", undefined)).toBe("Keep $ARGUMENTS")
   })
 
+  test("command arguments are inserted literally and never expanded a second time", () => {
+    expect(substituteArguments("Review $ARGUMENTS", "$&")).toBe("Review $&")
+    expect(substituteArguments("First=$ARGUMENTS[0], Second=$1", "'$1' second")).toBe("First=$1, Second=second")
+    expect(substituteArguments("$ARGUMENTS", "$ARGUMENTS")).toBe("$ARGUMENTS")
+  })
+
   test("resolves configured reference aliases without allowing path escape", () => {
     const referencePath = AbsolutePath.make(path.resolve("references/docs"))
     const docs = new Reference.Info({
@@ -144,6 +150,8 @@ describe("Claude prompt expansion", () => {
         const prompt = yield* resolve(
           {
             text: "/inspect carefully",
+            additionalDirectories: [tmp.path],
+            additionalDirectoryInstructions: true,
             files: [{ uri: pathToFileURL(`${tmp.path}/explicit.txt`).href, description: "Explicit context" }],
           },
           {
@@ -164,6 +172,8 @@ describe("Claude prompt expansion", () => {
       }).pipe(Effect.scoped, Effect.provide(layer)),
     )
     const prompt = result.prompt
+    expect(prompt.additionalDirectories).toEqual([tmp.path])
+    expect(prompt.additionalDirectoryInstructions).toBe(true)
     const contents = prompt.files?.map((file) =>
       Buffer.from(file.uri.slice(file.uri.indexOf(",") + 1), "base64").toString("utf8"),
     )
@@ -442,6 +452,44 @@ describe("Claude prompt expansion", () => {
       ),
     })
   })
+
+  test.skipIf(!Bun.which("pdfinfo"))("reads PDF page counts while draining metadata larger than the pipe buffer", async () => {
+    await using tmp = await tmpdir()
+    const chunks = ["%PDF-1.4\n"]
+    const offsets = [0]
+    for (const object of [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+      `<< /Title (${"metadata".repeat(256 * 1024)}) >>`,
+    ]) {
+      offsets.push(Buffer.byteLength(chunks.join("")))
+      chunks.push(`${offsets.length - 1} 0 obj\n${object}\nendobj\n`)
+    }
+    const xref = Buffer.byteLength(chunks.join(""))
+    chunks.push(`xref\n0 5\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size 5 /Root 1 0 R /Info 4 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
+    await Bun.write(path.join(tmp.path, "metadata.pdf"), chunks.join(""))
+    const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+    const layer = LayerNode.compile(LayerNode.group([
+      LayerNodePlatform.filesystem, LayerNodePlatform.httpClient, FSUtil.node, AgentV2.node,
+      CommandV2.node, Location.node, LocationMutation.node, MCPResource.node, Reference.node,
+    ]), [
+      [Location.node, Layer.succeed(Location.Service, Location.Service.of(location(ref)))],
+      [MCPResource.node, Layer.succeed(MCPResource.Service, MCPResource.Service.of({
+        list: () => Effect.succeed([]), read: () => Effect.succeed(undefined),
+      }))],
+    ])
+    const prompt = await Effect.runPromise(Effect.gen(function* () {
+      const filesystem = yield* FSUtil.Service
+      const http = yield* HttpClient.HttpClient
+      return yield* resolve({ text: "Inspect @metadata.pdf" }, {
+        filesystem, http, permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      })
+    }).pipe(Effect.scoped, Effect.provide(layer)))
+    expect(prompt.files).toHaveLength(1)
+    expect(prompt.files?.[0]?.mime).toBe("application/pdf")
+    expect(prompt.files?.[0]?.uri).toStartWith("data:application/pdf;base64,")
+  }, 30_000)
 
   test("materializes remote attachments before provider lowering", async () => {
     await using tmp = await tmpdir()

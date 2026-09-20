@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { detectTerminal } from "./claude-ide"
+import type { ParseError } from "jsonc-parser"
 
 type TerminalSetupOptions = {
   terminal?: string | null
@@ -164,20 +165,11 @@ async function installBindingsForZed(home: string) {
   if (existing.exists && !(await backup(keymapPath))) {
     return `Error backing up existing Zed keymap. Bailing out.\nSee ${keymapPath}\n`
   }
-  const parsed = (() => {
-    try {
-      const value: unknown = JSON.parse(existing.content)
-      return Array.isArray(value) ? value : []
-    } catch {
-      return []
-    }
-  })()
   await writeFile(
     keymapPath,
-    `${JSON.stringify([
-      ...parsed,
-      { context: "Terminal", bindings: { "shift-enter": ["terminal::SendText", "\u001b\r"] } },
-    ], null, 2)}\n`,
+    await addItemToJSONCArray(existing.content, {
+      context: "Terminal", bindings: { "shift-enter": ["terminal::SendText", "\u001b\r"] },
+    }),
     "utf8",
   )
   return `Installed Zed Shift+Enter key binding\nSee ${keymapPath}\n`
@@ -186,8 +178,9 @@ async function installBindingsForZed(home: string) {
 async function addItemToJSONCArray(content: string, item: unknown) {
   const { applyEdits, modify, parse } = await import("jsonc-parser")
   const clean = content.replace(/^\uFEFF/, "")
-  const parsed = parse(clean)
-  if (!Array.isArray(parsed)) return JSON.stringify([item], null, 4)
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(clean, errors, { allowTrailingComma: true })
+  if (errors.length > 0 || !Array.isArray(parsed)) throw new Error("Keybindings must be a valid JSONC array; existing configuration was not changed")
   const edits = modify(clean, [parsed.length], item, {
     formattingOptions: { insertSpaces: true, tabSize: 4 },
     isArrayInsertion: true,

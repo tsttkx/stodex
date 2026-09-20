@@ -42,6 +42,38 @@ async function pull(skills: unknown[], files: Record<string, string> = {}, cache
 }
 
 describe("SkillDiscovery.pull", () => {
+  test.each([".. ", "deploy.", "deploy "])(
+    "rejects Windows-normalized skill name %j before downloading",
+    async (name) => {
+      const result = await pull([{ name, files: ["SKILL.md"] }], {
+        [`${base}${encodeURIComponent(name)}/SKILL.md`]: "# Invalid name",
+      })
+      try {
+        expect(result.directories).toEqual([])
+        expect(result.requests).toEqual([`${base}index.json`])
+        expect(await fs.readdir(result.tmp.path)).toEqual([])
+      } finally {
+        await result.tmp[Symbol.asyncDispose]()
+      }
+    },
+  )
+
+  test.each(["references/.. /outside.md", "references/name./guide.md", "references/name:stream"])(
+    "rejects Windows-normalized file path %j before downloading",
+    async (file) => {
+      const result = await pull([{ name: "deploy", files: ["SKILL.md", file] }], {
+        [`${base}deploy/SKILL.md`]: "# Invalid path",
+      })
+      try {
+        expect(result.directories).toEqual([])
+        expect(result.requests).toEqual([`${base}index.json`])
+        expect(await fs.readdir(result.tmp.path)).toEqual([])
+      } finally {
+        await result.tmp[Symbol.asyncDispose]()
+      }
+    },
+  )
+
   test("rejects skill name traversal without fetching files", async () => {
     const result = await pull([{ name: "../outside", files: ["SKILL.md"] }])
     try {

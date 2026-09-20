@@ -127,6 +127,27 @@ const connection = (updates: SessionNotification[]) => ({
 })
 
 describe("acp usage", () => {
+  test("unknown prototype-named providers and models have no context limit", () => {
+    expect(
+      UsageService.findContextLimit(providers(), ProviderV2.ID.make("constructor"), ModelV2.ID.make("missing")),
+    ).toBeUndefined()
+    expect(
+      UsageService.findContextLimit(providers(), ProviderV2.ID.make("anthropic"), ModelV2.ID.make("constructor")),
+    ).toBeUndefined()
+  })
+
+  it.effect("SDK message failures are recoverable failures instead of defects", () => {
+    const loader = UsageService.messageLoaderFromSDK({
+      session: { messages: () => Promise.reject(new Error("message transport failed")) },
+    })
+    return Effect.gen(function* () {
+      const result = yield* loader
+        .messages({ sessionID: "ses_failed", directory: "/workspace" })
+        .pipe(Effect.catch(() => Effect.succeed("recovered")))
+      expect(result).toBe("recovered")
+    })
+  })
+
   test("builds ACP Usage from assistant token shape", () => {
     expect(
       UsageService.buildUsage({
@@ -168,12 +189,31 @@ describe("acp usage", () => {
 
   test("finds the latest assistant message", () => {
     expect(
-      UsageService.latestAssistantMessage([assistant({ cost: 1, modelID: "older" }), user(), assistant({ cost: 2 })]),
+      UsageService.latestAssistantMessage([
+        assistant({ cost: 1, modelID: "older", usageKnown: true }),
+        user(),
+        assistant({ cost: 2, usageKnown: false, tokens: {
+          input: 900_000,
+          output: 800_000,
+          reasoning: 700_000,
+          cache: { read: 600_000, write: 500_000 },
+        } }),
+      ]),
+    ).toMatchObject({ cost: 1 })
+    expect(
+      UsageService.latestAssistantMessage([assistant({ cost: 1 }), assistant({ cost: 2, usageKnown: true, tokens: {
+        input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 },
+      } })]),
     ).toMatchObject({ cost: 2 })
   })
 
-  test("calculates total session cost from assistant messages", () => {
-    expect(UsageService.totalSessionCost([assistant({ cost: 1.25 }), user(), assistant({ cost: 2.5 })])).toBe(3.75)
+  test("calculates total session cost without explicitly unknown values", () => {
+    expect(UsageService.totalSessionCost([
+      assistant({ cost: 1.25, costKnown: true }),
+      user(),
+      assistant({ cost: 2.5 }),
+      assistant({ cost: 999, costKnown: false }),
+    ])).toBe(3.75)
   })
 
   it.effect("loads context limits from providers and caches by directory/provider/model", () => {
@@ -232,14 +272,27 @@ describe("acp usage", () => {
       Effect.provide(
         fakeLayer({
           messages: Effect.succeed([
-            assistant({ cost: 1 }),
+            assistant({ cost: 1, usageKnown: true, costKnown: true }),
             assistant({
               cost: 2,
+              usageKnown: true,
+              costKnown: true,
               tokens: {
                 input: 10,
                 output: 20,
                 reasoning: 0,
                 cache: { read: 5, write: 0 },
+              },
+            }),
+            assistant({
+              cost: 999,
+              usageKnown: false,
+              costKnown: false,
+              tokens: {
+                input: 900_000,
+                output: 800_000,
+                reasoning: 700_000,
+                cache: { read: 600_000, write: 500_000 },
               },
             }),
           ]),

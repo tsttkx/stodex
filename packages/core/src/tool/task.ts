@@ -31,7 +31,8 @@ export const Input = Schema.Struct({
       "Agent type, such as explore, plan, general, or a configured custom agent; defaults to general. In ordinary conversations, use fork to inherit the parent's full conversation history, role, model, and tools instead of starting fresh.",
   }),
   run_in_background: Schema.Boolean.pipe(Schema.optional).annotate({
-    description: "Set to true to run this agent in the background. You will be notified when it completes.",
+    description:
+      "Set to true to run this agent in the background. Use the exact field name run_in_background; background is not a supported alias. You will be notified when it completes.",
   }),
   model: Schema.String.pipe(Schema.optional).annotate({
     description:
@@ -44,7 +45,7 @@ export const Input = Schema.Struct({
 }).annotate({
   parseOptions: { onExcessProperty: "error" },
   messageUnexpectedKey:
-    "Unsupported Task parameter. Task creates new agents and does not support task_id or resume. To continue a previously spawned agent, use SendMessage with the agent's ID or name as the to field.",
+    "Unsupported Task parameter. To create a background agent, use run_in_background (not background). Task creates new agents only and does not accept task_id or resume. To continue an existing agent, use SendMessage with the agent's ID or name as the to field.",
 })
 const Usage = Schema.Struct({
   input_tokens: Schema.Number,
@@ -113,9 +114,11 @@ In ordinary conversations, agents (or general when subagent_type is omitted) sta
 Usage notes:
 - Always include a short description (3-5 words) summarizing what the agent will do.
 - When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
+- Give the agent a complete, direct assignment and tell it to execute immediately. A spawned agent cannot ask the user for confirmation; it must not spend its final response proposing a plan or asking whether it should begin.
 - You can optionally run agents in the background using the run_in_background parameter. When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.
 - Foreground vs background: Run agents in the background by default. Use foreground when you need the agent's results before you can proceed — e.g., research agents whose findings inform your next steps. Use background when you have independent work to do in parallel.
 - To continue a previously spawned agent, use SendMessage with the agent's ID or name as the to field. The agent resumes with its full context preserved. Task does not accept task_id or resume parameters.
+- Task accepts run_in_background, never background. TaskStop accepts task_id; Task does not.
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.).`,
     searchHint: "delegate work to a subagent",
     input: Input,
@@ -137,8 +140,8 @@ Usage notes:
           type: "text" as const,
           text:
             output.ordinary || output.teammate
-              ? `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Continue with other work or respond to the user instead.`
-              : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
+              ? `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent, or TaskStop with task_id: '${output.agentId}' to stop it.)\nThe agent is working in the background. You will be notified automatically when it completes.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Continue with other work or respond to the user instead.`
+              : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent, or TaskStop with task_id: '${output.agentId}' to stop it.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
         },
       ]
     },

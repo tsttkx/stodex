@@ -252,7 +252,7 @@ export interface Interface {
   readonly clearCompletedTasks: (sessionID: SessionSchema.ID, listID: string) => Effect.Effect<boolean, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  readonly interrupt: (sessionID: SessionSchema.ID, inputIDs?: ReadonlyArray<SessionMessage.ID>) => Effect.Effect<ReadonlyArray<SessionMessage.ID>>
   /** Explicit interactive attachment; never executes saved input. */
   readonly openRuntime: (
     sessionID: SessionSchema.ID,
@@ -317,6 +317,31 @@ const layer = Layer.effect(
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
     const shellMutex = KeyedMutex.makeUnsafe<EventV2.ID>()
     const runtimeMutex = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+    const cancelBackgroundJobs = Effect.fn("V2Session.cancelBackgroundJobs")(function* (
+      sessionID: SessionSchema.ID,
+    ) {
+      const jobs = yield* background.list()
+      const descendants = new Set<string>([sessionID])
+      const selected = new Set<string>()
+      const collect = (): BackgroundJob.Info[] => {
+        const batch = jobs.filter((job) => {
+          if (job.status !== "running" || selected.has(job.id)) return false
+          if (descendants.has(job.id)) return true
+          if (typeof job.metadata?.sessionId === "string" && descendants.has(job.metadata.sessionId)) return true
+          return typeof job.metadata?.parentSessionId === "string" && descendants.has(job.metadata.parentSessionId)
+        })
+        batch.forEach((job) => {
+          selected.add(job.id)
+          descendants.add(job.id)
+          if (typeof job.metadata?.sessionId === "string") descendants.add(job.metadata.sessionId)
+        })
+        return batch.length === 0 ? [] : [...batch, ...collect()]
+      }
+      yield* Effect.forEach(collect(), (job) => background.cancel(job.id), {
+        concurrency: "unbounded",
+        discard: true,
+      })
+    })
     const decode = (row: typeof SessionMessageTable.$inferSelect) =>
       decodeMessage({ ...row.data, id: row.id, type: row.type }).pipe(
         Effect.mapError(
@@ -827,13 +852,15 @@ ${input.question}`,
             yield* crossSession.close(sessionID)
             if (!team) {
               yield* result.interrupt(sessionID)
-        yield* execution.wait(sessionID)
+              yield* execution.wait(sessionID)
             }
             const cleared = yield* teams.clearSessionRuntime(sessionID, (current) =>
               Effect.uninterruptible(
                 Effect.gen(function* () {
-                  yield* result.interrupt(sessionID)
-        yield* execution.wait(sessionID)
+                  // Closing a Team owns its members, not independent Workflow jobs on the same host.
+                  if ((yield* execution.active).has(sessionID)) yield* goals.command(sessionID, { arguments: "pause" })
+                  yield* execution.interrupt(sessionID)
+                  yield* execution.wait(sessionID)
                   const jobs = (yield* background.list()).filter(
                     (job) => job.metadata?.teamTask === true && job.metadata?.parentSessionId === sessionID,
                   )
@@ -887,23 +914,14 @@ ${input.question}`,
         yield* result.get(sessionID)
         yield* execution.resume(sessionID)
       }),
-      interrupt: Effect.fn("V2Session.interrupt")(function* (sessionID) {
+      interrupt: Effect.fn("V2Session.interrupt")(function* (sessionID, inputIDs = []) {
         if ((yield* execution.active).has(sessionID)) yield* goals.command(sessionID, { arguments: "pause" })
-        yield* Effect.uninterruptible(
+        return yield* Effect.uninterruptible(
           Effect.gen(function* () {
+            const cancelled = yield* SessionInput.cancelPendingInteractive(database.db, events, sessionID, inputIDs)
             yield* execution.interrupt(sessionID)
-            const jobs = yield* background.list()
-            yield* Effect.forEach(
-              jobs.filter(
-                (job) =>
-                  job.status === "running" &&
-                  (job.id === sessionID ||
-                    job.metadata?.sessionId === sessionID ||
-                    job.metadata?.parentSessionId === sessionID),
-              ),
-              (job) => background.cancel(job.id),
-              { concurrency: "unbounded", discard: true },
-            )
+            yield* cancelBackgroundJobs(sessionID)
+            return cancelled
           }),
         )
       }),

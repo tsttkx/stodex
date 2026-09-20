@@ -37,8 +37,13 @@ test('FileJournalStore append → read preserves order, truncate clears', async 
     expect(got).toHaveLength(2)
     expect(got[0]!.key).toBe('k1')
     expect(got[1]!.result.kind).toBe('dead')
+    const artifacts = ['script.js', 'source.sha256', 'state.json']
+    await Promise.all(artifacts.map((name) => Bun.write(join(dir, 'run-1', name), `saved:${name}`)))
     await store.truncate('run-1')
     expect(await store.read('run-1')).toEqual([])
+    expect(await Promise.all(artifacts.map((name) => Bun.file(join(dir, 'run-1', name)).text())))
+      .toEqual(artifacts.map((name) => `saved:${name}`))
+    await store.truncate('never-existed')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -69,6 +74,26 @@ test('FileJournalStore read sorts by seq — resume stable when parallel complet
     const got = await store.read('r1')
     expect(got.map(e => e.key)).toEqual(['first', 'mid', 'late'])
     expect(got.map(e => e.seq)).toEqual([0, 1, 2])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('retry replacements supersede legacy entries without sequence numbers', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-journal-legacy-'))
+  try {
+    const store = createFileJournalStore(dir)
+    await Bun.write(join(dir, 'legacy', 'journal.jsonl'), [
+      { key: 'retry', result: { kind: 'dead', usage: { outputTokens: 2 } } },
+      { key: 'cached', result: { kind: 'ok', output: 'saved', usage: { outputTokens: 1 } } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+    await store.append('legacy', {
+      key: 'retry', seq: 0, result: { kind: 'ok', output: 'recovered', usage: { outputTokens: 3 } },
+    })
+    const entries = await store.read('legacy')
+    expect(entries).toHaveLength(2)
+    expect(entries.map((entry) => entry.seq)).toEqual([0, 1])
+    expect(entries.map((entry) => entry.result.kind)).toEqual(['ok', 'ok'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -107,6 +132,46 @@ test('FileJournalStore read for non-existent run → []', async () => {
   try {
     const store = createFileJournalStore(dir)
     expect(await store.read('never-existed')).toEqual([])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('checkpoint serializes with pending replacements and retains discarded spend across reloads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-checkpoint-'))
+  try {
+    const store = createFileJournalStore(dir)
+    const prefix = { key: 'prefix', seq: 0, result: { kind: 'dead' as const, usage: { outputTokens: 2 } } }
+    await store.append('run', prefix)
+    await store.append('run', { key: 'discarded', seq: 1, result: { kind: 'ok', output: 'old', usage: { outputTokens: 4 } } })
+    const replacement = { ...prefix, result: { kind: 'ok' as const, output: 'recovered', usage: { outputTokens: 3 } } }
+    const pending = store.append('run', replacement)
+    // The retained prefix was read before the successful retry finished writing.
+    await store.truncate('run', [prefix])
+    await pending
+    const reloaded = createFileJournalStore(dir)
+    expect(await reloaded.read('run')).toEqual([replacement])
+    expect(await reloaded.readOutputTokens('run')).toBe(7)
+    await reloaded.append('run', { key: 'new', seq: 1, result: { kind: 'ok', output: 'new', usage: { outputTokens: 1 } } })
+    await reloaded.truncate('run', [replacement])
+    expect(await createFileJournalStore(dir).readOutputTokens('run')).toBe(8)
+    await reloaded.truncate('run')
+    expect(await reloaded.read('run')).toEqual([])
+    expect(await reloaded.readOutputTokens('run')).toBe(8)
+    await reloaded.truncate('run')
+    expect(await reloaded.readOutputTokens('run')).toBe(8)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('corrupt accounting fails closed instead of granting a fresh run budget', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-corrupt-budget-'))
+  try {
+    const store = createFileJournalStore(dir)
+    await Bun.write(join(dir, 'run', 'journal.jsonl'), '{"type":"checkpoint","discardedOutputTokens":-1,"entries":[]}\n')
+    await expect(store.readOutputTokens('run')).rejects.toThrow('Invalid workflow journal checkpoint')
+    await expect(store.truncate('run')).rejects.toThrow('Invalid workflow journal checkpoint')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -32,34 +32,34 @@ const Context = createContext<ReturnType<typeof init>>()
 function init() {
   const [stack, setStack] = createSignal<Active[]>([])
   const timer = { current: undefined as ReturnType<typeof setTimeout> | undefined }
-  const lock = { value: false }
+  const closing = { current: undefined as Active | undefined }
 
   onCleanup(() => {
-    if (timer.current === undefined) return
-    clearTimeout(timer.current)
+    if (timer.current !== undefined) clearTimeout(timer.current)
     timer.current = undefined
+    closing.current = undefined
+    for (const item of stack()) item.dispose()
   })
+
+  const finishClose = () => {
+    if (timer.current !== undefined) clearTimeout(timer.current)
+    timer.current = undefined
+    const current = closing.current
+    if (!current) return
+    closing.current = undefined
+    current.dispose()
+    setStack((items) => items.filter((item) => item.id !== current.id))
+  }
 
   const close = (id?: string) => {
     const items = stack()
     const current = id ? items.find((item) => item.id === id) : items.at(-1)
-    if (!current || lock.value) return
-    lock.value = true
+    if (!current || closing.current) return
+    closing.current = current
     current.onClose?.()
     current.setClosing(true)
 
-    const closed = current.id
-    if (timer.current !== undefined) {
-      clearTimeout(timer.current)
-      timer.current = undefined
-    }
-
-    timer.current = setTimeout(() => {
-      timer.current = undefined
-      current.dispose()
-      setStack((items) => items.filter((item) => item.id !== closed))
-      lock.value = false
-    }, 100)
+    timer.current = setTimeout(finishClose, 100)
   }
 
   createEffect(() => {
@@ -128,22 +128,14 @@ function init() {
   }
 
   const push = (element: DialogElement, owner: Owner, onClose?: () => void) => {
-    if (timer.current !== undefined) {
-      clearTimeout(timer.current)
-      timer.current = undefined
-    }
-    lock.value = false
+    finishClose()
     mount(element, owner, onClose, stack().length)
   }
 
   const show = (element: DialogElement, owner: Owner, onClose?: () => void) => {
+    finishClose()
     for (const item of stack()) item.dispose()
     setStack([])
-    if (timer.current !== undefined) {
-      clearTimeout(timer.current)
-      timer.current = undefined
-    }
-    lock.value = false
     mount(element, owner, onClose, 0)
   }
 

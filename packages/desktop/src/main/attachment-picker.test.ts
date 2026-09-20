@@ -84,4 +84,20 @@ describe("picked file authorizations", () => {
     await authorizations.read(1, token, "a.txt")
     await expect(authorizations.read(1, token, "b.txt")).rejects.toThrow("budget exceeded")
   })
+
+  test("concurrent reads share one budget and recover after an oversized file", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-budget-"))
+    const files = ["first.txt", "second.txt", "small.txt"].map((name) => join(directory, name))
+    try {
+      await Promise.all(files.map((file, index) => writeFile(file, index === 2 ? "ok" : "123456")))
+      const authorizations = createPickedFileAuthorizations(readAttachment, 10)
+      const token = authorizations.add(1, files)
+      const results = await Promise.allSettled(files.map((file) => authorizations.read(1, token, file)))
+      expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected", "fulfilled"])
+      expect(results.flatMap((result) => result.status === "fulfilled" ? [result.value.byteLength] : [])).toEqual([6, 2])
+      await expect(authorizations.read(1, token, files[0]!)).rejects.toThrow("not selected")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

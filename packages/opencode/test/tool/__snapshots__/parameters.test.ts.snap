@@ -222,6 +222,10 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
                   "description": "Display text (1-5 words, concise)",
                   "type": "string",
                 },
+                "preview": {
+                  "description": "Optional markdown preview rendered while this option is focused",
+                  "type": "string",
+                },
               },
               "required": [
                 "label",
@@ -311,6 +315,10 @@ exports[`tool parameters JSON Schema (wire shape) task 1`] = `
     },
     "description": {
       "description": "A short (3-5 words) description of the task",
+      "type": "string",
+    },
+    "execution_id": {
+      "description": "Required when starting a new Static Workflow coordinator task. Pass the exact execution_id returned by coordinator_execution. Other subagent types must not set this field.",
       "type": "string",
     },
     "prompt": {

@@ -17,6 +17,8 @@ type Summary = typeof Summary.Type
 
 export const applicability = [
   "Choose skills for the current task and stage of work. When you select a skill yourself, use its applicable methods within the user's requested workflow.",
+  "After loading a skill, follow its required sequence, mandatory steps, and hard gates until that skill reaches its stated terminal state. Do not treat required workflow steps as optional guidance, collapse several required stages into one response, or claim the skill was followed after completing only part of it.",
+  "When a loaded skill requires an answer, approval, clarification, or choice from the user, invoke AskUserQuestion when that tool is available instead of writing the question as ordinary assistant text. Ask one question per tool call when the skill requires questions one at a time. Follow an explicit skill instruction that requires a plain-text message for a particular interaction.",
   "User instructions take precedence over skill guidance. Loading a skill does not reset the task to an earlier planning or approval phase. A clear selection or confirmation approves the scope you just presented; do not ask the user to approve that same scope again. When the user has authorized implementation through delivery, continue that work without inserting a skill's design approval checkpoint. Ask only about a genuinely new decision outside the authorized scope or a required input that cannot be resolved from the conversation. Honor an explicit user request to pause for review. Runtime tool permissions remain enforced separately.",
 ].join("\n")
 

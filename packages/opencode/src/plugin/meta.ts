@@ -5,6 +5,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import { Filesystem } from "@/util/filesystem"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { isRecord } from "@/util/record"
 
 import { parsePluginSpecifier, pluginSource } from "./shared"
 
@@ -111,7 +112,8 @@ function fingerprint(value: Core) {
 }
 
 async function read(file: string): Promise<Store> {
-  return Filesystem.readJson<Store>(file).catch(() => ({}) as Store)
+  const data = await Filesystem.readJson<unknown>(file).catch(() => undefined)
+  return Object.assign(Object.create(null) as Store, isRecord(data) ? data : {})
 }
 
 async function row(item: Touch): Promise<Row> {

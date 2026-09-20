@@ -9,6 +9,7 @@ import type * as LSPServer from "./server"
 import { withTimeout } from "../util/timeout"
 import { Filesystem } from "@/util/filesystem"
 import type { InstanceContext } from "@/project/instance-context"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 
 const DIAGNOSTICS_DEBOUNCE_MS = 150
 const DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS = 5_000
@@ -211,7 +212,7 @@ export async function create(input: {
   const initialized = await withTimeout(
     connection.sendRequest<{ capabilities?: ServerCapabilities }>("initialize", {
       rootUri: pathToFileURL(input.root).href,
-      processId: input.server.process.pid,
+      processId: process.pid,
       workspaceFolders: [
         {
           name: "workspace",
@@ -266,6 +267,7 @@ export async function create(input: {
   }
 
   const files: Record<string, { version: number; text: string }> = {}
+  const updates = KeyedMutex.makeUnsafe<string>()
 
   // --- Diagnostic helpers ---
 
@@ -552,72 +554,79 @@ export async function create(input: {
     },
     notify: {
       async open(request: { path: string }) {
-        request.path = Filesystem.normalizePath(
+        const filePath = Filesystem.normalizePath(
           path.isAbsolute(request.path) ? request.path : path.resolve(input.directory, request.path),
         )
-        const text = await Filesystem.readText(request.path)
-        const extension = path.extname(request.path)
-        const languageId = LANGUAGE_EXTENSIONS[extension] ?? "plaintext"
+        return Effect.runPromise(
+          Effect.tryPromise({
+            try: async () => {
+              const text = await Filesystem.readText(filePath)
+              const extension = path.extname(filePath) || path.basename(filePath).toLowerCase()
+              const languageId = Object.hasOwn(LANGUAGE_EXTENSIONS, extension) ? LANGUAGE_EXTENSIONS[extension] : "plaintext"
 
-        const document = files[request.path]
-        if (document !== undefined) {
-          // Do not wipe diagnostics on didChange. Some servers (e.g. clangd) only
-          // re-emit diagnostics when the content actually changes, so clearing
-          // here would lose errors for no-op touchFile calls. Let the server's
-          // next push/pull overwrite naturally.
-          await connection.sendNotification("workspace/didChangeWatchedFiles", {
-            changes: [
-              {
-                uri: pathToFileURL(request.path).href,
-                type: FILE_CHANGE_CHANGED,
-              },
-            ],
-          })
-
-          const next = document.version + 1
-          files[request.path] = { version: next, text }
-          await connection.sendNotification("textDocument/didChange", {
-            textDocument: {
-              uri: pathToFileURL(request.path).href,
-              version: next,
-            },
-            contentChanges:
-              syncKind === TEXT_DOCUMENT_SYNC_INCREMENTAL
-                ? [
+              const document = files[filePath]
+              if (document !== undefined) {
+                // Do not wipe diagnostics on didChange. Some servers (e.g. clangd) only
+                // re-emit diagnostics when the content actually changes, so clearing
+                // here would lose errors for no-op touchFile calls. Let the server's
+                // next push/pull overwrite naturally.
+                await connection.sendNotification("workspace/didChangeWatchedFiles", {
+                  changes: [
                     {
-                      range: {
-                        start: { line: 0, character: 0 },
-                        end: endPosition(document.text),
-                      },
-                      text,
+                      uri: pathToFileURL(filePath).href,
+                      type: FILE_CHANGE_CHANGED,
                     },
-                  ]
-                : [{ text }],
-          })
-          return next
-        }
+                  ],
+                })
 
-        await connection.sendNotification("workspace/didChangeWatchedFiles", {
-          changes: [
-            {
-              uri: pathToFileURL(request.path).href,
-              type: FILE_CHANGE_CREATED,
+                const next = document.version + 1
+                files[filePath] = { version: next, text }
+                await connection.sendNotification("textDocument/didChange", {
+                  textDocument: {
+                    uri: pathToFileURL(filePath).href,
+                    version: next,
+                  },
+                  contentChanges:
+                    syncKind === TEXT_DOCUMENT_SYNC_INCREMENTAL
+                      ? [
+                          {
+                            range: {
+                              start: { line: 0, character: 0 },
+                              end: endPosition(document.text),
+                            },
+                            text,
+                          },
+                        ]
+                      : [{ text }],
+                })
+                return next
+              }
+
+              await connection.sendNotification("workspace/didChangeWatchedFiles", {
+                changes: [
+                  {
+                    uri: pathToFileURL(filePath).href,
+                    type: FILE_CHANGE_CREATED,
+                  },
+                ],
+              })
+
+              pushDiagnostics.delete(filePath)
+              pullDiagnostics.delete(filePath)
+              await connection.sendNotification("textDocument/didOpen", {
+                textDocument: {
+                  uri: pathToFileURL(filePath).href,
+                  languageId,
+                  version: 0,
+                  text,
+                },
+              })
+              files[filePath] = { version: 0, text }
+              return 0
             },
-          ],
-        })
-
-        pushDiagnostics.delete(request.path)
-        pullDiagnostics.delete(request.path)
-        await connection.sendNotification("textDocument/didOpen", {
-          textDocument: {
-            uri: pathToFileURL(request.path).href,
-            languageId,
-            version: 0,
-            text,
-          },
-        })
-        files[request.path] = { version: 0, text }
-        return 0
+            catch: (error) => error,
+          }).pipe(updates.withLock(filePath)),
+        )
       },
     },
     get diagnostics() {

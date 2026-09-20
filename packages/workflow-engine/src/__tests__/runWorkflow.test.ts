@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { runWorkflow } from '../engine/runWorkflow.js'
 import { agentCallKey, createFileJournalStore } from '../engine/journal.js'
 import { createHostHandle, type WorkflowPorts } from '../ports.js'
 import type { AgentRunParams, AgentRunResult, ProgressEvent } from '../types.js'
+import { WORKFLOW_DIR_NAME } from '../constants.js'
 
 function portsWith(
   runsDir: string,
@@ -328,6 +329,40 @@ test('workflow({ scriptPath }) rejects a sub-script outside the project', async 
   }
 })
 
+test.each(['path', 'name'])('sub-workflow %s cannot escape through a directory link', async (reference) => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-link-boundary-'))
+  const outside = await mkdtemp(join(tmpdir(), 'wf-link-outside-'))
+  try {
+    await writeFile(join(outside, 'child.js'), `return 'OUTSIDE_SCRIPT_EXECUTED'`)
+    await mkdir(dirname(join(dir, WORKFLOW_DIR_NAME)), { recursive: true })
+    await symlink(outside, join(dir, WORKFLOW_DIR_NAME), process.platform === 'win32' ? 'junction' : 'dir')
+    const result = await runWorkflow({
+      script: reference === 'name' ? `return workflow('child')`
+        : `return workflow({ scriptPath: ${JSON.stringify(join(WORKFLOW_DIR_NAME, 'child.js'))} })`,
+      runId: 'run-linked-sub', ports: portsWith(dir, new Map()), host: createHostHandle(null),
+      signal: new AbortController().signal, cwd: dir, budgetTotal: null,
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatch(/outside|not found/)
+    await rm(join(dir, WORKFLOW_DIR_NAME), { recursive: true, force: true })
+    await mkdir(join(dir, 'scripts'))
+    await writeFile(join(dir, 'scripts', 'child.js'), `return 'INSIDE_SCRIPT'`)
+    await symlink(join(dir, 'scripts'), join(dir, WORKFLOW_DIR_NAME), process.platform === 'win32' ? 'junction' : 'dir')
+    const allowed = await runWorkflow({
+      script: reference === 'name' ? `return workflow('child')`
+        : `return workflow({ scriptPath: ${JSON.stringify(join(WORKFLOW_DIR_NAME, 'child.js'))} })`,
+      runId: 'run-linked-inside', ports: portsWith(dir, new Map()), host: createHostHandle(null),
+      signal: new AbortController().signal, cwd: dir, budgetTotal: null,
+    })
+    expect(allowed.status).toBe('completed')
+    expect(allowed.returnValue).toBe('INSIDE_SCRIPT')
+  } finally {
+    await rm(join(dir, WORKFLOW_DIR_NAME), { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
 // ---- boundary and events ----
 
 test('scriptChanged=true → truncate journal and run all live', async () => {
@@ -364,6 +399,9 @@ test('scriptChanged=true → truncate journal and run all live', async () => {
       seq: 0,
       result: { kind: 'ok', output: 'cached', usage: { outputTokens: 1 } },
     })
+    const scriptPath = join(dir, 'run-chg', 'script.js')
+    await Bun.write(scriptPath, `return agent('compute')`)
+    await Bun.write(join(dir, 'run-chg', 'source.sha256'), 'current-source-hash')
     const result = await runWorkflow({
       script: `return agent('compute')`,
       runId: 'run-chg',
@@ -382,6 +420,19 @@ test('scriptChanged=true → truncate journal and run all live', async () => {
     const final = await ports.journalStore.read('run-chg')
     expect(final).toHaveLength(1)
     expect((final[0]!.result as { output: string }).output).toBe('live')
+    expect(await Bun.file(scriptPath).text()).toBe(`return agent('compute')`)
+    expect(await Bun.file(join(dir, 'run-chg', 'source.sha256')).text()).toBe('current-source-hash')
+    expect(await runWorkflow({
+      script: await Bun.file(scriptPath).text(),
+      runId: 'run-chg',
+      ports,
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: dir,
+      budgetTotal: null,
+      resume: true,
+    })).toEqual({ status: 'completed', returnValue: 'live' })
+    expect(called).toBe(1)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

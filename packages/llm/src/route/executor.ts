@@ -104,7 +104,7 @@ const SENSITIVE_NAME_SOURCE =
 const SENSITIVE_NAME = new RegExp(SENSITIVE_NAME_SOURCE, "i")
 const SHORT_QUERY_NAME = /^(key|sig)$/i
 const SENSITIVE_BODY_FIELD = new RegExp(`(?:${SENSITIVE_NAME_SOURCE}|key)`, "i")
-const REDACT_JSON_FIELD = new RegExp(`("(?:${SENSITIVE_BODY_FIELD.source})"\\s*:\\s*)"[^"]*"`, "gi")
+const REDACT_JSON_FIELD = new RegExp(`("(?:${SENSITIVE_BODY_FIELD.source})"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi")
 const REDACT_QUERY_FIELD = new RegExp(`((?:${SENSITIVE_BODY_FIELD.source})=)[^&\\s"]+`, "gi")
 
 const isSensitiveHeaderName = (name: string) => SENSITIVE_NAME.test(name)
@@ -122,6 +122,8 @@ const redactHeaders = (headers: Headers.Headers, redactedNames: ReadonlyArray<st
 const redactUrl = (value: string) => {
   if (!URL.canParse(value)) return REDACTED
   const url = new URL(value)
+  if (url.username) url.username = REDACTED
+  if (url.password) url.password = REDACTED
   url.searchParams.forEach((_, key) => {
     if (isSensitiveQueryName(key)) url.searchParams.set(key, REDACTED)
   })
@@ -217,7 +219,7 @@ const responseDetails = (
     headers: redactHeaders(response.headers, redactedNames),
   })
 
-const secretValues = (request: HttpClientRequest.HttpClientRequest) => {
+const secretValues = (request: HttpClientRequest.HttpClientRequest, redactedNames: ReadonlyArray<string | RegExp>) => {
   const values = new Set<string>()
   const add = (value: string) => {
     if (value.length < 4) return
@@ -225,15 +227,22 @@ const secretValues = (request: HttpClientRequest.HttpClientRequest) => {
     values.add(encodeURIComponent(value))
   }
 
+  const headers = Headers.redact(request.headers, [...redactedNames, SENSITIVE_NAME])
   Object.entries(request.headers).forEach(([name, value]) => {
-    if (!isSensitiveHeaderName(name)) return
+    if (typeof headers[name] === "string") return
     add(value)
     const bearer = /^Bearer\s+(.+)$/i.exec(value)?.[1]
     if (bearer) add(bearer)
   })
 
+  request.urlParams.params.forEach(([key, value]) => {
+    if (isSensitiveQueryName(key)) add(value)
+  })
   if (!URL.canParse(request.url)) return values
-  new URL(request.url).searchParams.forEach((value, key) => {
+  const url = new URL(request.url)
+  add(url.username)
+  add(url.password)
+  url.searchParams.forEach((value, key) => {
     if (isSensitiveQueryName(key)) add(value)
   })
   return values
@@ -242,28 +251,33 @@ const secretValues = (request: HttpClientRequest.HttpClientRequest) => {
 // Two passes: structural (redact `"name": "value"` and `name=value` patterns
 // for any field name that looks sensitive) plus literal (replace any actual
 // secret values we sent in the request, in case the response echoes one back).
-const redactBody = (body: string, request: HttpClientRequest.HttpClientRequest) =>
-  Array.from(secretValues(request)).reduce(
+const redactBody = (body: string, request: HttpClientRequest.HttpClientRequest, redactedNames: ReadonlyArray<string | RegExp> = []) =>
+  Array.from(secretValues(request, redactedNames)).sort((left, right) => right.length - left.length).reduce(
     (text, secret) => text.split(secret).join(REDACTED),
     body.replace(REDACT_JSON_FIELD, `$1"${REDACTED}"`).replace(REDACT_QUERY_FIELD, `$1${REDACTED}`),
   )
 
-export const streamReadError = (request: HttpClientRequest.HttpClientRequest, route: string, error: unknown) => {
+export const streamReadError = (
+  request: HttpClientRequest.HttpClientRequest,
+  route: string,
+  error: unknown,
+  redactedNames: ReadonlyArray<string | RegExp> = [],
+) => {
   const cause = HttpClientError.isHttpClientError(error) ? error.reason.cause : error
   const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : undefined
   return new LLMError({
     module: "HttpTransport",
     method: "frames",
     reason: new TransportReason({
-      message: `Failed to read ${route} stream${detail ? `: ${redactBody(detail, request).slice(0, 500)}` : ""}`,
+      message: `Failed to read ${route} stream${detail ? `: ${redactBody(detail, request, redactedNames).slice(0, 500)}` : ""}`,
       kind: "StreamReadError",
     }),
   })
 }
 
-const responseBody = (body: string | void, request: HttpClientRequest.HttpClientRequest) => {
+const responseBody = (body: string | void, request: HttpClientRequest.HttpClientRequest, redactedNames: ReadonlyArray<string | RegExp>) => {
   if (body === undefined) return {}
-  const redacted = redactBody(body, request)
+  const redacted = redactBody(body, request, redactedNames)
   if (redacted.length <= BODY_LIMIT) return { body: redacted }
   return { body: redacted.slice(0, BODY_LIMIT), bodyTruncated: true }
 }
@@ -350,7 +364,7 @@ const statusError =
       const headers = normalizedHeaders(response.headers)
       const retryAfter = retryAfterMs(headers)
       const rateLimit = rateLimitDetails(headers, retryAfter)
-      const details = responseBody(body, request)
+      const details = responseBody(body, request, redactedNames)
       return yield* new LLMError({
         module: "RequestExecutor",
         method: "execute",
@@ -381,7 +395,7 @@ const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: u
       module: "RequestExecutor",
       method: "execute",
       reason: new TransportReason({
-        message: input.message,
+        message: input.request ? redactBody(input.message, input.request, redactedNames) : input.message,
         kind: input.kind,
         url: input.request ? redactUrl(input.request.url) : undefined,
         http: input.request ? new HttpContext({ request: requestDetails(input.request, redactedNames) }) : undefined,

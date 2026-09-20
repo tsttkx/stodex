@@ -64,21 +64,30 @@ export namespace Storage {
 
       async list(options?: { prefix?: string; limit?: number; after?: string; before?: string }): Promise<string[]> {
         const prefix = options?.prefix || ""
-        const params = new URLSearchParams({ "list-type": "2", prefix })
-        if (options?.limit) params.set("max-keys", options.limit.toString())
-        if (options?.after) {
-          const afterPath = prefix + options.after + ".json"
-          params.set("start-after", afterPath)
-        }
-        const response = await client.fetch(`${base}?${params}`)
-        if (!response.ok) throw new Error(`Failed to list ${prefix}: ${response.status}`)
-        const xml = await response.text()
         const keys: string[] = []
-        const regex = /<Key>([^<]+)<\/Key>/g
-        let match
-        while ((match = regex.exec(xml)) !== null) {
-          keys.push(match[1])
-        }
+        const tokens = new Set<string>()
+        const afterPath = options?.after ? prefix + options.after + ".json" : undefined
+        let continuation: string | undefined
+        do {
+          const params = new URLSearchParams({ "list-type": "2", prefix })
+          const remaining = options?.limit === undefined ? 1000 : options.limit - keys.length
+          if (remaining <= 0) break
+          params.set("max-keys", Math.min(1000, remaining).toString())
+          if (continuation) params.set("continuation-token", continuation)
+          if (!continuation && afterPath) params.set("start-after", afterPath)
+          const response = await client.fetch(`${base}?${params}`)
+          if (!response.ok) throw new Error(`Failed to list ${prefix}: ${response.status}`)
+          const xml = await response.text()
+          const regex = /<Key>([^<]*)<\/Key>/g
+          let match
+          while ((match = regex.exec(xml)) !== null) keys.push(decodeXML(match[1]))
+          if (!/<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml)) break
+          const next = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/)?.[1]
+          if (!next) throw new Error(`Missing continuation token while listing ${prefix}`)
+          continuation = decodeXML(next)
+          if (tokens.has(continuation)) throw new Error(`Repeated continuation token while listing ${prefix}`)
+          tokens.add(continuation)
+        } while (options?.limit === undefined || keys.length < options.limit)
         if (options?.before) {
           const beforePath = prefix + options.before + ".json"
           return keys.filter((key) => key < beforePath)
@@ -86,6 +95,16 @@ export namespace Storage {
         return keys
       },
     }
+  }
+
+  function decodeXML(value: string) {
+    return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi, (entity, code: string) => {
+      const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }
+      const key = code.toLowerCase()
+      if (Object.hasOwn(named, key)) return named[key]
+      const point = Number.parseInt(key.slice(key[1] === "x" ? 2 : 1), key[1] === "x" ? 16 : 10)
+      return Number.isSafeInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : entity
+    })
   }
 
   function s3(): Adapter {

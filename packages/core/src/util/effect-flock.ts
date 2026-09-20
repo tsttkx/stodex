@@ -218,8 +218,14 @@ export namespace EffectFlock {
 
       // -- retry wrapper (preserves Handle type) --
 
-      const acquireHandle = (lockfile: string, key: string): Effect.Effect<Handle, LockError> =>
-        tryAcquireLockDir(lockfile, key).pipe(
+      const acquireHandle = (lockfile: string, key: string): Effect.Effect<Handle, LockError, Scope.Scope> =>
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const handle = yield* tryAcquireLockDir(lockfile, key)
+            yield* Effect.addFinalizer(() => release(handle))
+            return handle
+          }),
+        ).pipe(
           Effect.retry({
             while: (err) => err._tag === "NotAcquired",
             schedule: retrySchedule,
@@ -256,13 +262,15 @@ export namespace EffectFlock {
 
         const lockfile = path.join(lockDir, Hash.fast(key) + ".lock")
 
-        // acquireRelease: acquire is uninterruptible, release is guaranteed
-        const handle = yield* Effect.acquireRelease(acquireHandle(lockfile, key), (handle) => release(handle))
+        // Each attempt registers release atomically; retry delays remain interruptible.
+        const handle = yield* acquireHandle(lockfile, key)
 
         // Heartbeat fiber — scoped, so it's interrupted before release runs
-        yield* fs
-          .utimes(handle.heartbeatPath, new Date(), new Date())
-          .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(HEARTBEAT_MS)), Effect.forkScoped)
+        yield* Effect.suspend(() => fs.utimes(handle.heartbeatPath, new Date(), new Date())).pipe(
+          Effect.ignore,
+          Effect.repeat(Schedule.spaced(HEARTBEAT_MS)),
+          Effect.forkScoped,
+        )
       })
 
       const withLock: Interface["withLock"] = Function.dual(

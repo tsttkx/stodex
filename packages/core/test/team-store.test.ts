@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { systemError } from "effect/PlatformError"
+import path from "node:path"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
 import { Database } from "../src/database/database"
@@ -13,6 +15,159 @@ import { tmpdir } from "./fixture/tmpdir"
 const it = testEffect(Layer.empty)
 
 describe("Claude team store", () => {
+  it.live("member identities cannot share a sanitized mailbox", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.gen(function* () {
+        const store = yield* TeamStore.Service
+        const created = yield* store.create({
+          name: "mailbox-identities", leadAgentId: "team-lead", leadSessionID: "ses_lead",
+          leadAgentType: "general", cwd: tmp.path,
+        })
+        const member = { agentId: "first", name: "review/a", agentType: "general", cwd: tmp.path, joinedAt: Date.now(), status: "active" as const }
+        yield* store.addMember({ teamName: created.info.name, member })
+        expect(yield* store.allocateMemberName({ teamName: created.info.name, requested: "review?a" })).toBe("review?a-2")
+        const duplicate = yield* store.addMember({
+          teamName: created.info.name, member: { ...member, agentId: "second", name: "review?a" },
+        }).pipe(Effect.exit)
+        expect(Exit.isFailure(duplicate)).toBe(true)
+        yield* store.send({ teamName: created.info.name, from: "team-lead", to: "review/a", text: "private assignment" })
+        expect(yield* store.listMessages({ teamName: created.info.name, recipient: "review?a" })).toEqual([])
+        expect(yield* store.listMessages({ teamName: created.info.name, recipient: "review/a" })).toHaveLength(1)
+        const allocated = yield* store.addMember({
+          teamName: created.info.name, requestedName: "review?a",
+          member: { ...member, agentId: "second", name: "review?a", sessionID: "ses_second" },
+        })
+        expect(allocated?.members.find((member) => member.sessionID === "ses_second")?.name).toBe("review?a-2")
+        for (const recipient of ["review/a", "review?a-2"]) {
+          yield* store.send({ teamName: created.info.name, id: "same-id", from: "team-lead", to: recipient, text: recipient })
+          expect((yield* store.listMessages({ teamName: created.info.name, recipient })).find((message) => message.id === "same-id")?.text).toBe(recipient)
+        }
+      }).pipe(Effect.provide(AppNodeBuilder.build(TeamStore.node, [
+        [Database.node, Database.layerFromPath(":memory:")],
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+      ]))),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
+  for (const scenario of ["transient", "persistent", "missing"] as const) {
+    it.live(`atomic Team replacement handles ${scenario} rename failure`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => {
+          const fault = { active: false, attempts: 0 }
+          const filesystem = Layer.effect(FSUtil.Service, Effect.gen(function* () {
+            const fs = yield* FSUtil.Service
+            return FSUtil.Service.of({
+              ...fs,
+              rename: (source, destination) => Effect.suspend(() => {
+                if (!fault.active) return fs.rename(source, destination)
+                fault.attempts++
+                if (scenario === "transient" && fault.attempts > 2) return fs.rename(source, destination)
+                return Effect.fail(systemError({
+                  _tag: scenario === "missing" ? "NotFound" : "Unknown",
+                  module: "FileSystem",
+                  method: "rename",
+                  cause: { code: scenario === "missing" ? "ENOENT" : "EPERM" },
+                }))
+              }),
+            })
+          })).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+          return Effect.gen(function* () {
+            const store = yield* TeamStore.Service
+            const fs = yield* FSUtil.Service
+            const created = yield* store.create({
+              name: "rename-failure", leadAgentId: "team-lead", leadSessionID: "ses_lead",
+              leadAgentType: "general", cwd: tmp.path,
+            })
+            fault.active = true
+            const result = yield* store.setMemberStatus({
+              teamName: created.info.name, agentId: "team-lead", status: "idle",
+            }).pipe(Effect.exit)
+            const succeeds = process.platform === "win32" && scenario === "transient"
+            expect(Exit.isSuccess(result)).toBe(succeeds)
+            expect(fault.attempts).toBe(process.platform !== "win32" || scenario === "missing" ? 1 : succeeds ? 3 : 6)
+            expect((yield* store.get(created.info.name))?.members[0].status).toBe(succeeds ? "idle" : "active")
+            expect((yield* fs.readDirectoryEntries(path.dirname(created.path))).map((entry) => entry.name)).toEqual(["team.json"])
+          }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([TeamStore.node, FSUtil.node]), [
+            [FSUtil.node, filesystem],
+            [Database.node, Database.layerFromPath(":memory:")],
+            [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+          ])))
+        },
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
+
+  for (const cancel of [false, true]) {
+    it.live(`concurrent readers retain the complete Team during member writes (cancel=${cancel})`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => {
+          const started = Deferred.makeUnsafe<void>()
+          const release = Deferred.makeUnsafe<void>()
+          const pause = { active: false }
+          const filesystem = Layer.effect(
+            FSUtil.Service,
+            Effect.gen(function* () {
+              const fs = yield* FSUtil.Service
+              const beforeWrite = Effect.fnUntraced(function* (file: string) {
+                if (!pause.active || !path.basename(file).startsWith("team.json")) return
+                yield* fs.writeWithDirs(file, "")
+                yield* Deferred.succeed(started, undefined)
+                yield* Deferred.await(release)
+              })
+              return FSUtil.Service.of({
+                ...fs,
+                writeJson: (file, value, mode) =>
+                  beforeWrite(file).pipe(Effect.andThen(fs.writeJson(file, value, mode))),
+                writeWithDirs: (file, content, mode) =>
+                  beforeWrite(file).pipe(Effect.andThen(fs.writeWithDirs(file, content, mode))),
+              })
+            }),
+          ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+          return Effect.gen(function* () {
+            const store = yield* TeamStore.Service
+            const fs = yield* FSUtil.Service
+            const created = yield* store.create({
+              name: "atomic-read",
+              leadAgentId: "team-lead",
+              leadSessionID: "ses_lead",
+              leadAgentType: "general",
+              cwd: tmp.path,
+            })
+            pause.active = true
+            const writing = yield* store
+              .setMemberStatus({ teamName: created.info.name, agentId: "team-lead", status: "idle" })
+              .pipe(Effect.forkChild)
+            yield* Deferred.await(started)
+            yield* Effect.gen(function* () {
+              expect(yield* store.get(created.info.name)).toEqual(created.info)
+              expect(yield* store.findBySession("ses_lead")).toEqual(created.info)
+              if (cancel) yield* Fiber.interrupt(writing)
+            }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+            if (!cancel) yield* Fiber.join(writing)
+            expect((yield* store.get(created.info.name))?.members[0].status).toBe(cancel ? "active" : "idle")
+            expect((yield* fs.readDirectoryEntries(path.dirname(created.path))).map((entry) => entry.name)).toEqual([
+              "team.json",
+            ])
+          }).pipe(
+            Effect.provide(
+              AppNodeBuilder.build(LayerNode.group([TeamStore.node, FSUtil.node]), [
+                [FSUtil.node, filesystem],
+                [Database.node, Database.layerFromPath(":memory:")],
+                [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+              ]),
+            ),
+          )
+        },
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
+
   it.live("persists team lifecycle, member status, and durable mailbox messages", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

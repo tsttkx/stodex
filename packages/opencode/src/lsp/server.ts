@@ -10,6 +10,7 @@ import { Archive } from "@/util/archive"
 import { Process } from "@/util/process"
 import { which } from "@opencode-ai/core/util/which"
 import { Module } from "@opencode-ai/core/util/module"
+import { Glob } from "@opencode-ai/core/util/glob"
 import { spawn } from "./launch"
 import { Npm } from "@opencode-ai/core/npm"
 import type { RuntimeFlags } from "@/effect/runtime-flags"
@@ -32,7 +33,7 @@ type RootFunction = (file: string, ctx: InstanceContext) => Promise<string | und
 const NearestRoot = (includePatterns: string[], excludePatterns?: string[]): RootFunction => {
   return async (file, ctx) => {
     if (excludePatterns) {
-      const excludedFiles = Filesystem.up({
+      const excludedFiles = rootFiles({
         targets: excludePatterns,
         start: path.dirname(file),
         stop: ctx.directory,
@@ -41,7 +42,7 @@ const NearestRoot = (includePatterns: string[], excludePatterns?: string[]): Roo
       await excludedFiles.return()
       if (excluded.value) return undefined
     }
-    const files = Filesystem.up({
+    const files = rootFiles({
       targets: includePatterns,
       start: path.dirname(file),
       stop: ctx.directory,
@@ -56,7 +57,7 @@ const NearestRoot = (includePatterns: string[], excludePatterns?: string[]): Roo
 const StrictNearestRoot = (includePatterns: string[], excludePatterns?: string[]): RootFunction => {
   return async (file, ctx) => {
     if (excludePatterns) {
-      const excludedFiles = Filesystem.up({
+      const excludedFiles = rootFiles({
         targets: excludePatterns,
         start: path.dirname(file),
         stop: ctx.directory,
@@ -65,7 +66,7 @@ const StrictNearestRoot = (includePatterns: string[], excludePatterns?: string[]
       await excludedFiles.return()
       if (excluded.value) return undefined
     }
-    const files = Filesystem.up({
+    const files = rootFiles({
       targets: includePatterns,
       start: path.dirname(file),
       stop: ctx.directory,
@@ -74,6 +75,29 @@ const StrictNearestRoot = (includePatterns: string[], excludePatterns?: string[]
     await files.return()
     if (!first.value) return undefined
     return path.dirname(first.value)
+  }
+}
+
+async function* rootFiles(options: Parameters<typeof Filesystem.up>[0]) {
+  if (!options.targets.some((target) => target.includes("*"))) {
+    yield* Filesystem.up(options)
+    return
+  }
+  let current = options.start
+  while (true) {
+    for (const target of options.targets) {
+      if (target.includes("*")) {
+        const matches = await Glob.scan(target, { cwd: current, absolute: true, include: "all", dot: true })
+        for (const match of matches) yield path.resolve(match)
+        continue
+      }
+      const file = path.join(current, target)
+      if (await Filesystem.exists(file)) yield file
+    }
+    if (current === options.stop) return
+    const parent = path.dirname(current)
+    if (parent === current) return
+    current = parent
   }
 }
 
@@ -358,7 +382,7 @@ export const Biome: Info = {
 export const Gopls: Info = {
   id: "gopls",
   root: async (file, ctx) => {
-    const work = await NearestRoot(["go.work"])(file, ctx)
+    const work = await StrictNearestRoot(["go.work"])(file, ctx)
     if (work) return work
     return NearestRoot(["go.mod", "go.sum"])(file, ctx)
   },
@@ -686,7 +710,7 @@ export const Zls: Info = {
 
 export const CSharp: Info = {
   id: "csharp",
-  root: NearestRoot([".slnx", ".sln", ".csproj", "global.json"]),
+  root: NearestRoot(["*.slnx", "*.sln", "*.csproj", "global.json"]),
   extensions: [".cs", ".csx"],
   async spawn(root, _ctx, flags) {
     const bin = await getRoslynLanguageServer(flags.disableLspDownload)
@@ -702,7 +726,7 @@ export const CSharp: Info = {
 
 export const Razor: Info = {
   id: "razor",
-  root: NearestRoot([".slnx", ".sln", ".csproj", "global.json"]),
+  root: NearestRoot(["*.slnx", "*.sln", "*.csproj", "global.json"]),
   extensions: [".razor", ".cshtml"],
   async spawn(root, _ctx, flags) {
     const bin = await getRoslynLanguageServer(flags.disableLspDownload)
@@ -822,7 +846,7 @@ async function findVscodeRazorExtension() {
 
 export const FSharp: Info = {
   id: "fsharp",
-  root: NearestRoot([".slnx", ".sln", ".fsproj", "global.json"]),
+  root: NearestRoot(["*.slnx", "*.sln", "*.fsproj", "global.json"]),
   extensions: [".fs", ".fsi", ".fsx", ".fsscript"],
   async spawn(root, _ctx, flags) {
     let bin = which("fsautocomplete")
@@ -1275,13 +1299,13 @@ export const KotlinLS: Info = {
   extensions: [".kt", ".kts"],
   root: async (file, ctx) => {
     // 1) Nearest Gradle root (multi-project or included build)
-    const settingsRoot = await NearestRoot(["settings.gradle.kts", "settings.gradle"])(file, ctx)
+    const settingsRoot = await StrictNearestRoot(["settings.gradle.kts", "settings.gradle"])(file, ctx)
     if (settingsRoot) return settingsRoot
     // 2) Gradle wrapper (strong root signal)
-    const wrapperRoot = await NearestRoot(["gradlew", "gradlew.bat"])(file, ctx)
+    const wrapperRoot = await StrictNearestRoot(["gradlew", "gradlew.bat"])(file, ctx)
     if (wrapperRoot) return wrapperRoot
     // 3) Single-project or module-level build
-    const buildRoot = await NearestRoot(["build.gradle.kts", "build.gradle"])(file, ctx)
+    const buildRoot = await StrictNearestRoot(["build.gradle.kts", "build.gradle"])(file, ctx)
     if (buildRoot) return buildRoot
     // 4) Maven fallback
     return NearestRoot(["pom.xml"])(file, ctx)
@@ -1839,11 +1863,11 @@ export const Nixd: Info = {
   extensions: [".nix"],
   root: async (file, ctx) => {
     // First, look for flake.nix - the most reliable Nix project root indicator
-    const flakeRoot = await NearestRoot(["flake.nix"])(file, ctx)
-    if (flakeRoot && flakeRoot !== ctx.directory) return flakeRoot
+    const flakeRoot = await StrictNearestRoot(["flake.nix"])(file, ctx)
+    if (flakeRoot) return flakeRoot
 
     // If no flake.nix, fall back to git repository root
-    if (ctx.worktree && ctx.worktree !== ctx.directory) return ctx.worktree
+    if (ctx.worktree && ctx.worktree !== "/") return ctx.worktree
 
     // Finally, use the instance directory as fallback
     return ctx.directory

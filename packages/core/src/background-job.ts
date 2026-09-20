@@ -1,6 +1,6 @@
 export * as BackgroundJob from "./background-job"
 
-import { Cause, Clock, Context, Deferred, Effect, Exit, Layer, Scope, SynchronizedRef } from "effect"
+import { Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Scope, SynchronizedRef } from "effect"
 import { Identifier } from "./id/id"
 import { makeGlobalNode } from "./effect/app-node"
 
@@ -622,39 +622,56 @@ export const make = Effect.gen(function* () {
     })),
   )
 
-  const cancel: Interface["cancel"] = Effect.fn("BackgroundJob.cancel")(function* (id, source = "user") {
-    const completed_at = yield* Clock.currentTimeMillis
-    const result = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [FinishResult, Map<string, Active>] => {
-      const job = jobs.get(id)
-      if (!job) return [{}, jobs]
-      if (job.settlement) return [{ guarded: true }, jobs]
-      if (job.info.status !== "running") return [{ info: snapshot(job) }, jobs]
-      const next = {
-        ...job,
-        onPromote: undefined,
-        onCancel: undefined,
-        pending: 0,
-        info: {
-          ...job.info,
-          status: "cancelled" as const,
-          cancellationSource: source,
-          completed_at,
-        },
-      }
-      next.onComplete = undefined
-      return [
-        { info: snapshot(next), done: job.done, scope: job.scope, onCancel: job.onCancel, onComplete: job.onComplete },
-        new Map(jobs).set(id, next),
-      ]
-    })
-    if (result.guarded) return yield* cancelSettlement(id, source)
-    if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
-    if (result.scope) yield* Scope.close(result.scope, Exit.void)
-    if (result.onCancel) yield* result.onCancel
-    if (result.info && result.onComplete)
-      yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
-    return result.info
-  })
+  const cancel: Interface["cancel"] = Effect.fn("BackgroundJob.cancel")((id, source = "user") =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const completed_at = yield* Clock.currentTimeMillis
+        const result = yield* SynchronizedRef.modify(
+          state.jobs,
+          (jobs): readonly [FinishResult, Map<string, Active>] => {
+            const job = jobs.get(id)
+            if (!job) return [{}, jobs]
+            if (job.settlement) return [{ guarded: true }, jobs]
+            if (job.info.status !== "running") return [{ info: snapshot(job) }, jobs]
+            const next = {
+              ...job,
+              onPromote: undefined,
+              onCancel: undefined,
+              pending: 0,
+              info: {
+                ...job.info,
+                status: "cancelled" as const,
+                cancellationSource: source,
+                completed_at,
+              },
+            }
+            next.onComplete = undefined
+            return [
+              {
+                info: snapshot(next),
+                done: job.done,
+                scope: job.scope,
+                onCancel: job.onCancel,
+                onComplete: job.onComplete,
+              },
+              new Map(jobs).set(id, next),
+            ]
+          },
+        )
+        if (result.guarded) return yield* restore(cancelSettlement(id, source))
+        if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
+        if (!result.scope) return result.info
+        const cleanup = yield* Effect.gen(function* () {
+          if (result.scope) yield* Scope.close(result.scope, Exit.void)
+          if (result.onCancel) yield* result.onCancel
+          if (result.info && result.onComplete)
+            yield* result.onComplete(result.info).pipe(Effect.ignore, Effect.forkIn(state.scope))
+        }).pipe(restore, Effect.forkIn(state.scope))
+        yield* restore(Fiber.join(cleanup))
+        return result.info
+      }),
+    ),
+  )
 
   const forget: Interface["forget"] = (id) =>
     SynchronizedRef.update(state.jobs, (jobs) => {

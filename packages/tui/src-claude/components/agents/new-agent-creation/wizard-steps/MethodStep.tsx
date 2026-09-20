@@ -26,7 +26,7 @@ export function MethodStep(): ReactNode {
   let t0;
   if ($[0] === MEMO_CACHE_SENTINEL) {
     t0 = [{
-      label: "Generate with Claude (recommended)",
+      label: "Generate with Stodex (recommended)",
       value: "generate"
     }, {
       label: "Manual configuration",

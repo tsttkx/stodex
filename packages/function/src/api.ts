@@ -60,8 +60,15 @@ export class SyncServer extends DurableObject<Env> {
     await this.ctx.storage.put(key, content)
     const clients = this.ctx.getWebSockets()
     console.log("SyncServer publish", key, "to", clients.length, "subscribers")
+    const message = JSON.stringify({ key, content })
     for (const client of clients) {
-      client.send(JSON.stringify({ key, content }))
+      try {
+        client.send(message)
+      } catch {
+        try {
+          client.close(1011, "Subscriber is unavailable")
+        } catch {}
+      }
     }
   }
 
@@ -192,7 +199,7 @@ export default new Hono<{ Bindings: Env }>()
     const data: Awaited<ReturnType<SyncServer["getData"]>> = await stub.getData()
 
     let info
-    const messages: Record<string, any> = {}
+    const messages: Record<string, any> = Object.create(null)
     data.forEach((d) => {
       const [root, type] = d.key.split("/")
       if (root !== "session") return
@@ -206,9 +213,11 @@ export default new Hono<{ Bindings: Env }>()
           ...d.content,
         }
       }
-      if (type === "part") {
-        messages[d.content.messageID].parts.push(d.content)
-      }
+    })
+    data.forEach((d) => {
+      const [root, type] = d.key.split("/")
+      if (root !== "session" || type !== "part") return
+      messages[d.content.messageID]?.parts.push(d.content)
     })
 
     return c.json({ info, messages })
@@ -361,13 +370,11 @@ export default new Hono<{ Bindings: Env }>()
       })
 
       return c.json({ token: installationAuth.token })
-    } catch (e: any) {
-      let error = e
-      if (e instanceof Error) {
-        error = e.message
-      }
-
-      return c.json({ error }, { status: 401 })
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "GitHub token exchange failed" },
+        { status: 401 },
+      )
     }
   })
   /**
@@ -391,7 +398,7 @@ export default new Hono<{ Bindings: Env }>()
       const ret = await octokit.apps.getRepoInstallation({ owner, repo })
       installation = ret.data
     } catch (err) {
-      if (err instanceof Error && err.message.includes("Not Found")) {
+      if (typeof err === "object" && err !== null && "status" in err && err.status === 404) {
         // not installed
       } else {
         throw err

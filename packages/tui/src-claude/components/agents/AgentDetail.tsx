@@ -14,6 +14,7 @@ import { isBuiltInAgent } from '../../tools/AgentTool/types.js'
 import { getAgentModelDisplay } from '../../utils/model/agent.js';
 import { Markdown } from '../Markdown.js';
 import { getActualRelativeAgentFilePath } from './agentFileUtils.js';
+import { getAgentTypeDisplayName } from './utils.js';
 type Props = {
   agent: AgentDefinition;
   tools: Tools;
@@ -114,7 +115,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
   }
   let t10;
   if ($[9] === MEMO_CACHE_SENTINEL) {
-    t10 = <Text><Text bold={true}>Description</Text> (tells Claude when to use this agent):</Text>;
+    t10 = <Text><Text bold={true}>Description</Text> (tells Stodex when to use this agent):</Text>;
     $[9] = t10;
   } else {
     t10 = $[9];
@@ -203,7 +204,7 @@ export function AgentDetail(t0: Props): React.ReactNode {
   }
   let t22;
   if ($[30] !== agent.agentType || $[31] !== backgroundColor) {
-    t22 = backgroundColor && <Box><Text><Text bold={true}>Color</Text>:{" "}<Text backgroundColor={backgroundColor} color="inverseText">{" "}{agent.agentType}{" "}</Text></Text></Box>;
+    t22 = backgroundColor && <Box><Text><Text bold={true}>Color</Text>:{" "}<Text backgroundColor={backgroundColor} color="inverseText">{" "}{getAgentTypeDisplayName(agent.agentType)}{" "}</Text></Text></Box>;
     $[30] = agent.agentType;
     $[31] = backgroundColor;
     $[32] = t22;

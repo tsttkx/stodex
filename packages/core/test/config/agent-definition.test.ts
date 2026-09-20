@@ -19,6 +19,68 @@ import { agentHost, host } from "../plugin/host"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([AgentV2.node, FSUtil.node, Global.node])))
 
+it.live("ignores empty Markdown definitions while loading valid agents", () =>
+  Effect.acquireRelease(
+    Effect.promise(() => tmpdir()),
+    (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+  ).pipe(
+    Effect.flatMap((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "agents", "empty.md"), ""))
+        yield* Effect.promise(() =>
+          Bun.write(path.join(tmp.path, "agents", "review.md"), "---\nname: review\n---\nReview changes."),
+        )
+        const agents = yield* AgentV2.Service
+        yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+          Effect.provideService(
+            Config.Service,
+            Config.Service.of({
+              entries: () =>
+                Effect.succeed([new Config.Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })]),
+            }),
+          ),
+        )
+        expect(yield* agents.get(AgentV2.ID.make("empty"))).toBeUndefined()
+        expect(yield* agents.get(AgentV2.ID.make("review"))).toMatchObject({ system: "Review changes." })
+      }),
+    ),
+  ),
+)
+
+it.effect("classifies dot-prefixed descendants as user definitions and excludes sibling paths", () =>
+  Effect.gen(function* () {
+    const agents = yield* AgentV2.Service
+    const global = yield* Global.Service
+    const root = path.resolve("fixture-user-config")
+    const files = [
+      ["inside", path.join(root, "..nested", "config.json"), "user"],
+      ["sibling", path.join(root, "..", "fixture-user-config-other", "config.json"), "project"],
+    ] as const
+    yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+      Effect.provideService(Global.Service, Global.Service.of({ ...global, config: root })),
+      Effect.provideService(
+        Config.Service,
+        Config.Service.of({
+          entries: () =>
+            Effect.succeed(
+              files.map(
+                ([id, filepath]) =>
+                  new Config.Document({
+                    type: "document",
+                    path: filepath,
+                    info: Schema.decodeUnknownSync(Config.Info)({ agents: { [id]: {} } }),
+                  }),
+              ),
+            ),
+        }),
+      ),
+    )
+    for (const [id, filepath, kind] of files) {
+      expect((yield* agents.get(AgentV2.ID.make(id)))?.definitionSource).toEqual({ kind, path: filepath })
+    }
+  }),
+)
+
 it.live("loads official Markdown fields by declared name and derives source from the real file", () =>
   Effect.acquireRelease(
     Effect.promise(() => tmpdir()),

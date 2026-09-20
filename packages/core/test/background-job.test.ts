@@ -7,6 +7,60 @@ import { it } from "./lib/effect"
 const jobsLayer = LayerNode.compile(BackgroundJob.node)
 
 describe("BackgroundJob", () => {
+  it.live("stops pending cancellation cleanup when the registry owner closes", () =>
+    Effect.gen(function* () {
+      const owner = yield* Scope.make()
+      const caller = yield* Scope.Scope
+      const jobs = yield* BackgroundJob.make.pipe(Scope.provide(owner))
+      const entered = yield* Deferred.make<void>()
+      const interrupted = yield* Deferred.make<void>()
+      const job = yield* jobs.start({
+        type: "test",
+        run: Effect.never,
+        onCancel: Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.ensuring(Deferred.succeed(interrupted, undefined)),
+        ),
+      })
+      const cancelling = yield* jobs.cancel(job.id).pipe(Effect.forkIn(caller))
+      yield* Deferred.await(entered)
+      yield* Scope.close(owner, Exit.void).pipe(Effect.timeout("1 second"))
+      yield* Deferred.await(interrupted).pipe(Effect.timeout("1 second"))
+      expect(Exit.isFailure(yield* Fiber.await(cancelling))).toBe(true)
+    }),
+  )
+
+  it.live("keeps cancellation cleanup alive when the caller stops waiting", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const scope = yield* Scope.Scope
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const notified = yield* Deferred.make<void>()
+      const order: string[] = []
+      const job = yield* jobs.start({
+        type: "test",
+        run: Effect.never.pipe(Effect.ensuring(Effect.sync(() => order.push("interrupted")))),
+        onCancel: Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Effect.sync(() => order.push("cleaned"))),
+        ),
+        onComplete: () => Effect.sync(() => order.push("notified")).pipe(
+          Effect.andThen(Deferred.succeed(notified, undefined)),
+          Effect.asVoid,
+        ),
+      })
+      const cancelling = yield* jobs.cancel(job.id).pipe(Effect.forkIn(scope))
+      yield* Deferred.await(entered)
+      yield* Fiber.interrupt(cancelling)
+      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.await(notified).pipe(Effect.timeoutOption("1 second"))
+      expect(order).toEqual(["interrupted", "cleaned", "notified"])
+      yield* jobs.cancel(job.id)
+      expect(order).toHaveLength(3)
+    }).pipe(Effect.provide(jobsLayer)),
+  )
+
   it.live("notifies cancellation once and forgets only settled foreground jobs", () => Effect.gen(function* () {
     const jobs = yield* BackgroundJob.Service
     const notified = yield* Deferred.make<BackgroundJob.Info>()

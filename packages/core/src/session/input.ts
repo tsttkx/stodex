@@ -223,6 +223,27 @@ export const projectDecided = Effect.fn("SessionInput.projectDecided")(function*
     .pipe(Effect.orDie)
 })
 
+export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInteractive")(function* (
+  db: DatabaseService,
+  events: EventV2.Interface,
+  sessionID: SessionSchema.ID,
+  inputIDs: ReadonlyArray<SessionMessage.ID>,
+) {
+  const cancelled = yield* Effect.forEach([...new Set(inputIDs)], (id) => Effect.gen(function* () {
+    // Recheck under event publication's transaction in case promotion won the race.
+    yield* events.publishComputed(SessionEvent.PromptDecided, Effect.gen(function* () {
+      const current = yield* find(db, id)
+      if (!current || current.sessionID !== sessionID || current.promotedSeq !== undefined ||
+        current.cancelledSeq !== undefined || current.held || current.agentTaskID ||
+        current.prompt.execution?.interactive !== true) return
+      return { sessionID, messageID: id, timestamp: yield* DateTime.now, decision: "cancel" as const, reason: "Interrupted by user" }
+    }))
+    const current = yield* find(db, id)
+    return current?.sessionID === sessionID && current.cancelledSeq !== undefined ? id : undefined
+  }))
+  return cancelled.filter((id): id is SessionMessage.ID => id !== undefined)
+})
+
 export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,

@@ -1,6 +1,6 @@
 export * as SessionFork from "./fork"
 
-import { DateTime, Effect, Exit, Option, Semaphore } from "effect"
+import { Context, DateTime, Effect, Exit, Option, Schema, Scope, Semaphore } from "effect"
 import { eq } from "drizzle-orm"
 import path from "node:path"
 import type { Permission } from "@opencode-ai/schema/permission"
@@ -20,7 +20,7 @@ import { SessionInput } from "./input"
 import { SessionMessage } from "./message"
 import { SessionEvent } from "./event"
 import { Prompt } from "./prompt"
-import type { CacheSafeParams, QueryParams, QueryResult, RunError, SessionRunner } from "./runner"
+import { SessionRunner, type CacheSafeParams, type QueryParams, type QueryResult, type RunError } from "./runner"
 import { ToolResultBudget } from "./runner/tool-result-budget"
 import { SessionSchema } from "./schema"
 import { SessionTable } from "./sql"
@@ -29,7 +29,12 @@ import { TeamStore } from "../team-store"
 import { RelativePath } from "../schema"
 import { SessionTranscript } from "./transcript"
 import { AgentDefinition } from "./agent-definition"
+import { AgentUsage } from "./agent-usage"
 import { TeamPlan } from "./team-plan"
+import { TaskIsolation } from "./task-isolation"
+import { BackgroundJob } from "../background-job"
+import type { Worktree } from "@opencode-ai/schema/session-agent-task"
+import { LocationServiceMap } from "../location-service-map"
 
 export type Input = {
   readonly id?: SessionSchema.ID
@@ -105,14 +110,14 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
   if (input.resume && (!existing || existing.parentID !== input.parent.id))
     return yield* Effect.die(`Cannot resume a fork outside its direct parent: ${childID}`)
   const parentTeam = teams ? yield* teams.findBySession(input.parent.id) : undefined
-  const ordinaryAgent = input.querySource.startsWith("agent:") &&
-    input.parent.metadata?.staticWorkflow === undefined && input.parent.metadata?.dynamicWorkflow === undefined &&
-    input.metadata?.staticWorkflow === undefined && input.metadata?.dynamicWorkflow === undefined
-  const team = ordinaryAgent
-    ? input.teamMember === true && parentTeam?.leadSessionID === input.parent.id
-      ? parentTeam
-      : undefined
-    : parentTeam
+  const workflow = input.parent.metadata?.staticWorkflow !== undefined || input.parent.metadata?.dynamicWorkflow !== undefined ||
+    input.metadata?.staticWorkflow !== undefined || input.metadata?.dynamicWorkflow !== undefined
+  const ordinaryAgent = input.querySource.startsWith("agent:") && !workflow
+  const runLifecycleHooks = ordinaryAgent || workflow || input.runStopHooks !== false
+  // Workflow forks keep their orchestration boundary even when their host is a Team lead.
+  const team = ordinaryAgent && input.teamMember === true && parentTeam?.leadSessionID === input.parent.id
+    ? parentTeam
+    : undefined
   const teamMember = team && ordinaryAgent
   const contextMode = teamMember ? "fresh" : input.contextMode
   const fresh = contextMode === "fresh"
@@ -242,7 +247,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     team && teams
       ? (yield* teams.addMember({
           teamName: team.name,
-          ...(teamMember ? { requestedName: input.teamMemberName ?? child.id } : {}),
+          ...(teamMember ? { requestedName: input.teamMemberName ?? input.agent?.toString() ?? "general" } : {}),
           member: {
             agentId: allocatedName ? `${allocatedName}@${team.name}` : child.id,
             name: allocatedName ?? child.id,
@@ -297,7 +302,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     }),
   )
   return yield* Effect.gen(function* () {
-    const subagentStart = hooks.subagentStart
+    const subagentStart = runLifecycleHooks && hooks.subagentStart
       ? yield* hooks.subagentStart({
           sessionID: child.id,
           agentID: memberAgentId ?? child.id,
@@ -357,12 +362,12 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
       onMessage: input.onMessage,
       shouldStop: input.shouldStop,
       onStop: input.onStop,
-      runStopHooks: input.runStopHooks,
+      runStopHooks: ordinaryAgent ? false : input.runStopHooks,
     }
     const completion = { stopHookActive: false }
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(SessionTranscript.Service))
     const complete = Effect.fnUntraced(function* (result: QueryResult) {
-      if (hooks.subagentStop) {
+      if (runLifecycleHooks && hooks.subagentStop) {
         const transcriptPath = input.transcriptPath
           ? yield* input.transcriptPath(child.id)
           : transcripts
@@ -479,24 +484,16 @@ export const run = Effect.fn("SessionFork.run")(function* (
         initial = false
         continue
       }
-      const totalUsage = messages.reduce(
-        (total, message) =>
-          message.type === "assistant"
-            ? {
-                cost: total.cost + (message.cost ?? 0),
-                tokens: {
-                  input: total.tokens.input + (message.tokens?.input ?? 0),
-                  output: total.tokens.output + (message.tokens?.output ?? 0),
-                  reasoning: total.tokens.reasoning + (message.tokens?.reasoning ?? 0),
-                  cache: {
-                    read: total.tokens.cache.read + (message.tokens?.cache.read ?? 0),
-                    write: total.tokens.cache.write + (message.tokens?.cache.write ?? 0),
-                  },
-                },
-              }
-            : total,
-        { cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
-      )
+      const usage = AgentUsage.summarize(messages)
+      const totalUsage = {
+        cost: AgentUsage.cost(messages),
+        tokens: {
+          input: usage.inputTokens,
+          output: usage.outputTokens,
+          reasoning: usage.reasoningTokens,
+          cache: { read: usage.cacheReadTokens, write: usage.cacheWriteTokens },
+        },
+      }
       return { session: completed, agentId: prepared.agentId, messages, totalUsage }
     }
   }).pipe(
@@ -509,4 +506,60 @@ export const run = Effect.fn("SessionFork.run")(function* (
       ),
     ),
   )
+})
+
+export class WorktreeCreationError extends Schema.TaggedErrorClass<WorktreeCreationError>()("SessionFork.WorktreeCreationError", {
+  message: Schema.String,
+}) {}
+
+/** Workflow attempts own their checkout without entering the ordinary Task ledger. */
+export const makeIsolatedRunner = Effect.gen(function* () {
+  const isolation = yield* TaskIsolation.make
+  const jobs = Option.getOrUndefined(yield* Effect.serviceOption(BackgroundJob.Service))
+  const locations = Option.getOrUndefined(yield* Effect.serviceOption(LocationServiceMap.Service))
+  return Effect.fn("SessionFork.runWithIsolation")(function* (
+    input: Input & { readonly isolation?: "worktree" },
+    runner: Parameters<typeof run>[1],
+  ) {
+    if (!input.isolation) return { ...(yield* run(input, runner)), worktree: undefined as Worktree | undefined }
+    const id = input.id ?? SessionSchema.ID.create()
+    return yield* Effect.scoped(Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const tree = yield* isolation.prepare({
+        parent: input.parent,
+        childID: id,
+        // Install cleanup in the placement commit, before cancellation can resume.
+        commit: (tree) => Effect.addFinalizer((exit) => Effect.gen(function* () {
+          if (Exit.isFailure(exit) && jobs)
+            yield* jobs.list().pipe(Effect.flatMap((entries) => Effect.forEach(
+              entries.filter((job) => job.status === "running" && job.metadata?.sessionID === id &&
+                (job.type === "bash" || job.type === "monitor")),
+              (job) => jobs.cancel(job.id),
+              { discard: true },
+            )))
+        }).pipe(Effect.ensuring(
+          tree.finish.pipe(Effect.onError(() => tree.release.pipe(Effect.orDie)), Effect.orDie),
+        ))).pipe(Effect.provideService(Scope.Scope, scope)),
+      }).pipe(Effect.mapError((error) => new WorktreeCreationError({ message: String(error) })))
+      const cleanup = { cache: Effect.void }
+      const result = yield* run({
+        ...input,
+        id,
+        location: tree.location,
+        subpath: tree.state.subpath,
+        metadata: { ...input.metadata, taskIsolation: tree.state },
+      }, {
+        ...runner,
+        query: (params) => Effect.gen(function* () {
+          if (locations) {
+            const destination = yield* locations.contextEffect(tree.location).pipe(Effect.orDie)
+            cleanup.cache = Context.get(destination, SessionRunner.Service).releaseCacheSafeParams(id)
+          }
+          return yield* runner.query(params)
+        }).pipe(Effect.provideService(Scope.Scope, scope)),
+      }).pipe(Effect.ensuring(Effect.suspend(() => cleanup.cache)))
+      const worktree = yield* tree.finish.pipe(Effect.onError(() => tree.release.pipe(Effect.orDie)), Effect.orDie)
+      return { ...result, worktree }
+    }))
+  })
 })

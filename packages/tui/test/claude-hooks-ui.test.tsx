@@ -16,7 +16,7 @@ test("Claude hooks panel keeps the upstream event, matcher, hook, and detail nav
   try {
     const events = await waitForFrame(harness, (value) => value.includes("Hooks2hooksconfigured"))
     expect(events).toContain("PreToolUse(2)")
-    expect(events).toContain("Thismenuisread-only.Toaddormodifyhooks,editsettings.jsondirectlyoraskClaude.")
+    expect(events).toContain("Thismenuisread-only.Toaddormodifyhooks,editsettings.jsondirectlyoraskStodex.")
 
     harness.stdin.write("\r")
     const matchers = await waitForFrame(harness, (value) => value.includes("PreToolUse-Matchers"))

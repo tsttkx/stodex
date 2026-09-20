@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Session } from "@opencode-ai/sdk/v2"
@@ -13,6 +13,143 @@ import {
 } from "../src-ink/claude-insights"
 import { generateInsightsHtmlReport } from "../src-ink/claude-insights-report"
 import type { MessageBundle } from "../src-ink/state"
+
+test("insights time-of-day aggregation derives UTC time including minutes from stored timestamps", () => {
+  const start = Date.UTC(2026, 0, 1, 6, 45)
+  const session = { id: "timezone", directory: "D:\\project", title: "Review", time: { created: start, updated: start + 120_000 } } as Session
+  const meta = buildInsightsSessionMeta(session, [user(session.id, start, "Review")])
+  // Older caches contain local whole hours; timestamps remain authoritative.
+  expect(aggregateInsightsData([{ ...meta, message_hours: [22] }]).message_hours).toEqual([6.75])
+})
+
+test.each(["constructor", "__proto__", "toString"])("insights counts and renders the literal tool and category name %s", (name) => {
+  const start = Date.UTC(2026, 0, 1, 9)
+  const session = { id: "literal-names", directory: "D:\\project", title: "Review", time: { created: start, updated: start + 120_000 } } as Session
+  const meta = buildInsightsSessionMeta(session, [assistant(session.id, start, [tool(name, {}), tool(name, {})])])
+  expect(meta.tool_counts[name]).toBe(2)
+  const facets = new Map([[session.id, {
+    session_id: session.id, underlying_goal: "Review", goal_categories: { [name]: 2 }, outcome: name,
+    user_satisfaction_counts: { [name]: 1 }, claude_helpfulness: name, session_type: name,
+    friction_counts: { [name]: 1 }, friction_detail: "", primary_success: name, brief_summary: "Reviewed",
+  }]])
+  const data = aggregateInsightsData([meta, meta], facets)
+  for (const counts of [data.tool_counts, data.goal_categories]) expect(counts[name]).toBe(4)
+  for (const counts of [data.outcomes, data.helpfulness, data.session_types, data.satisfaction, data.friction, data.success]) {
+    expect(counts[name]).toBe(2)
+  }
+  expect(() => generateInsightsHtmlReport(data, {})).not.toThrow()
+})
+
+test.each(["constructor", "__proto__", "toString"])("insights report renders the literal chart label %s", (name) => {
+  const data = aggregateInsightsData([])
+  data.tool_counts = { [name]: 2 }
+  expect(() => generateInsightsHtmlReport(data, {})).not.toThrow()
+})
+
+test("insights report embeds valid JavaScript for its copy and timezone controls", () => {
+  const html = generateInsightsHtmlReport(aggregateInsightsData([]), {})
+  const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1]
+  expect(script).toBeDefined()
+  expect(() => new Function(script!)).not.toThrow()
+})
+
+test("model-generated session counts cannot inject markup into an insights report", async () => {
+  const data = aggregateInsightsData([])
+  const insights = await generateNarrativeInsights(data, new Map(), async () => JSON.stringify({
+    areas: [{ name: "Review", description: "Parser", session_count: '<img src=x onerror="alert(1)">' }],
+  }))
+  const html = generateInsightsHtmlReport(data, insights)
+  expect(html).not.toContain("<img src=x")
+})
+
+test("invalid model section shapes cannot crash insights summary or report rendering", async () => {
+  const data = aggregateInsightsData([])
+  const insights = await generateNarrativeInsights(data, new Map(), async () => JSON.stringify({
+    areas: "invalid", narrative: 3, impressive_workflows: [null], categories: [false],
+    features_to_try: {}, opportunities: [5], headline: { invalid: true },
+  }))
+  expect(() => generateInsightsHtmlReport(data, insights)).not.toThrow()
+  expect(insights.project_areas).toBeUndefined()
+  expect(insights.what_works).toBeUndefined()
+})
+
+test("incomplete cached metadata is rebuilt from the real transcript", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stodex-insights-meta-"))
+  try {
+    const start = Date.UTC(2026, 0, 1, 9)
+    const session = { id: "incomplete-cache", directory, title: "Cache", time: { created: start, updated: start + 120_000 } } as Session
+    await mkdir(join(directory, "session-meta"))
+    await writeFile(join(directory, "session-meta", `${session.id}.json`), JSON.stringify({
+      session_id: session.id, session_updated_at: session.time.updated, project_path: directory, start_time: new Date(start).toISOString(),
+      duration_minutes: 2, user_message_count: 2, assistant_message_count: 0,
+    }))
+    const report = await generateInsightsUsageReport({
+      sessions: [session], dataDirectory: directory, query: async () => null,
+      messages: { [session.id]: [user(session.id, start, "Review"), user(session.id, start + 60_000, "Verify")] },
+    })
+    expect(report.data.total_messages).toBe(2)
+    expect(report.data.total_input_tokens).toBe(0)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("updated sessions refresh statistics and their cached analysis", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stodex-insights-updated-"))
+  try {
+    const start = Date.UTC(2026, 0, 1, 9)
+    const session = { id: "updated-cache", directory, title: "Cache", time: { created: start, updated: start + 120_000 } } as Session
+    const prompts: string[] = []
+    const messages = [user(session.id, start, "Review"), user(session.id, start + 60_000, "Verify")]
+    const query = async (prompt: string) => {
+      if (!prompt.includes("underlying_goal")) return "{}"
+      prompts.push(prompt)
+      return JSON.stringify({ underlying_goal: "Review", goal_categories: {}, outcome: "fully_achieved",
+        user_satisfaction_counts: {}, claude_helpfulness: "helpful", session_type: "single_task",
+        friction_counts: {}, friction_detail: "", primary_success: "review", brief_summary: "Reviewed" })
+    }
+    await generateInsightsUsageReport({ sessions: [session], messages: { [session.id]: messages }, dataDirectory: directory, query })
+    const updated = { ...session, time: { ...session.time, updated: start + 180_000 } }
+    const report = await generateInsightsUsageReport({ sessions: [updated], dataDirectory: directory, query,
+      messages: { [session.id]: [...messages, user(session.id, start + 150_000, "Also verify the scheduler")] },
+    })
+    expect(report.data.total_messages).toBe(3)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain("Also verify the scheduler")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test.each(["missing", "corrupt"])("insights retries %s facets for a session with cached metadata", async (cache) => {
+  const directory = await mkdtemp(join(tmpdir(), "stodex-insights-retry-"))
+  try {
+    const start = Date.UTC(2026, 0, 1, 9)
+    const session = { id: "retry-session", directory, title: "Retry", time: { created: start, updated: start + 120_000 } } as Session
+    const messages = [user(session.id, start, "Review parser"), user(session.id, start + 60_000, "Check errors")]
+    await generateInsightsUsageReport({ sessions: [session], messages: { [session.id]: messages }, query: async () => null, dataDirectory: directory })
+    if (cache === "corrupt") await writeFile(join(directory, "facets", `${session.id}.json`), '{"unfinished":')
+    const prompts: string[] = []
+    const loads: string[] = []
+    const report = await generateInsightsUsageReport({
+      sessions: [session], dataDirectory: directory,
+      loadMessages: async (session) => { loads.push(session.id); return messages },
+      query: async (prompt) => {
+        prompts.push(prompt)
+        if (!prompt.includes("underlying_goal")) return "{}"
+        return JSON.stringify({ underlying_goal: "Review parser", goal_categories: { review: 1 }, outcome: "fully_achieved",
+          user_satisfaction_counts: {}, claude_helpfulness: "helpful", session_type: "single_task",
+          friction_counts: {}, friction_detail: "", primary_success: "review", brief_summary: "Reviewed parser" })
+      },
+    })
+    expect(prompts.filter((prompt) => prompt.includes("underlying_goal"))).toHaveLength(1)
+    expect(loads).toEqual([session.id])
+    expect(report.data.sessions_with_facets).toBe(1)
+    expect(JSON.parse(await readFile(join(directory, "facets", `${session.id}.json`), "utf8")).session_id).toBe(session.id)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test("Claude insights maps Stodex messages into the source session metadata fields", () => {
   const start = Date.UTC(2026, 0, 1, 9)
@@ -62,6 +199,28 @@ test("Claude insights maps Stodex messages into the source session metadata fiel
   expect(meta.lines_added).toBe(3)
   expect(meta.lines_removed).toBe(0)
   expect(meta.tool_counts).toMatchObject({ Edit: 1, Write: 1, bash: 1, Task: 1, WebSearch: 1, WebFetch: 1 })
+})
+
+test("Claude insights excludes explicitly unknown token placeholders and keeps legacy usage", () => {
+  const start = Date.UTC(2026, 0, 1, 9)
+  const session = {
+    id: "insights-usage",
+    directory: "D:\\project",
+    title: "Review usage",
+    time: { created: start, updated: start + 3_000 },
+  } as Session
+  const known = assistant(session.id, start, [])
+  known.info.tokens = { input: 100, output: 25, reasoning: 0, cache: { read: 0, write: 0 } }
+  known.info.usageKnown = true
+  const legacy = assistant(session.id, start + 1_000, [])
+  legacy.info.tokens = { input: 40, output: 15, reasoning: 0, cache: { read: 0, write: 0 } }
+  const unknown = assistant(session.id, start + 2_000, [])
+  unknown.info.tokens = { input: 900_000, output: 800_000, reasoning: 0, cache: { read: 0, write: 0 } }
+  unknown.info.usageKnown = false
+  expect(buildInsightsSessionMeta(session, [known, legacy, unknown])).toMatchObject({
+    input_tokens: 140,
+    output_tokens: 40,
+  })
 })
 
 test("Claude insights aggregates source totals and preserves multi-clauding detection", () => {

@@ -1,5 +1,6 @@
 import { Box, getTheme, Text, useTheme } from "@anthropic/ink"
 import type { MessageBundle } from "./state"
+import { hasContextUsage } from "./context/data"
 
 export function contextUsageMessage(messages: MessageBundle[]) {
   // Stop at the latest successful compaction even when older provider usage exists.
@@ -9,7 +10,7 @@ export function contextUsageMessage(messages: MessageBundle[]) {
       (message.info.role === "assistant" &&
         (message.info.summary
           ? Boolean(message.info.finish && !message.info.error)
-          : message.info.tokens.input + message.info.tokens.cache.read + message.info.tokens.cache.write > 0)),
+          : hasContextUsage(message.info))),
   )
 }
 

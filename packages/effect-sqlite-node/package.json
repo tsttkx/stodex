@@ -6,6 +6,7 @@
   "license": "MIT",
   "private": true,
   "scripts": {
+    "test": "bun build ./test/client.test.ts --target node --packages external --outfile ./.tmp/client.test.mjs && node --test ./.tmp/client.test.mjs",
     "typecheck": "tsgo --noEmit"
   },
   "exports": {

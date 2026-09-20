@@ -47,6 +47,7 @@ export const DynamicWorkflowState = Schema.Struct({
 export const DynamicWorkflowControlPayload = Schema.Struct({
   action: Schema.Literals(["kill", "kill_agent", "restart_agent", "pause", "resume"]),
   runId: Schema.String,
+  sessionID: Schema.String,
   agentId: Schema.optional(Schema.Number),
 }).annotate({ identifier: "DynamicWorkflowControlPayload" })
 
@@ -55,8 +56,21 @@ export const DynamicWorkflowControlOutcome = Schema.Struct({
   reason: Schema.optional(Schema.String),
 }).annotate({ identifier: "DynamicWorkflowControlOutcome" })
 
+export const DynamicWorkflowRelaunchPayload = Schema.Struct({
+  runId: Schema.String,
+  sessionID: Schema.String,
+  mode: Schema.Literals(["resume", "rerun"]),
+}).annotate({ identifier: "DynamicWorkflowRelaunchPayload" })
+
+export const DynamicWorkflowRelaunchOutcome = Schema.Struct({
+  ok: Schema.Boolean,
+  runId: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+}).annotate({ identifier: "DynamicWorkflowRelaunchOutcome" })
+
 export const WorkflowSavePayload = Schema.Struct({
   runId: Schema.String,
+  sessionID: Schema.String,
   name: Schema.String,
   scope: Schema.Literals(["project", "personal"]),
 }).annotate({ identifier: "WorkflowSavePayload" })
@@ -69,6 +83,11 @@ export const WorkflowSaveOutcome = Schema.Struct({
 
 export const DynamicWorkflowApi = HttpApi.make("dynamic-workflow").add(
   HttpApiGroup.make("dynamicWorkflow")
+    .add(HttpApiEndpoint.post("relaunch", "/experimental/dynamic-workflow/relaunch", {
+      query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
+      payload: DynamicWorkflowRelaunchPayload,
+      success: DynamicWorkflowRelaunchOutcome,
+    }).annotateMerge(OpenApi.annotations({ identifier: "experimental.dynamicWorkflow.relaunch", summary: "Resume or rerun a terminated Dynamic Workflow in its host session" })))
     .add(HttpApiEndpoint.post("save", "/experimental/dynamic-workflow/save", {
       query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
       payload: WorkflowSavePayload,

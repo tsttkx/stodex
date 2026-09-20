@@ -10,7 +10,10 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { Provider } from "@/provider/provider"
 import { Context, Effect, Layer, SynchronizedRef } from "effect"
 
-export type AssistantTokenCost = Pick<OpenCodeAssistantMessage, "cost" | "tokens">
+export type AssistantTokenCost = Pick<OpenCodeAssistantMessage, "cost" | "tokens"> & {
+  readonly usageKnown?: boolean
+  readonly costKnown?: boolean
+}
 
 export type AssistantMessage = AssistantTokenCost &
   Pick<OpenCodeAssistantMessage, "role"> &
@@ -73,11 +76,13 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/AC
 export function messageLoaderFromSDK(sdk: SDK): MessageLoaderInterface {
   return MessageLoader.of({
     messages: (input) =>
-      Effect.promise(() =>
-        sdk.session
-          .messages({ sessionID: input.sessionID, directory: input.directory }, { throwOnError: true })
-          .then((response) => response.data ?? []),
-      ),
+      Effect.tryPromise({
+        try: () =>
+          sdk.session
+            .messages({ sessionID: input.sessionID, directory: input.directory }, { throwOnError: true })
+            .then((response) => response.data ?? []),
+        catch: (error) => error,
+      }),
   })
 }
 
@@ -101,13 +106,18 @@ export function buildUsage(message: AssistantTokenCost): Usage {
 export function latestAssistantMessage(messages: readonly SessionMessage[]): AssistantMessage | undefined {
   return messages
     .filter((message): message is { readonly info: AssistantMessage } => message.info.role === "assistant")
-    .at(-1)?.info
+    .findLast((message) => {
+      if (message.info.usageKnown === true) return true
+      if (message.info.usageKnown === false) return false
+      return message.info.tokens.input + message.info.tokens.output + message.info.tokens.reasoning +
+        message.info.tokens.cache.read + message.info.tokens.cache.write > 0
+    })?.info
 }
 
 export function totalSessionCost(messages: readonly SessionMessage[]): number {
   return messages
     .filter((message): message is { readonly info: AssistantMessage } => message.info.role === "assistant")
-    .reduce((sum, message) => sum + message.info.cost, 0)
+    .reduce((sum, message) => sum + (message.info.costKnown === false ? 0 : message.info.cost), 0)
 }
 
 export function findContextLimit(
@@ -115,7 +125,10 @@ export function findContextLimit(
   providerID: ProviderV2.ID,
   modelID: ModelV2.ID,
 ): number | undefined {
-  return providers[providerID]?.models[modelID]?.limit.context
+  if (!Object.hasOwn(providers, providerID)) return
+  const models = providers[providerID].models
+  if (!Object.hasOwn(models, modelID)) return
+  return models[modelID].limit.context
 }
 
 export const contextLimitLoaderLayer = Layer.effect(

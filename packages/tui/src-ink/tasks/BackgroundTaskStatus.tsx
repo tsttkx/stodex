@@ -73,6 +73,10 @@ export function pillLabel(tasks: BackgroundTask[]) {
   }
   if (tasks.every((task) => task.type === "dream")) return "dreaming"
   if (tasks.every((task) => task.type === "local_workflow")) return tasks.length === 1 ? "1 background workflow" : `${tasks.length} background workflows`
-  if (tasks.every((task) => task.type === "local_agent")) return tasks.length === 1 ? "1 local agent" : `${tasks.length} local agents`
+  if (tasks.every((task) => task.type === "local_agent")) {
+    const active = tasks.filter((task) => ["running", "paused", "permission"].includes(task.status)).length
+    if (active > 0) return active === 1 ? "1 local agent" : `${active} local agents`
+    return tasks.length === 1 ? "1 finished agent" : `${tasks.length} finished agents`
+  }
   return `${tasks.length} background ${tasks.length === 1 ? "task" : "tasks"}`
 }

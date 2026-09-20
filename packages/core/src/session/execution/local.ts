@@ -405,6 +405,10 @@ const layer = Layer.effect(
       interrupt: (sessionID) =>
         Effect.suspend(() => {
           const task = tasks.get(sessionID)
+          // Team tasks expose a lifecycle cancellation callback. Inputs submitted
+          // before cancelling that owner must not revive it when its lease is released.
+          // Later explicit input gets a new wake; other execution paths are unchanged.
+          if (task?.cancel) userWakeups.delete(sessionID)
           return coordinator
             .interrupt(sessionID)
             .pipe(

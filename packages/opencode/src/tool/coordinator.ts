@@ -972,7 +972,7 @@ function buildWorkerPrompt(
       `项目根目录：${worktree}`,
       stage === "verification"
         ? "产物已经存在。本轮只运行验证并形成运行时证据，禁止修改项目文件。"
-        : "直接完成任务并用 apply_patch 一次提交尽可能多的文件改动。",
+        : "直接完成任务。大型或多文件产物必须按可独立恢复、可独立验证的小批次落盘；每批写入完成并验证后再继续，禁止把整份交付物塞进一次超长 apply_patch。",
       SHELL_WORKDIR_CONTRACT,
       "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
       task.runtime.clarification ? `人工补充：${task.runtime.clarification}` : "",

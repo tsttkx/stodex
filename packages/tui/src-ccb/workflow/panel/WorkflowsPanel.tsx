@@ -37,6 +37,7 @@ export type WorkflowPanelAdapter = {
   killAgent?: (runId: string, agentId: number, sessionId?: string) => boolean | Promise<boolean>
   restartAgent?: (runId: string, agentId: number, sessionId?: string) => void | Promise<void>
   pause?: (run: RunProgress) => void | Promise<void>
+  relaunch?: (runId: string, mode: "resume" | "rerun") => Promise<string>
   onWorkflowOpen?: (run: RunProgress) => void
   onViewingRunChange?: (runId?: string) => void
   loadHistory?: () => Promise<void>
@@ -88,6 +89,7 @@ export function WorkflowsPanel({
     : activeRunIDs.has(item.runId) || (view !== "list" && (item.runId === adapter?.retainedRunId || item.runId === runID)))
   const run = runs.find((item) => item.runId === runID) ?? runs[0]
   const active = !!run && activeRunIDs.has(run.runId)
+  const canRelaunch = !!run && !active && run.kind !== "static" && !!adapter.relaunch
   const [phaseIndex, setPhaseIndex] = useState(saved?.selectedPhaseIndex ?? 0)
   const [agentIndex, setAgentIndex] = useState(saved?.selectedAgentIndex ?? 0)
   const [expanded, setExpanded] = useState(saved?.expanded ?? false)
@@ -220,6 +222,7 @@ export function WorkflowsPanel({
         scroll,
         filter,
         save: saveDraft,
+        pendingLaunch: navigation.current?.pendingLaunch,
       }
   })
   const [clockRef] = useAnimationFrame(1000)
@@ -387,6 +390,28 @@ export function WorkflowsPanel({
     setExpanded((value) => !value)
     setScroll(0)
   }
+  const followLaunch = (pending: Promise<string>) => {
+    void pending.then((runId) => {
+      if (!mounted.current) return
+      setHistory(false)
+      setRunID(runId)
+      setView("phases")
+      setPhaseIndex(0)
+      setAgentIndex(0)
+      setExpanded(false)
+      setScroll(0)
+      setFilter("all")
+    }).catch((error) => {
+      if (mounted.current) done.current(`Workflow launch failed: ${String(error)}`)
+    }).finally(() => {
+      if (!mounted.current) return
+      controlling.current = false
+      if (navigation?.current?.pendingLaunch === pending) delete navigation.current.pendingLaunch
+    })
+  }
+  useEffect(() => {
+    if (saved?.pendingLaunch) followLaunch(saved.pendingLaunch)
+  }, [])
   useInput((input, key, event) => {
     if (saveDraft) return
     if (confirmation) {
@@ -433,6 +458,15 @@ export function WorkflowsPanel({
       setFilter(filters[(filters.indexOf(filter) + 1) % filters.length]!)
       setAgentIndex(0)
       setScroll(0)
+      return
+    }
+    if (canRelaunch && run && (input === "r" || input === "n")) {
+      event.stopImmediatePropagation()
+      if (controlling.current || navigation?.current?.pendingLaunch) return
+      controlling.current = true
+      const pending = adapter.relaunch!(run.runId, input === "r" ? "resume" : "rerun")
+      if (navigation?.current) navigation.current.pendingLaunch = pending
+      followLaunch(pending)
       return
     }
     if (
@@ -545,10 +579,12 @@ export function WorkflowsPanel({
         title={history ? "Workflow history" : "Workflows"}
         color="background"
         onCancel={back}
+        isCancelActive={!canRelaunch}
         inputGuide={() => (
           <Text dimColor italic wrap="truncate-end">
             {runs.length ? width < 60 ? "↑↓ · ↵ view · " : "↑/↓ select · Enter view · " : ""}
             {adapter?.loadHistory ? `h ${history ? "active" : "history"} · ` : ""}
+            {canRelaunch ? "r resume · n rerun · " : ""}
             {active && width >= 80 ? `x stop · ${adapter?.pause ? `p ${run?.status === "paused" ? "resume" : "pause"} · ` : ""}` : ""}
             Esc to close
           </Text>
@@ -720,6 +756,7 @@ export function WorkflowsPanel({
       <Box marginX={1} flexShrink={0}>
         <Box flexGrow={1} minWidth={0}>
           <Text dimColor italic wrap="truncate-end">
+            {canRelaunch ? "r resume · n rerun · " : ""}
             {width < 60
               ? `${view === "detail" ? (expanded ? "↵ collapse" : "↵ expand") : "↑/↓ select"} · esc back`
               : `↑/↓ ${view === "detail" ? "agent" : "select"}${view === "detail" ? (expanded ? " · j/k scroll · ↵ collapse" : " · ↵ expand") : ""}${!adapter?.startAtList && runs.length > 1 ? ` · tab workflow ${runs.indexOf(run!) + 1}/${runs.length}` : ""}${active ? ` · x ${view === "phases" ? "stop workflow" : "stop"}` : ""}${active && view !== "phases" && adapter?.restartAgent ? " · r restart" : ""}${active && adapter?.pause ? ` · p ${run?.status === "paused" ? "resume" : "pause"}` : ""}${view === "agents" ? ` · f filter${filter === "all" ? "" : `: ${filter}`}` : ""} · esc back${run && adapter?.save ? " · s save" : ""}`}

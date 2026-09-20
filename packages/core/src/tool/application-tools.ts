@@ -2,7 +2,7 @@ export * as ApplicationTools from "./application-tools"
 
 import { Context, Effect, Layer, Scope } from "effect"
 import { State } from "../state"
-import { Tool } from "./tool"
+import type { Tool } from "./tool"
 import { makeGlobalNode } from "../effect/app-node"
 
 type Data = {
@@ -43,6 +43,8 @@ const layer = Layer.effect(
       register: Effect.fn("ApplicationTools.register")(function* (tools) {
         const entries = Object.entries(tools)
         if (entries.length === 0) return
+        // Tool settlement imports Session permissions, whose runner depends on this node.
+        const { Tool } = yield* Effect.promise(() => import("./tool"))
         yield* Effect.forEach(entries, ([name]) => Tool.validateName(name), { discard: true })
         const registrations = entries.map(([name, tool]) => [name, { identity: {}, tool }] as const)
         yield* state.transform((draft) => {

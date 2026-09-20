@@ -19,6 +19,7 @@ export function getFileExtension(path: string | undefined) {
 }
 
 export function getFilenameTruncated(path: string | undefined, maxLength: number = 20) {
+  if (maxLength <= 0) return ""
   const filename = getFilename(path)
   if (filename.length <= maxLength) return filename
   const lastDot = filename.lastIndexOf(".")
@@ -29,9 +30,10 @@ export function getFilenameTruncated(path: string | undefined, maxLength: number
 }
 
 export function truncateMiddle(text: string, maxLength: number = 20) {
+  if (maxLength <= 0) return ""
   if (text.length <= maxLength) return text
   const available = maxLength - 1 // -1 for ellipsis
   const start = Math.ceil(available / 2)
   const end = Math.floor(available / 2)
-  return text.slice(0, start) + "…" + text.slice(-end)
+  return text.slice(0, start) + "…" + (end > 0 ? text.slice(-end) : "")
 }

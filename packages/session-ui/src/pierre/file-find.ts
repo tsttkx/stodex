@@ -243,6 +243,7 @@ export function createFileFind(opts: CreateFileFindOptions) {
       const hay = text.toLowerCase()
       let at = hay.indexOf(needle)
       if (at === -1) continue
+      const offsets = hay.length === text.length ? undefined : caseFoldOffsets(text)
 
       const nodes: Text[] = []
       const ends: number[] = []
@@ -272,13 +273,13 @@ export function createFileFind(opts: CreateFileFindOptions) {
       }
 
       while (at !== -1) {
-        const start = locate(at)
-        const end = locate(at + value.length)
+        const start = locate(offsets?.[at]?.start ?? at)
+        const end = locate(offsets?.[at + needle.length - 1]?.end ?? at + needle.length)
         const range = document.createRange()
         range.setStart(start.node, start.offset)
         range.setEnd(end.node, end.offset)
         ranges.push(range)
-        at = hay.indexOf(needle, at + value.length)
+        at = hay.indexOf(needle, at + needle.length)
       }
     }
 
@@ -482,4 +483,17 @@ export function createFileFind(opts: CreateFileFindOptions) {
       next(event.shiftKey ? -1 : 1)
     },
   }
+}
+
+// Lowercasing may expand a code point, but DOM Range offsets refer to the original UTF-16 text.
+function caseFoldOffsets(text: string) {
+  let offset = 0
+  return Array.from(text).flatMap((character) => {
+    const start = offset
+    offset += character.length
+    return Array.from({ length: character.toLowerCase().length }, (_, index) => ({
+      start: start + Math.min(index, character.length - 1),
+      end: start + Math.min(index + 1, character.length),
+    }))
+  })
 }

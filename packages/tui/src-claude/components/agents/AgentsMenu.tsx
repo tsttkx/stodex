@@ -25,6 +25,7 @@ import { AgentsList } from './AgentsList.js';
 import { deleteAgentFromFile } from './agentFileUtils.js';
 import { CreateAgentWizard } from './new-agent-creation/CreateAgentWizard.js';
 import type { ModeState } from './types.js';
+import { getAgentTypeDisplayName } from './utils.js';
 type Props = {
   tools: Tools;
   onExit: (result?: string, options?: {
@@ -246,7 +247,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
             }
           };
         });
-        setChanges((prev_0: string[]) => [...prev_0, `Deleted agent: ${chalk.bold(agent.agentType)}`]);
+        setChanges((prev_0: string[]) => [...prev_0, `Deleted agent: ${chalk.bold(getAgentTypeDisplayName(agent.agentType))}`]);
         setModeState({
           mode: "list-agents",
           source: "all"
@@ -529,7 +530,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         let t24;
         if ($[82] !== modeState.agent.agentType || $[83] !== t19 || $[84] !== t23) {
-          t24 = <Dialog title={modeState.agent.agentType} onCancel={t19} hideInputGuide={true}>{t23}</Dialog>;
+          t24 = <Dialog title={getAgentTypeDisplayName(modeState.agent.agentType)} onCancel={t19} hideInputGuide={true}>{t23}</Dialog>;
           $[82] = modeState.agent.agentType;
           $[83] = t19;
           $[84] = t23;
@@ -614,7 +615,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         let t17;
         if ($[105] !== agentToDisplay.agentType || $[106] !== t14 || $[107] !== t16) {
-          t17 = <Dialog title={agentToDisplay.agentType} onCancel={t14} hideInputGuide={true}>{t16}</Dialog>;
+          t17 = <Dialog title={getAgentTypeDisplayName(agentToDisplay.agentType)} onCancel={t14} hideInputGuide={true}>{t16}</Dialog>;
           $[105] = agentToDisplay.agentType;
           $[106] = t14;
           $[107] = t16;
@@ -669,7 +670,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         let t15;
         if ($[115] !== modeState.agent.agentType) {
-          t15 = <Text>Are you sure you want to delete the agent{" "}<Text bold={true}>{modeState.agent.agentType}</Text>?</Text>;
+          t15 = <Text>Are you sure you want to delete the agent{" "}<Text bold={true}>{getAgentTypeDisplayName(modeState.agent.agentType)}</Text>?</Text>;
           $[115] = modeState.agent.agentType;
           $[116] = t15;
         } else {
@@ -770,7 +771,7 @@ export function AgentsMenu(t0: Props): React.ReactNode {
         }
         const freshAgent = t13;
         const agentToEdit = freshAgent || modeState.agent;
-        const t14 = `Edit agent: ${agentToEdit.agentType}`;
+        const t14 = `Edit agent: ${getAgentTypeDisplayName(agentToEdit.agentType)}`;
         let t15;
         if ($[140] !== modeState.previousMode) {
           t15 = () => setModeState(modeState.previousMode);

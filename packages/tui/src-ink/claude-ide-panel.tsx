@@ -44,7 +44,7 @@ export function ClaudeIdePanel({
   useEffect(() => {
     if (mode !== "open" || !detectedIDEs || availableIDEs.length !== 0 || completed.current) return
     completed.current = true
-    onDone("No IDEs with Claude Code extension detected.")
+    onDone("No IDEs with the Stodex extension detected.")
   }, [availableIDEs.length, detectedIDEs, mode, onDone])
 
   if (!detectedIDEs) return <Text dimColor>Detecting IDEs…</Text>
@@ -100,7 +100,7 @@ export function ClaudeIdePanel({
       <Box flexDirection="column">
         {availableIDEs.length === 0 ? (
           <Text dimColor>
-            No available IDEs detected. Make sure your IDE has the Claude Code extension or plugin installed and is running.
+            No available IDEs detected. Make sure your IDE has the Stodex extension or plugin installed and is running.
           </Text>
         ) : (
           <SelectList
@@ -141,7 +141,7 @@ export function ClaudeIdePanel({
 
         {availableIDEs.some((ide) => ide.name === "VS Code" || ide.name === "Visual Studio Code") ? (
           <Box marginTop={1}>
-            <Text color="warning">Note: Only one Claude Code instance can be connected to VS Code at a time.</Text>
+            <Text color="warning">Note: Only one Stodex instance can be connected to VS Code at a time.</Text>
           </Box>
         ) : null}
 

@@ -47,7 +47,7 @@ test('engine constant values are stable', () => {
   expect(wf.WORKFLOW_DIR_NAME).toBe('.stodex/workflows')
   expect(wf.WORKFLOW_RUNS_DIR).toBe('.stodex/workflow-runs')
   expect(wf.WORKFLOW_TOOL_NAME).toBe('workflow')
-  expect(wf.MAX_TOTAL_AGENTS).toBe(128)
+  expect(wf.MAX_TOTAL_AGENTS).toBe(1000)
   expect(wf.MAX_ITEMS_PER_CALL).toBe(4096)
   expect(wf.MAX_CONCURRENCY_CAP).toBe(16)
   expect(wf.DEFAULT_MAX_CONCURRENCY).toBe(3)
@@ -66,6 +66,7 @@ test('createWorkflowTool returns complete descriptor shape', () => {
       pendingAction: () => null,
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async () => {},

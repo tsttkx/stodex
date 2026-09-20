@@ -115,14 +115,18 @@ export class Subscription {
 
   private async run() {
     while (!this.abort.signal.aborted) {
-      const events = (await this.input.sdk.global.event({
-        signal: this.abort.signal,
-      })) as GlobalEventStream
+      try {
+        const events = (await this.input.sdk.global.event({
+          signal: this.abort.signal,
+        })) as GlobalEventStream
 
-      for await (const event of events.stream) {
-        if (this.abort.signal.aborted) return
-        if (!event.payload) continue
-        await this.handle(event.payload).catch(() => {})
+        for await (const event of events.stream) {
+          if (this.abort.signal.aborted) return
+          if (!event.payload) continue
+          await this.handle(event.payload).catch(() => {})
+        }
+      } catch {
+        // A transport failure must enter the same retry path as a closed stream.
       }
       if (!this.abort.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 1000))
     }
@@ -237,7 +241,7 @@ export class Subscription {
 
     switch (part.state.status) {
       case "pending":
-        this.shellSnapshots.delete(part.callID)
+        this.shellSnapshots.delete(`${sessionId}:${part.id}`)
         return
 
       case "running":
@@ -245,7 +249,7 @@ export class Subscription {
         return
 
       case "completed":
-        this.clearTool(part.callID)
+        this.clearTool(`${sessionId}:${part.id}`)
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -261,7 +265,7 @@ export class Subscription {
         return
 
       case "error":
-        this.clearTool(part.callID)
+        this.clearTool(`${sessionId}:${part.id}`)
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -283,7 +287,7 @@ export class Subscription {
 
     const output = part.tool === "bash" ? shellOutputSnapshot(part.state) : undefined
     if (output !== undefined) {
-      if (this.shellSnapshots.get(part.callID) === output) {
+      if (this.shellSnapshots.get(`${sessionId}:${part.id}`) === output) {
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -298,7 +302,7 @@ export class Subscription {
         })
         return
       }
-      this.shellSnapshots.set(part.callID, output)
+      this.shellSnapshots.set(`${sessionId}:${part.id}`, output)
     }
 
     await this.input.connection.sessionUpdate({
@@ -317,8 +321,8 @@ export class Subscription {
   }
 
   private async toolStart(sessionId: string, part: ToolPart, cwd: string) {
-    if (this.toolStarts.has(part.callID)) return
-    this.toolStarts.add(part.callID)
+    if (this.toolStarts.has(`${sessionId}:${part.id}`)) return
+    this.toolStarts.add(`${sessionId}:${part.id}`)
     await this.input.connection.sessionUpdate({
       sessionId,
       update: {
@@ -333,9 +337,9 @@ export class Subscription {
     })
   }
 
-  private clearTool(toolCallId: string) {
-    this.toolStarts.delete(toolCallId)
-    this.shellSnapshots.delete(toolCallId)
+  private clearTool(key: string) {
+    this.toolStarts.delete(key)
+    this.shellSnapshots.delete(key)
   }
 }
 

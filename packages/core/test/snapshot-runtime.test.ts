@@ -308,6 +308,78 @@ it.live(
   60_000,
 )
 
+it.live(
+  "snapshot restore rejects files reached through an external directory link",
+  () =>
+    Effect.gen(function* () {
+      const input = yield* fixture()
+      const outside = path.join(input.tmp.path, "outside")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(outside)
+        await fs.writeFile(path.join(outside, "victim.txt"), "keep outside\n")
+        await fs.writeFile(path.join(input.directory, "source.txt"), "keep current\n")
+        await fs.symlink(
+          outside,
+          path.join(input.directory, "external"),
+          process.platform === "win32" ? "junction" : "dir",
+        )
+      })
+      yield* Effect.gen(function* () {
+        const snapshot = yield* Snapshot.Service
+        const result = yield* snapshot
+          .restore({
+            files: new Map([
+              [RelativePath.make("scope/source.txt"), input.history],
+              [RelativePath.make("scope/external/victim.txt"), input.history],
+            ]),
+          })
+          .pipe(Effect.exit)
+        expect(yield* Effect.promise(() => Bun.file(path.join(outside, "victim.txt")).exists())).toBe(true)
+        expect(result._tag).toBe("Failure")
+        expect(yield* Effect.promise(() => fs.readFile(path.join(input.directory, "source.txt"), "utf8"))).toBe(
+          "keep current\n",
+        )
+        expect(yield* Effect.promise(() => fs.readFile(path.join(outside, "victim.txt"), "utf8"))).toBe(
+          "keep outside\n",
+        )
+        for (const file of ["scope/external/victim.txt", "scope/external/missing/nested.txt"]) {
+          expect(
+            (yield* snapshot.preview({ files: new Map([[RelativePath.make(file), input.history]]) }).pipe(Effect.exit))
+              ._tag,
+          ).toBe("Failure")
+        }
+      }).pipe(Effect.provide(snapshotLayer(input)))
+    }),
+  60_000,
+)
+
+it.live(
+  "snapshot restore preserves runtime databases reached through an internal directory link",
+  () =>
+    Effect.gen(function* () {
+      const input = yield* fixture()
+      const link = path.join(input.directory, "runtime-link")
+      yield* Effect.promise(() =>
+        fs.symlink(
+          path.join(input.directory, ".stodex", "local"),
+          link,
+          process.platform === "win32" ? "junction" : "dir",
+        ),
+      )
+      yield* Effect.gen(function* () {
+        const snapshot = yield* Snapshot.Service
+        const files = new Map([[RelativePath.make("scope/runtime-link/coordinator.sqlite"), input.history]])
+        yield* snapshot.restore({ files })
+        expect(yield* snapshot.preview({ files })).toEqual([])
+        expect(yield* Effect.promise(() => Bun.file(path.join(link, "coordinator.sqlite")).exists())).toBe(true)
+        input.databases.forEach((database) =>
+          expect(database.query("SELECT COUNT(*) AS count FROM entries").get()).toEqual({ count: 1 }),
+        )
+      }).pipe(Effect.provide(snapshotLayer(input)))
+    }),
+  60_000,
+)
+
 function snapshotLayer(input: Effect.Success<ReturnType<typeof fixture>>) {
   return AppNodeBuilder.build(LayerNode.group([Snapshot.node, Git.node, Location.node]), [
     [Location.node, Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(input.directory) }))],

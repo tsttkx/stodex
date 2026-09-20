@@ -43,7 +43,7 @@ async function highlight(request: Extract<MarkdownWorkerRequest, { type: "highli
   try {
     const instance = await highlighter
     if (!instance) throw new Error("Shiki worker is not initialized")
-    const language = request.language in bundledLanguages ? request.language : "text"
+    const language = Object.hasOwn(bundledLanguages, request.language) ? request.language : "text"
     if (!instance.getLoadedLanguages().includes(language))
       await instance.loadLanguage(bundledLanguages[language as BundledLanguage])
 

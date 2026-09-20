@@ -29,6 +29,7 @@ export function sanitize(content: string) {
     if (!entry) return [line]
     const value = entry[2].trim()
     if (value === "" || value === ">" || value === "|" || value.startsWith('"') || value.startsWith("'")) return [line]
+    if (value.startsWith("{") || value.startsWith("[")) return [line]
     if (!value.includes(":")) return [line]
     return [`${entry[1]}: |-`, `  ${value}`]
   })

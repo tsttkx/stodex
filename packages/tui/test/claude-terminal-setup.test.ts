@@ -3,6 +3,45 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setupClaudeTerminal } from "../src-ink/claude-terminal-setup"
+import { parse } from "jsonc-parser"
+
+test("Zed terminal setup preserves existing JSONC bindings and comments", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-terminal-zed-jsonc-"))
+  try {
+    const directory = join(root, ".config", "zed")
+    const file = join(directory, "keymap.json")
+    const original = '[\n // keep custom shortcuts\n {"context":"Editor", "bindings":{"ctrl-j":"editor::MoveDown"}},\n]\n'
+    await mkdir(directory, { recursive: true })
+    await writeFile(file, original)
+    await setupClaudeTerminal({ terminal: "zed", home: root, platform: "linux" })
+    const content = await readFile(file, "utf8")
+    expect(content).toContain("// keep custom shortcuts")
+    expect(parse(content)).toEqual([
+      { context: "Editor", bindings: { "ctrl-j": "editor::MoveDown" } },
+      { context: "Terminal", bindings: { "shift-enter": ["terminal::SendText", "\u001b\r"] } },
+    ])
+    const backup = (await readdir(directory)).find((name) => name.endsWith(".bak"))!
+    expect(await readFile(join(directory, backup), "utf8")).toBe(original)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(["vscode", "zed"])("%s setup does not replace malformed configuration", async (terminal) => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-terminal-invalid-"))
+  try {
+    const directory = terminal === "zed" ? join(root, ".config", "zed") : join(root, ".config", "Code", "User")
+    const file = join(directory, terminal === "zed" ? "keymap.json" : "keybindings.json")
+    await mkdir(directory, { recursive: true })
+    for (const content of ['{"invalid":"not an array"}', '[{"key":"ctrl-j", "command":}]']) {
+      await writeFile(file, content)
+      await expect(setupClaudeTerminal({ terminal, home: root, platform: "linux", askpassMain: "", path: "" })).rejects.toThrow("valid JSONC array")
+      expect(await readFile(file, "utf8")).toBe(content)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("Claude terminal setup preserves VS Code JSONC, backs it up, and remains idempotent", async () => {
   const root = await mkdtemp(join(tmpdir(), "stodex-terminal-vscode-"))

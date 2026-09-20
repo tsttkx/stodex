@@ -85,13 +85,15 @@ describe("Claude MCP deadlines", () => {
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: () => {
+      fetch: (request) => {
+        if (request.method === "GET") return new Response("ready")
         received.resolve()
         return new Promise<Response>(() => {})
       },
     })
     try {
-      await expect(McpRuntime.fetchWithTimeout(30)(server.url, { method: "POST" })).rejects.toMatchObject({
+      await fetch(server.url).then((response) => response.text())
+      await expect(McpRuntime.fetchWithTimeout(1_000)(server.url, { method: "POST" })).rejects.toMatchObject({
         name: "TimeoutError",
       })
       await received.promise

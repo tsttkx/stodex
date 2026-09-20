@@ -43,7 +43,7 @@ export function SelectHookMode(t0: Props): React.ReactNode {
   if (hooksForSelectedMatcher.length === 0) {
     let t1;
     if ($[0] === MEMO_CACHE_SENTINEL) {
-      t1 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Claude.</Text></Box>;
+      t1 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Stodex.</Text></Box>;
       $[0] = t1;
     } else {
       t1 = $[0];

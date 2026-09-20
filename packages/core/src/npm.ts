@@ -69,6 +69,15 @@ interface ArboristTree {
   edgesOut: Map<string, { to?: ArboristNode }>
 }
 
+function dependencySpec(name: string, version: string, directory: string) {
+  try {
+    const spec = npa.resolve(name, version, directory)
+    return spec.saveSpec ?? spec.rawSpec
+  } catch {
+    return version
+  }
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -160,30 +169,31 @@ const layer = Layer.effect(
         const pkg = yield* afs.readJson(path.join(dir, "package.json")).pipe(Effect.orElseSucceed(() => ({})))
         const lock = yield* afs.readJson(path.join(dir, "package-lock.json")).pipe(Effect.orElseSucceed(() => ({})))
 
-        const pkgAny = pkg as any
-        const lockAny = lock as any
-        const declared = new Set([
-          ...Object.keys(pkgAny?.dependencies || {}),
-          ...Object.keys(pkgAny?.devDependencies || {}),
-          ...Object.keys(pkgAny?.peerDependencies || {}),
-          ...Object.keys(pkgAny?.optionalDependencies || {}),
-          ...(input?.add || []).map((pkg) => pkg.name),
-        ])
-
-        const root = lockAny?.packages?.[""] || {}
-        const locked = new Set([
-          ...Object.keys(root?.dependencies || {}),
-          ...Object.keys(root?.devDependencies || {}),
-          ...Object.keys(root?.peerDependencies || {}),
-          ...Object.keys(root?.optionalDependencies || {}),
-        ])
-
-        for (const name of declared) {
-          if (!locked.has(name)) {
-            yield* reify({ dir, add })
-            return
-          }
-        }
+        const sections = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const
+        type Manifest = Partial<Record<(typeof sections)[number], Record<string, string>>>
+        const declared = pkg as Manifest | null
+        const root = (lock as { packages?: Record<string, Manifest> } | null)?.packages?.[""]
+        const changed = sections.some((section) => {
+          const expected = declared?.[section] ?? {}
+          const installed = root?.[section] ?? {}
+          return (
+            Object.keys(expected).length !== Object.keys(installed).length ||
+            Object.entries(expected).some(
+              ([name, version]) =>
+                installed[name] === undefined ||
+                dependencySpec(name, installed[name], dir) !== dependencySpec(name, version, dir),
+            )
+          )
+        })
+        const requested = input?.add.some((pkg) => {
+          const installed = root?.dependencies?.[pkg.name]
+          return (
+            installed === undefined ||
+            (pkg.version !== undefined &&
+              dependencySpec(pkg.name, installed, dir) !== dependencySpec(pkg.name, pkg.version, dir))
+          )
+        })
+        if (changed || requested) yield* reify({ dir, add })
       }).pipe(Effect.withSpan("Npm.checkDirty"))
 
       return

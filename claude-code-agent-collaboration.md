@@ -8,9 +8,13 @@
 >
 > 注意：Claude Code 的这些功能迭代较快，实际可用性仍以当前版本和官方文档为准。
 
-## Stodex 实现进度（2026-09-16）
+## Stodex 实现进度（2026-09-17）
 
-原有修改已提交并推送：`efa5fcd9`（`subagent-contexts`）。后续实现位于 `team-launch-rules`。实施范围是 **Windows 本机 Agent 协作**：按用户要求排除云端、跨机器通信及 Static/Dynamic Workflow 改造。后文保留官方能力全景，不能将其中的云端或其他平台能力理解为 Stodex 已实现。
+原有修改已提交并推送：`efa5fcd9`（`subagent-contexts`）。后续实现位于 `team-launch-rules`。此前验收范围为 **Windows 本机 Agent 协作**。用户于 2026-09-16 要求“全部引入，可以分批引入，然后记录进度”，随后明确暂缓分屏 Teams、远程／云端通信；当前范围包含其余协作能力及 Dynamic Workflow。采用 Stodex 数据边界适配，遵守 AGENTS.md 中 Static Workflow 权限保持不变等明确要求。本轮后续修改尚未提交或推送。
+
+**协作专项 review 的 R1–R6 均已修复。最后一项 Dynamic Workflow Agent 的 `isolation: "worktree"` 已接入真实 Git Worktree；首次启动、并发、取消、恢复和面板重跑均有实际 HTTP／文件系统回归。当前文档中约定实施的能力已补齐，分屏 Teams、远程／云端通信仍暂缓；这不代表全仓 review 已完成。** 详见 [Review 与修复证据](./agent-collaboration-review.md)，回归结果和验证限制见 [全量引入进度](./agent-collaboration-progress.md)。
+
+**最新范围调整（2026-09-16）：** 用户随后明确要求分屏 Teams、远程／云端通信先不做，先完成其余能力。以上三项暂缓，不属于当前实施批次；下文仍保留完整能力参考。
 
 | 本地能力 | 实现与验证 | 对应章节 |
 |---|---|---|
@@ -22,17 +26,18 @@
 | Agent View | 独立本机宿主进程、Dispatch、Peek、Reply、Attach/Detach、置顶/改名/停止/移除；真实待审批请求；交互标记贯穿 HTTP 入站 | 31–42 |
 | 独立会话复制 | 完整历史及旧压缩边界保留，不复制执行所有权；源 Worktree 清理后副本仍可继续；初始化失败可见且不污染后续消息 | 29、38–40 |
 | 本机跨会话消息 | 同机进程发现与认证 IPC；accept/hold/refuse、入站限制、审批、限量、取消和精确重试；消息不能替代用户授权 | 68–72、74、76 |
-| Worktree 隔离 | 普通子 Agent、Team 成员的子 Agent、后台会话首次修改隔离；来源配置保留；真实锁、清理、取消、后台命令和 Hook 生命周期已验证 | 30、40、94–98 |
+| Worktree 隔离 | 普通子 Agent、Team 成员的子 Agent、后台会话首次修改及 Dynamic Workflow Agent 隔离；来源配置保留；真实锁、清理、取消、后台命令和 Hook 生命周期已验证 | 30、40、94–100 |
 | 显式会话 Worktree | CLI `-w` / `--worktree`、EnterWorktree/ExitWorktree、真实 HTTP 入口；目录切换提交可恢复，清理前迁移共享目录的空闲子会话，长 Hook 可取消 | 91–93 |
 | `/batch` | Core 与实际 CLI 使用同一个原生提示模板；检查 Git 与参数，避免重复追加及二次解释用户文本 | 99 |
+| Dynamic Workflow | 总上限 1000、并发上限 16、集合上限 4096；隔离脚本、有限预算、结果复用及失败选择性恢复；历史运行面板原生恢复／重跑、限流等待／继续、保存与再次调用；真实启动审批、会话授权、deny 优先及共享 daemon 交互已复核 | 77–90 |
 
-Teams 默认关闭。支持 `STODEX_EXPERIMENTAL_AGENT_TEAMS=1`，兼容 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`，前者优先；没有擅自修改用户配置启用 Teams。Windows Terminal 不支持官方 split-pane 所需的 tmux/iTerm2 模式，本次不宣称实现 Unix/macOS 分屏后端。
+本机 Teams 已按用户最新要求启用：用户环境变量及实际 `stodex.cmd` 入口设置 `STODEX_EXPERIMENTAL_AGENT_TEAMS=1`，运行时检查为 `teamsEnabled=true`；现有进程需重启以加载。兼容 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`，Stodex 变量优先。当前仅启用／验证 Windows in-process 模式；tmux/iTerm2 分屏后端仍按用户要求暂缓。CCB 仅作参考，其默认值不覆盖用户指令。
 
 实现沿用 Stodex 的 durable inbox、SessionExecution 单所有者、原有 Runner 与权限边界。正常退出会结算所属工作；进程崩溃后保留任务与转录，但不会把磁盘上的旧 running 状态视作真实执行所有者。后台进程的空闲回收不删除会话历史。
 
 已完成的真实 Tiaohe Luna 验收：在独立测试目录创建两个普通子 Agent，各执行一次真实 Read；主 Agent 收齐结果输出 `ALPHA=81; BETA=77; TOTAL=158`。主、子会话模型均为 `tiaohe/gpt-5.6-luna`，耗时 219.897 秒，清理耗时 492 毫秒，残留测试宿主为 0。报告位于 `D:\stodex-tests\agent-collaboration-live-1789552257750\report.json`。前一次真实请求收到上游“无可用账号”，单独记作未通过，没有混入成功统计。
 
-回归还包含真实 Git、Hook 命令、独立 CLI 进程、HTTP、组件键盘交互，以及可控 Provider 下的竞争条件。一次实际模型验收不代表大型项目交付质量或性能基准，也不代表全仓库测试全部通过。具体记录见 [本机协作验收报告](./agent-collaboration-verification.md)。
+回归还包含真实 Git、Hook 命令、独立 CLI 进程、HTTP、组件键盘交互，以及可控 Provider 下的竞争条件。一次实际模型验收不代表大型项目交付质量或性能基准，也不代表全仓库测试全部通过。最新验收见 [全量引入进度](./agent-collaboration-progress.md)；此前真实模型结果见 [本机协作验收报告](./agent-collaboration-verification.md)。1000 Agent 使用测试适配器验证，商业供应商真实额度耗尽／重置和其他平台未计作通过。
 
 ---
 

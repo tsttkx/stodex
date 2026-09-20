@@ -179,12 +179,13 @@ export class TerminalQuerier {
    * processKeysInBatch for every `kind: 'response'` item.
    *
    * Matching strategy:
-   * - First, try to match a pending query (FIFO, first match wins).
+   * - Match a pending query or DA1 sentinel in send order (FIFO).
    *   This lets callers send(da1()) explicitly if they want the DA1
    *   params — a separate DA1 write means the terminal sends TWO DA1
    *   responses. The first matches the explicit query; the second
-   *   (unmatched) fires the sentinel.
-   * - Otherwise, if this is a DA1, fire the FIRST pending sentinel:
+   *   fires the sentinel. An earlier sentinel must win over an explicit
+   *   DA1 query from a later batch.
+   * - If a DA1 matches a sentinel, resolve it and earlier unsupported queries:
    *   resolve any queries queued before that sentinel with undefined
    *   (the terminal answered DA1 without answering them → unsupported)
    *   and signal its flush() completion. Only draining up to the first
@@ -193,17 +194,16 @@ export class TerminalQuerier {
    * - Unsolicited responses (no match, no sentinel) are silently dropped.
    */
   onResponse(r: TerminalResponse): void {
-    const idx = this.queue.findIndex(p => p.kind === 'query' && p.match(r))
-    if (idx !== -1) {
+    const idx = this.queue.findIndex(p => p.kind === 'sentinel' ? r.type === 'da1' : p.match(r))
+    if (idx === -1) return
+    if (this.queue[idx]?.kind === 'query') {
       const [q] = this.queue.splice(idx, 1)
       if (q?.kind === 'query') q.resolve(r)
       return
     }
 
     if (r.type === 'da1') {
-      const s = this.queue.findIndex(p => p.kind === 'sentinel')
-      if (s === -1) return
-      for (const p of this.queue.splice(0, s + 1)) {
+      for (const p of this.queue.splice(0, idx + 1)) {
         if (p.kind === 'query') p.resolve(undefined)
         else p.resolve()
       }

@@ -29,6 +29,8 @@ export type EngineContext = {
   journal: JournalEntry[]
   journalIndex: number
   journalInvalidated: boolean
+  /** Live calls wait for divergent journal history to be replaced before appending results. */
+  journalRewrite?: Promise<void>
   currentPhase: string | null
 }
 
@@ -58,8 +60,12 @@ export function createEngineContext(opts: {
   /** Concurrency slots for a single run; undefined → DEFAULT_MAX_CONCURRENCY. Clamped by clampMaxConcurrency. */
   maxConcurrency?: number
   journal?: JournalEntry[]
+  spentOutputTokens?: number
 }): EngineContext {
   const resources = createSharedResources(opts.budgetTotal, opts.maxConcurrency)
+  // All previous work consumed the run budget, including results replayed after a retry.
+  resources.budget.addOutputTokens(opts.spentOutputTokens ?? opts.journal?.reduce((total, entry) =>
+    total + (entry.result.kind === 'skipped' ? 0 : Math.max(0, entry.result.usage?.outputTokens ?? 0)), 0) ?? 0)
   return {
     ports: opts.ports,
     host: opts.host,

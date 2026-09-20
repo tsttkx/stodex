@@ -100,7 +100,7 @@ const layer = Layer.effect(
 
     const scope = Effect.fnUntraced(function* () {
       const relative = path.relative(worktree, location.directory)
-      if (relative.startsWith("..") || path.isAbsolute(relative))
+      if (!FSUtil.contains(worktree, location.directory))
         return yield* new Error({ operation: "capture", message: "Location is outside the project" })
       return RelativePath.make(relative.replaceAll("\\", "/") || ".")
     })
@@ -192,6 +192,24 @@ const layer = Layer.effect(
           (process.platform === "win32" ? native.replaceAll("\\", "/") : native) || ".",
         )
         if (SnapshotFiles.isRuntimeFile(relative)) continue
+        // Resolve parents, not the leaf: restoring a symlink itself must still be supported.
+        const physical = yield* Effect.gen(function* () {
+          let directory = path.dirname(absolute)
+          while (true) {
+            const real = yield* fs.realPath(directory).pipe(
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)),
+              Effect.mapError((cause) => failure(operation, cause)),
+            )
+            if (real !== undefined) return path.resolve(real, path.relative(directory, absolute))
+            const parent = path.dirname(directory)
+            if (parent === directory)
+              return yield* new Error({ operation, message: `Cannot resolve snapshot path: ${file}` })
+            directory = parent
+          }
+        })
+        if (!FSUtil.contains(worktree, physical))
+          return yield* new Error({ operation, message: `Path escapes the project through a directory link: ${file}` })
+        if (SnapshotFiles.isRuntimeFile(path.relative(worktree, physical))) continue
         const current = yield* fs.stat(absolute).pipe(Effect.catch(() => Effect.succeed(undefined)))
         const link =
           current?.type === "Directory"

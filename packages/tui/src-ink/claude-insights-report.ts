@@ -113,7 +113,7 @@ export function generateInsightsHtmlReport(data: AggregatedInsightsData, insight
   const funEndingHtml = funEnding?.headline
     ? `<div class="fun-ending"><div class="fun-headline">&quot;${escapeHtml(funEnding.headline)}&quot;</div>${funEnding.detail ? `<div class="fun-detail">${escapeHtml(funEnding.detail)}</div>` : ""}</div>`
     : ""
-  const hourCounts = JSON.stringify(Object.fromEntries(Array.from({ length: 24 }, (_, hour) => [hour, data.message_hours.filter((item) => item === hour).length]).filter((entry) => entry[1] > 0)))
+  const hourCounts = JSON.stringify(data.message_hours)
 
   return `<!DOCTYPE html>
 <html>
@@ -135,7 +135,7 @@ export function generateInsightsHtmlReport(data: AggregatedInsightsData, insight
     ${interactionHtml}
     <div class="chart-card standalone"><div class="chart-title">User Response Time Distribution</div>${generateResponseTimeHistogram(data.user_response_times)}<div class="chart-note">Median: ${data.median_response_time.toFixed(1)}s &bull; Average: ${data.avg_response_time.toFixed(1)}s</div></div>
     <div class="chart-card standalone"><div class="chart-title">Parallel Sessions</div>${data.multi_clauding.overlap_events === 0 ? `<p class="empty">No parallel session usage detected. You typically work with one Stodex session at a time.</p>` : `<div class="parallel-stats"><div class="stat"><div class="stat-value purple">${data.multi_clauding.overlap_events}</div><div class="stat-label">Overlap Events</div></div><div class="stat"><div class="stat-value purple">${data.multi_clauding.sessions_involved}</div><div class="stat-label">Sessions Involved</div></div><div class="stat"><div class="stat-value purple">${data.total_messages > 0 ? Math.round(100 * data.multi_clauding.user_messages_during / data.total_messages) : 0}%</div><div class="stat-label">Of Messages</div></div></div><p class="parallel-copy">You run multiple Stodex sessions simultaneously. Parallel usage is detected when sessions overlap in time.</p>`}</div>
-    <div class="charts-row"><div class="chart-card"><div class="chart-title time-title">User Messages by Time of Day <select id="timezone-select"><option value="0">PT (UTC-8)</option><option value="3">ET (UTC-5)</option><option value="8">London (UTC)</option><option value="9">CET (UTC+1)</option><option value="17">Tokyo (UTC+9)</option><option value="custom">Custom offset...</option></select><input type="number" id="custom-offset" placeholder="UTC offset"></div>${generateTimeOfDayChart(data.message_hours)}</div><div class="chart-card"><div class="chart-title">Tool Errors Encountered</div>${Object.keys(data.tool_error_categories).length > 0 ? generateBarChart(data.tool_error_categories, "#dc2626") : `<p class="empty">No tool errors</p>`}</div></div>
+    <div class="charts-row"><div class="chart-card"><div class="chart-title time-title">User Messages by Time of Day <select id="timezone-select"><option value="-8">PT (UTC-8)</option><option value="-5">ET (UTC-5)</option><option value="0">London (UTC)</option><option value="1">CET (UTC+1)</option><option value="9">Tokyo (UTC+9)</option><option value="custom">Custom offset...</option></select><input type="number" id="custom-offset" step="any" placeholder="UTC offset"></div>${generateTimeOfDayChart(data.message_hours.map((hour) => Math.floor((hour - 8 + 24) % 24)))}</div><div class="chart-card"><div class="chart-title">Tool Errors Encountered</div>${Object.keys(data.tool_error_categories).length > 0 ? generateBarChart(data.tool_error_categories, "#dc2626") : `<p class="empty">No tool errors</p>`}</div></div>
     ${whatWorksHtml}
     <div class="charts-row"><div class="chart-card"><div class="chart-title">What Helped Most (Stodex Capabilities)</div>${generateBarChart(data.success, "#16a34a")}</div><div class="chart-card"><div class="chart-title">Outcomes</div>${generateBarChart(data.outcomes, "#8b5cf6", 6, outcomeOrder)}</div></div>
     ${frictionHtml}
@@ -153,7 +153,7 @@ function generateBarChart(data: Record<string, number>, color: string, maxItems 
     : Object.entries(data).toSorted((left, right) => right[1] - left[1]).slice(0, maxItems)
   if (entries.length === 0) return `<p class="empty">No data</p>`
   const max = Math.max(...entries.map((entry) => entry[1]))
-  return entries.map(([label, count]) => `<div class="bar-row"><div class="bar-label">${escapeHtml(labelMap[label] ?? label.replaceAll("_", " ").replace(/\b\w/g, (character) => character.toUpperCase()))}</div><div class="bar-track"><div class="bar-fill" style="width:${count / max * 100}%;background:${color}"></div></div><div class="bar-value">${count}</div></div>`).join("\n")
+  return entries.map(([label, count]) => `<div class="bar-row"><div class="bar-label">${escapeHtml((Object.hasOwn(labelMap, label) ? labelMap[label] : undefined) ?? label.replaceAll("_", " ").replace(/\b\w/g, (character) => character.toUpperCase()))}</div><div class="bar-track"><div class="bar-fill" style="width:${count / max * 100}%;background:${color}"></div></div><div class="bar-value">${count}</div></div>`).join("\n")
 }
 
 function generateResponseTimeHistogram(times: number[]) {
@@ -345,7 +345,7 @@ function javascript(hourCounts: string) {
       checkboxes.forEach(cb => {
         if (cb.dataset.text) { texts.push(cb.dataset.text); }
       });
-      const combined = texts.join('\n');
+      const combined = texts.join('\\n');
       const btn = document.querySelector('.copy-all-btn');
       if (btn) {
         navigator.clipboard.writeText(combined).then(() => {
@@ -356,8 +356,9 @@ function javascript(hourCounts: string) {
       }
     }
     // Timezone chart data is locally aggregated and never loaded from user HTML.
-    const rawHourCounts = ${hourCounts};
-    function updateHourHistogram(offsetFromPT) {
+    const utcHours = ${hourCounts};
+    function updateHourHistogram(utcOffset) {
+      if (!Number.isFinite(utcOffset)) return;
       const periods = [
         { label: "Morning (6-12)", range: [6,7,8,9,10,11] },
         { label: "Afternoon (12-18)", range: [12,13,14,15,16,17] },
@@ -365,9 +366,9 @@ function javascript(hourCounts: string) {
         { label: "Night (0-6)", range: [0,1,2,3,4,5] }
       ];
       const adjustedCounts = {};
-      for (const [hour, count] of Object.entries(rawHourCounts)) {
-        const newHour = (parseInt(hour) + offsetFromPT + 24) % 24;
-        adjustedCounts[newHour] = (adjustedCounts[newHour] || 0) + count;
+      for (const hour of utcHours) {
+        const newHour = Math.floor(((hour + utcOffset) % 24 + 24) % 24);
+        adjustedCounts[newHour] = (adjustedCounts[newHour] || 0) + 1;
       }
       const periodCounts = periods.map(p => ({
         label: p.label,
@@ -375,6 +376,7 @@ function javascript(hourCounts: string) {
       }));
       const maxCount = Math.max(...periodCounts.map(p => p.count)) || 1;
       const container = document.getElementById('hour-histogram');
+      if (!container) return;
       container.textContent = '';
       periodCounts.forEach(p => {
         const row = document.createElement('div');
@@ -405,11 +407,11 @@ function javascript(hourCounts: string) {
         customInput.focus();
       } else {
         customInput.style.display = 'none';
-        updateHourHistogram(parseInt(this.value));
+        updateHourHistogram(Number(this.value));
       }
     });
     document.getElementById('custom-offset').addEventListener('change', function() {
-      const offset = parseInt(this.value) + 8;
-      updateHourHistogram(offset);
+      if (!this.value.trim()) return;
+      updateHourHistogram(Number(this.value));
     });`
 }

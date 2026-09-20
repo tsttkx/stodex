@@ -1,5 +1,7 @@
 Use the `apply_patch` tool to edit files. Your patch language is a stripped‑down, file‑oriented diff format designed to be easy to parse and safe to apply. You can think of it as a high‑level envelope:
 
+For large or multi-file deliverables, use several small, coherent patches. Complete and verify each patch before generating the next one so an interrupted provider stream cannot discard the entire deliverable. Do not place a whole large deliverable in one oversized `apply_patch` call.
+
 *** Begin Patch
 [ one or more file sections ]
 *** End Patch

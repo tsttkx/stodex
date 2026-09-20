@@ -58,7 +58,8 @@ export const make = Effect.gen(function* () {
       if (own?.phase === "active") return own
       if (!session.parentID) return undefined
       const parent = yield* store.get(session.parentID)
-      return parent && !workflow(parent) ? yield* protectedState(parent) : undefined
+      return parent && (!workflow(parent) || (parent.metadata?.dynamicWorkflow && parent.metadata?.taskIsolation))
+        ? yield* protectedState(parent) : undefined
     })
   const descendants = (rootID: SessionSchema.ID) =>
     Effect.gen(function* () {
@@ -74,16 +75,19 @@ export const make = Effect.gen(function* () {
     input: { sessionID: SessionSchema.ID; callID: string; name: string; args: unknown },
     execute: (session: SessionSchema.Info) => Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | TaskExecutionError, R> =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const session = yield* store.get(input.sessionID)
-        if (!session) return yield* new TaskExecutionError({ message: "The session is unavailable" })
-        if (workflow(session)) return yield* restore(execute(session))
-        const root = yield* rootFor(session)
-        if (workflow(root)) return yield* restore(execute(session))
-        const changes = writable(input.name, input.args, session.location.directory)
-        const token = `${session.id}:${input.callID}`
-        const current = yield* admission.withLock(root.id)(
+    Effect.gen(function* () {
+      const session = yield* store.get(input.sessionID)
+      if (!session) return yield* new TaskExecutionError({ message: "The session is unavailable" })
+      if (workflow(session)) {
+        yield* check(input)
+        return yield* execute(session)
+      }
+      const root = yield* rootFor(session)
+      if (workflow(root)) return yield* execute(session)
+      const changes = writable(input.name, input.args, session.location.directory)
+      const token = `${session.id}:${input.callID}`
+      return yield* admission
+        .withLock(root.id)(
           Effect.gen(function* () {
             const currentRoot = yield* rootFor(session)
             const root = (yield* store.get(currentRoot.id))!
@@ -117,15 +121,49 @@ export const make = Effect.gen(function* () {
                 (children.some((child) => workflow(child) && active.has(child.id)) ||
                   (yield* jobs.list()).some(
                     (job) =>
-                      job.type === "bash" && job.status === "running" && ids.has(String(job.metadata?.sessionID ?? "")),
+                      (job.type === "bash" || job.type === "monitor") &&
+                      job.status === "running" &&
+                      ids.has(String(job.metadata?.sessionID ?? "")),
                   ))
               )
                 return yield* new TaskExecutionError({
                   message:
                     "Worktree isolation cannot move a checkout while an existing command or Workflow can still write to it.",
                 })
-              const moved = yield* isolation
-                .prepare({ parent: root, childID: root.id })
+              // Git, hooks and lock waits stay interruptible. Placement and all
+              // descendants commit together before a cancelled tool can unwind.
+              yield* isolation
+                .prepare({
+                  parent: root,
+                  childID: root.id,
+                  commit: (moved) =>
+                    Effect.gen(function* () {
+                      prepared.set(root.id, moved)
+                      for (const child of children.filter(
+                        (child) =>
+                          child.id !== root.id && !workflow(child) && child.location.directory === origin.directory,
+                      )) {
+                        yield* events.publish(SessionEvent.Moved, {
+                          sessionID: child.id,
+                          location: moved.location,
+                          subdirectory: moved.state.subpath,
+                          timestamp: yield* DateTime.now,
+                          metadata: { ...child.metadata, agentViewWorktreeRoot: root.id },
+                        })
+                      }
+                      if (cwd)
+                        for (const child of children.filter(
+                          (child) => !workflow(child) && child.location.directory === origin.directory,
+                        ))
+                          yield* cwd
+                            .set({
+                              sessionID: child.id,
+                              path: moved.location.directory,
+                              relativeTo: moved.location.directory,
+                            })
+                            .pipe(Effect.orDie)
+                    }),
+                })
                 .pipe(
                   Effect.catch((error) =>
                     error instanceof TaskExecutionError &&
@@ -138,31 +176,6 @@ export const make = Effect.gen(function* () {
                         ),
                   ),
                 )
-              if (moved) {
-                prepared.set(root.id, moved)
-                for (const child of children.filter(
-                  (child) => child.id !== root.id && !workflow(child) && child.location.directory === origin.directory,
-                )) {
-                  yield* events.publish(SessionEvent.Moved, {
-                    sessionID: child.id,
-                    location: moved.location,
-                    subdirectory: moved.state.subpath,
-                    timestamp: yield* DateTime.now,
-                    metadata: { ...child.metadata, agentViewWorktreeRoot: root.id },
-                  })
-                }
-                if (cwd)
-                  for (const child of children.filter(
-                    (child) => !workflow(child) && child.location.directory === origin.directory,
-                  ))
-                    yield* cwd
-                      .set({
-                        sessionID: child.id,
-                        path: moved.location.directory,
-                        relativeTo: moved.location.directory,
-                      })
-                      .pipe(Effect.orDie)
-              }
             }
             // A spawn can have captured its parent just before another child moved it.
             // Adopt that late child before any of its tools can use the old checkout.
@@ -173,17 +186,25 @@ export const make = Effect.gen(function* () {
               sessionNow.location.directory === origin.directory &&
               root.location.directory !== origin.directory
             ) {
-              yield* events.publish(SessionEvent.Moved, {
-                sessionID: sessionNow.id,
-                location: root.location,
-                subdirectory: state.subpath,
-                timestamp: yield* DateTime.now,
-                metadata: { ...sessionNow.metadata, agentViewWorktreeRoot: root.id },
-              })
-              if (cwd)
-                yield* cwd
-                  .set({ sessionID: sessionNow.id, path: root.location.directory, relativeTo: root.location.directory })
-                  .pipe(Effect.orDie)
+              yield* Effect.uninterruptible(
+                Effect.gen(function* () {
+                  yield* events.publish(SessionEvent.Moved, {
+                    sessionID: sessionNow.id,
+                    location: root.location,
+                    subdirectory: state.subpath,
+                    timestamp: yield* DateTime.now,
+                    metadata: { ...sessionNow.metadata, agentViewWorktreeRoot: root.id },
+                  })
+                  if (cwd)
+                    yield* cwd
+                      .set({
+                        sessionID: sessionNow.id,
+                        path: root.location.directory,
+                        relativeTo: root.location.directory,
+                      })
+                      .pipe(Effect.orDie)
+                }),
+              )
             }
             const current = (yield* store.get(session.id))!
             const copied = root.metadata?.copiedWorktree
@@ -218,7 +239,8 @@ export const make = Effect.gen(function* () {
             return current
           }),
         )
-        return yield* restore(execute(current)).pipe(
+        .pipe(
+          Effect.flatMap(execute),
           Effect.ensuring(
             Effect.sync(() => {
               writes.get(root.id)?.delete(token)
@@ -226,12 +248,11 @@ export const make = Effect.gen(function* () {
             }),
           ),
         )
-      }),
-    )
+    })
   const check = (input: { sessionID: SessionSchema.ID; name: string; args: unknown }) =>
     Effect.gen(function* () {
       const session = yield* store.get(input.sessionID)
-      if (!session || workflow(session)) return
+      if (!session || (workflow(session) && !(session.metadata?.dynamicWorkflow && session.metadata?.taskIsolation))) return
       const state = yield* protectedState(session)
       const root = yield* rootFor(session)
       const copied = root.metadata?.copiedWorktree
@@ -275,7 +296,9 @@ export const make = Effect.gen(function* () {
             children.some((child) => child.id !== session.id && active.has(child.id)) ||
             (yield* jobs.list()).some(
               (job) =>
-                job.type === "bash" && job.status === "running" && ids.has(String(job.metadata?.sessionID ?? "")),
+                (job.type === "bash" || job.type === "monitor") &&
+                job.status === "running" &&
+                ids.has(String(job.metadata?.sessionID ?? "")),
             )
           )
             return yield* new TaskExecutionError({
@@ -338,7 +361,9 @@ export const make = Effect.gen(function* () {
           if (
             (yield* jobs.list()).some(
               (job) =>
-                job.type === "bash" && job.status === "running" && ids.has(String(job.metadata?.sessionID ?? "")),
+                (job.type === "bash" || job.type === "monitor") &&
+                job.status === "running" &&
+                ids.has(String(job.metadata?.sessionID ?? "")),
             )
           )
             return

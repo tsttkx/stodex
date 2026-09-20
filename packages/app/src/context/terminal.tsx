@@ -164,15 +164,32 @@ function createWorkspaceTerminalSession(
     }),
   )
 
+  const lifecycle = { generation: 0, disposed: false }
+  type FieldUpdate = {
+    initial: LocalPTY[keyof LocalPTY]
+    shown: LocalPTY[keyof LocalPTY]
+    requests: { version: symbol; value: LocalPTY[keyof LocalPTY]; status: "pending" | "applied" | "failed" }[]
+  }
+  const versions = new Map<string, Map<keyof LocalPTY, FieldUpdate>>()
+  const creating = new Map<symbol, number>()
+  onCleanup(() => {
+    lifecycle.disposed = true
+    lifecycle.generation++
+    versions.clear()
+    creating.clear()
+  })
+  const release = (client: DirectorySDK["client"], id: string) =>
+    client.pty.remove({ ptyID: id }).catch((error: unknown) => console.error("Failed to release terminal", error))
+
   const pickNextTerminalNumber = () => {
     const existingTitleNumbers = new Set(
-      store.all.flatMap((pty) => {
+      [...creating.values(), ...store.all.flatMap((pty) => {
         const direct = Number.isFinite(pty.titleNumber) && pty.titleNumber > 0 ? pty.titleNumber : undefined
         if (direct !== undefined) return [direct]
         const parsed = numberFromTitle(pty.title)
         if (parsed === undefined) return []
         return [parsed]
-      }),
+      })],
     )
 
     return (
@@ -205,9 +222,37 @@ function createWorkspaceTerminalSession(
 
   const update = (client: DirectorySDK["client"], pty: Partial<LocalPTY> & { id: string }) => {
     const index = store.all.findIndex((x) => x.id === pty.id)
-    const previous = index >= 0 ? store.all[index] : undefined
+    const version = Symbol()
+    const generation = lifecycle.generation
+    const fields = (Object.keys(pty) as (keyof LocalPTY)[]).filter((key) => key !== "id")
+    const pending = versions.get(pty.id) ?? new Map<keyof LocalPTY, FieldUpdate>()
+    versions.set(pty.id, pending)
+    fields.forEach((key) => {
+      const field = pending.get(key) ?? { initial: store.all[index]?.[key], shown: pty[key], requests: [] }
+      field.shown = pty[key]
+      field.requests.push({ version, value: pty[key], status: "pending" })
+      pending.set(key, field)
+    })
     if (index >= 0) {
       setStore("all", index, (item) => ({ ...item, ...pty }))
+    }
+    const settle = (status: "applied" | "failed") => {
+      const currentIndex = store.all.findIndex((item) => item.id === pty.id)
+      const restore = fields.flatMap((key) => {
+        const field = pending.get(key)
+        const request = field?.requests.find((item) => item.version === version)
+        if (!field || !request) return []
+        request.status = status
+        const latest = field.requests.findLast((item) => item.status !== "failed")
+        const value = latest ? latest.value : field.initial
+        const owned = currentIndex >= 0 && store.all[currentIndex][key] === field.shown
+        if (owned) field.shown = value
+        if (field.requests.every((item) => item.status !== "pending")) pending.delete(key)
+        return owned ? [[key, value] as const] : []
+      })
+      if (pending.size === 0 && versions.get(pty.id) === pending) versions.delete(pty.id)
+      if (lifecycle.disposed || lifecycle.generation !== generation || restore.length === 0) return
+      setStore("all", currentIndex, (item) => ({ ...item, ...Object.fromEntries(restore) }))
     }
     client.pty
       .update({
@@ -215,19 +260,18 @@ function createWorkspaceTerminalSession(
         title: pty.title,
         size: pty.cols && pty.rows ? { rows: pty.rows, cols: pty.cols } : undefined,
       })
+      .then(() => settle("applied"))
       .catch((error: unknown) => {
-        if (previous) {
-          const currentIndex = store.all.findIndex((item) => item.id === pty.id)
-          if (currentIndex >= 0) setStore("all", currentIndex, previous)
-        }
+        settle("failed")
         console.error("Failed to update terminal", error)
       })
   }
 
   const clone = async (client: DirectorySDK["client"], id: string) => {
+    const generation = lifecycle.generation
     const index = store.all.findIndex((x) => x.id === id)
     const pty = store.all[index]
-    if (!pty) return
+    if (!pty || lifecycle.disposed) return
     const next = await client.pty
       .create({
         title: pty.title,
@@ -237,11 +281,16 @@ function createWorkspaceTerminalSession(
         return undefined
       })
     if (!next?.data) return
+    const currentIndex = store.all.findIndex((pty) => pty.id === id)
+    if (lifecycle.disposed || lifecycle.generation !== generation || currentIndex === -1) {
+      await release(client, next.data.id)
+      return
+    }
 
     const active = store.active === pty.id
 
     batch(() => {
-      setStore("all", index, {
+      setStore("all", currentIndex, {
         id: next.data.id,
         title: next.data.title ?? pty.title,
         titleNumber: pty.titleNumber,
@@ -262,19 +311,27 @@ function createWorkspaceTerminalSession(
     all: createMemo(() => store.all),
     active: createMemo(() => store.active),
     clear() {
+      lifecycle.generation++
+      versions.clear()
+      creating.clear()
       batch(() => {
         setStore("active", undefined)
         setStore("all", [])
       })
     },
     new() {
+      if (lifecycle.disposed) return
+      const generation = lifecycle.generation
       const nextNumber = pickNextTerminalNumber()
+      const reservation = Symbol()
+      creating.set(reservation, nextNumber)
 
       sdk.client.pty
         .create({ title: defaultTitle(nextNumber) })
         .then((pty: { data?: { id?: string; title?: string } }) => {
           const id = pty.data?.id
           if (!id) return
+          if (lifecycle.disposed || lifecycle.generation !== generation) return release(sdk.client, id)
           const newTerminal = {
             id,
             title: pty.data?.title ?? defaultTitle(nextNumber),
@@ -286,6 +343,7 @@ function createWorkspaceTerminalSession(
         .catch((error: unknown) => {
           console.error("Failed to create terminal", error)
         })
+        .finally(() => creating.delete(reservation))
     },
     update(pty: Partial<LocalPTY> & { id: string }) {
       update(sdk.client, pty)

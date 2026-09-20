@@ -20,6 +20,7 @@ import { authorizationLayer } from "../src/middleware/authorization"
 import { schemaErrorLayer } from "../src/middleware/schema-error"
 import { ServerAuth } from "../src/auth"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { createOpencodeClient } from "../../sdk/js/src/v2/client"
 
 test("runtime HTTP endpoints open and close the existing Session without resuming input", async () => {
   await using directory = await tmpdir()
@@ -82,6 +83,27 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
         new Request("http://localhost/api/session/ses_runtime_missing/runtime/open", { method: "POST" }),
       )
       expect(missing.status).toBe(404)
+      const client = createOpencodeClient({
+        baseUrl: "http://localhost",
+        fetch: Object.assign((request: RequestInfo | URL, init?: RequestInit) => server.handler(new Request(request, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const inputs = await Promise.all([true, true, false, true].map((interactive, index) => client.v2.session.prompt({
+        sessionID: lead.id, prompt: { text: `Interrupt boundary ${index}`, execution: { interactive } },
+        delivery: "queue", resume: false,
+      }, { throwOnError: true })))
+      const ids = inputs.map(input => input.data.data.id)
+      // A bare interrupt must not expand its cancellation scope to pending inputs.
+      expect((await client.v2.session.interrupt({ sessionID: lead.id }, { throwOnError: true })).data).toEqual({ cancelled: [] })
+      const interrupted = await client.v2.session.interrupt({ sessionID: lead.id, inputIDs: ids.slice(0, 3) }, { throwOnError: true })
+      expect(interrupted.data).toEqual({ cancelled: ids.slice(0, 2) })
+      // A request with one ID exercises query decoding separately from repeated IDs.
+      expect((await client.v2.session.interrupt({ sessionID: lead.id, inputIDs: [ids[0]!] }, { throwOnError: true })).data)
+        .toEqual({ cancelled: [ids[0]] })
+      const history = await server.handler(new Request(`http://localhost/api/session/${lead.id}/history`))
+      const recorded = await history.json() as { data: Array<{ type: string; data: { messageID?: string; decision?: string } }> }
+      expect(recorded.data.filter(event => event.data.decision === "cancel").map(event => event.data.messageID)).toEqual(ids.slice(0, 2))
     } finally {
       await server.dispose()
     }

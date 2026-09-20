@@ -70,6 +70,24 @@ function load(dir: string, flags?: Parameters<typeof RuntimeFlags.layer>[0]) {
 }
 
 describe("plugin.loader.shared", () => {
+  it.live("loads local plugins whose path contains a retired npm package name", () =>
+    withTmp(
+      async (dir) => {
+        const file = path.join(dir, "opencode-copilot-auth-fixture.ts")
+        await Bun.write(
+          file,
+          'export default async (input) => { await Bun.write(input.directory + "/loaded.txt", "loaded"); return {} }',
+        )
+        await Bun.write(path.join(dir, "opencode.json"), JSON.stringify({ plugin: [pathToFileURL(file).href] }))
+      },
+      (tmp) =>
+        Effect.gen(function* () {
+          expect(yield* load(tmp.path)).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "loaded.txt")).text())).toBe("loaded")
+        }),
+    ),
+  )
+
   it.live("preserves plugin initialization errors for doctor diagnostics", () =>
     withTmp(
       async (dir) => {
@@ -82,9 +100,7 @@ describe("plugin.loader.shared", () => {
       },
       (tmp) =>
         Effect.gen(function* () {
-          expect(yield* load(tmp.path)).toEqual([
-            expect.stringContaining("doctor-plugin-boom"),
-          ])
+          expect(yield* load(tmp.path)).toEqual([expect.stringContaining("doctor-plugin-boom")])
         }),
     ),
   )

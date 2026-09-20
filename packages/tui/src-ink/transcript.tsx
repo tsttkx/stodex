@@ -372,14 +372,14 @@ class ClaudeTranscriptBoundary extends React.Component<
   }
 
   override componentDidCatch(error: Error) {
-    console.error('[stodex] Claude transcript render failed', error)
+    console.error('[stodex] transcript render failed', error)
   }
 
   override render() {
     if (this.state.error) {
       return (
         <Box flexDirection="column" paddingY={1}>
-          <Text color="error">Claude transcript failed to render</Text>
+          <Text color="error">Stodex transcript failed to render</Text>
           <Text color="error">{this.state.error.message}</Text>
         </Box>
       )

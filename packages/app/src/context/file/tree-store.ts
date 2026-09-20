@@ -1,3 +1,4 @@
+import { onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { FileNode } from "@opencode-ai/sdk/v2"
 
@@ -21,16 +22,17 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     node: Record<string, FileNode>
     dir: Record<string, DirectoryState>
   }>({
-    node: {},
-    dir: { "": { expanded: true } },
+    node: Object.create(null),
+    dir: Object.assign(Object.create(null), { "": { expanded: true } }),
   })
 
   const inflight = new Map<string, Promise<void>>()
+  onCleanup(() => inflight.clear())
 
   const reset = () => {
     inflight.clear()
-    setTree("node", reconcile({}))
-    setTree("dir", reconcile({}))
+    setTree("node", reconcile(Object.create(null)))
+    setTree("dir", reconcile(Object.create(null)))
     setTree("dir", "", { expanded: true })
   }
 
@@ -63,20 +65,35 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     const promise = options
       .list(dir)
       .then((nodes) => {
-        if (options.scope() !== directory) return
+        if (options.scope() !== directory || inflight.get(dir) !== promise) return
         const prevChildren = tree.dir[dir]?.children ?? []
         const nextChildren = nodes.map((node) => node.path)
         const nextSet = new Set(nextChildren)
+        const nextDirs = new Set(nodes.filter((node) => node.type === "directory").map((node) => node.path))
+        const removedDirs = prevChildren.filter(
+          (child) => tree.node[child]?.type === "directory" && !nextDirs.has(child),
+        )
+
+        if (removedDirs.length > 0) {
+          const removed = (key: string) => removedDirs.some((dir) => key === dir || key.startsWith(dir + "/"))
+          for (const key of inflight.keys()) {
+            if (removed(key)) inflight.delete(key)
+          }
+          setTree(
+            "dir",
+            produce((draft) => {
+              for (const key of Object.keys(draft)) {
+                if (removed(key)) delete draft[key]
+              }
+            }),
+          )
+        }
 
         setTree(
           "node",
           produce((draft) => {
-            const removedDirs: string[] = []
-
             for (const child of prevChildren) {
               if (nextSet.has(child)) continue
-              const existing = draft[child]
-              if (existing?.type === "directory") removedDirs.push(child)
               delete draft[child]
             }
 
@@ -108,7 +125,7 @@ export function createFileTreeStore(options: TreeStoreOptions) {
         )
       })
       .catch((e) => {
-        if (options.scope() !== directory) return
+        if (options.scope() !== directory || inflight.get(dir) !== promise) return
         setTree(
           "dir",
           dir,
@@ -120,7 +137,7 @@ export function createFileTreeStore(options: TreeStoreOptions) {
         options.onError(e.message)
       })
       .finally(() => {
-        inflight.delete(dir)
+        if (inflight.get(dir) === promise) inflight.delete(dir)
       })
 
     inflight.set(dir, promise)

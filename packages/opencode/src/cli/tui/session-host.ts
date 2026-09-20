@@ -11,19 +11,57 @@ export async function prepare(input: {
 }) {
   const manager = SessionHost.manager()
   const opened = new Map<SessionSchema.ID, Awaited<ReturnType<typeof SessionHost.attach>>>()
-  const sessions = new Set<SessionSchema.ID>()
+  const sessions = new Map<SessionSchema.ID, string>()
+  const connecting = new Map<SessionSchema.ID, Promise<{ url: string; headers: Readonly<Record<string, string>> }>>()
+  const closing = new Map<SessionSchema.ID, Promise<void>>()
+  let stopping: Promise<void> | undefined
   const host = {
     async connect(sessionID: string, directory: string) {
       const id = SessionSchema.ID.make(sessionID)
-      const connection = await Effect.runPromise(manager.ensure({ sessionID: id, directory }))
-      if (!opened.has(id)) opened.set(id, await SessionHost.attach(id))
-      sessions.add(id)
-      return { url: connection.url, headers: connection.headers }
+      if (stopping || closing.has(id)) throw new Error("The terminal connection is closing")
+      const pending = connecting.get(id)
+      if (pending) return pending
+      const operation = (async () => {
+        const connection = await Effect.runPromise(manager.ensure({ sessionID: id, directory }))
+        if (sessions.has(id) && sessions.get(id) !== connection.hostID) {
+          await opened.get(id)?.release()
+          opened.delete(id)
+          sessions.delete(id)
+        }
+        if (!opened.has(id))
+          opened.set(
+            id,
+            await SessionHost.attach(id, {}, connection.hostID).catch((error: unknown) => {
+              if (sessions.get(id) === connection.hostID) sessions.delete(id)
+              throw error
+            }),
+          )
+        sessions.set(id, connection.hostID)
+        return { url: connection.url, headers: connection.headers }
+      })().finally(() => connecting.delete(id))
+      connecting.set(id, operation)
+      return operation
     },
     async release(sessionID: string) {
       const id = SessionSchema.ID.make(sessionID)
+      await connecting.get(id)
       await opened.get(id)?.release()
       opened.delete(id)
+    },
+    close(sessionID: string) {
+      const id = SessionSchema.ID.make(sessionID)
+      const pending = closing.get(id)
+      if (pending) return pending
+      const operation = (async () => {
+        await connecting.get(id)?.catch(() => undefined)
+        await host.release(id)
+        const hostID = sessions.get(id)
+        if (!hostID) return
+        await Effect.runPromise(manager.stopIfUnattached(id, hostID))
+        sessions.delete(id)
+      })().finally(() => closing.delete(id))
+      closing.set(id, operation)
+      return operation
     },
   }
   const previous = input.sessionID ?? (input.continue ? await latest(input.directory) : undefined)
@@ -40,8 +78,7 @@ export async function prepare(input: {
         throw new Error(`Could not create the session: ${await response.text()}`)
       }
     })().catch(async (error) => {
-      await host.release(sessionID)
-      await Effect.runPromise(manager.stop(sessionID))
+      await host.close(sessionID)
       throw error
     })
   }
@@ -52,8 +89,8 @@ export async function prepare(input: {
       body: JSON.stringify({ ...(input.worktree ? { name: input.worktree } : {}) }),
     })
     if (!response.ok) {
-      await host.release(sessionID)
-      if (!previous) await Effect.runPromise(manager.stop(sessionID))
+      if (previous) await host.release(sessionID)
+      if (!previous) await host.close(sessionID)
       throw new Error(`Could not enter worktree: ${await response.text()}`)
     }
   }
@@ -61,12 +98,17 @@ export async function prepare(input: {
     ...transport,
     sessionID,
     host,
-    async stop() {
-      for (const id of [...opened.keys()]) await host.release(id)
-      const current = await Effect.runPromise(manager.list())
-      for (const id of sessions) {
-        if (current.some((host) => host.sessionID === id && !host.background)) await Effect.runPromise(manager.stop(id))
-      }
+    stop() {
+      if (stopping) return stopping
+      stopping = Promise.allSettled([...new Set([...sessions.keys(), ...connecting.keys()])].map((id) => host.close(id)))
+        .then((results) => {
+          const failed = results.find((result) => result.status === "rejected")
+          if (failed?.status === "rejected") throw failed.reason
+        })
+        .finally(() => {
+          stopping = undefined
+        })
+      return stopping
     },
   }
 }

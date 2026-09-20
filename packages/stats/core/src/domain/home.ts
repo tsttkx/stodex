@@ -351,7 +351,7 @@ function buildStatsHomeData(
       ),
     ),
     leaderboard: createUsageProductRecord((product) =>
-      createRangeRecord((range) => buildLeaderboard(normalized, product, getWindow("1W", earliest, latest))),
+      createRangeRecord((range) => buildLeaderboard(normalized, product, getWindow(range, earliest, latest))),
     ),
     market: createRangeRecord((range) => buildMarketShare(providers, "Go", range, getWindow(range, earliest, latest))),
     tokenCost: createTokenProductRecord((product) =>
@@ -380,7 +380,9 @@ function buildStatsModelData(
   const model = resolveModelName(modelParam, normalized, providerParam)
   if (!model) return null
 
-  const modelScopedRows = normalized.filter((row) => row.model === model)
+  const modelScopedRows = normalized.filter(
+    (row) => row.model === model && (!providerParam || providerMatches(row.provider, providerParam)),
+  )
   const earliest = Math.min(...normalized.map((row) => row.periodStart))
   const latest = Math.max(...normalized.map((row) => row.periodStart))
   const latestUpdate = Math.max(...modelScopedRows.map((row) => row.updatedAt))
@@ -734,7 +736,7 @@ function aggregateByModel(rows: StatMetricRow[]) {
       const key = modelKey(row.provider, row.model)
       result[key] = combineModelAggregate(result[key], row)
       return result
-    }, {}),
+    }, Object.create(null)),
   )
 }
 
@@ -743,7 +745,7 @@ function aggregateByModelName(rows: StatMetricRow[]) {
     rows.reduce<Record<string, ModelAggregate>>((result, row) => {
       result[row.model] = combineModelAggregate(result[row.model], row)
       return result
-    }, {}),
+    }, Object.create(null)),
   )
 }
 
@@ -755,7 +757,7 @@ function aggregateByProvider(rows: ProviderMetricRow[]) {
         tokens: (result[row.provider]?.tokens ?? 0) + row.totalTokens,
       }
       return result
-    }, {}),
+    }, Object.create(null)),
   )
 }
 
@@ -768,7 +770,7 @@ function aggregateByCountry(rows: GeoMetricRow[]) {
         tokens: (result[row.country]?.tokens ?? 0) + row.totalTokens,
       }
       return result
-    }, {}),
+    }, Object.create(null)),
   )
 }
 
@@ -983,7 +985,9 @@ function formatProvider(provider: string) {
     zhipuai: "Zhipu",
   }
   const normalized = provider.toLowerCase().replace(/[^a-z0-9]/g, "")
-  return known[normalized] ?? provider.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  return Object.hasOwn(known, normalized)
+    ? known[normalized]
+    : provider.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
 function resolveModelName(modelParam: string, rows: StatMetricRow[], providerParam?: string) {
@@ -1038,7 +1042,7 @@ function providerSlug(value: string) {
     qwen: "qwen",
     zhipuai: "zhipu",
   }
-  return aliases[slug] ?? slug
+  return Object.hasOwn(aliases, slug) ? aliases[slug] : slug
 }
 
 function costPerMillion(costMicrocents: number, tokens: number) {

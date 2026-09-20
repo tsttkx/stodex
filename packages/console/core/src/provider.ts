@@ -11,7 +11,17 @@ export namespace Provider {
       tx
         .select()
         .from(ProviderTable)
-        .where(and(eq(ProviderTable.workspaceID, Actor.workspace()), isNull(ProviderTable.timeDeleted))),
+        .where(and(eq(ProviderTable.workspaceID, Actor.workspace()), isNull(ProviderTable.timeDeleted)))
+        .then((rows) =>
+          rows.map((row) => ({
+            ...row,
+            credentials: undefined,
+            credentialsDisplay:
+              row.credentials.length > 16
+                ? `${row.credentials.slice(0, 8)}...${row.credentials.slice(-8)}`
+                : "********",
+          })),
+        ),
     ),
   )
 

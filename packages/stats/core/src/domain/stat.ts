@@ -255,12 +255,25 @@ export function inserted(column: string) {
 }
 
 function errorText(cause: unknown): string {
-  if (cause instanceof Error) return `${cause.message} ${errorText((cause as { cause?: unknown }).cause)}`
-  if (typeof cause === "object" && cause)
-    return Object.values(cause as Record<string, unknown>)
-      .map(errorText)
-      .join(" ")
-  return String(cause)
+  const pending = [cause]
+  const seen = new Set<object>()
+  const parts: string[] = []
+  while (pending.length > 0) {
+    const value = pending.pop()
+    if (typeof value !== "object" || value === null) {
+      parts.push(String(value))
+      continue
+    }
+    if (seen.has(value)) continue
+    seen.add(value)
+    if (value instanceof Error) {
+      parts.push(value.message)
+      pending.push(value.cause)
+      continue
+    }
+    Object.values(value).forEach((item) => pending.push(item))
+  }
+  return parts.join(" ")
 }
 
 export function weightedAverage(

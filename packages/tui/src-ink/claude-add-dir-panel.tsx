@@ -1,7 +1,6 @@
 import { Box, Byline, Dialog, KeyboardShortcutHint, Text, stringWidth, useInput, useTerminalFocus } from "@anthropic/ink"
 import figures from "figures"
-import React, { useEffect, useState } from "react"
-import { useDebounceCallback } from "usehooks-ts"
+import React, { useEffect, useRef, useState } from "react"
 import TextInput from "./claude/TextInput"
 import { Select } from "./claude/CustomSelect"
 import { claudeAddDirectoryOptions, getClaudeDirectoryCompletions } from "./claude-add-dir"
@@ -24,27 +23,37 @@ export function ClaudeAddDirPanel({
   const [value, setValue] = useState(directoryPath ?? "")
   const [validatedPath, setValidatedPath] = useState<string>(directoryPath ?? "")
   const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
+  const busy = useRef(false)
+  const generation = useRef(0)
   const [suggestions, setSuggestions] = useState<Awaited<ReturnType<typeof getClaudeDirectoryCompletions>>>([])
   const [selectedSuggestion, setSelectedSuggestion] = useState(0)
   const terminalFocus = useTerminalFocus()
-  const loadSuggestions = useDebounceCallback((next: string) => {
-    void getClaudeDirectoryCompletions(next, directory).then((items) => {
-      setSuggestions(items)
-      setSelectedSuggestion(0)
-    })
-  }, 100)
 
   useEffect(() => {
+    generation.current++
     setValue(directoryPath ?? "")
     setValidatedPath(directoryPath ?? "")
     setError(undefined)
-    setBusy(false)
+    busy.current = false
+    return () => { generation.current++ }
   }, [directoryPath])
 
   useEffect(() => {
-    loadSuggestions(value)
-  }, [loadSuggestions, value])
+    let cancelled = false
+    setSuggestions([])
+    setSelectedSuggestion(0)
+    const timeout = setTimeout(() => {
+      void getClaudeDirectoryCompletions(value, directory).then((items) => {
+        if (cancelled) return
+        setSuggestions(items)
+        setSelectedSuggestion(0)
+      })
+    }, 100)
+    return () => {
+      cancelled = true
+      clearTimeout(timeout)
+    }
+  }, [directory, value])
 
   useInput((input, key, event) => {
     if (!key.escape) return
@@ -53,17 +62,20 @@ export function ClaudeAddDirPanel({
   }, { isActive: true })
 
   const validate = (next: string) => {
-    if (busy) return
+    if (busy.current) return
     if (!next.trim()) {
       setError("Please provide a directory path.")
       return
     }
-    setBusy(true)
+    busy.current = true
+    const current = generation.current
     void onValidate(next).then((absolute) => {
+      if (current !== generation.current) return
       setValidatedPath(absolute)
-      setBusy(false)
+      busy.current = false
     }).catch((reason) => {
-      setBusy(false)
+      if (current !== generation.current) return
+      busy.current = false
       setError(reason instanceof Error ? reason.message : String(reason))
     })
   }
@@ -104,12 +116,15 @@ export function ClaudeAddDirPanel({
           <Select
             options={claudeAddDirectoryOptions.map((item) => ({ value: item.id, label: item.label }))}
             onChange={(value) => {
+              if (busy.current) return
               if (value === "no") {
                 onDone(`Did not add ${validatedPath} as a working directory.`)
                 return
               }
-              setBusy(true)
+              busy.current = true
+              const current = generation.current
               void onAdd(validatedPath, value === "yes-remember").then((result) => {
+                if (current !== generation.current) return
                 if (result.saved) {
                   onDone(`Added ${result.absolute} as a working directory and saved to local settings · /permissions to manage`)
                   return
@@ -120,7 +135,8 @@ export function ClaudeAddDirPanel({
                 }
                 onDone(`Added ${result.absolute} as a working directory for this session · /permissions to manage`)
               }).catch((reason) => {
-                setBusy(false)
+                if (current !== generation.current) return
+                busy.current = false
                 setError(reason instanceof Error ? reason.message : String(reason))
               })
             }}

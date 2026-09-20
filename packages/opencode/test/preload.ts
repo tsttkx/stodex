@@ -11,7 +11,7 @@ const dir = path.join(os.tmpdir(), "opencode-test-data-" + process.pid)
 await fs.mkdir(dir, { recursive: true })
 afterAll(async () => {
   const startedAt = Date.now()
-  let phase = "AppRuntime.dispose"
+  let phase = "AppRuntime import"
   let attempts = 0
   const watchdog = setInterval(() => {
     // 只在逼近 5s 钩子预算时出声，避免污染慢速 CI 的正常输出
@@ -21,6 +21,7 @@ afterAll(async () => {
   }, 1_000)
   try {
     const { AppRuntime } = await import("../src/effect/app-runtime")
+    phase = "AppRuntime.dispose"
     await AppRuntime.dispose()
     phase = "rm"
 

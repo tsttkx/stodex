@@ -7,6 +7,16 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(LayerNode.compile(BackgroundJob.node))
 
 describe("background.job", () => {
+  for (const source of ["agent", "user"] as const)
+    it.instance(`preserves ${source} cancellation through the instance adapter`, () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const job = yield* jobs.start({ type: "test", run: Effect.never })
+        expect((yield* jobs.cancel(job.id, source))?.cancellationSource).toBe(source)
+        expect((yield* jobs.wait({ id: job.id })).info?.cancellationSource).toBe(source)
+      }),
+    )
+
   it.instance("tracks started jobs through completion", () =>
     Effect.gen(function* () {
       const jobs = yield* BackgroundJob.Service
@@ -167,8 +177,11 @@ describe("background.job", () => {
           }),
         },
       })
-      const failed = yield* jobs.wait({ id: job.id })
-      expect(failed.info?.status).toBe("running")
+      const failed = yield* jobs.wait({ id: job.id }).pipe(
+        Effect.tap(() => Effect.yieldNow),
+        Effect.repeat({ until: (result) => result.settlementError !== undefined }),
+      )
+      expect(failed.info?.status).toBe("completed")
       expect(failed.settlementError).toContain("save failed")
       expect((yield* jobs.get(job.id))?.settlement?.state).toBe("failed")
 

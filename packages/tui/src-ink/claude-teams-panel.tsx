@@ -2,15 +2,19 @@ import { Box, Dialog, ScrollBox, Text, useInput, useTerminalSize } from "@anthro
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import { useEffect, useRef, useState } from "react"
 import type { TeamInfo } from "./state"
+import type { Session } from "@opencode-ai/sdk/v2"
+import { teamMemberName, visibleTeamMember } from "./team-member"
 
 export function ClaudeTeamsPanel({
   teams,
+  sessions = [],
   onDone,
   onOpen,
   onStop,
   loadError,
 }: {
   teams: TeamInfo[]
+  sessions?: readonly Session[]
   onDone: () => void
   onOpen: (sessionID: string) => void
   onStop: (sessionID: string) => Promise<void>
@@ -23,7 +27,10 @@ export function ClaudeTeamsPanel({
   const scroll = useRef<ScrollBoxHandle>(null)
   const { rows } = useTerminalSize()
   const team = teams.find((item) => item.name === teamName)
-  const members = team?.members.filter((member) => member.sessionID !== team.leadSessionID) ?? []
+  const sessionByID = new Map(sessions.map((session) => [session.id, session]))
+  const displayName = team ? teamDisplayName(team, sessionByID) : undefined
+  const members = team?.members.filter((member) => member.sessionID !== team.leadSessionID &&
+    visibleTeamMember(member, member.sessionID ? sessionByID.get(member.sessionID) : undefined)) ?? []
   const count = team ? members.length : teams.length
   useEffect(() => {
     setSelected((value) => Math.min(value, Math.max(0, count - 1)))
@@ -73,7 +80,7 @@ export function ClaudeTeamsPanel({
   })
   return (
     <Dialog
-      title={team ? "Team " + team.name : "Teams"}
+      title={team ? "Team " + displayName : "Teams"}
       subtitle={String(count) + (team ? " teammates" : " teams")}
       onCancel={onDone}
       hideInputGuide
@@ -86,7 +93,7 @@ export function ClaudeTeamsPanel({
             members.map((member, i) => (
               <Box key={member.agentId} height={1} flexShrink={0}>
                 <Text color={i === selected ? "suggestion" : undefined}>
-                  {i === selected ? "❯ " : "  "}@{member.name} · {member.status}
+                  {i === selected ? "❯ " : "  "}@{teamMemberName(member, member.sessionID ? sessionByID.get(member.sessionID) : undefined)} · {member.status}
                   {member.model ? " · " + member.model : ""}
                 </Text>
               </Box>
@@ -96,7 +103,7 @@ export function ClaudeTeamsPanel({
               <Box key={item.name} height={1} flexShrink={0}>
                 <Text color={i === selected ? "suggestion" : undefined}>
                   {i === selected ? "❯ " : "  "}
-                  {item.name}
+                  {teamDisplayName(item, sessionByID)}
                   {item.description ? " · " + item.description : ""}
                 </Text>
               </Box>
@@ -124,4 +131,13 @@ export function normalizeTeams(value: readonly TeamInfo[]): TeamInfo[] {
       ...team,
       members: team.members.toSorted((a, b) => a.name.localeCompare(b.name)),
     }))
+}
+
+export function teamDisplayName(team: TeamInfo, sessions = new Map<string, Session>()) {
+  if (!/^session-ses_[a-zA-Z0-9_-]+$/.test(team.name)) return team.name
+  return team.members
+    .filter((member) => member.sessionID !== team.leadSessionID)
+    .filter((member) => visibleTeamMember(member, member.sessionID ? sessions.get(member.sessionID) : undefined))
+    .toSorted((a, b) => Number(a.joinedAt) - Number(b.joinedAt))
+    .at(0)?.name ?? "agent-team"
 }

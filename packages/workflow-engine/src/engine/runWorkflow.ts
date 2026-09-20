@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { WORKFLOW_DIR_NAME } from '../constants.js'
 import type { HostHandle, WorkflowPorts } from '../ports.js'
@@ -36,8 +36,18 @@ export async function runWorkflow(
   const { ports } = opts
 
   let parsed: ParsedScript
+  let journal: JournalEntry[] = []
+  let journalInvalidated = false
+  let spentOutputTokens = 0
   try {
     parsed = parseScript(opts.script)
+    if (opts.resume && !opts.scriptChanged) {
+      journal = await ports.journalStore.read(opts.runId)
+    } else if (opts.scriptChanged) {
+      await ports.journalStore.truncate(opts.runId)
+      journalInvalidated = true
+    }
+    if (opts.resume || opts.scriptChanged) spentOutputTokens = await ports.journalStore.readOutputTokens(opts.runId)
   } catch (e) {
     const error = (e as Error).message
     ports.progressEmitter.emit({
@@ -51,16 +61,6 @@ export async function runWorkflow(
 
   const workflowName = opts.workflowName ?? parsed.meta?.name ?? 'workflow'
 
-  // Load the journal (only on resume and when the script is unchanged)
-  let journal: JournalEntry[] = []
-  let journalInvalidated = false
-  if (opts.resume && !opts.scriptChanged) {
-    journal = await ports.journalStore.read(opts.runId)
-  } else if (opts.scriptChanged) {
-    await ports.journalStore.truncate(opts.runId)
-    journalInvalidated = true
-  }
-
   const controller = new AbortController()
   const ctx = createEngineContext({
     ports,
@@ -72,6 +72,7 @@ export async function runWorkflow(
     budgetTotal: opts.budgetTotal,
     maxConcurrency: opts.maxConcurrency,
     journal,
+    spentOutputTokens,
   })
   if (journalInvalidated) ctx.journalInvalidated = true
 
@@ -160,12 +161,17 @@ async function resolveSubScript(
     if (!containsPath(cwd, scriptPath)) {
       throw new WorkflowError(`Sub-workflow script is outside the project: ${sub.scriptPath}`)
     }
-    return readFile(scriptPath, 'utf-8')
+    const canonical = await realpath(scriptPath)
+    if (!containsPath(await realpath(cwd), canonical)) {
+      throw new WorkflowError(`Sub-workflow script is outside the project: ${sub.scriptPath}`)
+    }
+    return readFile(canonical, 'utf-8')
   }
   if (sub.name) {
     const found = await resolveNamedWorkflow(
       join(cwd, WORKFLOW_DIR_NAME),
       sub.name,
+      cwd,
     )
     if (!found) throw new WorkflowError(`Sub-workflow "${sub.name}" not found`)
     return found.content

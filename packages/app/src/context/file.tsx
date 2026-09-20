@@ -73,7 +73,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const [store, setStore] = createStore<{
       file: Record<string, FileState>
     }>({
-      file: {},
+      file: Object.create(null),
     })
 
     const tree = createFileTreeStore({
@@ -111,7 +111,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       inflight.clear()
       resetFileContentLru()
       batch(() => {
-        setStore("file", reconcile({}))
+        setStore("file", reconcile(Object.create(null)))
         tree.reset()
       })
     })
@@ -183,7 +183,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const promise = sdk()
         .client.file.read({ path: file })
         .then((x) => {
-          if (scope() !== directory) return
+          if (scope() !== directory || inflight.get(key) !== promise) return
           const content = x.data
           setLoaded(file, content)
 
@@ -192,11 +192,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
           evictContent(new Set([file]))
         })
         .catch((e) => {
-          if (scope() !== directory) return
+          if (scope() !== directory || inflight.get(key) !== promise) return
           setLoadError(file, errorMessage(e, language.t("error.chain.unknown")))
         })
         .finally(() => {
-          inflight.delete(key)
+          if (inflight.get(key) === promise) inflight.delete(key)
         })
 
       inflight.set(key, promise)
@@ -256,6 +256,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     onCleanup(() => {
       stop()
+      inflight.clear()
       viewCache.clear()
     })
 

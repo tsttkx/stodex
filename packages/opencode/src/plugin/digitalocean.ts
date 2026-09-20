@@ -4,6 +4,7 @@ import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { OauthCallbackPage } from "@opencode-ai/core/oauth/page"
 import { createServer } from "http"
 import open from "open"
+import { isRecord } from "@/util/record"
 
 const DO_OAUTH_CLIENT_ID = "b1a6c5158156caac821fd1b30253ca8acb52454a48fa744420e41889cb589f82"
 const DO_AUTHORIZE_URL = "https://cloud.digitalocean.com/v1/oauth/authorize"
@@ -35,6 +36,8 @@ interface RouterEntry {
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
+let oauthServerReady: Promise<void> | undefined
+let oauthState: string | undefined
 let pendingOAuth: PendingOAuth | undefined
 
 function generateState(): string {
@@ -60,8 +63,8 @@ function buildAuthorizeUrl(state: string): string {
 }
 
 async function startOAuthServer(): Promise<void> {
-  if (oauthServer) return
-  oauthServer = createServer((req, res) => {
+  if (oauthServer) return oauthServerReady
+  const server = createServer((req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${OAUTH_PORT}`)
 
     if (req.method === "GET" && url.pathname === OAUTH_REDIRECT_PATH) {
@@ -75,40 +78,45 @@ async function startOAuthServer(): Promise<void> {
       req.on("data", (chunk: Buffer) => chunks.push(chunk))
       req.on("end", () => {
         const raw = Buffer.concat(chunks).toString("utf8")
-        let body: Record<string, string> = {}
+        let body: unknown
         try {
           body = raw ? JSON.parse(raw) : {}
         } catch {
-          body = {}
+          body = undefined
+        }
+        if (!isRecord(body)) {
+          res.writeHead(400, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "invalid_payload" }))
+          return
         }
         if (!pendingOAuth) {
           res.writeHead(409, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: "no_pending_oauth" }))
           return
         }
-        if (body.error) {
-          const message = body.error_description || body.error || "OAuth error"
-          pendingOAuth.reject(new Error(String(message)))
+        if (body.state !== pendingOAuth.state) {
+          res.writeHead(400, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "invalid_state" }))
+          return
+        }
+        if (typeof body.error === "string" && body.error) {
+          const message =
+            typeof body.error_description === "string" && body.error_description ? body.error_description : body.error
+          pendingOAuth.reject(new Error(message))
           pendingOAuth = undefined
           res.writeHead(200, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ ok: true }))
           return
         }
-        if (!body.access_token) {
-          pendingOAuth.reject(new Error("Missing access_token in callback"))
-          pendingOAuth = undefined
+        if (typeof body.access_token !== "string" || !body.access_token) {
           res.writeHead(400, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: "missing_access_token" }))
           return
         }
-        if (body.state !== pendingOAuth.state) {
-          pendingOAuth.reject(new Error("Invalid state - potential CSRF attack"))
-          pendingOAuth = undefined
-          res.writeHead(400, { "Content-Type": "application/json" })
-          res.end(JSON.stringify({ error: "invalid_state" }))
-          return
-        }
-        const expires = parseInt(body.expires_in || "0", 10)
+        const expires =
+          typeof body.expires_in === "string" || typeof body.expires_in === "number"
+            ? parseInt(String(body.expires_in), 10)
+            : 0
         pendingOAuth.resolve({
           access_token: body.access_token,
           expires_in: Number.isFinite(expires) && expires > 0 ? expires : 60 * 60 * 24 * 30,
@@ -125,11 +133,19 @@ async function startOAuthServer(): Promise<void> {
     res.end("Not found")
   })
 
-  await new Promise<void>((resolve, reject) => {
-    oauthServer!.listen(OAUTH_PORT, () => {
+  oauthServer = server
+  oauthServerReady = new Promise<void>((resolve, reject) => {
+    server.on("error", reject)
+    server.listen(OAUTH_PORT, "127.0.0.1", () => {
       resolve()
     })
-    oauthServer!.on("error", reject)
+  })
+  await oauthServerReady.catch((error) => {
+    if (oauthServer === server) {
+      oauthServer = undefined
+      oauthServerReady = undefined
+    }
+    throw error
   })
 }
 
@@ -137,16 +153,18 @@ function stopOAuthServer() {
   if (!oauthServer) return
   oauthServer.close()
   oauthServer = undefined
+  oauthServerReady = undefined
+  oauthState = undefined
 }
 
 function waitForOAuthCallback(state: string): Promise<ImplicitTokenPayload> {
+  pendingOAuth?.reject(new Error("Superseded by a newer authorization request"))
+  oauthState = state
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => {
-        if (pendingOAuth) {
-          pendingOAuth = undefined
-          reject(new Error("OAuth callback timeout - authorization took too long"))
-        }
+        if (pendingOAuth?.state === state) pendingOAuth = undefined
+        reject(new Error("OAuth callback timeout - authorization took too long"))
       },
       5 * 60 * 1000,
     )
@@ -278,6 +296,7 @@ export async function DigitalOceanAuthPlugin(input: PluginInput): Promise<Hooks>
             await startOAuthServer()
             const state = generateState()
             const callbackPromise = waitForOAuthCallback(state)
+            void callbackPromise.catch(() => {})
             const url = buildAuthorizeUrl(state)
             await open(url).catch(() => undefined)
             return {
@@ -309,7 +328,7 @@ export async function DigitalOceanAuthPlugin(input: PluginInput): Promise<Hooks>
                 } catch (err) {
                   return { type: "failed" as const }
                 } finally {
-                  stopOAuthServer()
+                  if (oauthState === state) stopOAuthServer()
                 }
               },
             }

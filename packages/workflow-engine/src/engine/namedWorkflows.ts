@@ -1,4 +1,4 @@
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, realpath } from 'node:fs/promises'
 import { join, parse, resolve } from 'node:path'
 import { WORKFLOW_SCRIPT_EXTENSIONS } from '../constants.js'
 import { containsPath } from './paths.js'
@@ -15,13 +15,16 @@ function isScriptExt(ext: string): ext is Ext {
 export async function resolveNamedWorkflow(
   workflowDir: string,
   name: string,
+  boundary = workflowDir,
 ): Promise<{ path: string; content: string } | null> {
   for (const ext of WORKFLOW_SCRIPT_EXTENSIONS) {
     const p = resolve(workflowDir, name + ext)
     // Double safeguard: prevents edge cases missed by the upper-layer sanitize from traversing paths outside workflowDir
     if (!containsPath(workflowDir, p)) return null
     try {
-      return { path: p, content: await readFile(p, 'utf-8') }
+      const canonical = await realpath(p)
+      if (!containsPath(await realpath(boundary), canonical)) return null
+      return { path: p, content: await readFile(canonical, 'utf-8') }
     } catch {
       // try the next extension
     }

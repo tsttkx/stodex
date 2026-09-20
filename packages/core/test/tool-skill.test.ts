@@ -154,6 +154,9 @@ describe("SkillTool", () => {
             expect(loaded.value).toContain(
               "Loading a skill does not reset the task to an earlier planning or approval phase",
             )
+            expect(loaded.value).toContain("follow its required sequence, mandatory steps, and hard gates")
+            expect(loaded.value).toContain("invoke AskUserQuestion when that tool is available")
+            expect(loaded.value).toContain("Ask one question per tool call")
             expect(loaded.value).toContain("Runtime tool permissions remain enforced separately")
             expect(registrations).toMatchObject([
               {

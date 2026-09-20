@@ -5,6 +5,7 @@ import { BackgroundJob } from "../background-job"
 import { Database } from "../database/database"
 import { makeLocationNode } from "../effect/app-node"
 import { SessionAgentTask } from "../session/agent-task"
+import { SessionSchema } from "../session/schema"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -25,7 +26,7 @@ const layer = Layer.effectDiscard(
     yield* tools
       .register({
         [name]: Tool.make({
-          description: "Stop a running background Task.",
+          description: "Stop a running background Task using its task ID or ordinary agent ID.",
           searchHint: "stop background shell monitor subagent",
           input: Input,
           output: Output,
@@ -37,34 +38,41 @@ const layer = Layer.effectDiscard(
           }],
           execute: (input, context) =>
             Effect.gen(function* () {
-              const current = yield* jobs.get(input.task_id)
+              const direct = yield* jobs.get(input.task_id)
+              const saved = direct
+                ? undefined
+                : (yield* SessionAgentTask.get(database.db, input.task_id)) ??
+                  (Schema.is(SessionSchema.ID)(input.task_id)
+                    ? yield* SessionAgentTask.latest(database.db, input.task_id)
+                    : undefined)
+              const taskID = saved?.source.parentSessionID === context.sessionID ? saved.taskID : input.task_id
+              const current = direct ?? (taskID === input.task_id ? undefined : yield* jobs.get(taskID))
               if (!current) {
-                const saved = yield* SessionAgentTask.get(database.db, input.task_id)
                 if (!saved || saved.source.parentSessionID !== context.sessionID)
                   return yield* Effect.fail(new Tool.Failure({ message: `Unknown task: ${input.task_id}` }))
                 if (!saved.outcome)
                   return yield* Effect.fail(new Tool.Failure({
-                    message: `Task ${input.task_id} has no live execution owner in this process. No execution was stopped; saved Task state is ${saved.state} and remains unsettled.${saved.deliveryError ? ` Settlement error: ${saved.deliveryError}` : ""}`,
+                    message: `Task ${saved.taskID} has no live execution owner in this process. No execution was stopped; saved Task state is ${saved.state} and remains unsettled.${saved.deliveryError ? ` Settlement error: ${saved.deliveryError}` : ""}`,
                   }))
-                return { task_id: input.task_id, stopped: false }
+                return { task_id: saved.taskID, stopped: false }
               }
               const owner = current.metadata?.sessionID ?? current.metadata?.parentSessionId
               if (typeof owner !== "string" || owner !== context.sessionID)
                 return yield* Effect.fail(new Tool.Failure({ message: `Unknown task: ${input.task_id}` }))
               if (current.status !== "running")
-                return { task_id: input.task_id, stopped: false }
+                return { task_id: current.id, stopped: false }
               const result =
                 current.settlement?.state === "failed"
-                  ? yield* jobs.retrySettlement(input.task_id)
-                  : yield* jobs.cancel(input.task_id, "agent")
+                  ? yield* jobs.retrySettlement(current.id)
+                  : yield* jobs.cancel(current.id, "agent")
               if (result?.status === "running" && result.settlement)
                 return yield* Effect.fail(
                   new Tool.Failure({
-                    message: `Task ${input.task_id} remains unsettled: ${result.settlement.error ?? "task cleanup or persistence is still pending"}`,
+                    message: `Task ${current.id} remains unsettled: ${result.settlement.error ?? "task cleanup or persistence is still pending"}`,
                   }),
                 )
               return {
-                task_id: input.task_id,
+                task_id: current.id,
                 stopped: result?.status === "cancelled",
                 ...(typeof current.metadata?.command === "string" ? { command: current.metadata.command } : {}),
               }

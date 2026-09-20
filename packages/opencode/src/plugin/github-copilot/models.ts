@@ -158,7 +158,7 @@ function build(key: string, remote: SelectableItem, url: string, prev?: Model): 
   }
 
   const efforts = remote.capabilities.supports.reasoning_effort
-  const variants: NonNullable<Model["variants"]> = {}
+  const variants: NonNullable<Model["variants"]> = Object.create(null)
   if (!isMsgApi && efforts?.length) {
     efforts.forEach((effort) => {
       variants[effort] = {
@@ -225,7 +225,7 @@ export async function get(
     return decodeModels(await res.json())
   })
 
-  const result = { ...existing }
+  const result: Record<string, Model> = Object.assign(Object.create(null), existing)
   const remote = new Map(
     data.data.flatMap((raw) => {
       const item = Option.getOrUndefined(decodeItem(raw))

@@ -141,7 +141,7 @@ function AgentLine({ task, name, isSelected, isViewed, onClick }: AgentLineProps
 
   // Keep the description on the left and reserve the right edge for usage.
   const namePart = name ? `${name}  ` : '';
-  const hintPart = isSelected && !isViewed ? ` · x to ${isRunning ? 'stop' : 'clear'}` : '';
+  const hintPart = isSelected ? ` · x to ${isRunning ? 'stop' : 'clear'}` : '';
   const suffixPart = `${elapsed}${tokenText}${queuedText}${hintPart}`;
   const availableForDesc =
     columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(suffixPart) - 2;

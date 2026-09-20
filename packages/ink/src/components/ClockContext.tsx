@@ -28,13 +28,11 @@ export function createClock(tickIntervalMs: number): Clock {
     const anyKeepAlive = [...subscribers.values()].some(Boolean);
 
     if (anyKeepAlive) {
-      if (interval) {
-        clearInterval(interval);
-        interval = null;
-      }
+      if (interval) return;
       if (startTime === 0) {
         startTime = Date.now();
       }
+      tickTime = Date.now() - startTime;
       interval = setInterval(tick, currentTickIntervalMs);
     } else if (interval) {
       clearInterval(interval);
@@ -69,6 +67,10 @@ export function createClock(tickIntervalMs: number): Clock {
     setTickInterval(ms) {
       if (ms === currentTickIntervalMs) return;
       currentTickIntervalMs = ms;
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
       updateInterval();
     },
   };

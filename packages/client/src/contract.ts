@@ -18,6 +18,8 @@ export const ClientApi = makeDefaultApi({
 
 export const groupNames = {
   "server.health": "health",
+  "server.agentView": "agentViews",
+  "server.localMessage": "localMessages",
   "server.location": "location",
   "server.agent": "agents",
   "server.session": "sessions",

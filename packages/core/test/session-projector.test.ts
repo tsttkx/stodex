@@ -497,6 +497,85 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("keeps unknown usage and cost out of independent session totals", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: Project.ID.global,
+          slug: "test",
+          directory: "/project",
+          title: "test",
+          version: "test",
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values(assistantRow(SessionMessage.ID.make("msg_usage_unknown"), 0))
+        .run()
+        .pipe(Effect.orDie)
+
+      const service = yield* EventV2.Service
+      yield* service.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        timestamp: DateTime.makeUnsafe(1),
+        assistantMessageID: SessionMessage.ID.make("msg_usage_unknown"),
+        finish: "stop",
+        cost: 2,
+        usageKnown: false,
+        costKnown: true,
+        tokens: { input: 900_000, output: 800_000, reasoning: 700_000, cache: { read: 600_000, write: 500_000 } },
+      })
+      expect(
+        yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie),
+      ).toMatchObject({
+        cost: 2,
+        tokens_input: 0,
+        tokens_output: 0,
+        tokens_reasoning: 0,
+        tokens_cache_read: 0,
+        tokens_cache_write: 0,
+      })
+
+      const known = SessionMessage.ID.make("msg_usage_known")
+      yield* service.publish(SessionEvent.Step.Started, {
+        sessionID,
+        timestamp: DateTime.makeUnsafe(2),
+        assistantMessageID: known,
+        agent: "build",
+        model,
+      })
+      yield* service.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        timestamp: DateTime.makeUnsafe(3),
+        assistantMessageID: known,
+        finish: "stop",
+        cost: 999,
+        usageKnown: true,
+        costKnown: false,
+        tokens: { input: 100, output: 25, reasoning: 5, cache: { read: 10, write: 2 } },
+      })
+      expect(
+        yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie),
+      ).toMatchObject({
+        cost: 2,
+        tokens_input: 100,
+        tokens_output: 25,
+        tokens_reasoning: 5,
+        tokens_cache_read: 10,
+        tokens_cache_write: 2,
+      })
+    }),
+  )
+
   it.effect("does not revive a stale incomplete assistant projection", () =>
     Effect.gen(function* () {
       const { db } = yield* Database.Service

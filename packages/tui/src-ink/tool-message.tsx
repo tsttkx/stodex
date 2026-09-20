@@ -185,7 +185,26 @@ export function toolPresentation(part: ToolPart, verbose = false) {
       summary: stringValue(input.description),
     }
   }
-  if (tool === "taskoutput") return { name: "Task Output", summary: stringValue(input.task_id) }
+  if (tool === "sendmessage") {
+    const recipient = stringValue(input.recipient) ?? stringValue(input.to)
+    return {
+      name: "Send Message",
+      summary:
+        stringValue(input.summary) ??
+        (recipient && !/^(?:ses_|session-ses_|task_msg_)/.test(recipient) ? recipient : undefined),
+    }
+  }
+  if (tool === "taskoutput") {
+    const metadata = "metadata" in part.state ? part.state.metadata : undefined
+    const task = isRecord(metadata?.task) ? metadata.task : undefined
+    return {
+      name: "Task Output",
+      summary:
+        stringValue(metadata?.taskDescription) ??
+        stringValue(task?.description),
+    }
+  }
+  if (tool === "taskstop") return { name: "Task Stop", summary: undefined }
   if (tool === "skill") return { name: "Skill", summary: stringValue(input.name) }
   if (tool === "question") return { name: "AskUserQuestion", summary: undefined }
   if (tool === "lsp") return { name: "LSP", summary: lspSummary(input, verbose) }

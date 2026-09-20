@@ -32,4 +32,15 @@ describe("api request resolution", () => {
     expect(rawRequest(["post", "/api/foo"])).toEqual({ method: "POST", path: "/api/foo" })
     expect(rawRequest(["v2.session.list"])).toBeUndefined()
   })
+
+  test.each([
+    "//other.test/api",
+    "/\\other.test/api",
+    "/\t/other.test/api",
+    "//[invalid",
+    "//daemon.local/api",
+    "/\r\n\\daemon.local/api",
+  ])("rejects paths that could send daemon credentials to another host: %s", (path) =>
+    expect(rawRequest(["get", path])).toBeUndefined(),
+  )
 })

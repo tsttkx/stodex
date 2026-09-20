@@ -48,8 +48,10 @@ function message(providerID: ProviderV2.ID, e: APICallError) {
     try {
       const body = JSON.parse(e.responseBody)
       // try to extract common error message fields
-      const errMsg = body.message || body.error || body.error?.message
-      if (errMsg && typeof errMsg === "string") {
+      const errMsg = [body?.message, body?.error, body?.error?.message].find(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      )
+      if (errMsg) {
         return `${msg}: ${errMsg}`
       }
     } catch {}

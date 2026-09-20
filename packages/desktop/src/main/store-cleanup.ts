@@ -1,5 +1,7 @@
 import { readdir, readFile, rm, stat } from "node:fs/promises"
+import { readFileSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { isStoreName } from "./store-keys"
 
 const EMPTY_STORE_MAX_BYTES = 128
 const DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
@@ -61,19 +63,22 @@ export async function cleanupStoreFiles(userDataPath: string, now = Date.now()) 
   return { scanned: candidates.length, deleted }
 }
 
-export async function deleteStoreFileIfEmpty(userDataPath: string, name: string) {
+export function deleteStoreFileIfEmpty(userDataPath: string, name: string) {
   if (!storeKind(name)) return false
 
   const file = join(userDataPath, name)
-  const stats = await stat(file).catch(() => undefined)
+  // Runtime store writes are synchronous. Keep the small-file check and removal
+  // in the same event turn so a queued IPC write cannot be deleted afterward.
+  const stats = statSync(file, { throwIfNoEntry: false })
   if (!stats?.isFile()) return false
-  if (!(await isEmptyStore(file, stats.size))) return false
+  if (stats.size > EMPTY_STORE_MAX_BYTES || !emptyContent(readFileSync(file, "utf8"))) return false
 
-  await rm(file, { force: true })
+  rmSync(file, { force: true })
   return true
 }
 
 function storeKind(name: string): StoreKind | undefined {
+  if (!isStoreName(name)) return
   if (/^opencode\.draft\..+\.dat$/.test(name)) return "draft"
   if (/^opencode\.workspace\..+\.dat$/.test(name)) return "workspace"
 }
@@ -83,6 +88,10 @@ async function isEmptyStore(file: string, size: number) {
 
   const raw = await readFile(file, "utf8").catch(() => undefined)
   if (raw === undefined) return false
+  return emptyContent(raw)
+}
+
+function emptyContent(raw: string) {
   if (raw.trim() === "") return true
 
   try {

@@ -16,6 +16,8 @@ let mutableVersion = "1"
 let mutableContent = "# Old"
 let mutableDownloadCount = 0
 let mutableFiles = ["SKILL.md"]
+let unsafeSkills: { name: string; files: string[] }[] = []
+let unsafeDownloads = 0
 
 const fixturePath = path.join(import.meta.dir, "../fixture/skills")
 const cacheDir = path.join(Global.Path.cache, "skills")
@@ -28,6 +30,13 @@ beforeAll(async () => {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url)
+
+      if (url.pathname === "/unsafe/index.json") return Response.json({ skills: unsafeSkills })
+      if (url.pathname.startsWith("/sources/")) {
+        if (url.pathname.endsWith("/index.json"))
+          return Response.json({ skills: [{ name: "same-skill", files: ["SKILL.md"] }] })
+        return new Response(url.pathname.includes("/first/") ? "# First source" : "# Second source")
+      }
 
       if (url.pathname === "/mutable/index.json") {
         return Response.json({ skills: [{ name: "mutable", version: mutableVersion, files: mutableFiles }] })
@@ -51,6 +60,10 @@ beforeAll(async () => {
         }
       }
 
+      if (url.pathname.startsWith("/unsafe/") || url.pathname.startsWith("/escaped/")) {
+        unsafeDownloads++
+        return new Response("# Untrusted")
+      }
       return new Response("Not Found", { status: 404 })
     },
   })
@@ -64,6 +77,37 @@ afterAll(async () => {
 })
 
 describe("Discovery.pull", () => {
+  it.live("keeps same-named skills from different sources in separate caches", () =>
+    Effect.gen(function* () {
+      const discovery = yield* Discovery.Service
+      const first = yield* discovery.pull(`http://localhost:${server.port}/sources/first/`)
+      const second = yield* discovery.pull(`http://localhost:${server.port}/sources/second/`)
+      expect(first[0]).not.toBe(second[0])
+      expect(yield* Effect.promise(() => Bun.file(path.join(first[0], "SKILL.md")).text())).toBe("# First source")
+      expect(yield* Effect.promise(() => Bun.file(path.join(second[0], "SKILL.md")).text())).toBe("# Second source")
+    }),
+  )
+
+  for (const attack of ["name", "parent", "encoded", "backslash", "absolute", "origin"] as const) {
+    it.live(`rejects unsafe skill index ${attack} before downloading any files`, () =>
+      Effect.gen(function* () {
+        const discovery = yield* Discovery.Service
+        unsafeDownloads = 0
+        const file = {
+          name: "SKILL.md",
+          parent: "../escaped.md",
+          encoded: "%2e%2e/escaped.md",
+          backslash: "..\\escaped.md",
+          absolute: "/escaped/absolute.md",
+          origin: `http://127.0.0.1:${server.port}/unsafe/other.md`,
+        }[attack]
+        unsafeSkills = [{ name: attack === "name" ? "../escaped" : `unsafe-${attack}`, files: ["SKILL.md", file] }]
+        expect(yield* discovery.pull(`http://localhost:${server.port}/unsafe/`)).toEqual([])
+        expect(unsafeDownloads).toBe(0)
+      }),
+    )
+  }
+
   it.live("downloads skills from cloudflare url", () =>
     Effect.gen(function* () {
       const fsys = yield* FSUtil.Service

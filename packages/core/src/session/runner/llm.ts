@@ -1391,9 +1391,10 @@ const layer = Layer.effect(
               part.type === "text" ? [{ type: "text" as const, text: part.text }] : [],
             )
           }
-          const fork = SessionFork.run(
+          const fork = isolatedFork(
             {
               id: childID,
+              isolation: spawn.isolation,
               parent: session,
               prompt: Prompt.make({ text: spawn.prompt }),
               ...(memberSubagent ? { contextMode: "fresh" as const } : { teamMemberName: spawn.name }),
@@ -1438,6 +1439,7 @@ const layer = Layer.effect(
               )
               return {
                 taskID: result.session.id,
+                worktree: result.worktree,
                 agentId: result.agentId,
                 prompt: spawn.prompt,
                 output: content.map((part) => part.text).join("\n"),
@@ -1445,10 +1447,14 @@ const layer = Layer.effect(
                 totalToolUseCount,
                 totalDurationMs: Date.now() - startedAt,
                 totalTokens:
-                  result.totalUsage.tokens.input + result.totalUsage.tokens.output + result.totalUsage.tokens.reasoning,
+                  result.totalUsage.tokens.input +
+                  result.totalUsage.tokens.output +
+                  result.totalUsage.tokens.reasoning +
+                  result.totalUsage.tokens.cache.read +
+                  result.totalUsage.tokens.cache.write,
                 usage: {
                   input_tokens: result.totalUsage.tokens.input,
-                  output_tokens: result.totalUsage.tokens.output,
+                  output_tokens: result.totalUsage.tokens.output + result.totalUsage.tokens.reasoning,
                   cache_creation_input_tokens: result.totalUsage.tokens.cache.write,
                   cache_read_input_tokens: result.totalUsage.tokens.cache.read,
                   server_tool_use: null,
@@ -2318,7 +2324,9 @@ const layer = Layer.effect(
                   }
                   if (!toolMaterialization.definitions.some((definition) => definition.name === event.name))
                     return yield* new TaskExecutionError({
-                      message: `Tool unavailable in the isolated checkout: ${event.name}`,
+                      message: relocated
+                        ? `Tool unavailable in the isolated checkout: ${event.name}`
+                        : `Unknown tool: ${event.name}`,
                     })
                   return yield* Effect.gen(function* () {
               const tool = toolMaterialization.definitions.find((definition) => definition.name === event.name)
@@ -2701,7 +2709,11 @@ const layer = Layer.effect(
             )
           }
           if (publisher.hasProviderError())
-            yield* withPublication(publisher.failUnsettledTools("Tool execution interrupted"))
+            yield* withPublication(
+              publisher.failUnsettledTools(
+                "Provider stream ended before this tool call completed. The tool was not executed and made no changes. Retry using smaller, independently verifiable batches.",
+              ),
+            )
           if (stream._tag === "Success" && !publisher.hasProviderError())
             yield* withPublication(publisher.failUnsettledTools("Provider did not return a tool result", true))
           if (stream._tag === "Failure") return yield* Effect.failCause(stream.cause)
@@ -3101,6 +3113,7 @@ const layer = Layer.effect(
           assistantMessageID,
           messages: Array.from(messages.values()),
           text,
+          ...(assistant?.type === "assistant" && assistant.error ? { error: assistant.error.message } : {}),
         }
       })
         while (shouldRun) {
@@ -3113,7 +3126,7 @@ const layer = Layer.effect(
           const workflow = current.metadata?.dynamicWorkflow
           const budget = workflow && typeof workflow === "object" && "outputTokenBudget" in workflow ? workflow.outputTokenBudget : undefined
           const remaining = typeof budget === "number" && Number.isFinite(budget) && budget > 0
-            ? Math.max(0, Math.floor(budget) - current.tokens.output)
+            ? Math.max(0, Math.floor(budget) - current.tokens.output - current.tokens.reasoning)
             : undefined
           if (remaining === 0) {
             const last = (yield* getContext(input.sessionID)).findLast((message) => message.type === "assistant")
@@ -3466,6 +3479,7 @@ const layer = Layer.effect(
         return result
       })
 
+    const isolatedFork = yield* SessionFork.makeIsolatedRunner
     const ordinaryTasks = yield* OrdinaryTask.make({ query, releaseCacheSafeParams, evaluateSubagentStop })
     const teamTasks = yield* TeamTask.make({ query, cacheSafeParams, releaseCacheSafeParams, evaluateSubagentStop })
 
@@ -3650,6 +3664,14 @@ const layer = Layer.effect(
       drainMemoryExtraction,
       interruptMaintenance,
       query,
+      fork: (input) => isolatedFork(input, { query, releaseCacheSafeParams, evaluateSubagentStop }).pipe(
+        Effect.provideService(AgentV2.Service, agents),
+        Effect.provideService(Database.Service, database),
+        Effect.provideService(EventV2.Service, events),
+        Effect.provideService(Hook.Service, hooks),
+        Effect.provideService(Location.Service, location),
+        Effect.provideService(SessionStore.Service, store),
+      ),
       releaseCacheSafeParams,
       compact,
       summarize: (sessionID) => Effect.gen(function* () {

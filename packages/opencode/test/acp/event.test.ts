@@ -78,7 +78,7 @@ function createEventStream() {
   return { push, close, stream }
 }
 
-function createHarness(messages: Record<string, SessionMessageResponse> = {}) {
+function createHarness(messages: Record<string, SessionMessageResponse> = {}, fail?: "connect" | "stream") {
   const updates: SessionUpdateParams[] = []
   const calls = {
     eventSubscribe: 0,
@@ -89,6 +89,14 @@ function createHarness(messages: Record<string, SessionMessageResponse> = {}) {
     global: {
       event: (options?: { signal?: AbortSignal }) => {
         calls.eventSubscribe++
+        if (calls.eventSubscribe === 1 && fail === "connect") return Promise.reject(new Error("connection failed"))
+        if (calls.eventSubscribe === 1 && fail === "stream") {
+          return Promise.resolve({
+            stream: (async function* () {
+              throw new Error("stream failed")
+            })(),
+          })
+        }
         return Promise.resolve({ stream: events.stream(options?.signal) })
       },
     },
@@ -319,6 +327,24 @@ async function createKnownSession(
 }
 
 describe("acp event routing", () => {
+  for (const stage of ["connect", "stream"] as const) {
+    it(`reconnects after an event ${stage} failure`, async () => {
+      const message = assistantMessage("ses_retry", "msg_retry", "part_retry", "text")
+      const harness = createHarness({ msg_retry: message }, stage)
+      await Effect.runPromise(harness.session.create({ id: "ses_retry", cwd: "/workspace" }))
+      harness.events.push({ payload: textDelta("ses_retry", "msg_retry", "part_retry", "recovered") })
+      harness.subscription.start()
+      try {
+        await pollUntil(() => harness.updates.length > 0, "event subscription never recovered", { timeoutMs: 3000 })
+        expect(harness.calls.eventSubscribe).toBe(2)
+        expect(harness.updates[0]?.update).toMatchObject({ content: { text: "recovered" } })
+      } finally {
+        harness.subscription.stop()
+        harness.events.close()
+      }
+    })
+  }
+
   it("routes message.part.delta by sessionID without cross-session pollution", async () => {
     const harness = createHarness()
     await createKnownSession(harness.session, "ses_a", { messageId: "msg_a", partId: "part_a", partType: "text" })
@@ -516,6 +542,24 @@ describe("acp event routing", () => {
     await harness.subscription.handle(textDelta("ses_user", "msg_user", "part_user", "hello"))
 
     expect(harness.updates).toHaveLength(0)
+  })
+
+  it("isolates tool starts and output when sessions reuse a provider call ID", async () => {
+    const harness = createHarness()
+    for (const id of ["ses_a", "ses_b"]) {
+      await Effect.runPromise(harness.session.create({ id, cwd: "/workspace" }))
+      await harness.subscription.handle(toolUpdated(runningTool(id, "call_shared", "same")))
+    }
+    for (const id of ["ses_a", "ses_b"]) {
+      const updates = toolUpdates(harness.updates).filter((item) => item.sessionId === id)
+      expect(updates.map((item) => item.update.sessionUpdate)).toEqual(["tool_call", "tool_call_update"])
+      expect(updates[1]?.update.content).toEqual([{ type: "content", content: { type: "text", text: "same" } }])
+    }
+    await harness.subscription.handle(toolUpdated(completedTool("ses_a", "call_shared")))
+    await harness.subscription.handle(toolUpdated(runningTool("ses_b", "call_shared", "same")))
+    const updates = toolUpdates(harness.updates).filter((item) => item.sessionId === "ses_b")
+    expect(updates.filter((item) => item.update.sessionUpdate === "tool_call")).toHaveLength(1)
+    expect(updates.at(-1)?.update.content).toBeUndefined()
   })
 
   it("exposes the shell command on the synthetic pending tool call", async () => {

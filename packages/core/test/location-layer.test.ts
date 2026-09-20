@@ -16,6 +16,7 @@ import { ProjectV2 } from "@opencode-ai/core/project"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionRunnerModel } from "@opencode-ai/core/session/runner/model"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -33,7 +34,9 @@ import { ToolRegistry } from "../src/tool/registry"
 import { ApplicationTools } from "../src/tool/application-tools"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([ApplicationTools.node, Database.node, EventV2.node, LocationServiceMap.node])),
+  AppNodeBuilder.build(LayerNode.group([ApplicationTools.node, Database.node, EventV2.node, LocationServiceMap.node]), [
+    [SessionExecution.node, SessionExecution.noopLayer],
+  ]),
 )
 
 describe("LocationServiceMap", () => {
@@ -109,8 +112,13 @@ describe("LocationServiceMap", () => {
             "CronDelete",
             "CronList",
             "EnterPlanMode",
+            "EnterWorktree",
             "ExitPlanMode",
+            "ExitWorktree",
+            "GoalTool",
+            "ListAgents",
             "ListMcpResourcesTool",
+            "Monitor",
             "NotebookEdit",
             "ReadMcpResourceTool",
             "SendMessage",
@@ -148,8 +156,13 @@ describe("LocationServiceMap", () => {
             "CronDelete",
             "CronList",
             "EnterPlanMode",
+            "EnterWorktree",
             "ExitPlanMode",
+            "ExitWorktree",
+            "GoalTool",
+            "ListAgents",
             "ListMcpResourcesTool",
+            "Monitor",
             "NotebookEdit",
             "ReadMcpResourceTool",
             "SendMessage",

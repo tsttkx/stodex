@@ -2,6 +2,7 @@ import { Box, NoSelect, Text, useInput } from "@anthropic/ink"
 import React, { useEffect, useMemo, useState } from "react"
 import { useAppActions, useAppState } from "./state"
 import type { MessageBundle } from "./state"
+import { agentProgressTokens } from "./workflow/usage"
 
 type ChildAgent = { id: string; role: string; created: number }
 const emptyMessages: MessageBundle[] = []
@@ -104,8 +105,7 @@ function roleFromTitle(title: string) {
 }
 
 function tokensFor(messages: MessageBundle[]) {
-  return messages.reduce((total, message) => total + (message.info.role === "assistant" ?
-    message.info.tokens.total ?? message.info.tokens.input + message.info.tokens.output + message.info.tokens.reasoning : 0), 0)
+  return agentProgressTokens(messages)
 }
 
 function formatTokens(total: number) {

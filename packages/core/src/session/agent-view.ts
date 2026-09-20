@@ -226,7 +226,8 @@ const layer = Layer.effect(
         (yield* jobs.list()).some(
           (job) =>
             job.status === "running" &&
-            (descendants.has(String(job.metadata?.sessionId ?? "")) ||
+            (descendants.has(String(job.metadata?.sessionID ?? "")) ||
+              descendants.has(String(job.metadata?.sessionId ?? "")) ||
               descendants.has(String(job.metadata?.parentSessionId ?? ""))),
         )
       )
@@ -520,7 +521,10 @@ const layer = Layer.effect(
       stop: Effect.fn("AgentView.stop")(function* (sessionID) {
         yield* get(sessionID, true)
         const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find((item) => item.sessionID === sessionID)
-        if (host) yield* request(host, `/api/session/${sessionID}/runtime/close?force=true`, {})
+        if (host && host.pid !== process.pid)
+          yield* request(host, `/api/session/${sessionID}/runtime/close?force=true`, {})
+        if (!host || host.pid === process.pid)
+          yield* sessions.closeRuntime(sessionID, { force: true }).pipe(Effect.mapError(failure))
         yield* updateMetadata(database, events, sessionID, (metadata) => ({
           ...metadata,
           agentView: { ...state(metadata.agentView).valueOrUndefined, stopped: true },

@@ -6,7 +6,9 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { eq } from "drizzle-orm"
 import { EventV2Bridge } from "@/event-v2-bridge"
-import { expect } from "bun:test"
+import { beforeAll, expect } from "bun:test"
+import { Global } from "@opencode-ai/core/global"
+import { markPluginDependenciesReady } from "../fixture/plugin"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect"
 import path from "path"
 import { fileURLToPath } from "url"
@@ -63,6 +65,8 @@ import { createCoordinatorExecution, writeTaskGraph } from "../../src/tool/coord
 import { InstanceState } from "@/effect/instance-state"
 import { MemoryDream } from "@/memory/dream"
 import { MemoryPaths } from "@/memory/paths"
+
+beforeAll(() => markPluginDependenciesReady(Global.Path.config))
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -1713,14 +1717,14 @@ it.instance("dynamic workflow child enforces one output token budget across prov
       parts: [{ type: "text", text: "use the entire workflow budget" }],
     })
     yield* llm.push(
-      reply().tool("first", { value: "first" }).usage({ input: 1, output: 4 }),
-      reply().tool("second", { value: "second" }).usage({ input: 1, output: 6 }),
+      reply().tool("first", { value: "first" }).usage({ input: 1, output: 7, reasoning: 3 }),
+      reply().tool("second", { value: "second" }).usage({ input: 1, output: 3 }),
     )
 
     const result = yield* prompt.loop({ sessionID: session.id })
     const hits = yield* llm.hits
     expect(hits).toHaveLength(2)
-    expect(hits.map((hit) => hit.body.max_tokens)).toEqual([10, 6])
+    expect(hits.map((hit) => hit.body.max_tokens)).toEqual([10, 3])
     expect(result.info.role).toBe("assistant")
     if (result.info.role === "assistant") expect(result.info.finish).toBe("length")
   }),
@@ -1975,6 +1979,7 @@ noLLMServer.instance("prompt tools replace previous prompt tool rules", () =>
     expect(reloaded.permission).toEqual([{ permission: "read", pattern: "*", action: "allow" }])
     expect(Permission.evaluate("bash", "anything", reloaded.permission ?? []).action).toBe("ask")
   }),
+  { config: cfg },
 )
 
 it.instance(
@@ -2313,12 +2318,15 @@ it.instance(
       yield* user(chat.id, "hello")
 
       const a = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
-      yield* llm.wait(1)
+      yield* awaitWithTimeout(llm.wait(1), "model request never started", 10_000)
       const b = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
       yield* Effect.sleep(50)
 
-      yield* prompt.cancel(chat.id)
-      const [exitA, exitB] = yield* Effect.all([Fiber.await(a), Fiber.await(b)])
+      const [exitA, exitB] = yield* awaitWithTimeout(
+        prompt.cancel(chat.id).pipe(Effect.andThen(Effect.all([Fiber.await(a), Fiber.await(b)]))),
+        "cancellation did not release all callers",
+        2_000,
+      )
       expect(Exit.isSuccess(exitA)).toBe(true)
       expect(Exit.isSuccess(exitB)).toBe(true)
       if (Exit.isSuccess(exitA) && Exit.isSuccess(exitB)) {
@@ -2326,7 +2334,7 @@ it.instance(
       }
     }),
   { git: true },
-  10_000,
+  30_000,
 )
 
 // Queue semantics

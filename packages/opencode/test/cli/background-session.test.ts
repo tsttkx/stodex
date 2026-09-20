@@ -10,7 +10,7 @@ import { reply } from "../lib/llm-server"
 
 describe("background Session CLI", () => {
   cliIt.live(
-    "--worktree enters before execution and unattached completed hosts retire after one idle hour",
+    "--worktree enters before execution and unattached completed hosts retire after five idle minutes",
     ({ home, llm, opencode }) =>
       Effect.gen(function* () {
         const stateDirectory = path.join(home, "worktree-hosts")
@@ -91,9 +91,9 @@ describe("background Session CLI", () => {
           expect(yield* hosts.collectIdle(sessionID, start + minute * 60_000)).toBe(false)
         expect((yield* hosts.ensure({ sessionID, directory: home })).pid).toBe(host.pid)
         yield* Effect.promise(() => lease.release())
-        for (let minute = 61; minute < 120; minute++)
+        for (let minute = 61; minute < 65; minute++)
           expect(yield* hosts.collectIdle(sessionID, start + minute * 60_000)).toBe(false)
-        expect(yield* hosts.collectIdle(sessionID, start + 120 * 60_000)).toBe(true)
+        expect(yield* hosts.collectIdle(sessionID, start + 65 * 60_000)).toBe(true)
         expect(yield* hosts.list()).toEqual([])
         expect(
           yield* Effect.promise(() =>
@@ -101,7 +101,7 @@ describe("background Session CLI", () => {
           ),
         ).toBe(true)
       }),
-    150_000,
+    240_000,
   )
   cliIt.live(
     "full-ID resume preserves its host; explicit forks copy history and apply options without replay",

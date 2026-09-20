@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { readPartText } from "./message-part-text"
 
 describe("readPartText", () => {
+  test.each(["constructor", "__proto__", "toString"])("handles prototype-named part %s", (id) => {
+    expect(readPartText({}, { id, text: "  fallback  " })).toBe("fallback")
+    expect(readPartText({ [id]: "  streamed  " }, { id, text: "fallback" })).toBe("streamed")
+    expect(readPartText({ [id]: "" }, { id, text: "fallback" })).toBe("")
+  })
+
   test("returns empty string when accum is undefined and part text is undefined", () => {
     expect(readPartText(undefined, { id: "part_1" })).toBe("")
   })

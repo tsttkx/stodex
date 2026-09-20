@@ -1,7 +1,7 @@
 import type { OpencodeClient } from "@opencode-ai/sdk/v2"
 
 /** Switching views keeps sessions alive; only a confirmed TUI exit closes them. */
-export function createSessionRuntime(client: OpencodeClient) {
+export function createSessionRuntime(client: OpencodeClient, closeSession?: (sessionID: string) => Promise<void>) {
   const opened = new Map<string, Promise<void>>()
   let closing: Promise<void> | undefined
   return {
@@ -24,7 +24,8 @@ export function createSessionRuntime(client: OpencodeClient) {
       closing = Promise.allSettled(
         [...opened].map(async ([sessionID, pending]) => {
           await pending
-          await client.v2.session.closeRuntime({ sessionID }, { throwOnError: true })
+          if (closeSession) await closeSession(sessionID)
+          if (!closeSession) await client.v2.session.closeRuntime({ sessionID }, { throwOnError: true })
           opened.delete(sessionID)
         }),
       )

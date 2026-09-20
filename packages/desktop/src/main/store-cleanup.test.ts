@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { cleanupStoreFiles, deleteStoreFileIfEmpty } from "./store-cleanup"
+import { isStoreName } from "./store-keys"
 
 const roots: string[] = []
 
@@ -22,6 +24,22 @@ afterEach(async () => {
 })
 
 describe("store cleanup", () => {
+  test("store names stay within one filesystem entry", () => {
+    expect(["opencode.settings", "opencode.draft.hash.dat", "opencode.workspace.hash.dat"].every(isStoreName)).toBe(true)
+    expect(["", ".", "..", "../outside", "..\\outside", "C:outside", "name\0"].some(isStoreName)).toBe(false)
+  })
+  test.each(["opencode.draft.scope/../../outside.dat", "opencode.workspace.scope\\..\\..\\outside.dat"])(
+    "rejects scoped names containing directory traversal: %s",
+    async (name) => {
+      const root = await tempRoot()
+      const data = join(root, "data")
+      await mkdir(data)
+      await writeFile(join(root, "outside.dat"), "{}")
+      expect(await deleteStoreFileIfEmpty(data, name)).toBe(false)
+      expect(await readFile(join(root, "outside.dat"), "utf8")).toBe("{}")
+    },
+  )
+
   test("removes empty scoped stores and leaves global stores alone", async () => {
     const root = await tempRoot()
     const now = new Date("2026-07-01T00:00:00.000Z")
@@ -89,5 +107,17 @@ describe("store cleanup", () => {
     expect(await deleteStoreFileIfEmpty(root, "opencode.draft.empty.dat")).toBe(true)
     expect(await deleteStoreFileIfEmpty(root, "opencode.global.dat")).toBe(false)
     expect(await readdir(root)).toEqual(["opencode.global.dat"])
+  })
+
+  test("finishes empty cleanup before a following store write", async () => {
+    const root = await tempRoot()
+    const name = "opencode.draft.reused.dat"
+    await writeFile(join(root, name), "{}")
+
+    const cleanup = deleteStoreFileIfEmpty(root, name)
+    writeFileSync(join(root, name), '{"draft:prompt":"new input"}')
+    await cleanup
+
+    expect(await readFile(join(root, name), "utf8")).toBe('{"draft:prompt":"new input"}')
   })
 })

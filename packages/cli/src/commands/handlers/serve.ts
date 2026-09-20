@@ -27,11 +27,18 @@ export default Runtime.handler(
   }),
 )
 
-function listen(hostname: string, port: Option.Option<number>, password: string) {
+export function listen(hostname: string, port: Option.Option<number>, password: string) {
   if (Option.isSome(port)) return bind(hostname, port.value, password)
   const next = (port: number): ReturnType<typeof bind> =>
     bind(hostname, port, password).pipe(
-      Effect.catch((error) => (port === 65_535 ? Effect.fail(error) : next(port + 1))),
+      Effect.catch((error) => {
+        if (
+          port === 65_535 || error._tag !== "ServeError" ||
+          typeof error.cause !== "object" || error.cause === null ||
+          !("code" in error.cause) || error.cause.code !== "EADDRINUSE"
+        ) return Effect.fail(error)
+        return next(port + 1)
+      }),
     )
   return next(4096)
 }

@@ -157,9 +157,10 @@ const layer = Layer.effect(
             loader.load(directory).pipe(
               Effect.tapError(() =>
                 SynchronizedRef.update(snapshots, (state) => {
-                  const next = new Map(state)
-                  next.delete(directory)
-                  return next
+                  if (state.get(directory) !== next) return state
+                  const updated = new Map(state)
+                  updated.delete(directory)
+                  return updated
                 }),
               ),
             ),
@@ -181,9 +182,10 @@ const layer = Layer.effect(
             loader.load(directory).pipe(
               Effect.tapError(() =>
                 SynchronizedRef.update(snapshots, (state) => {
-                  const next = new Map(state)
-                  next.delete(directory)
-                  return next
+                  if (state.get(directory) !== next) return state
+                  const updated = new Map(state)
+                  updated.delete(directory)
+                  return updated
                 }),
               ),
             ),

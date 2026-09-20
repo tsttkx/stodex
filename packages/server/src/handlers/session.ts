@@ -520,8 +520,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.interrupt",
         Effect.fn(function* (ctx) {
-          yield* session.interrupt(ctx.params.sessionID)
-          return HttpApiSchema.NoContent.make()
+          return { cancelled: yield* session.interrupt(ctx.params.sessionID, ctx.query.inputIDs) }
         }),
       )
       .handle(

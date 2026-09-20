@@ -390,6 +390,19 @@ function writeToolEvidence(
 }
 
 describe("tool.task", () => {
+  it.instance("description requires spawned agents to execute complete assignments without confirmation", () =>
+    Effect.gen(function* () {
+      const agent = yield* Agent.Service
+      const build = yield* agent.get("build")
+      const registry = yield* ToolRegistry.Service
+      const description = (yield* registry.tools({ ...ref, agent: build })).find(
+        (tool) => tool.id === TaskTool.id,
+      )?.description
+      expect(description).toContain("cannot ask the user for confirmation")
+      expect(description).toContain("must not spend its final response proposing a plan")
+    }),
+  )
+
   it.instance(
     "description sorts subagents by name and is stable across calls",
     () =>
@@ -612,7 +625,7 @@ describe("tool.task", () => {
 
       yield* permission.reply({ requestID: request.id, reply: "once" })
       const result = yield* Fiber.join(fiber)
-      expect(result.output).toContain("Dynamic Workflow started in the background.")
+      expect(result.output).toContain('Dynamic Workflow "workflow" started in the background.')
       expect(result.output).not.toContain("permission_required")
     }),
   )
@@ -1768,7 +1781,7 @@ describe("tool.task", () => {
       expect(result.structured).toEqual(launched)
       expect(result.content[0]).toMatchObject({
         type: "text",
-        text: expect.stringContaining("Continue independent work"),
+        text: expect.stringContaining("Continue with other work"),
       })
       expect(spawned[0]).toMatchObject({
         agent: "explore",
@@ -6111,6 +6124,8 @@ describe("tool.task", () => {
           (action) => action.subagent_type === "worker",
         )!
         expect(workerAction.prompt).toContain("TaskContextCapsule")
+        expect(workerAction.prompt).toContain("可独立恢复、可独立验证的小批次落盘")
+        expect(workerAction.prompt).not.toContain("一次提交尽可能多的文件改动")
         expect(claimCoordinatorDispatch(test.directory, workerAction.dispatch_key, "worker", "capsule-worker").ok).toBe(
           true,
         )

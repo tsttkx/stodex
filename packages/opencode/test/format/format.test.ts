@@ -1,7 +1,7 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Logger } from "effect"
 import { provideTmpdirInstance, testInstanceStoreLayer, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -13,6 +13,69 @@ const it = testEffect(
 )
 
 describe("Format", () => {
+  it.instance(
+    "substitutes every file placeholder without interpreting dollar signs in filenames",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const file = `${instance.directory}/cash$&.placeholder`
+        yield* Effect.promise(() => Bun.write(file, "original"))
+        yield* Format.use.file(file)
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe(`${file}|${file}`)
+      }),
+    {
+      config: {
+        formatter: {
+          placeholder: {
+            command: [
+              "node",
+              "-e",
+              "require('fs').writeFileSync(process.argv[1], process.argv[2])",
+              "$FILE",
+              "$FILE|$FILE",
+            ],
+            extensions: [".placeholder"],
+          },
+        },
+      },
+    },
+  )
+
+  for (const command of [[process.execPath, "-e", "process.exit(2)"], ["missing-formatter-review-fixture"]]) {
+    it.instance(
+      `does not log formatter environment after ${command.length === 1 ? "spawn" : "exit"} failure`,
+      () =>
+        Effect.gen(function* () {
+          const instance = yield* TestInstance
+          const logs: string[] = []
+          yield* Effect.promise(() => Bun.write(`${instance.directory}/sample.private-format`, "test"))
+          yield* Format.use.file(`${instance.directory}/sample.private-format`).pipe(
+            Effect.provideService(
+              Logger.CurrentLoggers,
+              new Set([
+                Logger.make((event) => {
+                  logs.push(JSON.stringify(event.message))
+                }),
+              ]),
+            ),
+          )
+          expect(logs.some((line) => line.includes("failed"))).toBe(true)
+          expect(logs.join("\n").includes("formatter-fixture-secret")).toBe(false)
+        }),
+      {
+        config: {
+          formatter: {
+            private: {
+              command,
+              extensions: [".private-format"],
+              environment: { FORMAT_SECRET: "formatter-fixture-secret" },
+            },
+          },
+        },
+      },
+    )
+  }
+
   it.instance("status() returns empty list when no formatters are configured", () =>
     Format.Service.use((fmt) =>
       Effect.gen(function* () {

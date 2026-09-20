@@ -110,6 +110,7 @@ const filterExperimentalServers = (servers: Record<string, LSPServer.Info>, flag
 type LocInput = { file: string; line: number; character: number }
 
 interface State {
+  disposed: boolean
   clients: LSPClient.Info[]
   servers: Record<string, LSPServer.Info>
   broken: Set<string>
@@ -189,6 +190,7 @@ const layer = Layer.effect(
         }
 
         const s: State = {
+          disposed: false,
           clients: [],
           servers,
           broken: new Set(),
@@ -197,6 +199,7 @@ const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.promise(async () => {
+            s.disposed = true
             await Promise.all(s.clients.map((client) => client.shutdown()))
           }),
         )
@@ -210,11 +213,12 @@ const layer = Layer.effect(
       if (!containsPath(file, ctx)) return [] as LSPClient.Info[]
       const s = yield* InstanceState.get(state)
       const clients = yield* Effect.promise(async () => {
-        const extension = path.parse(file).ext || file
+        const extension = path.extname(file) || path.basename(file)
         const result: LSPClient.Info[] = []
         let updated = 0
 
         async function schedule(server: LSPServer.Info, root: string, key: string) {
+          if (s.disposed) return undefined
           const handle = await server
             .spawn(root, ctx, flags)
             .then((value) => {
@@ -227,6 +231,10 @@ const layer = Layer.effect(
             })
 
           if (!handle) return undefined
+          if (s.disposed) {
+            await Process.stop(handle.process)
+            return undefined
+          }
           const client = await LSPClient.create({
             serverID: server.id,
             server: handle,
@@ -240,6 +248,10 @@ const layer = Layer.effect(
           })
 
           if (!client) return undefined
+          if (s.disposed) {
+            await client.shutdown()
+            return undefined
+          }
 
           const existing = s.clients.find((x) => x.root === root && x.serverID === server.id)
           if (existing) {
@@ -255,6 +267,7 @@ const layer = Layer.effect(
           if (server.extensions.length && !server.extensions.includes(extension)) continue
 
           const root = await server.root(file, ctx)
+          if (s.disposed) break
           if (!root) continue
           if (s.broken.has(root + server.id)) continue
 
@@ -329,7 +342,7 @@ const layer = Layer.effect(
       const ctx = yield* InstanceState.context
       const s = yield* InstanceState.get(state)
       return yield* Effect.promise(async () => {
-        const extension = path.parse(file).ext || file
+        const extension = path.extname(file) || path.basename(file)
         for (const server of Object.values(s.servers)) {
           if (server.extensions.length && !server.extensions.includes(extension)) continue
           const root = await server.root(file, ctx)

@@ -10,6 +10,19 @@ import { Global } from "@opencode-ai/core/global"
 const skillConcurrency = 4
 const fileConcurrency = 8
 
+function isSafeRelativePath(value: string) {
+  if (!value || /[\\\0?#:]/.test(value)) return false
+  return value.split("/").every((segment) => {
+    try {
+      const decoded = decodeURIComponent(segment)
+      return decoded.length > 0 && decoded !== "." && decoded !== ".." &&
+        !/[\/\\\0]/.test(decoded) && !/[. ]$/.test(decoded)
+    } catch {
+      return false
+    }
+  })
+}
+
 class IndexSkill extends Schema.Class<IndexSkill>("IndexSkill")({
   name: Schema.String,
   files: Schema.Array(Schema.String),
@@ -70,13 +83,18 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | Path.Path | HttpClient
         (skill) => Effect.logWarning("skill entry missing SKILL.md", { url: index, skill: skill.name }),
         { discard: true },
       )
-      const list = data.skills.filter((skill) => skill.files.includes("SKILL.md"))
+      const list = data.skills.filter((skill) =>
+        skill.files.includes("SKILL.md") &&
+        !skill.name.includes("/") &&
+        isSafeRelativePath(skill.name) &&
+        skill.files.every(isSafeRelativePath),
+      )
 
       const dirs = yield* Effect.forEach(
         list,
         (skill) =>
           Effect.gen(function* () {
-            const root = path.join(cache, skill.name)
+            const root = path.join(cache, Bun.hash(base).toString(16), skill.name)
             const versionFile = path.join(root, ".stodex-version")
             const version = skill.version
             const current =
@@ -87,7 +105,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | Path.Path | HttpClient
             if (version === undefined || current === version) {
               yield* Effect.forEach(
                 skill.files,
-                (file) => download(new URL(file, `${host}/${skill.name}/`).href, path.join(root, file)),
+                (file) => download(new URL(file, `${host}/${encodeURIComponent(skill.name)}/`).href, path.join(root, file)),
                 { concurrency: fileConcurrency, discard: true },
               )
             } else {
@@ -97,7 +115,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | Path.Path | HttpClient
               yield* Effect.gen(function* () {
                 const downloaded = yield* Effect.forEach(
                   skill.files,
-                  (file) => download(new URL(file, `${host}/${skill.name}/`).href, path.join(staging, file)),
+                  (file) => download(new URL(file, `${host}/${encodeURIComponent(skill.name)}/`).href, path.join(staging, file)),
                   { concurrency: fileConcurrency },
                 )
                 if (!downloaded.every(Boolean)) return

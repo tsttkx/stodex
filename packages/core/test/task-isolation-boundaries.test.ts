@@ -64,6 +64,7 @@ test.each([
       const selectedAgent = scenario === "source-definition" ? "source-only" : "general"
       const observedSource = `agent:builtin:${member ? "explore" : selectedAgent}`
       const environment = {
+        STODEX_EXPERIMENTAL_AGENT_TEAMS: member ? "1" : "0",
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: member ? "1" : "0",
         STODEX_FORK_SUBAGENT: "1",
         STODEX_DISABLE_BACKGROUND_TASKS: "0",
@@ -396,8 +397,20 @@ test.each([
         }
         yield* Deferred.succeed(gate, undefined)
         if (scenario === "sibling-message") {
-          yield* Deferred.await(peerResumed).pipe(Effect.timeout("10 seconds"))
-          yield* Deferred.await(callerFinishing).pipe(Effect.timeout("10 seconds"))
+          yield* Deferred.await(peerResumed).pipe(Effect.timeoutOrElse({
+            duration: "10 seconds",
+            orElse: () => Effect.gen(function* () {
+              return yield* Effect.die({
+                reason: "The peer did not resume after the cross-worktree message",
+                jobs: yield* jobs.list(),
+                messages: yield* session.context(child.id),
+              })
+            }),
+          }))
+          yield* Deferred.await(callerFinishing).pipe(Effect.timeoutOrElse({
+            duration: "10 seconds",
+            orElse: () => Effect.die("The isolated sender did not finish its post-message provider turn"),
+          }))
           expect((yield* jobs.get(job.id))?.status).toBe("running")
           expect((yield* execution.active).has(child.id)).toBe(true)
           const resumedPeer = (yield* jobs.list()).filter((item) => item.metadata?.name === "peer").at(-1)
@@ -410,7 +423,10 @@ test.each([
         }
         expect((yield* jobs.wait({ id: job.id }).pipe(Effect.timeout("20 seconds"))).info?.status).toBe("completed")
         yield* jobs.retrySettlement(job.id)
-        yield* execution.wait(parent.id).pipe(Effect.timeout("10 seconds"))
+        yield* execution.wait(parent.id).pipe(Effect.timeoutOrElse({
+          duration: "10 seconds",
+          orElse: () => Effect.die("The parent did not settle after isolated Task completion"),
+        }))
         expect(yield* SessionAgentTask.latest(database.db, child.id)).toMatchObject({
           state: "settled",
           query: { isolation: "worktree" },
@@ -430,8 +446,8 @@ test.each([
         if (scenario === "source-tightened") {
           const write = content.find((part) => part.type === "tool" && part.id === "boundary-write")
           expect(write).toMatchObject({ state: { status: "error" } })
-          // WriteTool generalizes permission errors; the successful same-path control rules out a broken fixture.
-          expect(JSON.stringify(write)).toContain("Unable to write boundary-result.txt")
+          // Permission checks reject the call before WriteTool can mutate the checkout.
+          expect(JSON.stringify(write)).toContain("Permission to use write has been denied")
           expect(JSON.stringify(write)).not.toContain("Invalid tool input")
           expect(yield* Effect.promise(() => Bun.file(path.join(directory, "boundary-result.txt")).text())).toBe(
             "BEFORE_TIGHTEN",

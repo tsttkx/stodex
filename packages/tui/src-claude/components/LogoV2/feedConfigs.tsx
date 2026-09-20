@@ -31,7 +31,7 @@ export function createWhatsNewFeed(releaseNotes: string[]): FeedConfig {
       text: note
     };
   });
-  const emptyMessage = ('Check the Claude Code changelog for updates');
+  const emptyMessage = ('Check the Stodex changelog for updates');
   return {
     title: ("What's new"),
     lines,
@@ -65,7 +65,7 @@ export function createProjectOnboardingFeed(steps: Step[]): FeedConfig {
 }
 export function createGuestPassesFeed(): FeedConfig {
   const reward = getCachedReferrerReward();
-  const subtitle = reward ? `Share Claude Code and earn ${formatCreditAmount(reward)} of extra usage` : 'Share Claude Code with friends';
+  const subtitle = reward ? `Share Stodex and earn ${formatCreditAmount(reward)} of extra usage` : 'Share Stodex with friends';
   return {
     title: '3 guest passes',
     lines: [],

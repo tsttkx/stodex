@@ -81,11 +81,16 @@ function parts(input: string) {
 }
 
 function safeHost(input: string) {
-  return Boolean(input) && !input.startsWith("-") && !/[\s/\\]/.test(input)
+  return (
+    Boolean(input) &&
+    !input.startsWith("-") &&
+    !/[\s/\\\u0000-\u001f]/.test(input) &&
+    input.split(":").every((part) => !/^\.+$/.test(part))
+  )
 }
 
 function safeSegment(input: string) {
-  return input !== "." && input !== ".." && !input.includes(":") && !/[\s/\\]/.test(input)
+  return !input.endsWith(".") && !input.includes(":") && !/[\s/\\\u0000-\u001f]/.test(input)
 }
 
 function hostLike(input: string) {

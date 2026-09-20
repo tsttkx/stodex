@@ -2,7 +2,7 @@ export * as ScheduleStore from "./schedule"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
-import { Context, Effect, Layer, Option, Schedule, Schema } from "effect"
+import { Context, Effect, Layer, Schedule, Schema } from "effect"
 import { Global } from "./global"
 import { FSUtil } from "./fs-util"
 import { Database } from "./database/database"
@@ -149,13 +149,22 @@ const layer = Layer.effect(
     const events = yield* EventV2.Service
     const sessionTasks = new Map<string, Task>()
     const readDurable = Effect.fn("ScheduleStore.readDurable")(function* () {
-      const raw = yield* fs.readJson(durablePath(global.data)).pipe(Effect.option)
-      if (Option.isNone(raw)) return []
-      const value = Schema.decodeUnknownOption(Schema.Array(Task))(raw.value)
-      return Option.getOrElse(value, () => [])
+      const raw = yield* fs.readJson(durablePath(global.data)).pipe(
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
+        Effect.orDie,
+      )
+      return yield* Schema.decodeUnknownEffect(Schema.Array(Task))(raw).pipe(Effect.orDie)
     })
     const writeDurable = Effect.fn("ScheduleStore.writeDurable")(function* (tasks: ReadonlyArray<Task>) {
-      yield* fs.writeJson(durablePath(global.data), tasks).pipe(Effect.orDie)
+      const file = durablePath(global.data)
+      const temporary = `${file}.${randomUUID()}.tmp`
+      yield* fs
+        .writeJson(temporary, tasks)
+        .pipe(
+          Effect.andThen(fs.rename(temporary, file)),
+          Effect.ensuring(fs.remove(temporary).pipe(Effect.ignore)),
+          Effect.orDie,
+        )
     })
     const list: Interface["list"] = Effect.fn("ScheduleStore.list")(function* (input = {}) {
       const durable = yield* readDurable()
@@ -164,7 +173,7 @@ const layer = Layer.effect(
         .filter((task) => input.sessionID === undefined || task.sessionID === input.sessionID)
         .toSorted((left, right) => left.createdAt - right.createdAt)
     })
-    const remove: Interface["remove"] = Effect.fn("ScheduleStore.remove")(function* (input) {
+    const removeUnlocked: Interface["remove"] = Effect.fn("ScheduleStore.removeUnlocked")(function* (input) {
       const sessionRemoved = sessionTasks.delete(input.id)
       const durable = yield* readDurable()
       const remaining = durable.filter((task) => task.id !== input.id)
@@ -172,6 +181,8 @@ const layer = Layer.effect(
       if (durableRemoved) yield* writeDurable(remaining)
       return sessionRemoved || durableRemoved
     })
+    const remove: Interface["remove"] = (input) =>
+      flock.withLock(removeUnlocked(input), "scheduled-tasks").pipe(Effect.orDie)
     const admit = Effect.fn("ScheduleStore.admit")(function* (
       task: Task,
       text: string,
@@ -183,7 +194,7 @@ const layer = Layer.effect(
         prompt: Prompt.fromUserMessage({ text }),
         delivery: "queue",
         metadata: { scheduledTaskID: task.id, hookAsyncRewake: true, ...metadata },
-      }).pipe(Effect.ignore)
+      })
     })
     const create: Interface["create"] = Effect.fn("ScheduleStore.create")(function* (input) {
       return yield* flock
@@ -222,10 +233,9 @@ const layer = Layer.effect(
         if (session) sessionTasks.set(task.id, { ...session, lastFiredAt: Date.now() })
         return
       }
-      yield* remove({ id: task.id })
+      yield* removeUnlocked({ id: task.id })
     })
     const fireMissed = Effect.fn("ScheduleStore.fireMissed")(function* (task: Task) {
-      yield* remove({ id: task.id })
       const longestRun = (task.prompt.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
       const fence = "`".repeat(Math.max(3, longestRun + 1))
       yield* admit(
@@ -233,6 +243,7 @@ const layer = Layer.effect(
         `The scheduled task ${task.id} (${cronToHuman(task.cron)}) was missed while Stodex was not running and has been removed. Do NOT execute the task yet. First use the question tool to ask the user whether to run it now; only execute the task prompt if the user confirms.\n\n${fence}\n${task.prompt}\n${fence}`,
         { missed: true },
       )
+      yield* removeUnlocked({ id: task.id })
     })
     const tick = Effect.gen(function* () {
       const now = Date.now()
@@ -244,19 +255,24 @@ const layer = Layer.effect(
         }),
         (task) => {
           const scheduled = nextCronRunMs(task.cron, task.createdAt)
-          if (
+          const missed =
             task.durable &&
             !task.recurring &&
             task.lastFiredAt === undefined &&
             scheduled !== undefined &&
             scheduled < now - 60_000
+          return (missed ? fireMissed(task) : fire(task)).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Scheduled task could not be admitted", { taskID: task.id, cause }),
+            ),
           )
-            return fireMissed(task)
-          return fire(task)
         },
-        { discard: true, concurrency: "unbounded" },
+        { discard: true },
       )
-    })
+    }).pipe(
+      flock.withLock("scheduled-tasks"),
+      Effect.catchCause((cause) => Effect.logWarning("Scheduled task scan failed", cause)),
+    )
     yield* tick.pipe(Effect.repeat(Schedule.spaced("1 second")), Effect.forkScoped)
     return { create, list, remove }
   }),
@@ -284,13 +300,13 @@ function expandCronField(value: string, range: readonly [number, number], allowS
       const end = Number(rangeMatch[2])
       const step = Number(rangeMatch[3] ?? 1)
       if (start > end || start < range[0] || end > range[1] + (allowSundayAlias ? 1 : 0) || step < 1) return
-      for (let item = start; item <= end; item += step) values.add(item === 7 ? 0 : item)
+      for (let item = start; item <= end; item += step) values.add(allowSundayAlias && item === 7 ? 0 : item)
       continue
     }
     if (!/^\d+$/.test(part)) return
     const item = Number(part)
     if (item < range[0] || item > range[1] + (allowSundayAlias ? 1 : 0)) return
-    values.add(item === 7 ? 0 : item)
+    values.add(allowSundayAlias && item === 7 ? 0 : item)
   }
   return values.size === 0 ? undefined : Array.from(values).toSorted((left, right) => left - right)
 }

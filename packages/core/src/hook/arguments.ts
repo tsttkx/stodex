@@ -18,11 +18,12 @@ export function parseArguments(args: string): string[] {
 export function substituteArguments(content: string, args: string | undefined, appendIfNoPlaceholder = true): string {
   if (args === undefined || args === null) return content
 
+  const placeholders = /\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)(?!\w)/g
+  if (content.search(placeholders) === -1)
+    return appendIfNoPlaceholder && args ? `${content}\n\nARGUMENTS: ${args}` : content
   const parsedArgs = parseArguments(args)
-  const originalContent = content
-  const indexed = content.replace(/\$ARGUMENTS\[(\d+)\]/g, (_, index: string) => parsedArgs[Number.parseInt(index, 10)] ?? "")
-  const shorthand = indexed.replace(/\$(\d+)(?!\w)/g, (_, index: string) => parsedArgs[Number.parseInt(index, 10)] ?? "")
-  const substituted = shorthand.replaceAll("$ARGUMENTS", args)
-  if (substituted === originalContent && appendIfNoPlaceholder && args) return substituted + `\n\nARGUMENTS: ${args}`
-  return substituted
+  return content.replace(placeholders, (_, indexed: string | undefined, shorthand: string | undefined) => {
+    const index = indexed ?? shorthand
+    return index === undefined ? args : (parsedArgs[Number(index)] ?? "")
+  })
 }

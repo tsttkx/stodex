@@ -13,6 +13,7 @@ import { Location } from "../location"
 import { PermissionV2 } from "../permission"
 import { Tool } from "../tool/tool"
 import { TeamStore } from "../team-store"
+import { AgentUsage } from "./agent-usage"
 import { SessionAgentTask } from "./agent-task"
 import { SessionExecution } from "./execution"
 import { SessionFork } from "./fork"
@@ -109,7 +110,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
                     summary: `Agent "${task.name}" ${outcome.status}: ${outcome.reason}`,
                     ...(outcome.text || outcome.worktree?.retained ? { result: resultText(outcome) } : {}),
                     ...(outcome.usage ? { usage: {
-            totalTokens: outcome.usage.inputTokens + outcome.usage.outputTokens + outcome.usage.reasoningTokens,
+            totalTokens: AgentUsage.total(outcome.usage),
             toolUses: outcome.usage.toolUses,
             durationMs: outcome.usage.durationMs,
           } } : {}),
@@ -561,18 +562,13 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
           entry.completedHook = true
           if (yield* entry.prepared.complete(query)) continue
         }
-        const usage = [...entry.messages.values()].reduce((usage, message) => message.type !== "assistant" ? usage : {
-        inputTokens: usage.inputTokens + (message.tokens?.input ?? 0),
-        outputTokens: usage.outputTokens + (message.tokens?.output ?? 0),
-        reasoningTokens: usage.reasoningTokens + (message.tokens?.reasoning ?? 0),
-        cacheReadTokens: usage.cacheReadTokens + (message.tokens?.cache.read ?? 0),
-        cacheWriteTokens: usage.cacheWriteTokens + (message.tokens?.cache.write ?? 0),
-        toolUses: usage.toolUses + message.content.filter((part) => part.type === "tool").length,
-        durationMs: Date.now() - entry.task.timeCreated,
-      }, { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, toolUses: 0, durationMs: 0 })
+        const usage = {
+          ...AgentUsage.summarize(entry.messages.values()),
+          durationMs: Date.now() - entry.task.timeCreated,
+        }
       entry.outcome = {
           status: query.reason === "completed" ? "completed" : query.reason === "stopped" ? "cancelled" : "failed",
-          reason: query.reason,
+          reason: query.reason === "failed" ? query.error ?? query.reason : query.reason,
           resultMessageID: query.assistantMessageID,
           text: query.text,
           inputIDs: [...entry.inputIDs],
@@ -619,9 +615,10 @@ function replay(
     ...(task.outcome.worktree ? { worktree: task.outcome.worktree } : {}),
     totalToolUseCount: usage?.toolUses ?? 0,
     totalDurationMs: usage?.durationMs ?? 0,
-    totalTokens: (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0),
+    totalTokens: usage ? AgentUsage.total(usage) : 0,
     usage: {
-      input_tokens: usage?.inputTokens ?? 0, output_tokens: usage?.outputTokens ?? 0,
+      input_tokens: usage?.inputTokens ?? 0,
+      output_tokens: (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0),
       cache_creation_input_tokens: usage?.cacheWriteTokens ?? 0, cache_read_input_tokens: usage?.cacheReadTokens ?? 0,
       server_tool_use: null, service_tier: null, cache_creation: null,
     },
@@ -633,7 +630,7 @@ function resultText(outcome: SessionAgentTask.Outcome) {
     (outcome.text ?? "") +
     (outcome.worktree?.retained ? `\n\nWorktree retained: ${outcome.worktree.directory}` : "") +
     (outcome.worktree?.backgroundTaskIDs?.length
-      ? `\nBackground shell tasks still running: ${outcome.worktree.backgroundTaskIDs.join(", ")}`
+      ? `\nBackground tasks still running: ${outcome.worktree.backgroundTaskIDs.join(", ")}`
       : "")
   )
 }

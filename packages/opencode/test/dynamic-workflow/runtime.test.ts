@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { Effect } from "effect"
-import { mkdir, rmdir } from "node:fs/promises"
+import { mkdir, rmdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { resolveDynamicWorkflowAgent } from "../../src/dynamic-workflow/agent"
 import { getDynamicWorkflowRuntime, type DynamicWorkflowHost } from "../../src/dynamic-workflow/runtime"
@@ -13,8 +13,161 @@ import {
 } from "../../src/dynamic-workflow/progress"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { tmpdir } from "../fixture/fixture"
+import { dynamicWorkflowRunsDirectory, writeDynamicWorkflowRun } from "../../src/dynamic-workflow/persistence"
 
 describe("Dynamic Workflow Stodex adapter", () => {
+  test("restores an orphaned persisted running snapshot as killed history", async () => {
+    await using tmp = await tmpdir()
+    await writeDynamicWorkflowRun(tmp.path, {
+      runId: "wfr_orphaned",
+      hostSessionID: "ses_parent",
+      workflowName: "Interrupted run",
+      status: "running",
+      paused: true,
+      phases: [{ title: "Work", status: "running" }],
+      declaredPhases: ["Work"],
+      currentPhase: "Work",
+      agents: [{ id: 0, status: "running" }],
+      agentCount: 1,
+      startedAt: 1,
+      updatedAt: 2,
+    })
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    expect(await runtime.getRun("wfr_orphaned")).toMatchObject({
+      status: "killed",
+      paused: false,
+      agents: [{ id: 0, status: "done", resultKind: "stopped" }],
+    })
+    expect(runtime.control({ action: "kill", runId: "wfr_orphaned" }).ok).toBe(false)
+  })
+
+  test.each([
+    { hydrated: true, action: "pause" as const },
+    { hydrated: true, action: "resume" as const },
+    { hydrated: true, action: "kill" as const },
+    { hydrated: false, action: "pause" as const },
+    { hydrated: false, action: "resume" as const },
+    { hydrated: false, action: "kill" as const },
+  ])("early $action preserves foreign run ownership (hydrated=$hydrated)", async ({ hydrated, action }) => {
+    await using tmp = await tmpdir()
+    const run: DynamicWorkflowRunProgress = {
+      runId: "wfr_foreign", hostSessionID: "ses_owner", workflowName: "owner-run", status: "completed",
+      phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+      startedAt: Date.now(), updatedAt: Date.now(),
+    }
+    if (hydrated) await writeDynamicWorkflowRun(tmp.path, run)
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    await runtime.listRuns()
+    if (!hydrated) await writeDynamicWorkflowRun(tmp.path, run)
+    const scriptPath = path.join(dynamicWorkflowRunsDirectory(tmp.path), run.runId, "script.js")
+    await Bun.write(scriptPath, 'return "original"')
+    const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<DynamicWorkflowRunProgress>())
+    taskHost.context.sessionID = SessionID.make("ses_other")
+    const updated: string[] = []
+    taskHost.publishUpdated = (runId) => updated.push(runId)
+    const prepared = await runtime.prepare({ script: 'return "foreign"', resumeFromRunId: run.runId })
+    const pending = runtime.launch(prepared, taskHost)
+    expect(runtime.control({ action, runId: run.runId })).toEqual({ ok: true })
+    await expect(pending).rejects.toThrow("another session")
+    expect(await runtime.getRun(run.runId)).toEqual(run)
+    expect(await Bun.file(scriptPath).text()).toBe('return "original"')
+    expect(updated).toEqual([])
+    expect(runtime.control({ action: "pause", runId: run.runId }).ok).toBe(false)
+  })
+
+  test("panel resume preserves arguments, rejects other hosts and duplicate launches, and rerun has a new journal", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const launch = async (input: Parameters<typeof runtime.prepare>[0]) => {
+      const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+      const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+      taskHost.task.execute = (params) => Effect.succeed({ title: params.description, metadata: {}, output: params.prompt })
+      const result = await runtime.launch(await runtime.prepare(input), taskHost)
+      await withTimeout(finished.promise)
+      return result
+    }
+    const first = await launch({ script: 'return args', args: { target: "original" }, maxConcurrency: 7, title: "resume-args" })
+    const input = { runId: first.runId, sessionID: "ses_parent", mode: "resume" as const }
+    await expect(runtime.relaunch({ ...input, sessionID: "ses_other" }, launch)).rejects.toThrow("this session")
+    const pending = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const resumed = runtime.relaunch(input, async (params) => {
+      expect(params).toMatchObject({ args: { target: "original" }, maxConcurrency: 7, resumeFromRunId: first.runId })
+      entered.resolve()
+      await pending.promise
+      return launch(params)
+    })
+    await entered.promise
+    await expect(runtime.relaunch(input, launch)).rejects.toThrow("already pending")
+    pending.resolve()
+    expect((await resumed).runId).toBe(first.runId)
+    expect((await runtime.getRun(first.runId))?.returnValue).toEqual({ target: "original" })
+    await expect(runtime.relaunch(input, async () => { throw new Error("denied") })).rejects.toThrow("denied")
+    const rerun = await runtime.relaunch({ ...input, mode: "rerun" }, launch)
+    expect(rerun.runId).not.toBe(first.runId)
+    expect((await runtime.getRun(rerun.runId))?.returnValue).toEqual({ target: "original" })
+    const otherHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<DynamicWorkflowRunProgress>())
+    otherHost.context.sessionID = SessionID.make("ses_other")
+    await expect(runtime.launch(await runtime.prepare({ scriptPath: first.scriptPath, resumeFromRunId: first.runId }), otherHost)).rejects.toThrow("another session")
+  })
+
+  test("explicit resume rejects an unknown run instead of adopting its ID", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const taskHost = host(
+      new AbortController().signal,
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<DynamicWorkflowRunProgress>(),
+    )
+    await expect(runtime.launch(
+      await runtime.prepare({ script: 'return "unexpected"', resumeFromRunId: "wfr_missing" }),
+      taskHost,
+    )).rejects.toThrow("was not found in this session")
+    expect(runtime.control({ action: "pause", runId: "wfr_missing" }).ok).toBe(false)
+  })
+
+  test("explicit resume from the saved script recovers a failed agent and reuses completed work", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const launch = async (input: Parameters<typeof runtime.prepare>[0], limited = false) => {
+      const calls: string[] = []
+      const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+      const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+      taskHost.task.execute = (params) => {
+        calls.push(params.prompt)
+        const failed = limited && params.prompt === "limited"
+        return Effect.succeed({
+          title: params.description,
+          metadata: {},
+          output: failed ? "" : `<task_result>${params.prompt}</task_result>`,
+          ...(failed ? { error: "Usage limit reached" } : {}),
+          usage: { outputTokens: failed ? 3 : 1, tokenCount: failed ? 3 : 1, toolCount: 0 },
+        })
+      }
+      const prepared = await runtime.prepare(input)
+      const launched = await runtime.launch(prepared, taskHost)
+      return { ...launched, calls, run: await withTimeout(finished.promise), sourceHash: prepared.sourceHash }
+    }
+    const first = await launch({ script: `
+      await agent('first')
+      await agent('limited')
+      await agent('last')
+      return budget.spent()
+    ` }, true)
+    expect(first.run.status).toBe("failed")
+    expect(first.calls).toEqual(["first", "limited", "limited"])
+    const input = { scriptPath: first.scriptPath, resumeFromRunId: first.runId }
+    const second = await launch(input)
+    expect(second.run).toMatchObject({ status: "completed", returnValue: 9, hostSessionID: "ses_parent" })
+    expect(second.calls).toEqual(["limited", "last"])
+    expect(second.run.agents).toHaveLength(3)
+    expect(second.sourceHash).toBe(first.sourceHash)
+    const third = await launch(input)
+    expect(third.run).toMatchObject({ status: "completed", returnValue: 9 })
+    expect(third.calls).toHaveLength(0)
+  })
+
   test("a returning script retains its unawaited agent and can still be stopped", async () => {
     await using tmp = await tmpdir()
     const runtime = getDynamicWorkflowRuntime(tmp.path)
@@ -28,9 +181,61 @@ describe("Dynamic Workflow Stodex adapter", () => {
     await withTimeout(started.promise)
     expect((await runtime.getRun(launched.runId))?.status).toBe("running")
     expect((await runtime.getRun(launched.runId))?.hostSessionID).toBe("ses_parent")
+    expect(runtime.control({ action: "kill", runId: launched.runId }, "ses_other")).toEqual({
+      ok: false,
+      reason: "Workflow belongs to another session",
+    })
     expect(runtime.control({ action: "kill", runId: launched.runId })).toEqual({ ok: true })
     expect((await withTimeout(finished.promise)).status).toBe("killed")
     release.resolve()
+  })
+
+  test("fallback Agent usage separates latest context from authoritative output spend", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const taskHost = host(
+      new AbortController().signal,
+      Promise.withResolvers<void>(),
+      release,
+      finished,
+    )
+    taskHost.sessions = {
+      messages: () => Effect.succeed([
+        {
+          info: {
+            role: "assistant",
+            providerID: "test",
+            modelID: "model",
+            tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 30, write: 40 } },
+          },
+          parts: [],
+        },
+        {
+          info: {
+            role: "assistant",
+            providerID: "test",
+            modelID: "model",
+            usageKnown: false,
+            tokens: { input: 900_000, output: 800_000, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+          parts: [],
+        },
+      ]),
+      get: () => Effect.succeed({
+        tokens: { input: 400, output: 30, reasoning: 5, cache: { read: 50, write: 20 } },
+      }),
+    } as never
+    release.resolve()
+
+    await runtime.launch(await runtime.prepare({ script: 'await agent("work"); return budget.spent()' }), taskHost)
+
+    const run = await withTimeout(finished.promise)
+    expect(run.returnValue).toBe(35)
+    expect(run.agents).toMatchObject([
+      { status: "done", tokenCount: 195 },
+    ])
   })
 
   test("a script exception cancels its outstanding host agent before terminal notification", async () => {
@@ -56,6 +261,7 @@ describe("Dynamic Workflow Stodex adapter", () => {
     await using tmp = await tmpdir()
     const runtime = getDynamicWorkflowRuntime(tmp.path)
     const runId = "wfr_cancel_before_script"
+    await writeDynamicWorkflowRun(tmp.path, terminalRun(runId))
     const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
     const prepared = await runtime.prepare({ script: 'return "must not execute"', resumeFromRunId: runId })
     const launching = runtime.launch(
@@ -71,6 +277,7 @@ describe("Dynamic Workflow Stodex adapter", () => {
     await using tmp = await tmpdir()
     const runtime = getDynamicWorkflowRuntime(tmp.path)
     const runId = "wfr_failed_snapshot"
+    await writeDynamicWorkflowRun(tmp.path, terminalRun(runId))
     const destination = path.join(tmp.path, ".stodex/workflow-runs", runId, "script.js")
     await mkdir(destination, { recursive: true })
     const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
@@ -129,10 +336,19 @@ describe("Dynamic Workflow Stodex adapter", () => {
     expect(names).not.toContain("legacy")
     expect(await runtime.prepare({ name: "current" })).toMatchObject({
       workflowFile: path.join(tmp.path, ".stodex", "workflows", "current.ts"),
-      workflowName: "current",
+      workflowName: "original-name",
       description: "调研 B站",
     })
     await expect(runtime.prepare({ name: "legacy" })).rejects.toThrow("was not found in .stodex/workflows")
+  })
+
+  test("rejects a scriptPath symlink that resolves outside the project", async () => {
+    await using tmp = await tmpdir()
+    await using outside = await tmpdir()
+    await Bun.write(path.join(outside.path, "workflow.js"), 'return "outside"')
+    await symlink(outside.path, path.join(tmp.path, "linked"), "junction")
+    await expect(getDynamicWorkflowRuntime(tmp.path).prepare({ scriptPath: "linked/workflow.js" }))
+      .rejects.toThrow("outside the project")
   })
 
   test.each(["调研 B站热搜数据与推荐系统方案", "Research Bilibili trends and recommendation design"])("keeps the English Workflow name separate from its summary: %s", async (description) => {
@@ -260,6 +476,32 @@ describe("Dynamic Workflow Stodex adapter", () => {
         resultKind: "ok",
       },
     ])
+  })
+
+  test("observer failures cannot strand a workflow in running state", async () => {
+    await using tmp = await tmpdir()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const unsubscribe = runtime.subscribe(() => {
+      throw new Error("broken progress observer")
+    })
+    const taskHost = host(new AbortController().signal, started, release, finished)
+    taskHost.publishUpdated = () => {
+      throw new Error("broken host refresh")
+    }
+
+    const launched = await runtime.launch(
+      await runtime.prepare({ script: `return agent("complete despite observers")` }),
+      taskHost,
+    )
+    await started.promise
+    release.resolve()
+
+    expect((await withTimeout(finished.promise)).status).toBe("completed")
+    expect((await runtime.getRun(launched.runId))?.status).toBe("completed")
+    unsubscribe()
   })
 
   test("fails a direct final agent that completes without output", async () => {
@@ -431,6 +673,7 @@ test("restart settles the previous agent before replacement and charges both att
 
 test("a pause requested during resumed launch stays visible when the run starts", async () => {
   await using tmp = await tmpdir()
+  await writeDynamicWorkflowRun(tmp.path, terminalRun("wfr_early_pause"))
   const runtime = getDynamicWorkflowRuntime(tmp.path)
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -598,7 +841,12 @@ function host(
       metadata: () => Effect.void,
       ask: () => Effect.void,
     },
-    sessions: { messages: () => Effect.succeed([]) } as never,
+    sessions: {
+      messages: () => Effect.succeed([]),
+      get: () => Effect.succeed({
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    } as never,
     interactive: true,
     publishUpdated() {},
     notifyFinished(run, message) {
@@ -613,4 +861,20 @@ function withTimeout<T>(promise: Promise<T>) {
     promise,
     Bun.sleep(2_000).then(() => Promise.reject(new Error("Dynamic Workflow did not finish"))),
   ])
+}
+
+function terminalRun(runId: string): DynamicWorkflowRunProgress {
+  return {
+    runId,
+    hostSessionID: "ses_parent",
+    workflowName: "Previous run",
+    status: "failed",
+    phases: [],
+    declaredPhases: [],
+    currentPhase: null,
+    agents: [],
+    agentCount: 0,
+    startedAt: 1,
+    updatedAt: 1,
+  }
 }

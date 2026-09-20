@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { authFromToken, authTokenFromCredentials } from "./server"
+import { authFromToken, authTokenFromCredentials, createSdkForServer } from "./server"
 
 describe("authFromToken", () => {
   test("decodes basic auth credentials from auth_token", () => {
@@ -17,7 +17,35 @@ describe("authFromToken", () => {
 })
 
 describe("authTokenFromCredentials", () => {
+  test.each([
+    { username: "用户", password: "密码🔑:尾部" },
+    { username: "café", password: "résumé" },
+    { password: "中文密码" },
+  ])("encodes UTF-8 credentials compatibly with the server: %j", (credentials) => {
+    const username = credentials.username ?? "opencode"
+    const token = authTokenFromCredentials(credentials)
+    expect(token).toBe(Buffer.from(`${username}:${credentials.password}`, "utf8").toString("base64"))
+    expect(authFromToken(token)).toEqual({ username, password: credentials.password })
+  })
+
   test("encodes credentials with the default username", () => {
     expect(authTokenFromCredentials({ password: "secret" })).toBe(btoa("opencode:secret"))
   })
+})
+
+test("server SDK preserves tuple headers and overrides stale authorization", async () => {
+  const requests: Request[] = []
+  const client = createSdkForServer({
+    server: { url: "http://localhost:4096", username: "用户", password: "密码" },
+    headers: [["x-custom", "one"], ["x-custom", "two"], ["authorization", "Basic stale"]],
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(new Request(input, init))
+      return Response.json({ healthy: true, version: "fixture" })
+    }) as typeof fetch,
+  })
+  const result = await client.global.health()
+  expect(result.data?.healthy).toBe(true)
+  expect(requests[0]?.headers.get("x-custom")).toBe("one, two")
+  expect(requests[0]?.headers.get("authorization")).toBe(`Basic ${Buffer.from("用户:密码").toString("base64")}`)
+  expect(requests[0]?.headers.has("0")).toBe(false)
 })

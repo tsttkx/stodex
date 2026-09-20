@@ -255,6 +255,7 @@ function TuiAppView({
   const [teamsError, setTeamsError] = useState<string>()
   const [expandedIdleTeammates, setExpandedIdleTeammates] = useState(false)
   const [taskSelection, setTaskSelection] = useState<number>()
+  const [footerAgentID, setFooterAgentID] = useState<string>()
   const [footerWorkflowID, setFooterWorkflowID] = useState<string>()
   const [viewedWorkflowID, setViewedWorkflowID] = useState<string>()
   const [taskNow, setTaskNow] = useState(Date.now)
@@ -271,9 +272,17 @@ function TuiAppView({
   const [btwQuestion, setBtwQuestion] = useState<string>()
   const [addDirPath, setAddDirPath] = useState<string>()
   const taskView = useMemo(
-    () => buildTaskViewModel(store.getState(), taskNow, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID, teams),
+    () => buildTaskViewModel(
+      store.getState(),
+      taskNow,
+      stoppedAgentIDs,
+      dismissedAgentIDs,
+      viewingAgentID ?? footerAgentID,
+      teams,
+    ),
     [
       dismissedAgentIDs,
+      footerAgentID,
       sessionID,
       stoppedAgentIDs,
       store,
@@ -667,6 +676,7 @@ function TuiAppView({
     const live = current.liveActivity[targetSessionID]
     const status = current.status[targetSessionID]?.type
     if (!current.compactionProgress?.[targetSessionID] &&
+      !current.pendingInputs[targetSessionID]?.length &&
       (current.inactiveSessions?.[targetSessionID] ||
         (status !== "busy" && status !== "retry" && !(status !== "idle" && live)))) return
     interruptingSessions.current.add(targetSessionID)
@@ -722,7 +732,14 @@ function TuiAppView({
       ]
     })
   }, [contextSessionID])
-  useTurnRecap(contextSessionID, busy, loadingStartTimeRef.current, setLocalCommandOutputs, !viewingAgentID)
+  useTurnRecap(
+    contextSessionID,
+    busy,
+    loadingStartTimeRef.current,
+    setLocalCommandOutputs,
+    !viewingAgentID,
+    taskView.agents.some((task) => task.status === "running"),
+  )
   const messageActionCaps: MessageActionCaps = {
     copy: (text) => {
       void setClipboard(text).then((raw) => {
@@ -811,7 +828,7 @@ function TuiAppView({
       {
         name: "model",
         aliases: ["models"],
-        description: `Set the AI model for Claude Code (currently ${model?.model.name ?? "configured default"})`,
+        description: `Set the AI model for Stodex (currently ${model?.model.name ?? "configured default"})`,
         argumentHint: "[model]",
         run: (args) => {
           const requested = args?.trim()
@@ -829,7 +846,7 @@ function TuiAppView({
           if (requested !== "default" && !choice) {
             setLocalCommandOutputs((current) => [
               ...current,
-              { id: Date.now(), content: <SystemTextMessage text={`Model '${requested}' is not available`} /> },
+              { id: Date.now(), content: <SystemTextMessage error text={`Model '${requested}' is not available`} /> },
             ])
             return
           }
@@ -864,7 +881,7 @@ function TuiAppView({
             void Bun.write(target, content).then(() => {
               setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Conversation exported to: ${target}`} /> }])
             }).catch((error) => {
-              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to export conversation: ${error instanceof Error ? error.message : "Unknown error"}`} /> }])
+              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to export conversation: ${error instanceof Error ? error.message : "Unknown error"}`} /> }])
             })
             return
           }
@@ -887,7 +904,7 @@ function TuiAppView({
             setAddDirPath(absolute)
             setOverlay("addDir")
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to validate working directory: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to validate working directory: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -898,7 +915,7 @@ function TuiAppView({
         run: (args) => {
           const selected = selectClaudeCopyText(currentSessionMessages(), args)
           if ("error" in selected) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={selected.error ?? "Copy failed"} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={selected.error ?? "Copy failed"} /> }])
             return
           }
           void actions.getSettingsConfig().catch(() => ({
@@ -986,7 +1003,7 @@ function TuiAppView({
               .map(([value]) => value)
             setLocalCommandOutputs((outputs) => [...outputs, {
               id: Date.now(),
-              content: <SystemTextMessage text={`Invalid argument: ${requested}. Valid options are: ${[...available, "auto"].join(", ")}`} />,
+              content: <SystemTextMessage error text={`Invalid argument: ${requested}. Valid options are: ${[...available, "auto"].join(", ")}`} />,
             }])
             return
           }
@@ -1009,7 +1026,7 @@ function TuiAppView({
           }).catch((error) => {
             setLocalCommandOutputs((current) => [...current, {
               id: Date.now(),
-              content: <SystemTextMessage text={`Failed to update editor mode: ${error instanceof Error ? error.message : String(error)}`} />,
+              content: <SystemTextMessage error text={`Failed to update editor mode: ${error instanceof Error ? error.message : String(error)}`} />,
             }])
           })
         },
@@ -1022,7 +1039,7 @@ function TuiAppView({
           void openClaudeKeybindings(configDirectory).then((message) => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={message} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to open keybindings: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to open keybindings: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1031,7 +1048,7 @@ function TuiAppView({
         run: () => {
           setOverlay("skills")
           void actions.refreshSkills().catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to load skills: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to load skills: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1079,7 +1096,7 @@ function TuiAppView({
       {
         name: "config",
         aliases: ["settings"],
-        description: "Open Claude settings",
+        description: "Open Stodex settings",
         run: () => {
           void Promise.all([actions.getSettingsConfig(), actions.getOutputStyles()]).then(([data, styles]) => {
             setSettingsConfig(data)
@@ -1104,7 +1121,7 @@ function TuiAppView({
       },
       {
         name: "status",
-        description: "Show Claude Code status including version, model, account, API connectivity, and tool statuses",
+        description: "Show Stodex status including version, model, account, API connectivity, and tool statuses",
         run: () => {
           void Promise.all([actions.getMcpStatus(), actions.getSettingsConfig(), actions.getOutputStyles()]).then(([data, config, styles]) => {
             setMcpStatus(data)
@@ -1138,13 +1155,13 @@ function TuiAppView({
         description: "Create heap snapshots for memory diagnostics",
         run: () => {
           if (!input.onSnapshot) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Failed to create heap dump: Heap snapshot capture is unavailable" /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text="Failed to create heap dump: Heap snapshot capture is unavailable" /> }])
             return
           }
           void input.onSnapshot().then((files) => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={files.join("\n")} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to create heap dump: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to create heap dump: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1158,7 +1175,7 @@ function TuiAppView({
             }
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={result.message} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to configure terminal: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to configure terminal: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1187,7 +1204,7 @@ function TuiAppView({
             setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
               ? {
                   id: outputID,
-                  content: <SystemTextMessage text={`Failed to generate insights: ${error instanceof Error ? error.message : String(error)}`} />,
+                  content: <SystemTextMessage error text={`Failed to generate insights: ${error instanceof Error ? error.message : String(error)}`} />,
                 }
               : output))
           })
@@ -1214,13 +1231,13 @@ function TuiAppView({
           void actions.reloadPlugins().then(() => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Reloaded configured plugins and refreshed commands, skills, and agents" /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to reload plugins: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to reload plugins: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
       {
         name: "teams",
-        description: "View Claude teams and teammates",
+        description: "View Stodex teams and teammates",
         run: () => {
           void actions
             .getTeams()
@@ -1235,7 +1252,7 @@ function TuiAppView({
             })
         },
       },
-      { name: "stats", description: "Show your Claude Code usage statistics and activity", run: () => setOverlay("stats") },
+      { name: "stats", description: "Show your Stodex usage statistics and activity", run: () => setOverlay("stats") },
       {
         name: "cost",
         description: "Show the total cost and duration of the current session",
@@ -1271,7 +1288,7 @@ function TuiAppView({
               : output))
           }).catch((error) => {
             setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
-              ? { id: outputID, content: <SystemTextMessage text={`Couldn't generate a recap: ${error instanceof Error ? error.message : String(error)}`} /> }
+              ? { id: outputID, content: <SystemTextMessage error text={`Couldn't generate a recap: ${error instanceof Error ? error.message : String(error)}`} /> }
               : output))
           })
         },
@@ -1322,7 +1339,7 @@ function TuiAppView({
           void actions.updateSessionMetadata({ ...(session?.metadata ?? {}), claudeTag: tag }).then(() => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Tagged session with #${tag}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to tag session: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to tag session: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1338,7 +1355,7 @@ function TuiAppView({
           }
           const color = promptColorArgument(raw)
           if (!color) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Invalid color "${raw.toLowerCase()}". Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Invalid color "${raw.toLowerCase()}". Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
             return
           }
           const metadata = color === "default"
@@ -1353,7 +1370,7 @@ function TuiAppView({
           void actions.updateSessionMetadata(metadata).then(() => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session prompt bar color set to: ${color}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to set session color: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to set session color: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1382,7 +1399,7 @@ function TuiAppView({
               const result = editFileInEditor(data.path)
               setLocalCommandOutputs((current) => [...current, {
                 id: Date.now(),
-                content: <SystemTextMessage text={result.error
+                content: <SystemTextMessage error={Boolean(result.error)} text={result.error
                   ? `Failed to open plan in editor: ${result.error}`
                   : `Opened plan in editor: ${data.path}`} />,
               }])
@@ -1411,7 +1428,7 @@ function TuiAppView({
           void actions.renameSession(title).then(() => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session renamed to: ${title}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to rename session: ${String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to rename session: ${String(error)}`} /> }])
           })
         },
       },
@@ -1423,7 +1440,7 @@ function TuiAppView({
           void actions.branchSession(args).then(() => {
             setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Created and opened a conversation branch" /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Failed to branch conversation: ${String(error)}`} /> }])
+            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to branch conversation: ${String(error)}`} /> }])
           })
         },
       },
@@ -1686,6 +1703,11 @@ function TuiAppView({
   }, [prompt])
   useEffect(() => {
     if (taskSelection === undefined) return
+    const agentIndex = taskView.agents.findIndex((task) => task.id === footerAgentID)
+    if (agentIndex >= 0) {
+      setTaskSelection(agentIndex + 1)
+      return
+    }
     const workflowIndex = workflowRows.findIndex((task) => task.id === footerWorkflowID)
     if (workflowIndex >= 0) {
       setTaskSelection(taskView.agents.length + workflowIndex + 1)
@@ -1700,7 +1722,7 @@ function TuiAppView({
       return
     }
     if (taskSelection > maxTaskSelection) selectTask(maxTaskSelection)
-  }, [hasTaskSelection, minTaskSelection, maxTaskSelection, taskSelection, footerWorkflowID, workflowRows, taskView.agents.length])
+  }, [hasTaskSelection, minTaskSelection, maxTaskSelection, taskSelection, footerAgentID, footerWorkflowID, workflowRows, taskView.agents])
   const viewMain = useCallback(() => {
     setTransientErrorView(store)
     setCursor(null)
@@ -1726,25 +1748,26 @@ function TuiAppView({
   )
   const stopAgent = useCallback(
     (task: LocalAgentTask) => {
-      if (task.status !== "running") {
+      if (!["running", "permission", "paused"].includes(task.status)) {
         setDismissedAgentIDs((current) => new Set(current).add(task.id))
         if (viewingAgentID === task.id) viewMain()
         return
       }
-      setStoppedAgentIDs((current) => new Set(current).add(task.id))
-      void actions.abortSession(task.id)
+      void actions.abortSession(task.id).then((stopped) => {
+        if (stopped) setStoppedAgentIDs((current) => new Set(current).add(task.id))
+      }).catch(shellError().set)
     },
-    [actions, viewingAgentID, viewMain],
+    [actions, viewingAgentID, viewMain, shellError],
   )
   const stopWorkflow = useCallback(
     (task: LocalWorkflowTask) => {
       if (task.workflowKind === "static") {
-        void actions.coordinatorControl({ action: "cancel_execution", executionID: task.id })
+        void actions.coordinatorControl({ action: "cancel_execution", executionID: task.id }).catch(shellError().set)
         return
       }
-      void actions.dynamicWorkflowControl({ action: "kill", runId: task.id })
+      void actions.dynamicWorkflowControl({ action: "kill", runId: task.id }).catch(shellError().set)
     },
-    [actions],
+    [actions, shellError],
   )
   const stopDream = useCallback((task: LocalDreamTask) => {
     void actions.abortSession(task.id)
@@ -1762,7 +1785,13 @@ function TuiAppView({
       if (!busy) loadingStartTimeRef.current = Date.now()
       setUserInputOnProcessing(processing)
     }
-    void actions.send(text, viewingAgentID, delivery).finally(() => {
+    void actions.send(text, viewingAgentID, delivery, () => {
+      if (!viewingAgentID) return
+      setStoppedAgentIDs((current) => current.has(viewingAgentID)
+        ? new Set([...current].filter(id => id !== viewingAgentID)) : current)
+      setDismissedAgentIDs((current) => current.has(viewingAgentID)
+        ? new Set([...current].filter(id => id !== viewingAgentID)) : current)
+    }).finally(() => {
       if (processing) setUserInputOnProcessing((current) => current === processing ? undefined : current)
     })
   }, [actions.send, busy, store, viewingAgentID])
@@ -1874,7 +1903,7 @@ function TuiAppView({
       if (key.shift && (key.upArrow || key.downArrow) && teams?.some((team) => team.members.length > 1)) {
         const members = teams.flatMap((team) =>
           team.members.flatMap((member) =>
-            member.sessionID && member.sessionID !== team.leadSessionID ? [member.sessionID] : [],
+            member.sessionID && taskView.agents.some(task => task.id === member.sessionID) ? [member.sessionID] : [],
           ),
         )
         if (members.length) {
@@ -1972,13 +2001,12 @@ function TuiAppView({
         if (character === "x" && taskSelection >= 1) {
           event.stopImmediatePropagation()
           const task = taskView.agents[taskSelection - 1]
-          if (!task) return
-          if (task.id === viewingAgentID) {
-            setPrompt("x")
-            selectTask(undefined)
+          if (task) {
+            stopAgent(task)
             return
           }
-          stopAgent(task)
+          const workflow = workflowRows[taskSelection - taskView.agents.length - 1]
+          if (workflow && ["running", "paused", "permission"].includes(workflow.status)) stopWorkflow(workflow)
           return
         }
       }
@@ -2043,7 +2071,7 @@ function TuiAppView({
       <Box padding={1} flexDirection="column">
         {terminalTitle}
         <Text color="error">Stodex failed</Text>
-        <Text>{startupError}</Text>
+        <Text color="error">{startupError}</Text>
       </Box>
     )
   }
@@ -2201,6 +2229,7 @@ function TuiAppView({
   }
   function selectTask(value: number | undefined) {
     setTaskSelection(value)
+    setFooterAgentID(value === undefined ? undefined : taskView.agents[value - 1]?.id)
     setFooterWorkflowID(value === undefined ? undefined : workflowRows[value - taskView.agents.length - 1]?.id)
   }
   const finishCommandOverlay: LocalJSXCommandOnDone = (message, options) => {
@@ -2323,6 +2352,7 @@ function TuiAppView({
     ) : overlay === "teams" ? (
       <ClaudeTeamsPanel
         teams={teams ?? []}
+        sessions={taskSessions}
         loadError={teamsError}
         onDone={closeOverlay}
         onOpen={(id) => {
@@ -2591,7 +2621,8 @@ function TuiAppView({
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         <ScrollKeybindingHandler
           scrollRef={transcriptRef}
-          isActive={overlay !== "mcp" && (Boolean(modal) || !focusedInputDialog || focusedInputDialog === "permission")}
+          isActive={overlay !== "mcp" && (Boolean(questionDialog || modal) || !focusedInputDialog || focusedInputDialog === "permission")}
+          wheelOnly={Boolean(questionDialog)}
           onScroll={trackTranscriptScroll}
         />
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null && !dialogOpen} />
@@ -3026,9 +3057,11 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
     const total = assistants.reduce(
       (result, message) => {
         if (message.info.role !== "assistant") return result
-        result.input += message.info.tokens.input
-        result.output += message.info.tokens.output
-        result.cost += message.info.cost
+        if (!("usageKnown" in message.info) || message.info.usageKnown !== false) {
+          result.input += message.info.tokens.input
+          result.output += message.info.tokens.output
+        }
+        if (!("costKnown" in message.info) || message.info.costKnown !== false) result.cost += message.info.cost
         result.apiDuration += Math.max(0, (message.info.time.completed ?? message.info.time.created) - message.info.time.created)
         return result
       },
@@ -3039,7 +3072,8 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
       session_id: targetSessionID ?? "",
       transcript_path: session?.path ?? "",
       cwd: currentDirectory,
-      permission_mode: permissionMode,
+      // Read the live snapshot while keeping this callback stable for debouncing.
+      permission_mode: sessionID ? sessionPermissionMode(session?.metadata, state.permissionMode) : state.permissionMode,
       model: {
         id: selected?.model.id ?? "",
         display_name: selected?.model.name ?? "",
@@ -3462,7 +3496,7 @@ function commandItems(commands: AppState["commands"]): PickerItem[] {
     { id: "session", label: "session", description: "Show and open session history" },
     { id: "tasks", label: "tasks", description: "List and manage background tasks" },
     { id: "workflow", label: "workflow", description: "Open Static and Dynamic Workflows" },
-    { id: "teams", label: "teams", description: "View Claude teams and teammates" },
+    { id: "teams", label: "teams", description: "View Stodex teams and teammates" },
     { id: "usage", label: "usage", description: "Show session cost, plan usage, and activity stats" },
     { id: "recap", label: "recap", description: "Generate a one-line session recap" },
     { id: "diff", label: "diff", description: "View current session file changes" },
@@ -3479,7 +3513,7 @@ function commandItems(commands: AppState["commands"]): PickerItem[] {
     { id: "hooks", label: "hooks", description: "View configured hooks" },
     { id: "permissions", label: "permissions", description: "Manage permission rules" },
     { id: "allowed-tools", label: "allowed-tools", description: "Manage allow, ask, and deny permission rules" },
-    { id: "config", label: "config", description: "Open Claude settings" },
+    { id: "config", label: "config", description: "Open Stodex settings" },
     { id: "mcp", label: "mcp", description: "Manage MCP servers" },
     { id: "status", label: "status", description: "Show session and runtime status" },
     { id: "doctor", label: "doctor", description: "Diagnose and verify your Stodex installation and settings" },

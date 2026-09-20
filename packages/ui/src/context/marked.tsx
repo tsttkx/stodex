@@ -487,17 +487,13 @@ async function highlightCodeBlocks(html: string): Promise<string> {
   })
 
   let result = html
+  const entities: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" }
   for (const match of matches) {
     const [fullMatch, lang, escapedCode] = match
-    const code = escapedCode
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&amp;/g, "&")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
+    const code = escapedCode.replace(/&(?:lt|gt|amp|quot|#39);/g, (entity) => entities[entity])
 
     let language = lang || "text"
-    if (!(language in bundledLanguages)) {
+    if (!Object.hasOwn(bundledLanguages, language)) {
       language = "text"
     }
     if (!highlighter.getLoadedLanguages().includes(language)) {
@@ -537,7 +533,7 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
             langs: [],
             preferredHighlighter: "shiki-wasm",
           })
-          if (!(lang in bundledLanguages)) {
+          if (!Object.hasOwn(bundledLanguages, lang)) {
             lang = "text"
           }
           if (!highlighter.getLoadedLanguages().includes(lang)) {

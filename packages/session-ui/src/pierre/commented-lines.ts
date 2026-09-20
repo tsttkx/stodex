@@ -66,6 +66,9 @@ export function markCommentedDiffLines(root: ShadowRoot, ranges: SelectedLineRan
 export function markCommentedFileLines(root: ShadowRoot, ranges: SelectedLineRange[]) {
   clear(root)
 
+  const rows = Array.from(root.querySelectorAll("[data-line], [data-column-number]")).filter(
+    (node): node is HTMLElement => node instanceof HTMLElement,
+  )
   const annotations = Array.from(root.querySelectorAll("[data-line-annotation]")).filter(
     (node): node is HTMLElement => node instanceof HTMLElement,
   )
@@ -74,12 +77,12 @@ export function markCommentedFileLines(root: ShadowRoot, ranges: SelectedLineRan
     const start = Math.max(1, Math.min(range.start, range.end))
     const end = Math.max(range.start, range.end)
 
-    for (let line = start; line <= end; line++) {
-      const nodes = Array.from(root.querySelectorAll(`[data-line="${line}"], [data-column-number="${line}"]`))
-      for (const node of nodes) {
-        if (!(node instanceof HTMLElement)) continue
-        node.setAttribute("data-comment-selected", "")
-      }
+    for (const row of rows) {
+      const selected = [row.dataset.line, row.dataset.columnNumber].some((value) => {
+        const line = Number(value)
+        return Number.isInteger(line) && line >= start && line <= end
+      })
+      if (selected) row.setAttribute("data-comment-selected", "")
     }
 
     for (const annotation of annotations) {

@@ -104,7 +104,7 @@ const normalize = (agent: Schema.Schema.Type<typeof AgentSchema>): Schema.Schema
 }
 
 export const Info = AgentSchema.pipe(
-  Schema.decodeTo(AgentSchema, {
+  Schema.decodeTo(Schema.toType(AgentSchema), {
     decode: SchemaGetter.transform(normalize),
     encode: SchemaGetter.passthrough({ strict: false }),
   }),

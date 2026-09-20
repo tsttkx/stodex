@@ -42,7 +42,7 @@ function createViewSession(scope: ServerScope, dir: string, id: string | undefin
     createStore<{
       file: Record<string, FileViewState>
     }>({
-      file: {},
+      file: Object.create(null),
     }),
   )
 

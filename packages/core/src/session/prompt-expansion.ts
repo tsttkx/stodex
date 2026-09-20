@@ -111,6 +111,10 @@ export const resolve = Effect.fn("PromptExpansion.resolve")(function* (
       ? {}
       : { files: [...explicitFiles, ...expanded.files, ...expanded.resources] }),
     ...(resolvedAgents.length === 0 ? {} : { agents: resolvedAgents }),
+    ...(explicit.additionalDirectories === undefined ? {} : { additionalDirectories: explicit.additionalDirectories }),
+    ...(explicit.additionalDirectoryInstructions === undefined
+      ? {}
+      : { additionalDirectoryInstructions: explicit.additionalDirectoryInstructions }),
     ...(input.format === undefined ? {} : { format: input.format }),
     ...(input.system === undefined ? {} : { system: input.system }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
@@ -143,13 +147,14 @@ export function parseArguments(args: string): string[] {
 
 export function substituteArguments(content: string, args: string | undefined, appendIfNoPlaceholder = true) {
   if (args === undefined) return content
+  const placeholders = /\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)(?!\w)/g
+  if (content.search(placeholders) === -1)
+    return appendIfNoPlaceholder && args ? `${content}\n\nARGUMENTS: ${args}` : content
   const parsedArgs = parseArguments(args)
-  const originalContent = content
-  const indexed = content.replace(/\$ARGUMENTS\[(\d+)\]/g, (_, index: string) => parsedArgs[Number(index)] ?? "")
-  const shorthand = indexed.replace(/\$(\d+)(?!\w)/g, (_, index: string) => parsedArgs[Number(index)] ?? "")
-  const expanded = shorthand.replaceAll("$ARGUMENTS", args)
-  if (expanded === originalContent && appendIfNoPlaceholder && args) return `${expanded}\n\nARGUMENTS: ${args}`
-  return expanded
+  return content.replace(placeholders, (_, indexed: string | undefined, shorthand: string | undefined) => {
+    const index = indexed ?? shorthand
+    return index === undefined ? args : (parsedArgs[Number(index)] ?? "")
+  })
 }
 
 const processAtMentionedFiles = Effect.fn("PromptExpansion.processAtMentionedFiles")(function* (

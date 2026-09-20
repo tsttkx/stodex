@@ -138,8 +138,11 @@ test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "
             ])
           }
                       if (request.querySource === "agent:builtin:general" && turn === 3 && scenario === "messaging") {
-            yield* Deferred.succeed(resumed, undefined)
-            yield* Deferred.await(resumeGate).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
+            // Install cancellation observation before waking the caller that can interrupt us.
+            yield* Deferred.succeed(resumed, undefined).pipe(
+              Effect.andThen(Deferred.await(resumeGate)),
+              Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+            )
           }
                       if (request.querySource === "repl_main_thread" && batches.length) return Stream.fromIterable(batches.shift()!)
                       return Stream.fromIterable(final(`${request.querySource}-${turn}`, "Review complete"))
@@ -326,8 +329,14 @@ test.each(["messaging", "notification-retry", "recipients", "mailbox-failure", "
       expect((yield* execution.active).has(childID)).toBe(true)
       const resumedJob = (yield* jobs.list()).find((job) => job.id !== child.id && job.metadata?.sessionId === childID)!
       expect(resumedJob.status).toBe("running")
-      yield* execution.interrupt(childID)
-      yield* Deferred.await(interrupted).pipe(Effect.timeout("5 seconds"))
+      yield* execution.interrupt(childID).pipe(Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => Effect.fail(new Error("Team interrupt did not return")),
+      }))
+      yield* Deferred.await(interrupted).pipe(Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => Effect.fail(new Error("Team provider stream was not interrupted")),
+      }))
       expect((yield* jobs.wait({ id: resumedJob.id }).pipe(Effect.timeout("5 seconds"))).info?.status).toBe("cancelled")
       expect((yield* teams.get("review-team"))?.members.find((member) => member.sessionID === childID)?.status).toBe("stopped")
       expect(yield* send("cancelled-followup", "worker", "DO_NOT_RESURRECT")).toMatchObject({ state: { status: "error" } })

@@ -3,6 +3,7 @@
 import { $ } from "bun"
 import path from "node:path"
 import { parseArgs } from "node:util"
+import { releaseFileRequest } from "./release-file"
 
 const { values } = parseArgs({
   args: Bun.argv.slice(2),
@@ -111,16 +112,11 @@ function link(raw: string) {
 }
 
 async function sign(url: string, key: string) {
-  const name = decodeURIComponent(new URL(url).pathname.split("/").pop() ?? key)
-  const asset = amap.get(name)
-  const res = await fetch(asset?.url ?? url, {
-    headers: {
-      Authorization: `token ${token}`,
-      ...(asset ? { Accept: "application/octet-stream" } : {}),
-    },
-  })
+  const request = releaseFileRequest(url, key, amap, token!)
+  const name = request.name
+  const res = await fetch(request.url, { headers: request.headers })
   if (!res.ok) {
-    throw new Error(`Failed to fetch file ${name}: ${res.status} ${res.statusText} (${asset?.url ?? url})`)
+    throw new Error(`Failed to fetch file ${name}: ${res.status} ${res.statusText} (${request.url})`)
   }
 
   const tmp = process.env.RUNNER_TEMP ?? "/tmp"
@@ -152,8 +148,11 @@ const maca = await read("latest-yml-aarch64-apple-darwin", "latest-mac.yml")
 const linx = await read("latest-yml-x86_64-unknown-linux-gnu", "latest-linux.yml")
 const lina = await read("latest-yml-aarch64-unknown-linux-gnu", "latest-linux-arm64.yml")
 
-const yver = winx?.version ?? wina?.version ?? macx?.version ?? maca?.version ?? linx?.version ?? lina?.version
-if (yver && yver !== version) throw new Error(`latest.yml version mismatch: expected ${version}, got ${yver}`)
+for (const manifest of [winx, wina, macx, maca, linx, lina]) {
+  if (manifest && manifest.version !== version) {
+    throw new Error(`latest.yml version mismatch: expected ${version}, got ${manifest.version}`)
+  }
+}
 
 const out: Record<string, { url: string; signature: string }> = {}
 

@@ -28,6 +28,8 @@ const GLOBAL_STORAGE = "opencode.global.dat"
 const WINDOW_STORAGE = "opencode.window"
 const LOCAL_PREFIX = "opencode."
 const fallback = new Map<string, boolean>()
+const storagePrefixes = new WeakMap<SyncStorage, string>()
+const migratingKeys = new Set<string>()
 
 const CACHE_MAX_ENTRIES = 500
 const CACHE_MAX_BYTES = 8 * 1024 * 1024
@@ -118,6 +120,7 @@ function evict(storage: Storage, keep: string, value: string) {
     if (!name) continue
     if (!name.startsWith(LOCAL_PREFIX)) continue
     if (name === keep) continue
+    if (migratingKeys.has(name)) continue
     const stored = storage.getItem(name)
     items.push({ key: name, size: stored?.length ?? 0 })
   }
@@ -183,9 +186,9 @@ function merge(defaults: unknown, value: unknown): unknown {
   if (isRecord(defaults)) {
     if (!isRecord(value)) return defaults
 
-    const result: Record<string, unknown> = { ...defaults }
+    const result: Record<string, unknown> = Object.assign(Object.create(null), defaults)
     for (const key of Object.keys(value)) {
-      if (key in defaults) {
+      if (Object.hasOwn(defaults, key)) {
         result[key] = merge((defaults as Record<string, unknown>)[key], (value as Record<string, unknown>)[key])
       } else {
         result[key] = (value as Record<string, unknown>)[key]
@@ -248,8 +251,7 @@ function migrateLegacy(input: {
       store.removeItem(input.key)
       continue
     }
-    input.current.setItem(input.key, next)
-    store.removeItem(input.key)
+    copyLegacy(input.current, store, input.key, input.key, next)
     return next
   }
 
@@ -264,12 +266,24 @@ function migrateLegacy(input: {
       input.legacyStore.removeItem(key)
       continue
     }
-    input.current.setItem(input.key, next)
-    input.legacyStore.removeItem(key)
+    copyLegacy(input.current, input.legacyStore, input.key, key, next)
     return next
   }
 
   return null
+}
+
+function copyLegacy(current: SyncStorage, legacy: SyncStorage, key: string, legacyKey: string, value: string) {
+  const prefix = storagePrefixes.get(legacy)
+  const source = prefix === undefined ? undefined : prefix + legacyKey
+  if (source !== undefined) migratingKeys.add(source)
+  try {
+    current.setItem(key, value)
+    // Browser writes can fall back without throwing; retain the source until persistence is confirmed.
+    if (current.getItem(key) === value) legacy.removeItem(legacyKey)
+  } finally {
+    if (source !== undefined) migratingKeys.delete(source)
+  }
 }
 
 async function readCurrentAsync(input: {
@@ -380,7 +394,7 @@ function localStorageWithPrefix(prefix: string): SyncStorage {
   const base = `${prefix}:`
   const scope = `prefix:${prefix}`
   const item = (key: string) => base + key
-  return {
+  const storage: SyncStorage = {
     getItem: (key) => {
       const name = item(key)
       const cached = cacheGet(name)
@@ -391,10 +405,14 @@ function localStorageWithPrefix(prefix: string): SyncStorage {
           return localStorage.getItem(name)
         } catch {
           fallbackSet(scope)
-          return null
+          return undefined
         }
       })()
-      if (stored === null) return cached ?? null
+      if (stored === undefined) return cached ?? null
+      if (stored === null) {
+        cacheDelete(name)
+        return null
+      }
       cacheSet(name, stored)
       return stored
     },
@@ -420,11 +438,13 @@ function localStorageWithPrefix(prefix: string): SyncStorage {
       }
     },
   }
+  storagePrefixes.set(storage, base)
+  return storage
 }
 
 function localStorageDirect(): SyncStorage {
   const scope = "direct"
-  return {
+  const storage: SyncStorage = {
     getItem: (key) => {
       const cached = cacheGet(key)
       if (fallbackDisabled(scope)) return cached ?? null
@@ -434,10 +454,14 @@ function localStorageDirect(): SyncStorage {
           return localStorage.getItem(key)
         } catch {
           fallbackSet(scope)
-          return null
+          return undefined
         }
       })()
-      if (stored === null) return cached ?? null
+      if (stored === undefined) return cached ?? null
+      if (stored === null) {
+        cacheDelete(key)
+        return null
+      }
       cacheSet(key, stored)
       return stored
     },
@@ -461,6 +485,8 @@ function localStorageDirect(): SyncStorage {
       }
     },
   }
+  storagePrefixes.set(storage, "")
+  return storage
 }
 
 const DRAFT_PERSISTED_KEYS = ["prompt", "comments", "model-selection", "file-view", "layout"]

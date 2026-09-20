@@ -2065,7 +2065,11 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               typeof outputTokenBudget === "number"
                 ? msgs.reduce(
                     (total, message) =>
-                      total + (message.info.role === "assistant" ? message.info.tokens.output : 0),
+                      total +
+                      (message.info.role === "assistant" &&
+                        (!("usageKnown" in message.info) || message.info.usageKnown !== false)
+                        ? message.info.tokens.output + message.info.tokens.reasoning
+                        : 0),
                     0,
                   )
                 : 0

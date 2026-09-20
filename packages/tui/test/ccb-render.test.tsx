@@ -14,6 +14,8 @@ import { StructuredDiff } from "../src-ink/structured-diff"
 import { ColorDiff } from "../src-ink/claude/color-diff"
 import { adaptSessionMessages } from "../src-ink/state"
 import { isToolResultTruncated, ToolMessage } from "../src-ink/tool-message"
+import { renderToolResultMessage as renderQuestionResult } from "../src-claude/tools/AskUserQuestionTool/UI"
+import { getAgentTypeDisplayName } from "../src-claude/components/agents/utils"
 
 function render(node: React.ReactNode, columns = 80, isTTY = true) {
   return stripAnsi(renderRaw(node, columns, isTTY))
@@ -45,6 +47,18 @@ function renderRaw(node: React.ReactNode, columns = 80, isTTY = true) {
   instance.cleanup()
   return output
 }
+
+test("AskUserQuestion result uses Stodex branding", () => {
+  const output = render(renderQuestionResult({ answers: { "Continue?": "Yes" } }))
+  const compact = output.replace(/\s/g, "")
+  expect(compact).toContain("UseransweredStodex'squestions:")
+  expect(compact).not.toContain("UseransweredClaude'squestions:")
+})
+
+test("built-in guide agent keeps its internal ID out of the UI", () => {
+  expect(getAgentTypeDisplayName("claude-code-guide")).toBe("stodex-guide")
+  expect(getAgentTypeDisplayName("general-purpose")).toBe("general-purpose")
+})
 
 test("ported CCB Markdown renders headings, emphasis and list items", () => {
   const out = render(<Markdown>{"# Stodex\n\nrendered by **ccb**\n\n- alpha\n- beta\n"}</Markdown>)
@@ -100,7 +114,7 @@ test("ported CCB StructuredDiff renders added and removed lines", () => {
   expect(out).toContain("extra")
 })
 
-test("context progress keeps one dotted glyph while increasing its CCB theme color", () => {
+test("context progress keeps dotted partial cells and the current grayscale palette", () => {
   const previousLevel = chalk.level
   chalk.level = 3
   const twoPercent = renderRaw(<ContextProgress used={2_000} limit={100_000} />)
@@ -108,10 +122,10 @@ test("context progress keeps one dotted glyph while increasing its CCB theme col
   chalk.level = previousLevel
 
   expect(stripAnsi(twoPercent)).toContain(`${"░".repeat(10)} 2%`)
-  expect(twoPercent).toContain("\u001b[38;2;99;103;139m")
-  expect(twoPercent).toContain("\u001b[38;2;80;83;112m")
+  expect(twoPercent).toContain("\u001b[38;2;105;105;105m")
+  expect(twoPercent).toContain("\u001b[38;2;84;84;84m")
   expect(stripAnsi(fortyThreePercent)).toContain(`▓▓▓▓${"░".repeat(6)} 43%`)
-  expect(fortyThreePercent).toContain("\u001b[38;2;119;124;167m")
+  expect(fortyThreePercent).toContain("\u001b[38;2;126;126;126m")
   expect(fortyThreePercent).not.toMatch(/[▏▎▍▌▋▊▉█]/)
 })
 
@@ -294,7 +308,7 @@ test("V2 interrupted tool results use Claude's interruption affordance", () => {
     />,
   )
   const compact = out.replace(/\s/g, "")
-  expect(compact).toContain("Interrupted·WhatshouldClaudedoinstead?")
+  expect(compact).toContain("Interrupted·WhatshouldStodexdoinstead?")
   expect(compact).not.toContain("Toolexecutioninterrupted")
 })
 

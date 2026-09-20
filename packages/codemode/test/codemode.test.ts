@@ -543,6 +543,41 @@ describe("CodeMode public contract", () => {
     }
   })
 
+  test("discovery preserves dots inside tool and namespace names", async () => {
+    const tool = Tool.make({
+      description: "Read a literal dotted tool",
+      input: Schema.Struct({}),
+      output: Schema.String,
+      run: () => Effect.succeed("literal"),
+    })
+    const nested = Tool.make({ ...tool, run: () => Effect.succeed("nested") })
+    const runtime = CodeMode.make({
+      tools: { "custom.ns": { "read.item": tool }, custom: { ns: { read: { item: nested } } } },
+    })
+    expect(runtime.catalog().map((item) => item.path)).toEqual(['["custom.ns"]["read.item"]', "custom.ns.read.item"])
+    expect(runtime.catalog()[0]?.signature).toContain('tools["custom.ns"]["read.item"](')
+    expect(runtime.instructions()).toContain("- custom.ns (1 tool)")
+    const found = await Effect.runPromise(
+      runtime.execute(`return await tools.$codemode.search({ namespace: "custom.ns", query: "" })`),
+    )
+    expect(found).toMatchObject({ ok: true, value: { items: [{ path: 'tools["custom.ns"]["read.item"]' }] } })
+    const exact = await Effect.runPromise(
+      runtime.execute(`return await tools.$codemode.search({ query: 'tools["custom.ns"]["read.item"]' })`),
+    )
+    expect(exact).toMatchObject({
+      ok: true,
+      value: { items: [{ path: 'tools["custom.ns"]["read.item"]' }], remaining: 0 },
+    })
+    expect(await Effect.runPromise(runtime.execute(`return await tools["custom.ns"]["read.item"]({})`))).toMatchObject({
+      ok: true,
+      value: "literal",
+    })
+    expect(await Effect.runPromise(runtime.execute(`return await tools.custom.ns.read.item({})`))).toMatchObject({
+      ok: true,
+      value: "nested",
+    })
+  })
+
   test("renders bracket notation for tool names that are not JavaScript identifiers", async () => {
     const resolveLibrary = Tool.make({
       description: "Resolve a library ID",

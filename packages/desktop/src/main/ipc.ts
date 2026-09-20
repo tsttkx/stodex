@@ -97,11 +97,11 @@ export function registerIpcHandlers(deps: Deps) {
   })
   ipcMain.handle("store-delete", (_event: IpcMainInvokeEvent, name: string, key: string) => {
     getStore(name).delete(key)
-    void removeStoreFileIfEmpty(name)
+    removeStoreFileIfEmpty(name)
   })
   ipcMain.handle("store-clear", (_event: IpcMainInvokeEvent, name: string) => {
     getStore(name).clear()
-    void removeStoreFileIfEmpty(name)
+    removeStoreFileIfEmpty(name)
   })
   ipcMain.handle("store-keys", (_event: IpcMainInvokeEvent, name: string) => {
     const store = getStore(name)
@@ -187,7 +187,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("read-clipboard-image", () => {
     const image = clipboard.readImage()
     if (image.isEmpty()) return null
-    const buffer = image.toPNG().buffer
+    const buffer = Uint8Array.from(image.toPNG()).buffer
     const size = image.getSize()
     return { buffer, width: size.width, height: size.height }
   })

@@ -62,4 +62,23 @@ describe("file content eviction accounting", () => {
     expect(getFileContentEntryCount()).toBe(2)
     expect(getFileContentBytesTotal()).toBe(chunk * 2)
   })
+
+  test("uncached protected paths do not stop eviction of cached files", () => {
+    const chunk = 8 * 1024 * 1024
+    setFileContentBytes("a", chunk)
+    setFileContentBytes("b", chunk)
+    setFileContentBytes("c", chunk)
+    const evicted: string[] = []
+    evictContentLru(new Set(["a", "not-loaded-1", "not-loaded-2"]), (path) => evicted.push(path))
+    expect(evicted).toEqual(["b"])
+    expect(getFileContentBytesTotal()).toBe(chunk * 2)
+  })
+
+  test("fully protected oversized caches terminate without evicting files", () => {
+    setFileContentBytes("a", 30 * 1024 * 1024)
+    const evicted: string[] = []
+    evictContentLru(new Set(["a"]), (path) => evicted.push(path))
+    expect(evicted).toEqual([])
+    expect(getFileContentEntryCount()).toBe(1)
+  })
 })

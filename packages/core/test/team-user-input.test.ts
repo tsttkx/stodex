@@ -68,6 +68,8 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
   const resumedGate = Deferred.makeUnsafe<void>()
   const settlementEntered = Deferred.makeUnsafe<void>()
   const settlementGate = Deferred.makeUnsafe<void>()
+  const launchEntered = Deferred.makeUnsafe<void>()
+  const launchGate = Deferred.makeUnsafe<void>()
   const children = new Set<SessionSchema.ID>()
   const fault = {
     enabled: scenario === "prepare" || scenario === "cleanup",
@@ -75,6 +77,8 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
     blockProvider: false,
     failProvider: false,
     blockSettlement: false,
+    blockLaunch: false,
+    blockRegistration: false,
   }
   const model = Model.make({ id: "team-recovery", provider: "controlled", route })
   // Preserve the real Hook service and change only the selected lifecycle boundary.
@@ -138,6 +142,21 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
       })
     }),
   ).pipe(Layer.provide([TeamStore.node.implementation!]))
+  // Delay only the real job's registration/execution boundary. The actual job,
+  // Session coordinator, provider, and settlement handlers remain in use.
+  const jobs = Layer.effect(BackgroundJob.Service, Effect.gen(function* () {
+    const actual = yield* BackgroundJob.Service
+    return BackgroundJob.Service.of({
+      ...actual,
+      start: (input) => {
+        if (!input.metadata?.teamTask) return actual.start(input)
+        const gate = Deferred.succeed(launchEntered, undefined).pipe(Effect.andThen(Deferred.await(launchGate)))
+        return fault.blockRegistration
+          ? gate.pipe(Effect.andThen(actual.start(input)))
+          : actual.start({ ...input, run: fault.blockLaunch ? gate.pipe(Effect.andThen(input.run)) : input.run })
+      },
+    })
+  })).pipe(Layer.provide([BackgroundJob.node.implementation!]))
   const run = <A>(
     body: (
       ctx: Effect.Success<typeof services> & {
@@ -239,6 +258,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
           [SystemContextBuiltIns.node, Layer.empty],
           [Hook.node, { ...Hook.node, implementation: hooks }],
           [TeamStore.node, { ...TeamStore.node, implementation: teams }],
+          [BackgroundJob.node, { ...BackgroundJob.node, implementation: jobs }],
           [
             Global.node,
             Global.layerWith({ config: path.join(temp.path, "config"), data: path.join(temp.path, "data") }),
@@ -332,6 +352,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
             Deferred.succeed(idleGate, undefined),
             Deferred.succeed(settlementGate, undefined),
             Deferred.succeed(resumedGate, undefined),
+            Deferred.succeed(launchGate, undefined),
           ]),
         ),
         Effect.provide(layer),
@@ -354,8 +375,114 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
     resumedGate,
     settlementEntered,
     settlementGate,
+    launchEntered,
+    launchGate,
   }
 }
+
+test.each(["steer", "queue"] as const)(
+  "Team idle message preparation shares one owner with user %s",
+  (delivery) => {
+    const env = fixture("resume-prepare")
+    return env.run((ctx) =>
+      Effect.gen(function* () {
+        yield* Deferred.await(env.childStarted)
+        yield* Deferred.succeed(env.childGate, undefined)
+        yield* ctx.jobs.wait({ id: ctx.child.id })
+        yield* ctx.assertReleased()
+        yield* ctx.execution.wait(ctx.parent.id)
+        env.fault.blockLaunch = true
+        env.fault.blockProvider = true
+        expect(yield* ctx.send("message-before-user", "MESSAGE_BEFORE_USER")).toMatchObject({
+          state: { status: "completed" },
+        })
+        yield* Deferred.await(env.launchEntered).pipe(Effect.timeout("5 seconds"))
+        const admitted = yield* ctx.session.prompt({
+          sessionID: ctx.childID,
+          delivery,
+          prompt: { text: "USER_DURING_MESSAGE_PREPARATION" },
+        })
+        yield* ctx.execution.wait(ctx.childID).pipe(Effect.timeout("3 seconds"))
+        expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
+        expect((yield* SessionInput.find(ctx.database.db, admitted.id))?.promotedSeq).toBeUndefined()
+        yield* Deferred.succeed(env.launchGate, undefined)
+        yield* Deferred.await(env.childResumed).pipe(Effect.timeout("5 seconds"))
+        const jobs = (yield* ctx.jobs.list()).filter((job) => job.metadata?.sessionId === ctx.childID)
+        expect(jobs).toHaveLength(2)
+        expect(jobs.filter((job) => job.status === "running")).toHaveLength(1)
+        const next = jobs.find((job) => job.id !== ctx.child.id)!
+        yield* Deferred.succeed(env.resumedGate, undefined)
+        expect((yield* ctx.jobs.wait({ id: next.id }).pipe(Effect.timeout("8 seconds"))).info?.status).toBe("completed")
+        yield* ctx.assertReleased()
+        const history = (yield* ctx.session.context(ctx.childID)).filter((message) => message.type === "user")
+        expect(history.filter((message) => message.text === "USER_DURING_MESSAGE_PREPARATION")).toHaveLength(1)
+        expect(history.filter((message) => message.text.includes("MESSAGE_BEFORE_USER"))).toHaveLength(1)
+        expect(yield* SessionInput.hasPending(ctx.database.db, ctx.childID, "steer")).toBe(false)
+        expect(yield* SessionInput.hasPending(ctx.database.db, ctx.childID, "queue")).toBe(false)
+        yield* ctx.jobs.retrySettlement(next.id)
+        expect(
+          yield* SessionInput.find(ctx.database.db, SessionMessage.ID.make(`msg_team_result_${next.id}`)),
+        ).toBeDefined()
+      }),
+    )
+  },
+  30000,
+)
+
+test.each(["registered", "registering"] as const)(
+  "Team cancellation owns its %s message preparation",
+  (phase) => {
+    const env = fixture("resume-prepare")
+    return env.run((ctx) =>
+      Effect.gen(function* () {
+        yield* Deferred.await(env.childStarted)
+        yield* Deferred.succeed(env.childGate, undefined)
+        yield* ctx.jobs.wait({ id: ctx.child.id })
+        yield* ctx.assertReleased()
+        yield* ctx.execution.wait(ctx.parent.id)
+        env.fault.blockLaunch = phase === "registered"
+        env.fault.blockRegistration = phase === "registering"
+        const sending = yield* ctx
+          .send("cancel-message-preparation", "MESSAGE_PENDING_CANCELLATION")
+          .pipe(Effect.forkScoped)
+        yield* Deferred.await(env.launchEntered).pipe(Effect.timeout("5 seconds"))
+        const admitted = yield* ctx.session.prompt({
+          sessionID: ctx.childID,
+          prompt: { text: "USER_BEFORE_CANCELLATION" },
+        })
+        yield* ctx.execution.interrupt(ctx.childID).pipe(Effect.timeout("5 seconds"))
+        env.fault.blockLaunch = false
+        env.fault.blockRegistration = false
+        yield* Deferred.succeed(env.launchGate, undefined)
+        yield* Fiber.join(sending).pipe(Effect.timeout("5 seconds"))
+        const cancelled = (yield* ctx.jobs.list()).find(
+          (job) => job.id !== ctx.child.id && job.metadata?.sessionId === ctx.childID,
+        )!
+        expect(cancelled).toBeDefined()
+        expect((yield* ctx.jobs.wait({ id: cancelled.id }).pipe(Effect.timeout("5 seconds"))).info?.status).toBe(
+          "cancelled",
+        )
+        yield* ctx.assertReleased()
+        expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
+        expect((yield* SessionInput.find(ctx.database.db, admitted.id))?.promotedSeq).toBeUndefined()
+        env.fault.blockProvider = true
+        yield* ctx.session.prompt({ sessionID: ctx.childID, prompt: { text: "USER_EXPLICITLY_RESUMES" } })
+        yield* Deferred.await(env.childResumed).pipe(Effect.timeout("5 seconds"))
+        yield* ctx.jobs.cancel(cancelled.id)
+        expect((yield* ctx.execution.active).has(ctx.childID)).toBe(true)
+        const next = (yield* ctx.jobs.list()).find(
+          (job) => job.id !== ctx.child.id && job.id !== cancelled.id && job.metadata?.sessionId === ctx.childID,
+        )!
+        expect(next?.status).toBe("running")
+        yield* Deferred.succeed(env.resumedGate, undefined)
+        expect((yield* ctx.jobs.wait({ id: next.id }).pipe(Effect.timeout("8 seconds"))).info?.status).toBe("completed")
+        yield* ctx.assertReleased()
+        expect((yield* ctx.jobs.list()).filter((job) => job.metadata?.sessionId === ctx.childID)).toHaveLength(3)
+      }),
+    )
+  },
+  30000,
+)
 
 for (const outcome of ["cancelled", "failed", "notification"] as const)
   test(
@@ -400,6 +527,15 @@ for (const outcome of ["cancelled", "failed", "notification"] as const)
           env.fault.blockProvider = outcome !== "notification"
           yield* Deferred.succeed(env.settlementGate, undefined)
           yield* Fiber.join(closing).pipe(Effect.timeout("8 seconds"))
+          if (outcome === "failed") {
+            const notification = yield* SessionInput.find(
+              ctx.database.db,
+              SessionMessage.ID.make(`msg_team_result_${ctx.child.id}`),
+            )
+            expect(notification?.prompt.text).toContain(
+              "Teammate \"recovery-worker\" failed: Injected Team provider failure",
+            )
+          }
           if (outcome === "notification") {
             yield* SessionInput.admit(ctx.database.db, ctx.events, {
               id: SessionMessage.ID.create(),

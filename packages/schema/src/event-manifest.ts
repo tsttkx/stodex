@@ -60,7 +60,13 @@ const featureDefinitions = Event.inventory(
 )
 
 export const ServerDefinitions = Event.inventory(
-  ...foundationDefinitions,
+  // Session lifecycle events remain shared; legacy message projections do not belong to /api/event.
+  ...foundationDefinitions.filter((definition) =>
+    definition.type !== "message.updated" &&
+    definition.type !== "message.removed" &&
+    definition.type !== "message.part.updated" &&
+    definition.type !== "message.part.removed",
+  ),
   ...featureDefinitions,
   ...SessionTodo.Event.Definitions,
   ...TaskList.Definitions,

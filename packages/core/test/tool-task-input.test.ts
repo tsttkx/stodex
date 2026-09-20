@@ -6,6 +6,8 @@ import { Database } from "../src/database/database"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
 import { Global } from "../src/global"
+import { Location } from "../src/location"
+import { AbsolutePath } from "../src/schema"
 import { PermissionV2 } from "../src/permission"
 import { SessionSchema } from "../src/session/schema"
 import { SessionAgentTaskTable, SessionTable } from "../src/session/sql"
@@ -37,6 +39,7 @@ for (const name of ["Task", "task"]) {
           .from(SessionAgentTaskTable)
           .all()
         for (const recovery of [
+          { background: true },
           { task_id: "task_msg_previous_backend" },
           { task_id: "" },
           { task_id: null },
@@ -71,6 +74,7 @@ for (const name of ["Task", "task"]) {
           expect(result.result).toEqual({ type: "error", value: expect.stringContaining("Invalid tool input") })
           expect(result.result.value).toContain("Task creates new agents")
           expect(result.result.value).toContain("use SendMessage with the agent's ID or name")
+          expect(result.result.value).toContain("run_in_background (not background)")
           expect(calls).toEqual([])
         }
         expect(yield* database.db.select({ id: SessionTable.id }).from(SessionTable).all()).toEqual(sessionsBefore)
@@ -152,6 +156,7 @@ function fixture(directory: string, calls: string[]) {
     LayerNode.group([AgentV2.node, Database.node, PermissionV2.node, ToolRegistry.node, TaskTool.node]),
     [
       [Database.node, Database.layerFromPath(":memory:")],
+      [Location.node, Location.boundNode({ directory: AbsolutePath.make(directory) })],
       [Global.node, Global.layerWith({ data: directory, config: path.join(directory, "config") })],
       [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
       [

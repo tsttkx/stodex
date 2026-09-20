@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import path from "path"
 import { pathToFileURL } from "url"
 import { tmpdir, withTestInstance } from "../fixture/fixture"
 import { LSPClient } from "@/lsp/client"
+import { Filesystem } from "@/util/filesystem"
+import { withTimeout } from "@/util/timeout"
 import * as LSPServer from "@/lsp/server"
 
 function spawnFakeServer() {
@@ -16,6 +18,145 @@ function spawnFakeServer() {
 }
 
 describe("LSPClient interop", () => {
+  test("didOpen identifies extensionless files and preserves extension languages", async () => {
+    await using tmp = await tmpdir()
+    const client = await withTestInstance({
+      directory: tmp.path,
+      fn: (ctx) =>
+        LSPClient.create({
+          serverID: "fake",
+          server: spawnFakeServer(),
+          root: tmp.path,
+          directory: tmp.path,
+          instance: ctx,
+        }),
+    })
+    try {
+      for (const [index, name] of [
+        "Dockerfile",
+        "Makefile",
+        "makefile",
+        "image.dockerfile",
+        "main.ts",
+        "unknown",
+        "constructor",
+      ].entries()) {
+        const file = path.join(tmp.path, String(index), name)
+        await Bun.write(file, "fixture\n")
+        await client.notify.open({ path: file })
+      }
+      const messages = await client.connection.sendRequest<{ params: { textDocument: { languageId: string } } }[]>(
+        "test/get-document-notifications",
+        {},
+      )
+      expect(messages.map((item) => item.params.textDocument.languageId)).toEqual([
+        "dockerfile",
+        "makefile",
+        "makefile",
+        "dockerfile",
+        "typescript",
+        "plaintext",
+        "plaintext",
+      ])
+    } finally {
+      await client.shutdown()
+    }
+  })
+
+  test("file sync locks release after read failures and do not block other documents", async () => {
+    await using tmp = await tmpdir()
+    const first = path.join(tmp.path, "first.ts")
+    const second = path.join(tmp.path, "second.ts")
+    const client = await withTestInstance({
+      directory: tmp.path,
+      fn: (ctx) =>
+        LSPClient.create({
+          serverID: "fake",
+          server: spawnFakeServer(),
+          root: tmp.path,
+          directory: tmp.path,
+          instance: ctx,
+        }),
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const read = Filesystem.readText
+    const spy = spyOn(Filesystem, "readText")
+    let pending: Promise<number> | undefined
+    try {
+      await expect(client.notify.open({ path: first })).rejects.toBeDefined()
+      await Bun.write(first, "first\n")
+      await Bun.write(second, "second\n")
+      spy.mockImplementation(async (file) => {
+        if (file === Filesystem.normalizePath(first)) {
+          entered.resolve()
+          await release.promise
+        }
+        return read(file)
+      })
+      pending = client.notify.open({ path: first })
+      await entered.promise
+      expect(await withTimeout(client.notify.open({ path: second }), 1000)).toBe(0)
+      release.resolve()
+      expect(await pending).toBe(0)
+    } finally {
+      release.resolve()
+      await pending?.catch(() => undefined)
+      spy.mockRestore()
+      await client.shutdown()
+    }
+  })
+
+  test("initialize identifies the client host process", async () => {
+    const handle = spawnFakeServer()
+    const client = await withTestInstance({
+      directory: process.cwd(),
+      fn: (ctx) =>
+        LSPClient.create({
+          serverID: "fake",
+          server: handle,
+          root: process.cwd(),
+          directory: process.cwd(),
+          instance: ctx,
+        }),
+    })
+    try {
+      const params = await client.connection.sendRequest<{ processId: number }>("test/get-initialize-params", {})
+      expect(params.processId).toBe(process.pid)
+      expect(params.processId).not.toBe(handle.process.pid)
+    } finally {
+      await client.shutdown()
+    }
+  })
+
+  test("concurrent touches open a document once and send strictly increasing versions", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "concurrent.ts")
+    await Bun.write(file, "const value = 1\n")
+    const client = await withTestInstance({
+      directory: tmp.path,
+      fn: (ctx) =>
+        LSPClient.create({
+          serverID: "fake",
+          server: spawnFakeServer(),
+          root: tmp.path,
+          directory: tmp.path,
+          instance: ctx,
+        }),
+    })
+    try {
+      const versions = await Promise.all(Array.from({ length: 20 }, () => client.notify.open({ path: file })))
+      const messages = await client.connection.sendRequest<
+        { method: string; params: { textDocument: { version: number } } }[]
+      >("test/get-document-notifications", {})
+      expect(messages.filter((item) => item.method === "textDocument/didOpen")).toHaveLength(1)
+      expect(messages.map((item) => item.params.textDocument.version)).toEqual(Array.from({ length: 20 }, (_, i) => i))
+      expect(versions).toEqual(Array.from({ length: 20 }, (_, i) => i))
+    } finally {
+      await client.shutdown()
+    }
+  })
+
   test("handles workspace/workspaceFolders request", async () => {
     const handle = spawnFakeServer() as any
 

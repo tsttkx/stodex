@@ -89,6 +89,10 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
     if (url.includes("/prompt")) {
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(admission)))
     }
+    if (url.includes("/interrupt")) {
+      expect(request.urlParams.params).toEqual([["inputIDs", "msg_test"], ["inputIDs", "msg_new"]])
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ cancelled: ["msg_test"] })))
+    }
     if (url.includes("/context")) {
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: [] })))
     }
@@ -145,7 +149,9 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
     const events = yield* client.sessions
       .events({ sessionID: Session.ID.make("ses_test"), after: 0 })
       .pipe(Stream.runCollect)
-    yield* client.sessions.interrupt({ sessionID: Session.ID.make("ses_test") })
+    expect(yield* client.sessions.interrupt({
+      sessionID: Session.ID.make("ses_test"), inputIDs: [SessionMessage.ID.make("msg_test"), SessionMessage.ID.make("msg_new")],
+    })).toEqual({ cancelled: ["msg_test"] })
     const message = yield* client.sessions.message({
       sessionID: Session.ID.make("ses_test"),
       messageID: SessionMessage.ID.make("msg_model"),

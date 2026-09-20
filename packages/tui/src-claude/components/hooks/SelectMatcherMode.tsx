@@ -77,7 +77,7 @@ export function SelectMatcherMode(t0: Props): React.ReactNode {
     const t2 = `${selectedEvent} - Matchers`;
     let t3;
     if ($[7] === MEMO_CACHE_SENTINEL) {
-      t3 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Claude.</Text></Box>;
+      t3 = <Box flexDirection="column" gap={1}><Text dimColor={true}>No hooks configured for this event.</Text><Text dimColor={true}>To add hooks, edit settings.json directly or ask Stodex.</Text></Box>;
       $[7] = t3;
     } else {
       t3 = $[7];

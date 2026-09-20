@@ -58,6 +58,63 @@ describe("Npm.add", () => {
 })
 
 describe("Npm.install", () => {
+  test.each(["manifest", "explicit add"])(
+    "updates changed dependency specs from %s",
+    async (source) => {
+      await using tmp = await tmpdir()
+      for (const version of ["1.0.0", "2.0.0"]) {
+        await writePackage(path.join(tmp.path, version), { name: "fixture-dependency", version })
+      }
+      await writePackage(tmp.path, {
+        name: "fixture",
+        dependencies: { "fixture-dependency": "file:./1.0.0" },
+      })
+      await Npm.install(tmp.path)
+      expect(
+        (await Bun.file(path.join(tmp.path, "node_modules", "fixture-dependency", "package.json")).json()).version,
+      ).toBe("1.0.0")
+      if (source === "manifest") {
+        await writePackage(tmp.path, {
+          name: "fixture",
+          dependencies: { "fixture-dependency": "file:./2.0.0" },
+        })
+      }
+      await Npm.install(
+        tmp.path,
+        source === "explicit add" ? { add: [{ name: "fixture-dependency", version: "file:./2.0.0" }] } : undefined,
+      )
+      expect(
+        (await Bun.file(path.join(tmp.path, "node_modules", "fixture-dependency", "package.json")).json()).version,
+      ).toBe("2.0.0")
+    },
+    30000,
+  )
+
+  test("removes dependencies deleted from the manifest", async () => {
+    await using tmp = await tmpdir()
+    await writePackage(path.join(tmp.path, "dependency"), { name: "fixture-dependency" })
+    await writePackage(tmp.path, { name: "fixture", dependencies: { "fixture-dependency": "file:./dependency" } })
+    await Npm.install(tmp.path)
+    await writePackage(tmp.path, { name: "fixture" })
+    await Npm.install(tmp.path)
+    expect(await Bun.file(path.join(tmp.path, "node_modules", "fixture-dependency", "package.json")).exists()).toBe(
+      false,
+    )
+  }, 30000)
+
+  test("unchanged explicit dependency does not reinstall", async () => {
+    await using tmp = await tmpdir()
+    await writePackage(path.join(tmp.path, "dependency"), { name: "fixture-dependency" })
+    await writePackage(tmp.path, { name: "fixture" })
+    const options = { add: [{ name: "fixture-dependency", version: "file:./dependency" }] }
+    await Npm.install(tmp.path, options)
+    const lockfile = path.join(tmp.path, "package-lock.json")
+    const timestamp = new Date("2026-01-01T00:00:00Z")
+    await fs.utimes(lockfile, timestamp, timestamp)
+    await Npm.install(tmp.path, options)
+    expect((await fs.stat(lockfile)).mtimeMs).toBe(timestamp.getTime())
+  }, 30000)
+
   test("respects omit from project .npmrc", async () => {
     await using tmp = await tmpdir()
 

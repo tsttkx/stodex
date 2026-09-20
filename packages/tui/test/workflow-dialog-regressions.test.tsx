@@ -8,6 +8,7 @@ import type { Frame } from "../../ink/src/core/frame"
 import { cellAt } from "../../ink/src/core/screen"
 import type { StylePool } from "../../ink/src/core/screen"
 import { WorkflowsPanel } from "../src-ccb/workflow/panel/WorkflowsPanel"
+import { WorkflowNavigationContext, type WorkflowNavigation } from "../src-ccb/workflow/panel/navigation"
 import { WorkflowStatusRows } from "../src-ink/workflow/WorkflowStatusRows"
 import { CoordinatorTaskPanel } from "../src-ink/CoordinatorAgentStatus"
 import type { LocalWorkflowTask } from "../src-ink/tasks/types"
@@ -21,6 +22,83 @@ import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
 
 const loadBindings = () => ({ bindings: parseBindings(DEFAULT_BINDINGS), warnings: [] })
 const subscribeToChanges = () => () => {}
+
+test.each(["r", "n"])("terminal Dynamic Workflow %s launches once and opens the resulting run", async (key) => {
+  const run = { ...workflow("Recover workflow"), kind: "dynamic" as const, status: "failed" as const }
+  const pending = Promise.withResolvers<string>()
+  const calls: unknown[] = []
+  const adapter = {
+    runs: [run], startAtList: true, loadHistory: async () => {},
+    relaunch: async (runId: string, mode: "resume" | "rerun") => {
+      calls.push({ runId, mode })
+      return pending.promise
+    },
+  }
+  const panel = mount(<WorkflowsPanel onDone={() => {}} adapter={adapter} />, 100, 24)
+  try {
+    await press(panel, "h")
+    await waitFor(panel, (text) => text.includes("r resume") && text.includes("n rerun"))
+    await press(panel, key)
+    await press(panel, key)
+    expect(calls).toEqual([{ runId: run.runId, mode: key === "r" ? "resume" : "rerun" }])
+    const runId = key === "r" ? run.runId : "wfr_new_run"
+    adapter.runs = [{ ...run, runId, status: "failed" }]
+    panel.rerender(<WorkflowsPanel onDone={() => {}} adapter={adapter} />)
+    pending.resolve(runId)
+    await waitFor(panel, (text) => text.includes("Phases") && text.includes("Recover workflow"))
+    await press(panel, "\x1b")
+    await waitFor(panel, (text) => text.includes("h history"))
+  } finally { panel.cleanup() }
+})
+
+test("terminal Static Workflow does not expose Dynamic resume or rerun", async () => {
+  const calls: string[] = []
+  const run = { ...workflow("Static history"), kind: "static" as const, status: "completed" as const }
+  const panel = mount(<WorkflowsPanel onDone={() => {}} adapter={{
+    runs: [run], startAtList: true, loadHistory: async () => {},
+    relaunch: async (_id, mode) => { calls.push(mode); return run.runId },
+  }} />, 100, 24)
+  try {
+    await press(panel, "h")
+    await waitFor(panel, (text) => text.includes("Static history"))
+    expect(panel.frame()).not.toContain("n rerun")
+    await press(panel, "r")
+    await press(panel, "n")
+    expect(calls).toHaveLength(0)
+  } finally { panel.cleanup() }
+})
+
+test("a pending relaunch survives the permission overlay and returns to the new Workflow", async () => {
+  const run = { ...workflow("Approval recovery"), kind: "dynamic" as const, status: "failed" as const }
+  const pending = Promise.withResolvers<string>()
+  const navigation: { current: WorkflowNavigation | undefined } = { current: undefined }
+  const calls: string[] = []
+  const adapter = {
+    runs: [run], startAtList: true, loadHistory: async () => {},
+    relaunch: async (_id: string, mode: "resume" | "rerun") => { calls.push(mode); return pending.promise },
+  }
+  const view = () => <WorkflowNavigationContext.Provider value={navigation}>
+    <WorkflowsPanel onDone={() => {}} adapter={adapter} />
+  </WorkflowNavigationContext.Provider>
+  const panel = mount(view(), 100, 24)
+  try {
+    await press(panel, "h")
+    await press(panel, "n")
+    expect(calls).toEqual(["rerun"])
+    panel.rerender(<Text>Run workflow?</Text>)
+    await waitFor(panel, (text) => text.includes("Run workflow?"))
+    panel.rerender(view())
+    await waitFor(panel, (text) => text.includes("Workflow history"))
+    await press(panel, "n")
+    expect(calls).toHaveLength(1)
+    adapter.runs = [{ ...run, runId: "wfr_approved" }]
+    panel.rerender(view())
+    pending.resolve("wfr_approved")
+    await waitFor(panel, (text) => text.includes("Phases") && text.includes("Approval recovery"))
+    expect(navigation.current?.activeRunId).toBe("wfr_approved")
+    expect(navigation.current?.pendingLaunch).toBeUndefined()
+  } finally { panel.cleanup() }
+})
 
 test.each(["dynamic", "static", "monitor", "bash"] as const)(
   "terminal title tracks background %s while the host is idle",
@@ -313,6 +391,8 @@ test.each(["static", "dynamic"] as const)(
       harness.cleanup()
     }
   },
+  // Four page snapshots, disk artifacts and keyboard transitions each retain their own bounded waits.
+  15000,
 )
 
 test.each(["static", "dynamic"] as const)("%s footer reserves counters and ellipsizes CJK text", async (kind) => {
@@ -432,6 +512,41 @@ test("Workflow shows declared pending stages while its prerequisite agent is sti
     harness.cleanup()
   }
 })
+
+test("Dynamic Workflow shows provider retry events and clears the wait when streaming resumes", async () => {
+  const fixture = appFixture()
+  fixture.run.agents = [fixture.run.agents[0]!]
+  fixture.run.agentCount = 1
+  const childID = fixture.run.agents[0]!.sessionId!
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 110, 28)
+  try {
+    await waitFor(harness, (text) => text.includes("First run"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\x1b[C")
+    await waitFor(harness, (text) => text.includes("f filter"))
+    await press(harness, "\x1b[C")
+    await waitFor(harness, (text) => text.includes("Prompt"))
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "session.next.retried", properties: {
+        sessionID: childID, timestamp: Date.now(), attempt: 1, maxRetries: 3, delayMs: 30_000,
+        error: { message: "Rate limit reset pending", isRetryable: true, statusCode: 429 },
+      },
+    } })
+    await waitFor(harness, (text) => text.includes("Rate limit reset pending") && text.includes("retry in"))
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "session.next.text.started", properties: {
+        sessionID: childID, timestamp: Date.now(), messageID: "msg_resumed", textID: "text_resumed",
+      },
+    } })
+    await waitFor(harness, (text) => !text.includes("Rate limit reset pending"))
+  } finally { harness.cleanup() }
+}, 30000)
 
 test("Workflow retry countdown updates while the agent is quiet and timing stays aligned", async () => {
   const run = workflow("retry-timing")
@@ -929,12 +1044,14 @@ test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in th
   fixture.run.agents = [{ ...fixture.run.agents[0]!, tokenCount: 700000, toolCount: 8 }]
   fixture.run.agentCount = 1
   const snapshot = { tokenCount: 12500, revision: 1 }
+  let usageFailure = false
   const payloads: unknown[] = []
   fixture.input.fetch = async (request, init) => {
     const path = decodeURIComponent(new URL(request instanceof Request ? request.url : request.toString()).pathname)
     if (path === "/session") return Response.json([fixture.root, child])
     if (path === "/session/usage") {
       payloads.push(request instanceof Request ? await request.json() : JSON.parse(String(init?.body)))
+      if (usageFailure) throw new Error("usage refresh failed")
       return Response.json({ [child.id]: { tokenCount: snapshot.tokenCount, toolCount: 8 } })
     }
     if (kind === "static" && path === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
@@ -967,6 +1084,19 @@ test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in th
     await press(harness, "\r")
     await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT") && text.includes("12.5k tok"))
     expect(harness.frame()).not.toContain("700.0k")
+    usageFailure = true
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: { type: "message.updated", properties: { info: {
+      id: "context-current", sessionID: child.id, role: "assistant", parentID: "child-prompt",
+      modelID: "test", providerID: "test", mode: "general", agent: "general",
+      path: { cwd: fixture.root.directory, root: fixture.root.directory }, usageKnown: true,
+      time: { created: 10, completed: 11 }, cost: 0,
+      tokens: { input: 1000, output: 500, reasoning: 200, cache: { read: 700, write: 100 } },
+    } } } })
+    await waitFor(harness, (text) => text.includes("2.5k tok"))
+    await Bun.sleep(350)
+    expect(harness.frame()).toContain("2.5k tok")
+    expect(harness.frame()).not.toContain("12.5k tok")
+    usageFailure = false
     snapshot.tokenCount = 4500
     snapshot.revision++
     fixture.events.emit?.({ directory: fixture.root.directory, payload: { type: "session.updated", properties: {
@@ -1314,6 +1444,169 @@ test("pause, restart and status filters retain the selected Agent identity", asy
     harness.cleanup()
   }
 })
+
+test("a Dynamic child recovered before its progress row keeps its role identity and can be stopped", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const child = {
+    ...fixture.root,
+    id: "ses_internal_child",
+    parentID: fixture.root.id,
+    title: "Session ses_internal_child",
+    agent: "explore",
+    metadata: {
+      dynamicWorkflow: {
+        workflowID: fixture.run.runId,
+        hostSessionID: fixture.root.id,
+        agentID: 42,
+      },
+    },
+  }
+  fixture.run.agents = []
+  fixture.run.agentCount = 1
+  fixture.run.declaredPhases = []
+  const controls: Array<Record<string, unknown>> = []
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname === "/session") return Response.json([fixture.root, child])
+    if (url.pathname === "/session/status")
+      return Response.json({ [fixture.root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+    if (url.pathname.endsWith("/dynamic-workflow/control")) {
+      controls.push(request instanceof Request ? await request.json() : JSON.parse(String(init?.body)))
+      return Response.json({ ok: true })
+    }
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    120,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes(fixture.run.workflowName))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("explore"))
+    expect(harness.frame()).not.toContain("Session ses_internal_child")
+    await press(harness, "x")
+    await waitFor(harness, (text) => text.includes('Kill agent "explore"?'))
+    await press(harness, "\r")
+    await waitFor(harness, () => controls.length === 1)
+    expect(controls).toEqual([{
+      action: "kill_agent",
+      runId: fixture.run.runId,
+      agentId: 42,
+      sessionID: fixture.root.id,
+    }])
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test("a legacy Dynamic child without an Agent ID stops through its real Session", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const child = {
+    ...fixture.root,
+    id: "ses_legacy_dynamic_child",
+    parentID: fixture.root.id,
+    title: "Session ses_legacy_dynamic_child",
+    agent: "general",
+    metadata: { dynamicWorkflow: { workflowID: fixture.run.runId, hostSessionID: fixture.root.id } },
+  }
+  fixture.run.agents = []
+  fixture.run.agentCount = 1
+  fixture.run.declaredPhases = []
+  const interrupted: string[] = []
+  const workflowControls: string[] = []
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname === "/session") return Response.json([fixture.root, child])
+    if (url.pathname === "/session/status")
+      return Response.json({ [fixture.root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+    if (url.pathname === `/api/session/${child.id}/interrupt`) {
+      interrupted.push(url.pathname)
+      return new Response(null, { status: 204 })
+    }
+    if (url.pathname.endsWith("/dynamic-workflow/control")) workflowControls.push(url.pathname)
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    120,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes(fixture.run.workflowName))
+    for (const key of "/workflow") await press(harness, key, 10)
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "\r")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("general"))
+    await press(harness, "x")
+    await press(harness, "\r")
+    await waitFor(harness, () => interrupted.length === 1)
+    expect(interrupted).toEqual([`/api/session/${child.id}/interrupt`])
+    expect(workflowControls).toEqual([])
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
+
+test("x stops the selected Workflow footer row", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const controls: Array<Record<string, unknown>> = []
+  let reject = false
+  fixture.input.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : request.toString())
+    if (url.pathname.endsWith("/dynamic-workflow/control")) {
+      controls.push(request instanceof Request ? await request.json() : JSON.parse(String(init?.body)))
+      return Response.json(reject ? { ok: false, reason: "Workflow stop rejected" } : { ok: true })
+    }
+    return read(request, init)
+  }
+  const harness = mount(
+    <ClaudeAppStateProvider>
+      <AppStateProvider input={fixture.input}>
+        <TuiApp input={fixture.input} onExit={() => {}} />
+      </AppStateProvider>
+    </ClaudeAppStateProvider>,
+    120,
+    30,
+  )
+  try {
+    await waitFor(harness, (text) => text.includes(fixture.run.workflowName))
+    await press(harness, "\x1b[B")
+    await press(harness, "\x1b[B")
+    await waitFor(harness, (text) => text.includes("x to stop"))
+    await press(harness, "x")
+    await waitFor(harness, () => controls.length === 1)
+    expect(controls).toEqual([{
+      action: "kill",
+      runId: fixture.run.runId,
+      sessionID: fixture.root.id,
+    }])
+    reject = true
+    await press(harness, "x")
+    await waitFor(harness, (text) => text.includes("Workflow stop rejected"))
+    expect(controls).toHaveLength(2)
+  } finally {
+    harness.cleanup()
+  }
+}, 30000)
 
 test("Static controls target the existing coordinator and surface rejected controls", async () => {
   const fixture = appFixture()
@@ -2045,6 +2338,7 @@ test.each(["dynamic", "static"] as const)(
           runId: kind === "dynamic" ? fixture.run.runId : "static-save",
           name: "bilibili-recsys-design",
           scope: "personal",
+          sessionID: fixture.root.id,
         },
       ])
       // The save can finish while a higher-priority permission temporarily replaces its form.
@@ -2348,6 +2642,11 @@ function mount(view: React.ReactNode, columns: number, rows: number) {
     frames,
     writes,
     frame,
+    rerender: (view: React.ReactNode) => instance.rerender(
+      <ThemeProvider initialState="dark">
+        <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>{view}</KeybindingSetup>
+      </ThemeProvider>,
+    ),
     cleanup: () => {
       instance.unmount()
       instance.cleanup()

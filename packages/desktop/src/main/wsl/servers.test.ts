@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import {
   clearWslDistroState,
   requireWslIpcString,
@@ -12,7 +12,15 @@ import {
   pollWslHealth,
   wslServerIdsToStartOnInitialize,
 } from "./startup"
-import { createWslServersController, type WslServerConfig } from "./servers"
+import type { WslServerConfig } from "./servers"
+
+// Controller tests inject persistence. Importing the real store would boot Electron's installer under Bun.
+mock.module("../store", () => ({
+  getStore() {
+    throw new Error("WSL controller tests must use their injected persistence")
+  },
+}))
+const { createWslServersController } = await import("./servers")
 
 let persistedServers: WslServerConfig[] = []
 let releaseOpencodeResolve: (() => void) | undefined

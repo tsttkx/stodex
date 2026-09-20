@@ -170,10 +170,12 @@ const layer = Layer.effect(
     })
 
     const create = Effect.fn("ProjectCopy.create")(function* (input: CreateInput) {
+      const name = input.name ?? Slug.create()
+      if (!name || name === "." || name === ".." || /[\\/\0]/.test(name) || path.basename(name) !== name)
+        return yield* new InvalidDirectoryError({ directory: input.directory })
       const selected = yield* getStrategy(input.strategy)
       const sourceDirectory = yield* source(input.sourceDirectory, input.projectID)
       yield* fs.makeDirectory(input.directory, { recursive: true }).pipe(Effect.orDie)
-      const name = input.name ?? Slug.create()
       let suffix = 1
       let copyDirectory = AbsolutePath.make(path.join(input.directory, name))
       while (yield* fs.existsSafe(copyDirectory)) {
@@ -182,20 +184,41 @@ const layer = Layer.effect(
         copyDirectory = AbsolutePath.make(path.join(input.directory, `${name}-${suffix}`))
       }
 
-      const result = yield* selected.create({
-        directory: copyDirectory,
-        sourceDirectory,
-      })
-      yield* changed(
-        input.projectID,
-        yield* directories.create({
-          projectID: input.projectID,
-          directory: result.directory,
-          strategy: input.strategy,
-          behavior: "replace",
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const result = yield* restore(selected.create({ directory: copyDirectory, sourceDirectory }))
+          return yield* restore(
+            Effect.gen(function* () {
+              yield* changed(
+                input.projectID,
+                yield* directories.create({
+                  projectID: input.projectID,
+                  directory: result.directory,
+                  strategy: input.strategy,
+                  behavior: "replace",
+                }),
+              )
+              return result
+            }),
+          ).pipe(
+            Effect.onError(() =>
+              Effect.gen(function* () {
+                // Only this newly acquired copy is ours to clean up. A dirty or
+                // locked checkout must survive cancellation with its registry row.
+                yield* selected.remove({ directory: result.directory, force: false })
+                yield* changed(
+                  input.projectID,
+                  yield* directories.remove({ projectID: input.projectID, directory: result.directory }),
+                )
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Cancelled project copy retained", { directory: result.directory, cause }),
+                ),
+              ),
+            ),
+          )
         }),
       )
-      return result
     })
 
     const remove = Effect.fn("ProjectCopy.remove")(function* (input: RemoveInput) {

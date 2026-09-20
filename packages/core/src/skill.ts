@@ -60,6 +60,7 @@ const layer = Layer.effect(
     const discovery = yield* SkillDiscovery.Service
     const fs = yield* FSUtil.Service
     const settings = yield* SkillSettings.Service
+    let cache = new Map<string, Info[]>()
 
     const state = State.create<Data, Draft>({
       initial: () => ({ sources: [] }),
@@ -70,6 +71,10 @@ const layer = Layer.effect(
         },
         list: () => draft.sources as Source[],
       }),
+      finalize: () =>
+        Effect.sync(() => {
+          cache = new Map()
+        }),
     })
 
     const load = Effect.fn("SkillV2.load")(function* (source: Source) {
@@ -110,13 +115,14 @@ const layer = Layer.effect(
 
     // QUESTION(Dax): Should local skill sources invalidate on filesystem watch
     // events, following the reload policy chosen for other context sources?
-    const cache = new Map<string, Info[]>()
     const listSources = Effect.fn("SkillV2.listSources")(function* (sources: ReadonlyArray<Source>) {
+      // An in-flight load may finish after reload; keep its writes in the old cache.
+      const current = cache
       const skills = new Map<string, Info>()
       for (const source of sources) {
         const key = Source.key(source)
-        const loaded = cache.get(key) ?? (yield* load(source))
-        cache.set(key, loaded)
+        const loaded = current.get(key) ?? (yield* load(source))
+        current.set(key, loaded)
         for (const skill of loaded) skills.set(skill.name, skill)
       }
       return yield* settings.apply(Array.from(skills.values()))

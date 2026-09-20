@@ -298,7 +298,7 @@ type AppActions = {
   getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number }>>
   newSession: () => void
   compact: (targetSessionID?: string) => Promise<void>
-  send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue") => Promise<void>
+  send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue", onAdmitted?: () => void) => Promise<void>
   sideQuestion: (question: string, signal?: AbortSignal, maxOutputTokens?: number) => Promise<string | null>
   getInsightsHistory: () => Promise<{
     sessions: Session[]
@@ -335,8 +335,9 @@ type AppActions = {
   refreshCoordinator: () => Promise<void>
   loadWorkflowHistory: () => Promise<void>
   refreshDynamicWorkflow: () => Promise<void>
-  dynamicWorkflowControl: (payload: DynamicWorkflowControlPayload) => Promise<void>
-  saveWorkflow: (kind: "static" | "dynamic", payload: WorkflowSavePayload) => Promise<string>
+  dynamicWorkflowControl: (payload: Omit<DynamicWorkflowControlPayload, "sessionID">) => Promise<void>
+  relaunchDynamicWorkflow: (payload: { runId: string; sessionID: string; mode: "resume" | "rerun" }) => Promise<string>
+  saveWorkflow: (kind: "static" | "dynamic", payload: Omit<WorkflowSavePayload, "sessionID">) => Promise<string>
   getWorkflowSavePaths: () => Promise<{ home: string; config: string }>
   getMemoryPanelData: () => Promise<MemoryPanelData>
   refreshMemoryPanelData: () => Promise<MemoryPanelData>
@@ -447,7 +448,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     [input.directory, input.fetch, input.headers, input.url],
   )
   const permissionSync = useRef(new Map<string, { mode: PermissionMode; promise: Promise<void> }>())
-  const sessionRuntime = useMemo(() => createSessionRuntime(client), [client])
+  const sessionRuntime = useMemo(() => createSessionRuntime(client, input.host?.close), [client, input.host?.close])
   const baseSessionPermissions = useRef(new Map<string, PermissionRuleset>())
   const forkAdmissions = useRef(new Map<string, { id: string; messageID: string }>())
   const subtaskAdmissions = useRef(new Map<string, string>())
@@ -464,6 +465,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const sessionMessageRefreshTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const statusReconciliationScheduler = useRef<(sessionID: string) => void>(() => {})
   const sessionReplyReconciliations = useRef(new Map<string, Set<string>>())
+  const sessionPromptRequests = useRef(new Map<string, {
+    sessionID: string
+    cancelled: boolean
+    admission?: Promise<unknown>
+  }>())
+  const sessionInterruptions = useRef(new Map<string, Promise<void>>())
   // A V2 step can finish before its durable projection is visible to the
   // history endpoint. Keep the boundary until history confirms completion.
   const sessionDurableBoundaryReconciliations = useRef(
@@ -1924,6 +1931,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     }
     statusReconciliationScheduler.current = scheduleStatusReconciliation
     const handle = (global: GlobalEvent) => {
+      if (controller.signal.aborted) return
       const event = global.payload
       // Task lists may be shared across sessions. Match their explicit identity,
       // not the publishing process's current directory.
@@ -2229,6 +2237,8 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
             event.properties.finish,
             event.properties.cost,
             event.properties.tokens,
+            event.properties.usageKnown,
+            event.properties.costKnown,
           ),
         }))
         void loadSession(event.properties.sessionID, true).catch(() => undefined)
@@ -2752,8 +2762,13 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     void (async () => {
       if (input.events) {
         unsubscribe = await input.events.subscribe(handle, () => {
+          if (controller.signal.aborted) return
           void recover().catch(() => undefined)
         })
+        if (controller.signal.aborted) {
+          unsubscribe()
+          return
+        }
         await reconcileSessionStatus(store.getState().sessionID)
         return
       }
@@ -2805,7 +2820,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   ])
 
   const send = useCallback(
-    async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer") => {
+    async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer", onAdmitted?: () => void) => {
       const text = raw.trim()
       if (!text) return
       clearTransientError(store)
@@ -2912,6 +2927,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           return
         }
         const messageID = Identifier.ascending("message")
+        const request: { sessionID: string; cancelled: boolean; admission?: Promise<unknown> } = {
+          sessionID: target, cancelled: false,
+        }
+        sessionPromptRequests.current.set(messageID, request)
         const partID = Identifier.ascending("part")
         const system = explicitTarget ? undefined : permissionModeSystemPrompt(current.permissionMode)
         const existingStatus = store.getState().status[target]
@@ -2963,24 +2982,33 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         }
         void permission
           .then(async () => {
-            const prompt = () => client.v2.session.prompt(
-              {
-                sessionID: target,
-                id: messageID,
-                prompt: { text, execution: { interactive: true }, ...(system ? { system } : {}) },
-                delivery,
-              },
-              { throwOnError: true },
-            )
+            const prompt = async () => {
+              if (request.cancelled) return
+              await sessionInterruptions.current.get(target)
+              if (request.cancelled) return
+              request.admission = client.v2.session.prompt(
+                {
+                  sessionID: target,
+                  id: messageID,
+                  prompt: { text, execution: { interactive: true }, ...(system ? { system } : {}) },
+                  delivery,
+                },
+                { throwOnError: true },
+              )
+              return request.admission
+            }
             await (!explicitTarget && current.sessionID
               ? withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant }, prompt)
               : prompt())
+            if (request.cancelled) return
             const replies = sessionReplyReconciliations.current.get(target) ?? new Set<string>()
             replies.add(messageID)
             sessionReplyReconciliations.current.set(target, replies)
             statusReconciliationScheduler.current(target)
+            onAdmitted?.()
           })
           .catch((error) => {
+            if (request.cancelled) return
             const replies = sessionReplyReconciliations.current.get(target)
             replies?.delete(messageID)
             if (replies?.size === 0) sessionReplyReconciliations.current.delete(target)
@@ -2998,6 +3026,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
                   : state.liveActivity,
             }))
           })
+          .finally(() => sessionPromptRequests.current.delete(messageID))
       } catch (error) {
         failure.set(error)
       }
@@ -3019,84 +3048,126 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
 
   const abortSession = useCallback(
     async (sessionID: string) => {
-      clearTransientError(store)
-      clearCompactionCompletion(store, sessionID)
-      const failure = captureTransientError(store)
-      const compactRequest = compactRequests.current.get(sessionID)
-      const wasCancelled = compactRequest?.cancelled
-      const progress = store.getState().compactionProgress?.[sessionID]
-      const compactAttempt = compactionErrors.current.get(sessionID)
-      const compactOwner = progress?.messageID && compactAttempt?.messageID === progress.messageID
-        ? compactAttempt : compactRequest
-      if (progress && compactOwner) compactOwner.interruptionFailure = failure
-      const assistantMessageID = store.getState().liveActivity[sessionID]?.assistantMessageID
-      const activityStartedAt = store.getState().liveActivity[sessionID]?.startedAt
-      const status = store.getState().status[sessionID]
-      // Prevent an unsent request from starting, but keep observing a dispatched
-      // compaction until the server confirms interruption.
-      if (compactRequest && !compactRequest.dispatched) compactRequest.cancelled = true
-      // Viewing history is advisory. Release outstanding reads before sending
-      // the interrupt so retries cannot keep obsolete requests alive.
-      for (const [target, controller] of sessionMessageControllers.current) {
-        if (target !== sessionID && !store.getState().sessions.some((session) => session.id === target && session.parentID === sessionID)) continue
-        sessionMessageRefreshPending.current.delete(target)
-        controller.abort()
+      if (sessionInterruptions.current.has(sessionID)) {
+        await sessionInterruptions.current.get(sessionID)
+        return false
       }
-      const result = await client.v2.session.interrupt({ sessionID }).catch(() => undefined)
-      // SDK HTTP failures resolve with `error`; they do not reject by default.
-      // A successful native interrupt is 204 and legitimately has no data.
-      if (!result || result.response.status !== 204 || result.error || Array.isArray(result.data)) {
-        const { createOpencodeClient } = await import("@opencode-ai/sdk")
-        const stopped = await createOpencodeClient({
-          baseUrl: input.url,
-          directory: input.directory,
-          fetch: input.fetch,
-          headers: input.headers,
-          throwOnError: true,
-        })
-          .session.abort({ path: { id: sessionID } })
-          .then((response) => {
-            if (response.data !== true) throw new Error("Server did not confirm interruption")
-            return true
-          })
-          .catch((error) => {
-            const currentAttempt = compactionErrors.current.get(sessionID)
-            const sameCompact = compactOwner === compactRequest
-              ? compactRequests.current.get(sessionID) === compactRequest &&
-                (currentAttempt === compactAttempt || currentAttempt?.request === compactRequest)
-              : currentAttempt === compactOwner
-            if (!progress || (sameCompact && !currentAttempt?.superseded && !currentAttempt?.reported)) {
-              failure.set(error, "Failed to interrupt: ")
-            }
-            return false
-          })
-        if (!stopped) {
+      const interruption = Promise.withResolvers<void>()
+      sessionInterruptions.current.set(sessionID, interruption.promise)
+      try {
+        clearTransientError(store)
+        clearCompactionCompletion(store, sessionID)
+        const failure = captureTransientError(store)
+        const compactRequest = compactRequests.current.get(sessionID)
+        const wasCancelled = compactRequest?.cancelled
+        const progress = store.getState().compactionProgress?.[sessionID]
+        const compactAttempt = compactionErrors.current.get(sessionID)
+        const compactOwner = progress?.messageID && compactAttempt?.messageID === progress.messageID
+          ? compactAttempt : compactRequest
+        if (progress && compactOwner) compactOwner.interruptionFailure = failure
+        const assistantMessageID = store.getState().liveActivity[sessionID]?.assistantMessageID
+        const activityStartedAt = store.getState().liveActivity[sessionID]?.startedAt
+        const status = store.getState().status[sessionID]
+        const pendingInputs = new Set(store.getState().pendingInputs[sessionID]?.map(input => input.id))
+        const pendingReplies = new Set(sessionReplyReconciliations.current.get(sessionID))
+        const requests = Array.from(sessionPromptRequests.current).filter(([, request]) => request.sessionID === sessionID)
+        const unsent = new Set(requests.filter(([, request]) => !request.admission).map(([id]) => id))
+        requests.forEach(([, request]) => { request.cancelled = true })
+        store.setState(current => ({
+          ...current,
+          pendingInputs: Array.from(unsent).reduce((pending, id) => removePendingInput(pending, sessionID, id), current.pendingInputs),
+        }))
+        // Prevent an unsent request from starting, but keep observing a dispatched
+        // compaction until the server confirms interruption.
+        if (compactRequest && !compactRequest.dispatched) compactRequest.cancelled = true
+        // Viewing history is advisory. Release outstanding reads before sending
+        // the interrupt so retries cannot keep obsolete requests alive.
+        for (const [target, controller] of sessionMessageControllers.current) {
+          if (target !== sessionID && !store.getState().sessions.some((session) => session.id === target && session.parentID === sessionID)) continue
+          sessionMessageRefreshPending.current.delete(target)
+          controller.abort()
+        }
+        // Admission is separate from execution. Wait for dispatched admissions so
+        // the scoped interrupt cannot overtake them and allow a late wake.
+        await Promise.allSettled(requests.flatMap(([, request]) => request.admission ? [request.admission] : []))
+        const inputIDs = Array.from(pendingInputs).filter(id => !unsent.has(id))
+        const result = await client.v2.session.interrupt({ sessionID, inputIDs }).catch(() => undefined)
+        const cancelled = result?.response.status === 200 && !result.error && Array.isArray(result.data?.cancelled)
+          ? result.data.cancelled : undefined
+        // SDK HTTP failures resolve with `error`; they do not reject by default.
+        // Older servers return 204 without acknowledging any input cancellations.
+        if (!cancelled && inputIDs.length > 0) {
+          failure.set("Server did not confirm pending input cancellation", "Failed to interrupt: ")
           if (compactRequest) compactRequest.cancelled = wasCancelled === true
           return false
         }
-      }
-      if (compactRequest) compactRequest.cancelled = true
-      if (compactRequests.current.get(sessionID) === compactRequest &&
-        store.getState().compactionProgress?.[sessionID]?.messageID === progress?.messageID) {
-        setCompactionProgress(store, sessionID)
-        store.setState(current => {
-          const sameTurn = current.liveActivity[sessionID]?.assistantMessageID === assistantMessageID &&
-            current.liveActivity[sessionID]?.startedAt === activityStartedAt
-          return {
-            ...current,
-            liveActivity: sameTurn
-              ? Object.fromEntries(Object.entries(current.liveActivity).filter(([id]) => id !== sessionID))
-              : current.liveActivity,
-            status: sameTurn && current.status[sessionID] === status
-              ? { ...current.status, [sessionID]: { type: "idle" as const } }
-              : current.status,
+        if (!cancelled && (!result || result.response.status !== 204 || result.error || Array.isArray(result.data))) {
+          const { createOpencodeClient } = await import("@opencode-ai/sdk")
+          const stopped = await createOpencodeClient({
+            baseUrl: input.url,
+            directory: input.directory,
+            fetch: input.fetch,
+            headers: input.headers,
+            throwOnError: true,
+          })
+            .session.abort({ path: { id: sessionID } })
+            .then((response) => {
+              if (response.data !== true) throw new Error("Server did not confirm interruption")
+              return true
+            })
+            .catch((error) => {
+              const currentAttempt = compactionErrors.current.get(sessionID)
+              const sameCompact = compactOwner === compactRequest
+                ? compactRequests.current.get(sessionID) === compactRequest &&
+                  (currentAttempt === compactAttempt || currentAttempt?.request === compactRequest)
+                : currentAttempt === compactOwner
+              if (!progress || (sameCompact && !currentAttempt?.superseded && !currentAttempt?.reported)) {
+                failure.set(error, "Failed to interrupt: ")
+              }
+              return false
+            })
+          if (!stopped) {
+            if (compactRequest) compactRequest.cancelled = wasCancelled === true
+            return false
           }
-        })
+        }
+        if (compactRequest) compactRequest.cancelled = true
+        const replies = sessionReplyReconciliations.current.get(sessionID)
+        pendingReplies.forEach(id => replies?.delete(id))
+        if (replies?.size === 0) sessionReplyReconciliations.current.delete(sessionID)
+        store.setState(current => ({
+          ...current,
+          pendingInputs: (cancelled ?? []).reduce(
+            (pending, id) => removePendingInput(pending, sessionID, id),
+            current.pendingInputs,
+          ),
+        }))
+        if (compactRequests.current.get(sessionID) === compactRequest &&
+          store.getState().compactionProgress?.[sessionID]?.messageID === progress?.messageID) {
+          setCompactionProgress(store, sessionID)
+          store.setState(current => {
+            const sameTurn = current.liveActivity[sessionID]?.assistantMessageID === assistantMessageID &&
+              current.liveActivity[sessionID]?.startedAt === activityStartedAt &&
+              !current.pendingInputs[sessionID]?.length
+            return {
+              ...current,
+              liveActivity: sameTurn
+                ? Object.fromEntries(Object.entries(current.liveActivity).filter(([id]) => id !== sessionID))
+                : current.liveActivity,
+              status: sameTurn && current.status[sessionID] === status
+                ? { ...current.status, [sessionID]: { type: "idle" as const } }
+                : current.status,
+            }
+          })
+        }
+        // An interrupt can end before an assistant message exists; reconcile even
+        // when there is no completion event (or the idle event was missed).
+        void reconcileSessionStatus(sessionID, true)
+        return true
+      } finally {
+        sessionInterruptions.current.delete(sessionID)
+        interruption.resolve()
       }
-      // An interrupt can end before an assistant message exists; reconcile even
-      // when there is no completion event (or the idle event was missed).
-      void reconcileSessionStatus(sessionID, true)
-      return true
     },
     [client, input.directory, input.fetch, input.headers, input.url, reconcileSessionStatus, store],
   )
@@ -3332,19 +3403,30 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const dynamicWorkflowControl = useCallback(
-    async (payload: DynamicWorkflowControlPayload) => {
+    async (payload: Omit<DynamicWorkflowControlPayload, "sessionID">) => {
+      const sessionID = store.getState().sessionID
+      if (!sessionID) throw new Error("Workflow host session was not found")
       const result = await client.experimental.dynamicWorkflow.control(
-        { dynamicWorkflowControlPayload: payload },
+        { dynamicWorkflowControlPayload: { ...payload, sessionID } },
         { throwOnError: true },
       )
       if (!result.data?.ok) throw new Error(result.data?.reason ?? "Dynamic Workflow control failed")
       await refreshDynamicWorkflow()
     },
-    [client, refreshDynamicWorkflow],
+    [client, refreshDynamicWorkflow, store],
   )
 
   const actions = useMemo<AppActions>(
     () => ({
+      relaunchDynamicWorkflow: async (payload) => {
+        if (payload.sessionID !== store.getState().sessionID) throw new Error("Workflow host session changed")
+        const result = await client.experimental.dynamicWorkflow.relaunch(
+          { dynamicWorkflowRelaunchPayload: payload }, { throwOnError: true },
+        )
+        if (!result.data?.ok || !result.data.runId) throw new Error(result.data?.reason ?? "Workflow launch failed")
+        await refreshDynamicWorkflow()
+        return result.data.runId
+      },
       listShells: async (sessionID, signal) => {
         const result = await client.v2.session.shells({ sessionID }, { throwOnError: true, signal })
         return result.data.data.map((task) => ({ ...task, type: "local_bash" as const }))
@@ -3513,9 +3595,12 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       refreshDynamicWorkflow,
       dynamicWorkflowControl,
       saveWorkflow: async (kind, payload) => {
+        const sessionID = store.getState().sessionID
+        if (!sessionID) throw new Error("Workflow host session was not found")
+        const input = { ...payload, sessionID }
         const result = kind === "static"
-          ? await client.experimental.coordinator.save({ workflowSavePayload: payload }, { throwOnError: true })
-          : await client.experimental.dynamicWorkflow.save({ workflowSavePayload: payload }, { throwOnError: true })
+          ? await client.experimental.coordinator.save({ workflowSavePayload: input }, { throwOnError: true })
+          : await client.experimental.dynamicWorkflow.save({ workflowSavePayload: input }, { throwOnError: true })
         if (!result.data?.ok || !result.data.path) throw new Error(result.data?.reason ?? "Workflow save failed")
         // Keep command completion current without treating a refresh failure as a failed file save.
         void refreshCommands().catch(() => undefined)
@@ -4087,6 +4172,8 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
       path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
       cost: message.cost ?? 0,
       tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      ...(message.usageKnown === undefined ? {} : { usageKnown: message.usageKnown }),
+      ...(message.costKnown === undefined ? {} : { costKnown: message.costKnown }),
       ...(message.error
         ? {
             error:
@@ -4479,6 +4566,8 @@ export function settleProjectedAssistantMessage(
     reasoning: number
     cache: { read: number; write: number }
   },
+  usageKnown?: boolean,
+  costKnown?: boolean,
 ) {
   return {
     ...messages,
@@ -4492,6 +4581,8 @@ export function settleProjectedAssistantMessage(
           finish,
           cost,
           tokens,
+          ...(usageKnown === undefined ? {} : { usageKnown }),
+          ...(costKnown === undefined ? {} : { costKnown }),
         },
       }
     }),

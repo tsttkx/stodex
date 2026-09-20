@@ -1,5 +1,25 @@
 import { describe, expect, test } from "bun:test"
-import { parsePluginSpecifier } from "../../src/plugin/shared"
+import { isDeprecatedPlugin, parsePluginSpecifier } from "../../src/plugin/shared"
+
+describe("isDeprecatedPlugin", () => {
+  test("only retires the actual npm packages, including aliases", () => {
+    for (const spec of [
+      "opencode-copilot-auth",
+      "opencode-openai-codex-auth@1.0.0",
+      "alias@npm:opencode-copilot-auth@latest",
+    ]) {
+      expect(isDeprecatedPlugin(spec)).toBe(true)
+    }
+    for (const spec of [
+      "custom-opencode-copilot-auth",
+      "@acme/opencode-copilot-auth",
+      "file:///tmp/opencode-copilot-auth/plugin.ts",
+      "./opencode-copilot-auth/plugin.ts",
+    ]) {
+      expect(isDeprecatedPlugin(spec)).toBe(false)
+    }
+  })
+})
 
 describe("parsePluginSpecifier", () => {
   test("parses standard npm package without version", () => {

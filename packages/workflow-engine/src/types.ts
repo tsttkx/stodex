@@ -82,7 +82,7 @@ export type AgentRunResult =
       detail?: string
     }
 
-/** A single record in the journal. seq = agent() call sequence number; read() re-sorts by it to stabilize resume. */
+/** A journal record. A later record with the same seq replaces the result and includes prior attempts' usage. */
 export type JournalEntry = {
   key: string
   /** agent() call order (from agentIdSeq; monotonically increasing across sub-workflows). */

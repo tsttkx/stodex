@@ -444,9 +444,9 @@ function PermissionRulesTab(t0: {
     let t8;
     if ($[10] === MEMO_CACHE_SENTINEL) {
       t8 = {
-        allow: "Claude Code won't ask before using allowed tools.",
-        ask: "Claude Code will always ask for confirmation before using these tools.",
-        deny: "Claude Code will always reject requests to use denied tools."
+        allow: "Stodex won't ask before using allowed tools.",
+        ask: "Stodex will always ask for confirmation before using these tools.",
+        deny: "Stodex will always reject requests to use denied tools."
       };
       $[10] = t8;
     } else {
@@ -1208,7 +1208,7 @@ export function PermissionRuleList(t0: Props): React.ReactNode {
   }
   let t28;
   if ($[89] === MEMO_CACHE_SENTINEL) {
-    t28 = <Text>Claude Code can read files in the workspace, and make edits when auto-accept edits is on.</Text>;
+    t28 = <Text>Stodex can read files in the workspace, and make edits when auto-accept edits is on.</Text>;
     $[89] = t28;
   } else {
     t28 = $[89];

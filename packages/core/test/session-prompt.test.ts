@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { DateTime, Effect, Fiber, Layer, Stream } from "effect"
 import { eq } from "drizzle-orm"
 import { Database } from "@opencode-ai/core/database/database"
+import { BackgroundJob } from "@opencode-ai/core/background-job"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
@@ -55,6 +56,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
+      BackgroundJob.node,
       EventV2.node,
       SessionProjector.node,
       SessionStore.node,
@@ -143,6 +145,84 @@ describe("SessionV2.prompt", () => {
       yield* session.interrupt(sessionID)
       expect(interruptCalls).toEqual([sessionID])
       expect(yield* session.messages({ sessionID })).toEqual([])
+    }),
+  )
+
+  it.effect("interrupt cancels queued interactive inputs durably without cancelling programmatic work", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const events = yield* EventV2.Service
+      const promoted = yield* session.prompt({
+        sessionID, prompt: { text: "Already visible", execution: { interactive: true } }, resume: false,
+      })
+      yield* SessionInput.promoteSteers(database.db, events, sessionID, promoted.admittedSeq)
+      const pending = yield* Effect.forEach(["steer", "queue"] as const, delivery => session.prompt({
+        sessionID, prompt: { text: delivery, execution: { interactive: true } }, delivery, resume: false,
+      }))
+      const programmatic = yield* session.prompt({ sessionID, prompt: { text: "Programmatic work" }, resume: false })
+      const held = yield* SessionInput.admit(database.db, events, {
+        id: SessionMessage.ID.create(), sessionID, prompt: { text: "Held input", execution: { interactive: true } },
+        delivery: "steer", held: true,
+      })
+
+      const next = yield* session.prompt({
+        sessionID, prompt: { text: "After Escape", execution: { interactive: true } }, resume: false,
+      })
+      const ids = [...pending.map(input => input.id), promoted.id, programmatic.id, held.id]
+      expect(yield* session.interrupt(sessionID, ids)).toEqual(pending.map(input => input.id))
+      expect(yield* session.interrupt(sessionID, ids)).toEqual(pending.map(input => input.id))
+
+      for (const input of pending) {
+        expect((yield* admitted(input.id))?.cancelledSeq).toBeDefined()
+        expect((yield* admitted(input.id))?.promotedSeq).toBeUndefined()
+      }
+      expect((yield* admitted(promoted.id))?.cancelledSeq).toBeUndefined()
+      expect((yield* admitted(programmatic.id))?.cancelledSeq).toBeUndefined()
+      expect((yield* admitted(held.id))?.cancelledSeq).toBeUndefined()
+      expect(yield* eventCount("session.next.prompt.decided.1")).toBe(2)
+
+      expect((yield* admitted(next.id))?.cancelledSeq).toBeUndefined()
+      yield* SessionInput.promoteSteers(database.db, events, sessionID, next.admittedSeq)
+      expect((yield* admitted(next.id))?.promotedSeq).toBeDefined()
+      expect(yield* SessionInput.nextPending(database.db, sessionID, "queue")).toBeUndefined()
+      for (const input of pending) expect((yield* admitted(input.id))?.promotedSeq).toBeUndefined()
+    }),
+  )
+
+  it.effect("interrupts background jobs owned by descendant Sessions", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const jobs = yield* BackgroundJob.Service
+      const childID = SessionV2.ID.make("ses_prompt_child")
+      const grandchildID = SessionV2.ID.make("ses_prompt_grandchild")
+      yield* jobs.start({
+        id: "task_prompt_child",
+        type: "task",
+        metadata: { parentSessionId: sessionID, sessionId: childID },
+        run: Effect.never,
+      })
+      yield* jobs.start({
+        id: "task_prompt_grandchild",
+        type: "task",
+        metadata: { parentSessionId: childID, sessionId: grandchildID },
+        run: Effect.never,
+      })
+      yield* jobs.start({
+        id: "task_prompt_unrelated",
+        type: "task",
+        metadata: { parentSessionId: "ses_other", sessionId: "ses_other_child" },
+        run: Effect.never,
+      })
+
+      yield* session.interrupt(sessionID)
+
+      expect((yield* jobs.get("task_prompt_child"))?.status).toBe("cancelled")
+      expect((yield* jobs.get("task_prompt_grandchild"))?.status).toBe("cancelled")
+      expect((yield* jobs.get("task_prompt_unrelated"))?.status).toBe("running")
+      yield* jobs.cancel("task_prompt_unrelated")
     }),
   )
 

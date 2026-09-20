@@ -51,7 +51,13 @@ export function createDynamicWorkflowProgressBus(): DynamicWorkflowProgressBus {
   const listeners = new Set<(event: ProgressEvent) => void>()
   return {
     emit(event) {
-      for (const listener of listeners) listener(event)
+      listeners.forEach((listener) => {
+        try {
+          listener(event)
+        } catch {
+          // Progress observers must not interrupt the workflow they observe.
+        }
+      })
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -63,7 +69,14 @@ export function createDynamicWorkflowProgressBus(): DynamicWorkflowProgressBus {
 export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressBus): DynamicWorkflowProgressStore {
   const runs = new Map<string, DynamicWorkflowRunProgress>()
   const listeners = new Set<() => void>()
-  const notify = () => listeners.forEach((listener) => listener())
+  const notify = () =>
+    listeners.forEach((listener) => {
+      try {
+        listener()
+      } catch {
+        // UI observers are independent; one failed refresh must not suppress the others.
+      }
+    })
   const ensure = (runId: string, workflowName: string) => {
     const existing = runs.get(runId)
     if (existing) return existing
@@ -90,6 +103,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
     if (event.type === "run_started") {
       run.workflowName = event.workflowName
       run.status = "running"
+      run.startedAt = run.updatedAt
       run.paused = false
       // Journal replay rebuilds the current run; removed calls and old failures must not survive a resume.
       run.phases = []

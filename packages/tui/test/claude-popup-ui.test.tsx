@@ -13,6 +13,55 @@ import { ClaudeModelPanel } from "../src-ink/claude-model-panel"
 import { ClaudePluginPanel } from "../src-ink/claude-plugin-panel"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 
+test("an add-dir completion after unmount cannot close a later dialog", async () => {
+  const pending = Promise.withResolvers<{ absolute: string; saved: boolean }>()
+  const started = Promise.withResolvers<void>()
+  const completed: string[] = []
+  const harness = renderPopup(<ClaudeAddDirPanel directory={"D:\\workspace"} directoryPath={"D:\\shared"}
+    onValidate={async (value) => value}
+    onAdd={() => { started.resolve(); return pending.promise }}
+    onDone={(message) => completed.push(message)} />)
+  try {
+    await waitForFrame(harness, (value) => value.includes("Yes,forthissession"))
+    harness.stdin.write("\r")
+    await started.promise
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    pending.resolve({ absolute: "D:\\shared", saved: false })
+    await Bun.sleep(25)
+    expect(completed).toEqual([])
+  } finally {
+    pending.resolve({ absolute: "D:\\shared", saved: false })
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("add-dir confirmation submits only once while the directory update is pending", async () => {
+  const pending = Promise.withResolvers<{ absolute: string; saved: boolean }>()
+  const added: string[] = []
+  const completed: string[] = []
+  const harness = renderPopup(<ClaudeAddDirPanel directory={"D:\\workspace"} directoryPath={"D:\\shared"}
+    onValidate={async (value) => value}
+    onAdd={(absolute) => { added.push(absolute); return pending.promise }}
+    onDone={(message) => completed.push(message)} />)
+  try {
+    await waitForFrame(harness, (value) => value.includes("Yes,forthissession"))
+    harness.stdin.write("\r")
+    await waitFor(() => added.length === 1)
+    harness.stdin.write("\r")
+    await Bun.sleep(50)
+    expect(added).toEqual(["D:\\shared"])
+    pending.resolve({ absolute: "D:\\shared", saved: false })
+    await waitFor(() => completed.length > 0)
+    expect(completed).toHaveLength(1)
+  } finally {
+    pending.resolve({ absolute: "D:\\shared", saved: false })
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("Claude copy panel keeps the upstream pane, options, and write shortcut", async () => {
   const completed: string[] = []
   const harness = renderPopup(

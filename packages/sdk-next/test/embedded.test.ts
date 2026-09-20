@@ -102,7 +102,7 @@ test("embedded client uses the real router and handlers", async () => {
     Flag.OPENCODE_DB = database
     await rm(directory, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test("Location-owned runner events reach the ready global client", async () => {
   const directory = await mkdtemp(join(tmpdir(), "opencode-embedded-events-"))

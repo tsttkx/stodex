@@ -5,9 +5,14 @@ import {
   cleanupDynamicWorkflowRuns,
   dynamicWorkflowRunsDirectory,
   listPersistedDynamicWorkflowRuns,
+  persistDynamicWorkflowRuns,
   writeDynamicWorkflowRun,
 } from "../../src/dynamic-workflow/persistence"
-import type { DynamicWorkflowRunProgress } from "../../src/dynamic-workflow/progress"
+import {
+  createDynamicWorkflowProgressBus,
+  createDynamicWorkflowProgressStore,
+  type DynamicWorkflowRunProgress,
+} from "../../src/dynamic-workflow/progress"
 
 test("history restoration includes all 50 retained runs and preserves their host session", async () => {
   await using tmp = await tmpdir()
@@ -80,4 +85,68 @@ test("a finished run becomes eligible for cleanup after its live binding is rele
   live.clear()
   await cleanupDynamicWorkflowRuns(tmp.path, 0, (runId) => live.has(runId))
   expect(await Bun.file(snapshot).exists()).toBe(false)
+})
+
+test("same-run terminal snapshots are serialized and retain the newest write", async () => {
+  await using tmp = await tmpdir()
+  await Promise.all(Array.from({ length: 50 }, (_, index) => writeDynamicWorkflowRun(tmp.path, {
+    runId: "resumed",
+    workflowName: "Reusable run",
+    status: "completed",
+    startedAt: 1,
+    updatedAt: index,
+    phases: [],
+    declaredPhases: [],
+    currentPhase: null,
+    agents: [],
+    agentCount: 0,
+    returnValue: index,
+  })))
+  expect(await listPersistedDynamicWorkflowRuns(tmp.path)).toMatchObject([
+    { runId: "resumed", updatedAt: 49, returnValue: 49 },
+  ])
+})
+
+test("ignores malformed and mismatched persisted run snapshots", async () => {
+  await using tmp = await tmpdir()
+  const root = dynamicWorkflowRunsDirectory(tmp.path)
+  await Promise.all([
+    Bun.write(path.join(root, "invalid", "state.json"), JSON.stringify({
+      schemaVersion: 1,
+      run: { runId: "invalid", status: "unknown" },
+    })),
+    Bun.write(path.join(root, "expected", "state.json"), JSON.stringify({
+      schemaVersion: 1,
+      run: {
+        runId: "different",
+        workflowName: "Wrong owner",
+        status: "completed",
+        phases: [],
+        declaredPhases: [],
+        currentPhase: null,
+        agents: [],
+        agentCount: 0,
+        startedAt: 1,
+        updatedAt: 1,
+      },
+    })),
+  ])
+  expect(await listPersistedDynamicWorkflowRuns(tmp.path)).toEqual([])
+})
+
+test("persists running lifecycle snapshots so interrupted runs can be recovered", async () => {
+  await using tmp = await tmpdir()
+  const bus = createDynamicWorkflowProgressBus()
+  const store = createDynamicWorkflowProgressStore(bus)
+  const unsubscribe = persistDynamicWorkflowRuns(tmp.path, bus, store)
+
+  bus.emit({ type: "run_started", runId: "wfr_running", workflowName: "active-review", meta: null })
+  bus.emit({ type: "phase_started", runId: "wfr_running", phase: "Inspect" })
+
+  const snapshot = path.join(dynamicWorkflowRunsDirectory(tmp.path), "wfr_running", "state.json")
+  for (let attempt = 0; attempt < 50 && !(await Bun.file(snapshot).exists()); attempt++) await Bun.sleep(10)
+  expect(await listPersistedDynamicWorkflowRuns(tmp.path)).toMatchObject([
+    { runId: "wfr_running", status: "running", currentPhase: "Inspect" },
+  ])
+  unsubscribe()
 })

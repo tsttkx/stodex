@@ -20,9 +20,9 @@ export function createRefCountMap<T>(
     })
 
     const cached = items.get(id)
-    if (cached) {
+    if (items.has(id)) {
       refCounts.set(id, (refCounts.get(id) ?? 0) + 1)
-      return cached
+      return cached as T
     }
     const item = create(key)
     items.set(id, item)

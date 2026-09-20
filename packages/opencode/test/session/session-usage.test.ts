@@ -76,6 +76,30 @@ it.instance("context usage follows a smaller settled turn and ignores an empty s
   expect(yield* sessions.usage([info.id])).toEqual({ [info.id]: { tokenCount: 1500, toolCount: 2 } })
 }))
 
+it.instance("context usage preserves known zero settlement and rejects explicit unknown usage", () => Effect.gen(function* () {
+  const sessions = yield* Session.Service
+  const database = yield* Database.Service
+  const projected = yield* sessions.create({})
+  const legacy = yield* sessions.create({})
+  const tokens = (input: number, usageKnown: boolean) => ({
+    content: [],
+    usageKnown,
+    tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+  yield* database.db.run(sql`insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values
+    (${MessageID.ascending()}, ${projected.id}, 'assistant', 1, 1, 1, ${JSON.stringify(tokens(5000, true))}),
+    (${MessageID.ascending()}, ${projected.id}, 'assistant', 2, 2, 2, ${JSON.stringify(tokens(0, true))}),
+    (${MessageID.ascending()}, ${projected.id}, 'assistant', 3, 3, 3, ${JSON.stringify(tokens(9000, false))})`)
+  yield* database.db.run(sql`insert into message (id, session_id, time_created, time_updated, data) values
+    (${MessageID.ascending()}, ${legacy.id}, 1, 1, ${JSON.stringify({ role: "assistant", ...tokens(5000, true) })}),
+    (${MessageID.ascending()}, ${legacy.id}, 2, 2, ${JSON.stringify({ role: "assistant", ...tokens(0, true) })}),
+    (${MessageID.ascending()}, ${legacy.id}, 3, 3, ${JSON.stringify({ role: "assistant", ...tokens(9000, false) })})`)
+  expect(yield* sessions.usage([projected.id, legacy.id], "context")).toEqual({
+    [projected.id]: { tokenCount: 0, toolCount: 0 },
+    [legacy.id]: { tokenCount: 0, toolCount: 0 },
+  })
+}))
+
 it.instance("session usage excludes sessions owned by another project", () => Effect.gen(function* () {
   const sessions = yield* Session.Service
   const own = yield* sessions.create({})

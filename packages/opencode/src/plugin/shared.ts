@@ -10,7 +10,10 @@ import { Npm } from "@opencode-ai/core/npm"
 export const DEPRECATED_PLUGIN_PACKAGES = ["opencode-openai-codex-auth", "opencode-copilot-auth"]
 
 export function isDeprecatedPlugin(spec: string) {
-  return DEPRECATED_PLUGIN_PACKAGES.some((pkg) => spec.includes(pkg))
+  if (isPathPluginSpec(spec)) return false
+  const hit = parse(spec)
+  const name = hit?.type === "alias" ? (hit as npa.AliasResult).subSpec?.name : hit?.name
+  return !!name && DEPRECATED_PLUGIN_PACKAGES.includes(name)
 }
 
 function parse(spec: string) {

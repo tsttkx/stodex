@@ -716,24 +716,7 @@ export const TaskTool = Tool.define(
                         message.info.role === "assistant",
                     )
                     const tools = transcript.flatMap((message) => message.parts).filter((part) => part.type === "tool")
-                    const usage = assistants.reduce(
-                      (total, message) => ({
-                        tokens_input: total.tokens_input + message.info.tokens.input,
-                        tokens_output: total.tokens_output + message.info.tokens.output,
-                        tokens_reasoning: total.tokens_reasoning + message.info.tokens.reasoning,
-                        tokens_cache_read: total.tokens_cache_read + message.info.tokens.cache.read,
-                        tokens_cache_write: total.tokens_cache_write + message.info.tokens.cache.write,
-                        cost: total.cost + message.info.cost,
-                      }),
-                      {
-                        tokens_input: 0,
-                        tokens_output: 0,
-                        tokens_reasoning: 0,
-                        tokens_cache_read: 0,
-                        tokens_cache_write: 0,
-                        cost: 0,
-                      },
-                    )
+                    const total = yield* sessions.get(nextSession.id)
                     const toolUsage = tools.reduce<Record<string, number>>((total, part) => {
                       total[part.tool] = (total[part.tool] ?? 0) + 1
                       return total
@@ -742,7 +725,12 @@ export const TaskTool = Tool.define(
                     recordCoordinatorJobUsage(execution, {
                       job_id: nextSession.id,
                       model_turns: assistants.length,
-                      ...usage,
+                      tokens_input: total.tokens?.input ?? 0,
+                      tokens_output: total.tokens?.output ?? 0,
+                      tokens_reasoning: total.tokens?.reasoning ?? 0,
+                      tokens_cache_read: total.tokens?.cache.read ?? 0,
+                      tokens_cache_write: total.tokens?.cache.write ?? 0,
+                      cost: total.cost ?? 0,
                       tool_calls: tools.length,
                       read_calls: reads.length,
                       read_bytes: reads.reduce(

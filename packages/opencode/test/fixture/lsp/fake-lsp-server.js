@@ -4,6 +4,7 @@ let nextId = 1
 let readBuffer = Buffer.alloc(0)
 let lastChange = null
 let initializeParams = null
+const documentNotifications = []
 let diagnosticRequestCount = 0
 let registeredCapability = false
 const pendingClientRequests = new Map()
@@ -139,11 +140,13 @@ function handle(raw) {
   }
 
   if (data.method === "textDocument/didOpen") {
+    documentNotifications.push({ method: data.method, params: data.params })
     maybeRegister("didOpen")
     return
   }
 
   if (data.method === "textDocument/didChange") {
+    documentNotifications.push({ method: data.method, params: data.params })
     lastChange = data.params
     maybeRegister("didChange")
     return
@@ -203,6 +206,11 @@ function handle(raw) {
 
   if (data.method === "test/get-last-change") {
     sendResponse(data.id, lastChange)
+    return
+  }
+
+  if (data.method === "test/get-document-notifications") {
+    sendResponse(data.id, documentNotifications)
     return
   }
 

@@ -412,7 +412,7 @@ export const layerWith = (options?: LayerOptions) =>
       function notify(event: Payload, isolateListeners: boolean) {
         return Effect.gen(function* () {
           yield* Effect.forEach(
-            listeners,
+            [...listeners],
             (listener) => (isolateListeners ? observe(event, listener) : listener(event)),
             { discard: true },
           )
@@ -657,8 +657,11 @@ export const layerWith = (options?: LayerOptions) =>
 
       const listen = (listener: Subscriber): Effect.Effect<Unsubscribe> =>
         Effect.sync(() => {
+          let active = true
           listeners.push(listener)
           return Effect.sync(() => {
+            if (!active) return
+            active = false
             const index = listeners.indexOf(listener)
             if (index >= 0) listeners.splice(index, 1)
           })

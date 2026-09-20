@@ -16,6 +16,8 @@ const tokenRequests: { type: string; installationId?: number; repositoryIds?: nu
   []
 let writable = true
 let subject = "repo:fixture/allowed:ref:refs/heads/main"
+let repositoryError: unknown
+let installationError: unknown
 mock.module("@octokit/auth-app", () => ({
   createAppAuth: () => async (input: (typeof tokenRequests)[number]) => {
     tokenRequests.push(input)
@@ -24,8 +26,18 @@ mock.module("@octokit/auth-app", () => ({
 }))
 mock.module("@octokit/rest", () => ({
   Octokit: class {
-    repos = { get: async () => ({ data: { id: 77, permissions: { push: writable } } }) }
-    apps = { getRepoInstallation: async () => ({ data: { id: 42 } }) }
+    repos = {
+      get: async () => {
+        if (repositoryError) throw repositoryError
+        return { data: { id: 77, permissions: { push: writable } } }
+      },
+    }
+    apps = {
+      getRepoInstallation: async () => {
+        if (installationError) throw installationError
+        return { data: { id: 42 } }
+      },
+    }
   },
 }))
 mock.module("jose", () => ({
@@ -38,6 +50,8 @@ beforeEach(() => {
   tokenRequests.length = 0
   writable = true
   subject = "repo:fixture/allowed:ref:refs/heads/main"
+  repositoryError = undefined
+  installationError = undefined
 })
 
 function fixture() {
@@ -46,6 +60,7 @@ function fixture() {
   const pages: { prefix: string; cursor?: string }[] = []
   let transaction = Promise.resolve()
   let failDelete = false
+  const sockets: { send(message: string): void }[] = []
   const storage = {
     async get(key: string) {
       return records.get(key)
@@ -75,7 +90,7 @@ function fixture() {
     },
   }
   const instance = new SyncServer(
-    { storage, getWebSockets: () => [] } as unknown as DurableObjectState,
+    { storage, getWebSockets: () => sockets } as unknown as DurableObjectState,
     {
       Bucket: {
         async put(key: string, value: string) {
@@ -104,6 +119,7 @@ function fixture() {
     records,
     objects,
     pages,
+    sockets,
     instance,
     get(route: string) {
       return app.request(route, undefined, env)
@@ -197,6 +213,16 @@ test("GitHub PAT token is restricted to the repository whose write permission wa
   expect(tokenRequests).toHaveLength(0)
 })
 
+test("GitHub PAT exchange does not expose non-Error values thrown by upstream", async () => {
+  repositoryError = { message: "upstream failed", response: { token: "sensitive" } }
+  const response = await fixture().request("/exchange_github_app_token_with_pat", {
+    owner: "fixture",
+    repo: "allowed",
+  })
+  expect(response.status).toBe(401)
+  expect<unknown>(await response.json()).toEqual({ error: "GitHub token exchange failed" })
+})
+
 test("GitHub OIDC token is restricted to the verified subject repository", async () => {
   const cloud = fixture()
   expect((await cloud.request("/exchange_github_app_token", { owner: "untrusted", repo: "different" })).status).toBe(
@@ -226,6 +252,16 @@ test("GitHub installation lookup still returns the installation for a complete r
   expect(tokenRequests).toEqual([{ type: "app" }])
 })
 
+test("GitHub installation lookup uses the upstream status instead of matching error text", async () => {
+  installationError = Object.assign(new Error("Not Found while contacting gateway"), { status: 500 })
+  expect((await fixture().get("/get_github_app_installation?owner=fixture&repo=allowed")).status).toBe(500)
+
+  installationError = Object.assign(new Error("Repository is unavailable"), { status: 404 })
+  const missing = await fixture().get("/get_github_app_installation?owner=fixture&repo=allowed")
+  expect(missing.status).toBe(200)
+  expect<unknown>(await missing.json()).toEqual({})
+})
+
 test("share data preserves stored message fields and parts while excluding management records", async () => {
   const cloud = fixture()
   const sessionID = "ses_data_12345678"
@@ -241,4 +277,35 @@ test("share data preserves stored message fields and parts while excluding manag
   const response = await cloud.get("/share_data?id=12345678")
   expect(response.status).toBe(200)
   expect<unknown>(await response.json()).toEqual({ info, messages: { [message.id]: { ...message, parts: [part] } } })
+})
+
+test("share data is independent of part storage order and safely preserves special message IDs", async () => {
+  const cloud = fixture()
+  const sessionID = "ses_data_12345678"
+  const message = { id: "__proto__", sessionID, role: "assistant" }
+  const part = { id: "part_1", sessionID, messageID: message.id, type: "text", text: "Stored first" }
+  cloud.records.set(`session/part/${sessionID}/${message.id}/${part.id}`, part)
+  cloud.records.set(`session/message/${sessionID}/${message.id}`, message)
+
+  const response = await cloud.get("/share_data?id=12345678")
+  expect(response.status).toBe(200)
+  expect<unknown>(await response.json()).toEqual({ messages: { [message.id]: { ...message, parts: [part] } } })
+})
+
+test("a stale websocket does not fail a committed share sync or block healthy subscribers", async () => {
+  const cloud = fixture()
+  const sessionID = "ses_socket_12345678"
+  const owner = (await (await cloud.request("/share_create", { sessionID })).json()) as { secret: string }
+  const received: string[] = []
+  cloud.sockets.push(
+    { send: () => { throw new Error("socket closed") } },
+    { send: (message) => received.push(message) },
+  )
+  const key = `session/info/${sessionID}`
+  const content = { id: sessionID, title: "Committed" }
+
+  const response = await cloud.request("/share_sync", { sessionID, secret: owner.secret, key, content })
+  expect(response.status).toBe(200)
+  expect(cloud.objects.get(`share/${key}.json`)).toBe(JSON.stringify(content))
+  expect(received).toEqual([JSON.stringify({ key, content })])
 })

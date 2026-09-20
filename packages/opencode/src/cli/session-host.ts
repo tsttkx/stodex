@@ -30,6 +30,7 @@ const Secret = Schema.Struct({ hostID: Schema.String, password: Schema.String })
 const decodeRegistration = Schema.decodeUnknownOption(Registration)
 const decodeSecret = Schema.decodeUnknownOption(Secret)
 const ClientLease = Schema.Struct({ hostID: Schema.String, clientID: Schema.String, expiresAt: Schema.Number })
+const idleRetentionMs = 5 * 60_000
 
 export type Options = {
   stateDirectory?: string
@@ -96,6 +97,7 @@ const failure = (cause: unknown) =>
 /** One authenticated process per complete Session ID. This owns processes, never model execution. */
 export function manager(options: Options = {}): AgentHost.Interface & {
   collectIdle: (sessionID: SessionSchema.ID, now?: number) => Effect.Effect<boolean, AgentHost.Error>
+  stopIfUnattached: (sessionID: SessionSchema.ID, hostID: string) => Effect.Effect<void, AgentHost.Error>
 } {
   const idle = new Map<SessionSchema.ID, Idle>()
   const locked = <A>(sessionID: SessionSchema.ID, operation: () => Promise<A>) =>
@@ -214,6 +216,29 @@ export function manager(options: Options = {}): AgentHost.Interface & {
           }),
         ),
       ),
+    stopIfUnattached: (sessionID, hostID) =>
+      locked(sessionID, async () => {
+        const record = await read(sessionID, options)
+        if (!record || record.hostID !== hostID || record.background) return
+        const live = await connection(record, options)
+        if (!live && alive(record.pid)) throw new Error("The Session host is alive but unavailable; retry closing it")
+        if (!live || (await attachment(sessionID, options)).attached) return
+        // Attachment admission uses this same lock. Once closing is persisted,
+        // a new renderer cannot attach between this check and runtime settlement.
+        await write(files(sessionID, options).registration, { ...record, closing: true })
+        return { record, live }
+      }).pipe(
+        Effect.flatMap((target) =>
+          Effect.tryPromise({
+            try: async () => {
+              if (!target) return
+              await stopHost(target.record, target.live, options)
+              idle.delete(sessionID)
+            },
+            catch: failure,
+          }),
+        ),
+      ),
     collectIdle: (sessionID, now = Date.now()) =>
       locked(sessionID, async () => {
         const record = await read(sessionID, options)
@@ -238,7 +263,7 @@ export function manager(options: Options = {}): AgentHost.Interface & {
           eligible: !lease.attached && !info.pinned && info.status !== "working" && info.status !== "needs_input",
         })
         idle.set(sessionID, state)
-        if (state.elapsed < 3_600_000) return
+        if (state.elapsed < idleRetentionMs) return
         await write(files(sessionID, options).registration, { ...record, closing: true })
         return { record, live }
       }).pipe(
@@ -326,12 +351,14 @@ function alive(pid: number) {
 }
 
 /** A renderer owns this lease; ensuring or retaining a host does not attach a terminal. */
-export async function attach(sessionID: SessionSchema.ID, options: Options = {}) {
+export async function attach(sessionID: SessionSchema.ID, options: Options = {}, expectedHostID?: string) {
   await using lock = await Flock.acquire(`agent-host:${sessionID}`, {
     dir: path.join(directory(options), "locks"),
     timeoutMs: 70_000,
   })
   const record = await read(sessionID, options)
+  if (expectedHostID && record?.hostID !== expectedHostID)
+    throw new Error("The Session host changed before terminal attachment; retry connecting")
   if (!record || !(await connection(record, options))) throw new Error("Session host is unavailable")
   if (record.closing) throw new Error("The Session host is closing")
   const clients = path.join(files(sessionID, options).root, `${sessionID}.clients`)

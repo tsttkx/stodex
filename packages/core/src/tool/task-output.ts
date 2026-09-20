@@ -6,6 +6,7 @@ import { BackgroundJob } from "../background-job"
 import { Database } from "../database/database"
 import { makeLocationNode } from "../effect/app-node"
 import { SessionAgentTask } from "../session/agent-task"
+import { SessionSchema } from "../session/schema"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -46,7 +47,7 @@ const layer = Layer.effectDiscard(
     yield* tools
       .register({
         [name]: Tool.make({
-          description: "Retrieve the result of a background Task. Use block=true to wait for completion.",
+          description: "Retrieve the result of a background Task using its task ID or ordinary agent ID. Use block=true to wait for completion.",
           searchHint: "read subagent task output",
           input: Input,
           output: Output,
@@ -64,9 +65,16 @@ const layer = Layer.effectDiscard(
           },
           execute: (input, context) =>
             Effect.gen(function* () {
-              const current = yield* jobs.get(input.task_id)
+              const direct = yield* jobs.get(input.task_id)
+              const saved = direct
+                ? undefined
+                : (yield* SessionAgentTask.get(database.db, input.task_id)) ??
+                  (Schema.is(SessionSchema.ID)(input.task_id)
+                    ? yield* SessionAgentTask.latest(database.db, input.task_id)
+                    : undefined)
+              const taskID = saved?.source.parentSessionID === context.sessionID ? saved.taskID : input.task_id
+              const current = direct ?? (taskID === input.task_id ? undefined : yield* jobs.get(taskID))
               if (!current) {
-                const saved = yield* SessionAgentTask.get(database.db, input.task_id)
                 if (!saved || saved.source.parentSessionID !== context.sessionID)
                   return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
                 const ready = saved.outcome !== undefined
@@ -76,7 +84,7 @@ const layer = Layer.effectDiscard(
                     .filter(Boolean).join("\n") || undefined
                   : saved.deliveryError ?? `No live execution owner in this process; saved Task state is ${saved.state}. TaskOutput does not resume work.`
                 if (!ready && (input.block ?? true))
-                  return yield* Effect.fail(new ToolFailure({ message: `Task ${input.task_id} remains unsettled: ${error}` }))
+                  return yield* Effect.fail(new ToolFailure({ message: `Task ${saved.taskID} remains unsettled: ${error}` }))
                 const receipt = (yield* SessionAgentTask.inputs(database.db, saved.taskID))
                   .find((receipt) => receipt.inputID === saved.inputID)
                 return {
@@ -100,7 +108,7 @@ const layer = Layer.effectDiscard(
               const block = input.block ?? true
               const retried =
                 block && current.status === "running" && current.settlement?.state === "failed"
-                  ? yield* jobs.retrySettlement(input.task_id) : undefined
+                  ? yield* jobs.retrySettlement(current.id) : undefined
               const observed = retried ?? current
               const waited =
                 block && observed.status === "running"
@@ -109,7 +117,7 @@ const layer = Layer.effectDiscard(
                         yield* context.onProgress({
                           structured: {
                             type: "waiting_for_task",
-                            taskDescription: current.title ?? input.task_id,
+                            taskDescription: current.title ?? current.id,
                             taskType:
                               current.type === "bash" || current.type === "monitor"
                                 ? "local_bash"
@@ -119,10 +127,10 @@ const layer = Layer.effectDiscard(
                           },
                           content: [],
                         })
-                      return yield* jobs.wait({ id: input.task_id, timeout: input.timeout ?? 30_000 })
+                      return yield* jobs.wait({ id: current.id, timeout: input.timeout ?? 30_000 })
                     })
                   : undefined
-              const result = waited?.info ?? (yield* jobs.get(input.task_id))
+              const result = waited?.info ?? (yield* jobs.get(current.id))
               if (!result) return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
               const resultOwner = result.metadata?.sessionID ?? result.metadata?.parentSessionId
               if (typeof resultOwner !== "string" || resultOwner !== context.sessionID)

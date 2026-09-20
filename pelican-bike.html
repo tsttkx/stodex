@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pelican Day Ride</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+    body { background: #bde9ec; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #254d4c; }
+    canvas { display: block; width: 100%; height: 100%; }
+    header { position: absolute; top: max(30px, env(safe-area-inset-top)); left: 6%; pointer-events: none; }
+    .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0; opacity: .7; }
+    h1 { font-size: 30px; font-weight: 600; margin: 8px 0; letter-spacing: 0; }
+    .weather { position: absolute; right: 6%; top: 38px; display: flex; gap: 10px; align-items: center; font-size: 14px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #ecae35; transition: background 1s; }
+    .track { position: absolute; top: 29px; right: 0; height: 2px; width: 64px; background: #254d4c20; }
+    .progress { width: 100%; height: 100%; background: #254d4c80; transform-origin: left; }
+    footer { position: absolute; bottom: max(24px, env(safe-area-inset-bottom)); left: 6%; font-size: 11px; opacity: .6; pointer-events: none; }
+    @media (max-width: 540px) { h1 { font-size: 24px; } header { top: 28px; } .weather { top: 33px; } }
+  </style>
+</head>
+<body>
+  <canvas id="scene" role="img" aria-label="A pelican riding a bicycle by the sea in changing daytime weather"></canvas>
+  <header><div class="eyebrow">A LITTLE SEASIDE JOURNEY</div><h1>Pelican Day Ride</h1></header>
+  <div class="weather"><span class="dot"></span><span id="weather" aria-live="polite">&#26228;&#22825;</span><div class="track"><div class="progress"></div></div></div>
+  <footer>COASTAL ROUTE &nbsp; / &nbsp; DAYTIME</footer>
+  <script>
+    'use strict';
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d');
+    const label = document.getElementById('weather');
+    const dot = document.querySelector('.dot');
+    const progress = document.querySelector('.progress');
+    const states = [
+      { name: '\u6674\u5929', sky: '#bde9ec', sea: '#69c4c4', hill: '#91b9a0', grass: '#a8c788', cloud: '#ffffff', road: '#e6e5d7' },
+      { name: '\u9634\u5929', sky: '#c7d6dc', sea: '#83aeb7', hill: '#8da69a', grass: '#a3b595', cloud: '#edf0f0', road: '#d5d9d4' },
+      { name: '\u96e8\u5929', sky: '#a7bdc8', sea: '#739daa', hill: '#819b92', grass: '#91a68b', cloud: '#cbd6dc', road: '#bccbd0' }
+    ];
+    const viewport = { width: 0, height: 0, ratio: 1 };
+    const timing = { start: performance.now(), index: -1 };
+    function resize() {
+      viewport.width = innerWidth;
+      viewport.height = innerHeight;
+      viewport.ratio = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(innerWidth * viewport.ratio);
+      canvas.height = Math.round(innerHeight * viewport.ratio);
+    }
+    addEventListener('resize', resize);
+    resize();
+    function mix(a, b, amount) {
+      const left = parseInt(a.slice(1), 16);
+      const right = parseInt(b.slice(1), 16);
+      return `rgb(${[16, 8, 0].map(shift => Math.round(((left >> shift) & 255) * (1 - amount) + ((right >> shift) & 255) * amount)).join(',')})`;
+    }
+    function ellipse(x, y, rx, ry, color) {
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
+    }
+    function path(points, color, width) {
+      ctx.beginPath(); ctx.moveTo(points[0][0], points[0][1]);
+      points.slice(1).forEach(point => ctx.lineTo(point[0], point[1]));
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+    }
+    function shape(draw, fill, stroke, width = 2) {
+      ctx.beginPath(); draw(); ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
+    }
+    function cloud(x, y, scale, color) {
+      ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
+      shape(() => { ctx.moveTo(-76, 15); ctx.bezierCurveTo(-96, -12, -66, -34, -43, -25); ctx.bezierCurveTo(-35, -75, 26, -77, 40, -35); ctx.bezierCurveTo(78, -43, 100, -10, 77, 15); }, color);
+      ctx.restore();
+    }
+    function wheel(x, y, angle) {
+      ellipse(x, y, 67, 67, '#284c50'); ellipse(x, y, 59, 59, '#e8eddf'); ellipse(x, y, 54, 54, '#a9c2bd');
+      ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
+      Array.from({ length: 12 }, (_, i) => {
+        const a = i * Math.PI / 6;
+        path([[0, 0], [Math.cos(a) * 54, Math.sin(a) * 54]], '#eaf0e8', 2);
+      });
+      ctx.restore(); ellipse(x, y, 7, 7, '#36595c');
+      ctx.beginPath(); ctx.arc(x, y, 71, Math.PI * 1.08, Math.PI * 1.92); ctx.strokeStyle = '#f5b55b'; ctx.lineWidth = 5; ctx.stroke();
+    }
+    function rider(t, scale, x, y) {
+      const angle = t * 4.4;
+      const pedal = { x: 18 + Math.cos(angle) * 25, y: 7 + Math.sin(angle) * 25 };
+      const back = { x: 18 - Math.cos(angle) * 25, y: 7 - Math.sin(angle) * 25 };
+      ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
+      ellipse(0, 98, 196, 13, '#365a541c');
+      wheel(-112, 25, angle); wheel(132, 25, angle);
+      path([[-29, -83], [-35, -32], [back.x, back.y]], '#bf893a', 12);
+      path([[back.x - 12, back.y + 3], [back.x + 13, back.y + 3]], '#334f51', 5);
+      path([[-112, 25], [-54, -69], [18, 25], [-112, 25]], '#da6550', 9);
+      path([[-54, -69], [102, -69], [18, 25]], '#ed8063', 9);
+      path([[102, -88], [132, 25]], '#da6550', 9);
+      path([[-54, -69], [-60, -91]], '#345457', 6);
+      path([[-82, -93], [-39, -93]], '#284c50', 10);
+      path([[102, -87], [96, -111], [120, -120], [141, -118]], '#35595c', 6);
+      path([[132, -118], [144, -117]], '#dd7054', 9);
+      ellipse(18, 25, 19, 19, '#e8ede4'); ellipse(18, 25, 12, 12, '#698481');
+      path([[18, 25], [pedal.x, pedal.y]], '#385b5e', 5);
+      const bounce = Math.sin(angle * 2) * 2.5;
+      ctx.save(); ctx.translate(0, bounce);
+      shape(() => { ctx.moveTo(-83, -148); ctx.lineTo(-138, -169); ctx.lineTo(-118, -140); ctx.lineTo(-146, -142); ctx.quadraticCurveTo(-112, -107, -79, -112); }, '#fffaf0', '#d1dcd5');
+      shape(() => { ctx.moveTo(-99, -166); ctx.bezierCurveTo(-59, -211, 19, -195, 37, -152); ctx.bezierCurveTo(53, -110, 13, -88, -42, -91); ctx.bezierCurveTo(-83, -90, -116, -121, -99, -166); }, '#fffdf1', '#d0dbd5');
+      shape(() => { ctx.moveTo(9, -140); ctx.bezierCurveTo(57, -165, 7, -222, 34, -267); ctx.bezierCurveTo(47, -291, 81, -280, 80, -258); ctx.bezierCurveTo(66, -225, 61, -206, 74, -165); ctx.bezierCurveTo(84, -124, 47, -109, 13, -115); }, '#fffdf1', '#d0dbd5');
+      ellipse(63, -267, 32, 30, '#fffdf1');
+      shape(() => { ctx.moveTo(82, -270); ctx.lineTo(192, -251); ctx.bezierCurveTo(165, -245, 149, -221, 119, -220); ctx.bezierCurveTo(95, -221, 86, -242, 82, -270); }, '#f3bd61', '#d39d4f');
+      shape(() => { ctx.moveTo(81, -272); ctx.quadraticCurveTo(141, -277, 195, -252); ctx.lineTo(83, -254); }, '#f7d477', '#d39d4f');
+      path([[88, -254], [183, -252]], '#b7803d', 1.4);
+      ellipse(70, -275, 4.5, 5.5, '#294a4c'); ellipse(71, -277, 1.4, 1.4, '#ffffff');
+      path([[60, -287], [70, -290]], '#68827c', 2);
+      shape(() => { ctx.moveTo(22, -224); ctx.lineTo(63, -218); ctx.lineTo(65, -207); ctx.lineTo(23, -212); }, '#df705b');
+      shape(() => { ctx.moveTo(26, -219); ctx.bezierCurveTo(-4, -230, -15, -209 + Math.sin(t * 8) * 5, -46, -226); ctx.lineTo(-38, -209); ctx.bezierCurveTo(-8, -196, 9, -222, 26, -209); }, '#df705b');
+      shape(() => { ctx.moveTo(-69, -162); ctx.bezierCurveTo(-36, -174, -9, -148, 23, -131); ctx.quadraticCurveTo(47, -113, 104, -120); ctx.quadraticCurveTo(92, -101, 54, -105); ctx.bezierCurveTo(7, -102, -61, -107, -69, -162); }, '#e6ede4', '#c6d4ca');
+      path([[-51, -150], [-19, -132], [7, -122]], '#c4d3c8', 2);
+      ctx.restore();
+      path([[-28, -89 + bounce], [-13, -40], [pedal.x, pedal.y]], '#e1a13f', 12);
+      shape(() => { ctx.moveTo(pedal.x - 8, pedal.y - 3); ctx.lineTo(pedal.x + 21, pedal.y + 2); ctx.lineTo(pedal.x + 28, pedal.y + 10); ctx.lineTo(pedal.x - 9, pedal.y + 10); }, '#efb64d');
+      path([[pedal.x - 11, pedal.y + 12], [pedal.x + 17, pedal.y + 12]], '#345356', 5);
+      ctx.restore();
+    }
+    function frame(now) {
+      const t = (now - timing.start) / 1000;
+      const index = Math.floor(t / 5) % 3;
+      const phase = t % 5;
+      const blend = Math.min(phase / 1.1, 1);
+      const from = states[t < 5 ? 0 : (index + 2) % 3];
+      const to = states[index];
+      const rain = index === 2 ? blend : index === 0 && t >= 15 ? 1 - blend : 0;
+      const sun = index === 0 ? (t < 5 ? 1 : blend) : index === 1 ? 1 - blend : 0;
+      if (index !== timing.index) {
+        timing.index = index; label.textContent = to.name;
+        document.body.dataset.weather = ['sunny', 'cloudy', 'rainy'][index];
+        dot.style.background = ['#ecae35', '#849ca6', '#588fba'][index];
+      }
+      progress.style.transform = `scaleX(${1 - phase / 5})`;
+      const w = viewport.width;
+      const h = viewport.height;
+      const ground = h * .76;
+      ctx.setTransform(viewport.ratio, 0, 0, viewport.ratio, 0, 0);
+      ctx.fillStyle = mix(from.sky, to.sky, blend); ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = sun;
+      ellipse(w * .77, h * .24, 48, 48, '#fff2ae');
+      ctx.save(); ctx.translate(w * .77, h * .24); ctx.rotate(t * .04);
+      Array.from({ length: 12 }, (_, i) => {
+        const a = i * Math.PI / 6;
+        path([[Math.cos(a) * 61, Math.sin(a) * 61], [Math.cos(a) * 70, Math.sin(a) * 70]], '#fff1aa', 3);
+      }); ctx.restore(); ctx.globalAlpha = 1;
+      Array.from({ length: 6 }, (_, i) => {
+        const x = ((i * (w + 400) / 5 - t * (7 + i % 2 * 4) + 200) % (w + 400) + w + 400) % (w + 400) - 200;
+        cloud(x, h * (.22 + i % 3 * .072), .65 + i % 3 * .22, mix(from.cloud, to.cloud, blend));
+      });
+      shape(() => { ctx.moveTo(0, h * .57); ctx.bezierCurveTo(w * .18, h * .36, w * .23, h * .53, w * .43, h * .58); ctx.bezierCurveTo(w * .68, h * .43, w * .83, h * .43, w, h * .56); ctx.lineTo(w, h); ctx.lineTo(0, h); }, mix(from.hill, to.hill, blend));
+      ctx.fillStyle = mix(from.sea, to.sea, blend); ctx.fillRect(0, h * .58, w, h * .16);
+      Array.from({ length: 22 }, (_, i) => {
+        const x = ((i * 143 - t * 16) % (w + 120) + w + 120) % (w + 120) - 60;
+        path([[x, h * .59 + i % 5 * h * .023], [x + 22 + i % 3 * 18, h * .59 + i % 5 * h * .023]], '#d4eeea70', 2);
+      });
+      ctx.fillStyle = mix(from.grass, to.grass, blend); ctx.fillRect(0, h * .71, w, h * .29);
+      ctx.fillStyle = mix(from.road, to.road, blend); ctx.fillRect(0, ground, w, h * .16);
+      ctx.fillStyle = '#f5f1dc'; ctx.fillRect(0, ground, w, 3);
+      Array.from({ length: Math.ceil(w / 160) + 2 }, (_, i) => {
+        const x = i * 160 - t * 145 % 160;
+        path([[x, h * .877], [x + 62, h * .877]], '#ffffecaa', 3);
+      });
+      Array.from({ length: Math.ceil(w / 210) + 2 }, (_, i) => {
+        const x = i * 210 - t * 80 % 210;
+        path([[x, ground - 8], [x, ground - 39]], '#f6efe0', 5);
+        path([[x - 106, ground - 27], [x + 106, ground - 27]], '#f6efe0', 3);
+      });
+      if (rain > 0) {
+        ctx.globalAlpha = rain * .4;
+        Array.from({ length: 7 }, (_, i) => ellipse((i * 243 - t * 145 % 243), ground + 32 + i % 3 * 12, 43, 4, '#7eabb6'));
+        ctx.globalAlpha = 1;
+      }
+      const scale = Math.min(w / 530, h / 630, 1.45);
+      rider(t, scale, w * .49, ground + h * .077 - 92 * scale);
+      Array.from({ length: Math.ceil(w / 130) + 2 }, (_, i) => {
+        const x = i * 130 - t * 190 % 130;
+        const y = h * .96 + Math.sin(i * 4) * 8;
+        path([[x - 5, y], [x - 9, y - 9], [x, y], [x + 4, y - 13]], '#688f6877', 2);
+        if (i % 3 === 0) ellipse(x + 4, y - 14, 3, 3, '#f9edb2');
+      });
+      if (rain > 0) {
+        ctx.globalAlpha = rain;
+        Array.from({ length: Math.ceil(w * h / 5500) }, (_, i) => {
+          const x = ((i * 137.3 - t * 290) % (w + 80) + w + 80) % (w + 80) - 40;
+          const y = (i * 97.1 + t * 680) % (h + 40) - 20;
+          path([[x, y], [x - 7, y + 18]], '#e8f6fc99', 1.5);
+        });
+        ctx.globalAlpha = 1;
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

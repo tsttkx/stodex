@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { canReusePendingBlock, project, stream } from "./markdown-stream"
 
 describe("markdown stream", () => {
+  test.each(["```", "~~~"])("waits for the complete %s fence header before appending code", (fence) => {
+    const first = project(undefined, `${fence}type`, true)
+    const header = project(first, `${fence}typescript title=example`, true)
+    const body = project(header, `${header.text}\nconst value = 1`, true)
+    expect(header.blocks.at(-1)).toMatchObject({ mode: "code", language: "typescript", src: "" })
+    expect(body.blocks.at(-1)).toMatchObject({ mode: "code", language: "typescript", src: "const value = 1" })
+  })
+
   test("heals incomplete emphasis while streaming", () => {
     expect(stream("hello **world", true)).toEqual([{ raw: "hello **world", src: "hello **world**", mode: "live" }])
     expect(stream("say `code", true)).toEqual([{ raw: "say `code", src: "say `code`", mode: "live" }])

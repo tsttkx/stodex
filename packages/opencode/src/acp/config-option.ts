@@ -116,7 +116,7 @@ export function parseModelSelection(modelId: string, providers: readonly ConfigO
   const provider = providers.find((item) => modelId.startsWith(`${item.id}/`))
   if (provider) {
     const modelID = modelId.slice(provider.id.length + 1)
-    if (provider.models[modelID]) {
+    if (Object.hasOwn(provider.models, modelID)) {
       return { model: { providerID: provider.id, modelID } }
     }
 
@@ -124,7 +124,8 @@ export function parseModelSelection(modelId: string, providers: readonly ConfigO
     if (separator > -1) {
       const baseModelID = modelID.slice(0, separator)
       const variant = modelID.slice(separator + 1)
-      if (provider.models[baseModelID]?.variants?.[variant]) {
+      const variants = Object.hasOwn(provider.models, baseModelID) ? provider.models[baseModelID].variants : undefined
+      if (variants && Object.hasOwn(variants, variant)) {
         return { model: { providerID: provider.id, modelID: baseModelID }, variant }
       }
     }

@@ -148,13 +148,17 @@ export async function spawnLocalServer(
     })
 
     const ready = async () => {
-      while (true) {
+      while (!exited) {
         await new Promise((resolve) => setTimeout(resolve, 100))
-        if (await checkHealth(url, password)) {
+        if (exited) return gone
+        const available = await checkHealth(url, password)
+        if (exited) return gone
+        if (available) {
           healthy = true
           return
         }
       }
+      return gone
     }
 
     await Promise.race([ready(), gone])

@@ -31,6 +31,7 @@ test('ports object satisfies the minimal shape', () => {
       pendingAction: () => null,
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async () => {},

@@ -19,6 +19,7 @@ function mockPorts(): WorkflowPorts {
       pendingAction: () => null,
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async () => {},

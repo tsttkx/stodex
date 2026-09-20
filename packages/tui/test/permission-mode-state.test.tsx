@@ -18,10 +18,7 @@ test("auto mode sends session permissions and the CCB system prompt through the 
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
-      const body =
-        value.method === "GET" || value.method === "HEAD"
-          ? undefined
-          : ((await value.clone().json()) as Record<string, unknown>)
+      const body = value.body ? ((await value.clone().json()) as Record<string, unknown>) : undefined
       requests.push({ path: url.pathname, method: value.method, body })
       if (url.pathname === "/config/providers") return Response.json({ providers: [provider()], default: {} })
       if (url.pathname === "/agent") return Response.json([agent("general"), agent("plan")])
@@ -86,10 +83,7 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
     fetch: async (request) => {
       const value = request instanceof Request ? request : new Request(request)
       const url = new URL(value.url)
-      const body =
-        value.method === "GET" || value.method === "HEAD"
-          ? undefined
-          : ((await value.clone().json()) as Record<string, unknown>)
+      const body = value.body ? ((await value.clone().json()) as Record<string, unknown>) : undefined
       requests.push({ path: url.pathname, method: value.method, body })
       if (url.pathname === "/config/providers") return Response.json({ providers: [provider()], default: {} })
       if (url.pathname === "/agent") return Response.json([agent("general"), agent("plan")])

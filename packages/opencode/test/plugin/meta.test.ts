@@ -27,6 +27,32 @@ afterEach(() => {
 })
 
 describe("plugin.meta", () => {
+  for (const id of ["constructor", "__proto__", "toString"]) {
+    test(`persists a plugin whose ID is ${id}`, async () => {
+      await using tmp = await tmpdir()
+      process.env.OPENCODE_PLUGIN_META_FILE = path.join(tmp.path, "metadata.json")
+      const spec = pathToFileURL(path.join(tmp.path, "plugin.ts")).href
+      await Bun.write(path.join(tmp.path, "plugin.ts"), "export default {}")
+      expect((await PluginMeta.touch(spec, spec, id)).state).toBe("first")
+      expect((await PluginMeta.touch(spec, spec, id)).entry.load_count).toBe(2)
+      await PluginMeta.setTheme(id, "dark", { src: "source", dest: "destination" })
+      const saved = await PluginMeta.list()
+      expect(Object.hasOwn(saved, id)).toBe(true)
+      expect(saved[id].themes?.dark).toEqual({ src: "source", dest: "destination" })
+    })
+  }
+
+  for (const content of ["null", "[]", '"invalid"']) {
+    test(`recovers an invalid metadata container: ${content}`, async () => {
+      await using tmp = await tmpdir()
+      process.env.OPENCODE_PLUGIN_META_FILE = path.join(tmp.path, "metadata.json")
+      await Bun.write(process.env.OPENCODE_PLUGIN_META_FILE, content)
+      const spec = pathToFileURL(path.join(tmp.path, "plugin.ts")).href
+      expect((await PluginMeta.touch(spec, spec, "sample")).state).toBe("first")
+      expect((await PluginMeta.list()).sample.load_count).toBe(1)
+    })
+  }
+
   test("tracks file plugin loads and changes", async () => {
     await using tmp = await tmpdir<{ file: string }>({
       init: async (dir) => {

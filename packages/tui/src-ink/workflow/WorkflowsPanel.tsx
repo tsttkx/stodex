@@ -194,6 +194,12 @@ export function WorkflowPanel({
       onSaveOpenChange,
       onViewingRunChange: viewingRunChanged,
       loadHistory: actions.loadWorkflowHistory,
+      relaunch: async (runId, mode) => {
+        const workflow = workflows.find((item) => item.id === runId)
+        if (!workflow || workflow.kind !== "dynamic" || !sessionID)
+          throw new Error("Dynamic Workflow was not found in this session")
+        return actions.relaunchDynamicWorkflow({ runId, sessionID, mode })
+      },
       save: {
         paths: actions.getWorkflowSavePaths,
         write: async (input) => {
@@ -227,7 +233,12 @@ export function WorkflowPanel({
           })
           return true
         }
-        await actions.dynamicWorkflowControl({ action: "kill_agent", runId, agentId })
+        const controlAgentID = dynamicControlAgentID(workflow, sessionId, agentId)
+        if (controlAgentID === undefined) {
+          if (!sessionId) throw new Error("This Dynamic Agent has no controllable identity")
+          return actions.abortSession(sessionId)
+        }
+        await actions.dynamicWorkflowControl({ action: "kill_agent", runId, agentId: controlAgentID })
         return true
       },
       restartAgent: async (runId, agentId, sessionId) => {
@@ -244,7 +255,9 @@ export function WorkflowPanel({
           })
           return
         }
-        await actions.dynamicWorkflowControl({ action: "restart_agent", runId, agentId })
+        const controlAgentID = dynamicControlAgentID(workflow, sessionId, agentId)
+        if (controlAgentID === undefined) throw new Error("This Dynamic Agent has no restartable identity")
+        await actions.dynamicWorkflowControl({ action: "restart_agent", runId, agentId: controlAgentID })
       },
       pause: async (run) => {
         const workflow = workflows.find((item) => item.id === run.runId)
@@ -274,6 +287,7 @@ export function WorkflowPanel({
       reservedCommandNames,
       workflows,
       selectedWorkflowID,
+      sessionID,
     ],
   )
   return <WorkflowsPanel onDone={onDone} adapter={workflowAdapter} availableRows={terminal.rows - 2} />
@@ -667,7 +681,13 @@ function dynamicAgent(
           : "failed"
   return {
     id: String(agent.id),
-    label: agent.label ?? (session ? sessionLabel(session.title) : undefined) ?? `Agent ${agent.id + 1}`,
+    label:
+      agent.label ??
+      agent.agentType ??
+      session?.agent ??
+      (session ? roleFromTitle(session.title) : undefined) ??
+      (session ? sessionLabel(session.title) : undefined) ??
+      `Agent ${agent.id + 1}`,
     role: agent.agentType ?? session?.agent ?? roleFromTitle(session?.title ?? "") ?? "general",
     status,
     state: status,
@@ -688,9 +708,14 @@ function dynamicSessionAgent(
 ): WorkflowAgent {
   const metrics = sessionMetrics(session.id, messages)
   const status = isSessionRunning(sessionStatus[session.id]) ? "running" : "completed"
+  const metadata = session.metadata?.dynamicWorkflow
+  const agentID = isRecord(metadata) && typeof metadata.agentID === "number" &&
+    Number.isSafeInteger(metadata.agentID) && metadata.agentID >= 0
+    ? metadata.agentID
+    : undefined
   return {
-    id: session.id,
-    label: sessionLabel(session.title) || `Agent ${index + 1}`,
+    id: agentID === undefined ? session.id : String(agentID),
+    label: session.agent ?? roleFromTitle(session.title) ?? (sessionLabel(session.title) || `Agent ${index + 1}`),
     role: session.agent ?? roleFromTitle(session.title) ?? "general",
     status,
     state: status,
@@ -759,6 +784,14 @@ function stopWorkflow(workflow: WorkflowItem | undefined, actions: ReturnType<ty
   if (workflow.kind === "static")
     return actions.coordinatorControl({ action: "cancel_execution", executionID: workflow.id })
   return actions.dynamicWorkflowControl({ action: "kill", runId: workflow.id })
+}
+
+function dynamicControlAgentID(workflow: WorkflowItem, sessionId: string | undefined, fallback: number) {
+  const id = (sessionId ? workflow.agents.find((agent) => agent.sessionId === sessionId)?.id : undefined) ??
+    String(fallback)
+  if (id === undefined || !/^\d+$/.test(id)) return
+  const value = Number(id)
+  return Number.isSafeInteger(value) ? value : undefined
 }
 
 function dynamicStatus(status: DynamicWorkflowRun["status"]): WorkflowStatus {

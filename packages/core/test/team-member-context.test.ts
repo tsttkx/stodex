@@ -255,6 +255,32 @@ test("Team members start with isolated context and use override, definition, the
     }),
   ))
 
+test("internal maintenance forks never register as Team members", () =>
+  fixture((ctx) => Effect.gen(function* () {
+    yield* ctx.create()
+    for (const querySource of ["side_question", "extract_memories", "session_memory", "auto_dream"] as const) {
+      const child = yield* ctx.prepare({ querySource, forkLabel: querySource, teamMemberName: undefined })
+      expect(yield* ctx.teams.findBySession(child.session.id)).toBeUndefined()
+      expect((yield* ctx.store.forkTranscript(child.session.id))?.querySource).toBe(querySource)
+      yield* child.cleanup
+    }
+    expect((yield* ctx.teams.findBySession(ctx.parent.id))?.members).toHaveLength(1)
+  })),
+)
+
+test("unnamed teammates use their role instead of a Session ID", () =>
+  fixture((ctx) => Effect.gen(function* () {
+    yield* ctx.create()
+    const first = yield* ctx.prepare({ teamMember: true, teamMemberName: undefined })
+    const second = yield* ctx.prepare({ teamMember: true, teamMemberName: undefined })
+    const team = yield* ctx.teams.findBySession(first.session.id)
+    expect(team?.members.find(member => member.sessionID === first.session.id)?.name).toBe("specialist")
+    expect(team?.members.find(member => member.sessionID === second.session.id)?.name).toBe("specialist-2")
+    yield* first.cleanup
+    yield* second.cleanup
+  })),
+)
+
 test("non-Team forks retain inherited context and model", () =>
   fixture((ctx) =>
     Effect.gen(function* () {

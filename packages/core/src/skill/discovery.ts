@@ -19,6 +19,8 @@ function isSafeSegment(value: string) {
     value !== ".." &&
     !value.includes("/") &&
     !value.includes("\\") &&
+    !value.includes(":") &&
+    !/[. ]$/.test(value) &&
     !value.includes("\0")
   )
 }
@@ -36,15 +38,7 @@ function isSafeRelativePath(value: string) {
     !path.win32.isAbsolute(value) &&
     segments.every((segment) => {
       try {
-        const decoded = decodeURIComponent(segment)
-        return (
-          decoded.length > 0 &&
-          decoded !== "." &&
-          decoded !== ".." &&
-          !decoded.includes("/") &&
-          !decoded.includes("\\") &&
-          !decoded.includes("\0")
-        )
+        return isSafeSegment(decodeURIComponent(segment))
       } catch {
         return false
       }

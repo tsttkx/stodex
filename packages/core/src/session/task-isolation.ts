@@ -90,7 +90,9 @@ export const make = Effect.gen(function* () {
           name.split("/").some((part) => !/^[a-zA-Z0-9._-]+$/.test(part) || part === "." || part === ".."))
       )
         return yield* new TaskExecutionError({ message: "Invalid worktree name" })
-      const source = yield* git.repo.discover(input.parent.location.directory)
+      // A retained checkout is already the Session's current location on resume.
+      // Validate it against its saved source, not against itself.
+      const source = yield* git.repo.discover(saved?.origin.directory ?? input.parent.location.directory)
       const target = input.session
         ? AbsolutePath.make(
             input.session.path
@@ -259,7 +261,10 @@ export const make = Effect.gen(function* () {
           const backgroundTaskIDs = Option.isSome(available.jobs)
             ? (yield* available.jobs.value.list())
                 .filter(
-                  (job) => job.type === "bash" && job.status === "running" && job.metadata?.sessionID === input.childID,
+                  (job) =>
+                    (job.type === "bash" || job.type === "monitor") &&
+                    job.status === "running" &&
+                    job.metadata?.sessionID === input.childID,
                 )
                 .map((job) => job.id)
             : []

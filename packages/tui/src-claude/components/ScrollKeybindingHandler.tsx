@@ -31,6 +31,9 @@ type Props = {
    *  task:background/kill-agents (none are mounted, or they mount after
    *  this component so stopImmediatePropagation wins). */
   isModal?: boolean
+  /** Leaves wheel scrolling active while allowing a nested panel to own
+   * page, home, and end navigation. */
+  wheelOnly?: boolean
 }
 
 // Terminals send one SGR wheel event per intended row (verified in Ghostty
@@ -386,6 +389,7 @@ export function ScrollKeybindingHandler({
   isActive,
   onScroll,
   isModal = false,
+  wheelOnly = false,
 }: Props): React.ReactNode {
   const selection = useSelection()
   const { addNotification } = useNotifications()
@@ -431,6 +435,7 @@ export function ScrollKeybindingHandler({
   useKeybindings(
     {
       'scroll:pageUp': () => {
+        if (wheelOnly) return false
         const s = scrollRef.current
         if (!s) return
         const d = -Math.max(1, Math.floor(s.getViewportHeight() / 2))
@@ -438,6 +443,7 @@ export function ScrollKeybindingHandler({
         onScroll?.(sticky, s)
       },
       'scroll:pageDown': () => {
+        if (wheelOnly) return false
         const s = scrollRef.current
         if (!s) return
         const d = Math.max(1, Math.floor(s.getViewportHeight() / 2))
@@ -464,12 +470,14 @@ export function ScrollKeybindingHandler({
         onScroll?.(reachedBottom, s)
       },
       'scroll:top': () => {
+        if (wheelOnly) return false
         const s = scrollRef.current
         if (!s) return
         s.scrollTo(0)
         onScroll?.(false, s)
       },
       'scroll:bottom': () => {
+        if (wheelOnly) return false
         const s = scrollRef.current
         if (!s) return
         const max = Math.max(0, s.getScrollHeight() - s.getViewportHeight())
@@ -517,7 +525,7 @@ export function ScrollKeybindingHandler({
         onScroll?.(sticky, s)
       },
     },
-    { context: 'Scroll', isActive },
+    { context: 'Scroll', isActive: isActive && !wheelOnly },
   )
 
   // Modal pager keys — transcript mode only. less/tmux copy-mode lineage:
@@ -545,7 +553,7 @@ export function ScrollKeybindingHandler({
       onScroll?.(sticky, s)
       event.stopImmediatePropagation()
     },
-    { isActive: isActive && isModal },
+    { isActive: isActive && isModal && !wheelOnly },
   )
 
   // Esc clears selection; any other keystroke also clears it (matches

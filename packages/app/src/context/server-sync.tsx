@@ -134,7 +134,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     project: [],
     provider_auth: {},
     get path() {
-      const EMPTY = { state: "", config: "", worktree: "", directory: "", home: "" }
+      const EMPTY = { state: "", config: "", data: "", plans: "", worktree: "", directory: "", home: "" }
       if (pathQuery.isLoading) return EMPTY
       return pathQuery.data ?? EMPTY
     },

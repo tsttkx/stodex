@@ -1,4 +1,5 @@
 import type { ProgressEvent } from "@opencode-ai/workflow-engine"
+import { Option, Schema } from "effect"
 import { mkdir, readdir, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowProgressStore, DynamicWorkflowRunProgress } from "./progress"
@@ -7,6 +8,43 @@ const SCHEMA_VERSION = 1
 const STATE_FILE = "state.json"
 const STATE_TEMP = "state.json.tmp"
 const KEEP_MAX_RUNS = 50
+const writes = new Map<string, Promise<void>>()
+const StateFile = Schema.Struct({
+  schemaVersion: Schema.Literal(SCHEMA_VERSION),
+  run: Schema.Struct({
+    runId: Schema.String,
+    hostSessionID: Schema.optional(Schema.String),
+    workflowName: Schema.String,
+    status: Schema.Literals(["running", "completed", "failed", "killed"]),
+    paused: Schema.optional(Schema.Boolean),
+    phases: Schema.Array(Schema.Struct({
+      title: Schema.String,
+      status: Schema.Literals(["running", "done"]),
+    })),
+    declaredPhases: Schema.Array(Schema.String),
+    currentPhase: Schema.NullOr(Schema.String),
+    agents: Schema.Array(Schema.Struct({
+      id: Schema.Number,
+      label: Schema.optional(Schema.String),
+      phase: Schema.optional(Schema.String),
+      agentType: Schema.optional(Schema.String),
+      status: Schema.Literals(["running", "done"]),
+      resultKind: Schema.optional(Schema.String),
+      outputShape: Schema.optional(Schema.Literals(["text", "object"])),
+      model: Schema.optional(Schema.String),
+      tokenCount: Schema.optional(Schema.Number),
+      toolCount: Schema.optional(Schema.Number),
+      sessionId: Schema.optional(Schema.String),
+    })),
+    agentCount: Schema.Number,
+    returnValue: Schema.optional(Schema.Unknown),
+    error: Schema.optional(Schema.String),
+    startedAt: Schema.Number,
+    description: Schema.optional(Schema.String),
+    updatedAt: Schema.Number,
+  }),
+})
+const decodeStateFile = Schema.decodeUnknownOption(StateFile)
 
 export function dynamicWorkflowRunsDirectory(directory: string) {
   return path.join(directory, ".stodex", "workflow-runs")
@@ -16,17 +54,31 @@ export async function writeDynamicWorkflowRun(directory: string, run: DynamicWor
   const runDirectory = path.join(dynamicWorkflowRunsDirectory(directory), run.runId)
   const target = path.join(runDirectory, STATE_FILE)
   const temporary = path.join(runDirectory, STATE_TEMP)
-  await mkdir(runDirectory, { recursive: true })
-  await Bun.write(temporary, JSON.stringify({ schemaVersion: SCHEMA_VERSION, run }))
-  await rename(temporary, target)
+  const pending = (writes.get(target) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(async () => {
+      await mkdir(runDirectory, { recursive: true })
+      await Bun.write(temporary, JSON.stringify({ schemaVersion: SCHEMA_VERSION, run }))
+      await rename(temporary, target)
+    })
+  writes.set(target, pending)
+  await pending.finally(() => {
+    if (writes.get(target) === pending) writes.delete(target)
+  })
 }
 
 export async function readDynamicWorkflowRun(directory: string, runId: string) {
   const file = Bun.file(path.join(dynamicWorkflowRunsDirectory(directory), runId, STATE_FILE))
   if (!(await file.exists())) return
   const parsed = await file.json().catch(() => undefined)
-  if (!isStateFile(parsed)) return
-  return parsed.run
+  const decoded = decodeStateFile(parsed)
+  if (Option.isNone(decoded) || decoded.value.run.runId !== runId) return
+  return {
+    ...decoded.value.run,
+    phases: decoded.value.run.phases.map((phase) => ({ ...phase })),
+    declaredPhases: [...decoded.value.run.declaredPhases],
+    agents: decoded.value.run.agents.map((agent) => ({ ...agent })),
+  }
 }
 
 export async function listPersistedDynamicWorkflowRuns(directory: string, limit = KEEP_MAX_RUNS) {
@@ -72,23 +124,13 @@ export function persistDynamicWorkflowRuns(
   isRunning?: (runId: string) => boolean,
 ) {
   return bus.subscribe((event: ProgressEvent) => {
-    if (event.type !== "run_done") return
+    if (event.type === "log" || event.type === "agent_progress") return
     const run = store.get(event.runId)
     if (!run) return
     void writeDynamicWorkflowRun(directory, run)
-      .then(() => cleanupDynamicWorkflowRuns(directory, KEEP_MAX_RUNS, isRunning))
+      .then(() => {
+        if (event.type === "run_done") return cleanupDynamicWorkflowRuns(directory, KEEP_MAX_RUNS, isRunning)
+      })
       .catch(() => undefined)
   })
-}
-
-function isStateFile(value: unknown): value is { schemaVersion: 1; run: DynamicWorkflowRunProgress } {
-  if (typeof value !== "object" || value === null) return false
-  if (!("schemaVersion" in value) || value.schemaVersion !== SCHEMA_VERSION) return false
-  if (!("run" in value) || typeof value.run !== "object" || value.run === null) return false
-  return (
-    "runId" in value.run &&
-    typeof value.run.runId === "string" &&
-    "status" in value.run &&
-    typeof value.run.status === "string"
-  )
 }

@@ -14,18 +14,93 @@ import type {
   ProgressEvent,
 } from '../types.js'
 
-test('queued calls cannot exceed the shared total agent cap', async () => {
+test.each([1, 16])('queued calls respect the 1000 agent cap at concurrency %i', async (maxConcurrency) => {
   const calls: string[] = []
-  const { hooks, ctx } = buildCtx({ maxConcurrency: 1, runner: async (params) => {
+  const { hooks, ctx } = buildCtx({ maxConcurrency, runner: async (params) => {
     calls.push(params.prompt)
     return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
   } })
-  const results = await Promise.allSettled(Array.from({ length: 140 }, (_, index) => hooks.agent(String(index))))
-  expect(calls).toHaveLength(128)
-  expect(ctx.resources.agentCountBox.value).toBe(128)
-  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(128)
+  const results = await Promise.allSettled(Array.from({ length: 1012 }, (_, index) => hooks.agent(String(index))))
+  expect(calls).toHaveLength(1000)
+  expect(ctx.resources.agentCountBox.value).toBe(1000)
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1000)
   expect(results.filter((result) => result.status === 'rejected')).toHaveLength(12)
+  expect(results.filter((result) => result.status === 'rejected').every((result) =>
+    result.reason instanceof WorkflowError && result.reason.message.includes('total agent cap (1000)'),
+  )).toBe(true)
   expect(ctx.resources.pendingOperations.size).toBe(0)
+})
+
+test('resumed journal entries share the total cap with queued live agents', async () => {
+  const calls: string[] = []
+  const { hooks, ctx } = buildCtx({
+    maxConcurrency: 16,
+    journal: Array.from({ length: 999 }, (_, seq) => ({
+      key: agentCallKey(String(seq), { prompt: String(seq) }),
+      seq,
+      result: { kind: 'ok', output: String(seq), usage: { outputTokens: 1 } },
+    })),
+    runner: async (params) => {
+      calls.push(params.prompt)
+      return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
+    },
+  })
+  const results = await Promise.allSettled(Array.from({ length: 1001 }, (_, index) => hooks.agent(String(index))))
+  expect(calls).toEqual(['999'])
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1000)
+  expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
+  expect(ctx.resources.agentCountBox.value).toBe(1000)
+  expect(ctx.resources.budget.spent()).toBe(1000)
+  expect(ctx.resources.pendingOperations.size).toBe(0)
+})
+
+test.each([0, 500, 999])('retrying cached failure %i preserves the 1000 agent run cap', async (failedIndex) => {
+  const calls: string[] = []
+  const { hooks, ctx } = buildCtx({
+    maxConcurrency: 16,
+    journal: Array.from({ length: 1000 }, (_, seq) => ({
+      key: agentCallKey(String(seq), { prompt: String(seq) }), seq,
+      result: seq === failedIndex
+        ? { kind: 'dead' as const, usage: { outputTokens: 1 } }
+        : { kind: 'ok' as const, output: String(seq), usage: { outputTokens: 1 } },
+    })),
+    runner: async (params) => {
+      calls.push(params.prompt)
+      return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
+    },
+  })
+  const results = await Promise.allSettled(Array.from({ length: 1001 }, (_, index) => hooks.agent(String(index))))
+  expect(calls).toEqual([String(failedIndex)])
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1000)
+  expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
+  expect(ctx.resources.agentCountBox.value).toBe(1000)
+  expect(ctx.resources.budget.spent()).toBe(1001)
+  expect(ctx.resources.pendingOperations.size).toBe(0)
+})
+
+test('parent and nested workflow agents consume one shared total cap', async () => {
+  const calls: string[] = []
+  const { hooks, ctx } = buildCtx({ maxConcurrency: 16, runner: async (params) => {
+    calls.push(params.prompt)
+    return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
+  } })
+  const child = makeHooks(ctx, async () => null, 1)
+  const results = await Promise.allSettled(Array.from({ length: 1001 }, (_, index) =>
+    index % 2 === 0 ? hooks.agent(`parent-${index}`) : child.agent(`child-${index}`),
+  ))
+  expect(calls.filter((prompt) => prompt.startsWith('parent-'))).toHaveLength(500)
+  expect(calls.filter((prompt) => prompt.startsWith('child-'))).toHaveLength(500)
+  expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
+  expect(ctx.resources.agentCountBox.value).toBe(1000)
+  expect(ctx.resources.pendingOperations.size).toBe(0)
+})
+
+test('parallel and pipeline accept exactly 4096 items without creating agents', async () => {
+  const { hooks, ctx } = buildCtx()
+  const items = Array.from({ length: 4096 }, (_, index) => index)
+  expect(await hooks.parallel(items.map((item) => async () => item))).toEqual(items)
+  expect(await hooks.pipeline(items, async (item) => item)).toEqual(items)
+  expect(ctx.resources.agentCountBox.value).toBe(0)
 })
 
 type CtxOverrides = Partial<{
@@ -81,6 +156,7 @@ function buildCtx(overrides: CtxOverrides = {}): {
         : {}),
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async (id: string) => {
@@ -281,6 +357,7 @@ test('agent journal hit does not call runner', async () => {
       pendingAction: () => null,
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async () => {},

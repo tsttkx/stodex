@@ -4,6 +4,8 @@
 
 ## 范围
 
+本报告记录此前的 Windows 本机验收范围。后续补齐工作以 [引入进度](./agent-collaboration-progress.md) 为准；用户最新要求先补齐其余能力，分屏 Teams、远程／云端通信暂缓。
+
 本次实现 Windows 本机的普通 Subagent、Fork、Agent Teams、Agent View 独立后台会话、本机跨会话消息，以及配套 Worktree 与 `/batch`。不接入云端会话、跨机器通信，不改 Static/Dynamic Workflow。
 
 团队功能默认关闭。需要使用时，在启动 Stodex 的 PowerShell 中设置 `$env:STODEX_EXPERIMENTAL_AGENT_TEAMS='1'`。兼容 Claude 的同名实验标记，但 Stodex 标记优先。本次没有改用户配置。
@@ -57,3 +59,11 @@ Schema、Protocol、Client、Core、OpenCode、Server、TUI 七个包的 `bun ty
 - Worktree 的 PowerShell 隔离检查以工作目录为边界；不能将其描述成任意脚本内容的操作系统沙箱。
 - 崩溃后保留历史及任务记录；磁盘中的旧 `running` 状态不等于活跃执行者，不会因通知而自动重跑旧请求。
 - 本报告列出定向回归及一次真实模型验收，没有声称全仓库测试或大型项目压测全部通过。
+
+## 补验：Dynamic Workflow Agent Worktree（2026-09-17）
+
+- R6 已补齐：显式 `agent(prompt, { isolation: "worktree" })` 使用真实独立 checkout，首次启动及面板重跑共用宿主 Runner 的隔离服务；不是只记录目录或通过提示词约束写入。
+- 新增 10 个实际 HTTP／Git 用例通过，涵盖独立并发目录与锁、宿主配置继承、真实写入与保留、原目录防写、权限过滤、非 Git／Hook 失败拒绝、提前／运行中取消、写入后取消保留、恢复与重跑、单 Agent 重启。
+- 相邻共享入口 2 项、Static Coordinator 2 项、Workflow 宿主 58 项通过。Core 的 78 项相邻用例首轮通过；普通调度夹具按普通模式设置测试环境后 41 项通过，首轮受本机 Teams 开关影响的 4 项失败及复核过程保留在 review 报告。
+- 本批 Core／OpenCode 包内 `bun typecheck` 通过；worker 重新构建，**3693 verified files**。本批未修改公共 Protocol／HttpApi，不需要重新生成客户端。未重启当前用户进程。
+- 详细日志、首轮失败和修复依据见 [R6 review](./agent-collaboration-review.md)。此结论覆盖文档约定的本机实现范围，全仓 review 仍未完成。

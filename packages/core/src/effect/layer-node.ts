@@ -322,12 +322,19 @@ function rewriteReplacementDependencies(root: AnyNode, replacements: ReadonlyMap
   return recur(root, true)
 }
 
-export function hasUnbound(root: Node<unknown, unknown, any>, source: AnyNode): boolean {
+export function hasUnbound(root: Node<unknown, unknown, any>, source: AnyNode, replacements?: Replacements): boolean {
   if (source.kind !== "unbound") throw new Error(`Cannot check non-unbound layer node: ${source.name}`)
-  return walk<boolean>(root, (node, context) => {
-    if (node === source) return true
-    return node.dependencies.some(context.visit)
-  })
+  const replacementMap = new Map(
+    replacements?.map(([source, replacement]) => [source.name, replacementNode(source, replacement)]),
+  )
+  return walk<boolean>(
+    root,
+    (node, context) => {
+      if (node.kind === "unbound" && node.name === source.name) return true
+      return node.dependencies.some(context.visit)
+    },
+    { resolve: (node) => replacementMap.get(node.name) ?? node },
+  )
 }
 
 function flatten(node: AnyNode): readonly AnyNode[] {

@@ -4,6 +4,28 @@ import { pathToFileURL } from "url"
 import { Repository } from "@opencode-ai/core/repository"
 
 describe("Repository", () => {
+  test.each([
+    "..:owner/repo",
+    "git@..:owner/repo",
+    "https://..:443/owner/repo",
+    ".:owner/repo",
+    "git@...:owner/repo",
+    "git@host:owner/repo.",
+  ])("rejects unsafe cache path components in %s", (input) => {
+    expect(() => Repository.parseRemote(input)).toThrow(Repository.InvalidReferenceError)
+  })
+
+  test.each(["https://git.example.com:8443/owner/repo.git", "ssh://git@[::1]:2222/owner/repo.git"])(
+    "keeps valid host and port references inside the cache: %s",
+    (input) => {
+      const root = path.resolve("cache")
+      const reference = Repository.parseRemote(input)
+      const relative = path.relative(root, Repository.cachePath(root, reference))
+      expect(relative.startsWith(`..${path.sep}`)).toBe(false)
+      expect(path.isAbsolute(relative)).toBe(false)
+      expect(reference.remote).toBe(input)
+    },
+  )
   test("parses github shorthand and builds an explicit-root cache path", () => {
     const reference = Repository.parseRemote("owner/repo")
 

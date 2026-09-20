@@ -110,13 +110,13 @@ describe("Claude command catalog source consistency", () => {
 
   test("adapts only provider-backed dynamic descriptions", () => {
     const command = createClaudeCommandCatalog([
-      { name: "model", description: "Set the AI model for Claude Code (currently Stodex Test)", run },
+      { name: "model", description: "Set the AI model for Stodex (currently Stodex Test)", run },
     ])[0]
 
     expect(command?.name).toBe(model.name)
     expect(command?.type).toBe(model.type)
     expect(command?.argumentHint).toBe(model.argumentHint)
-    expect(command?.description).toBe("Set the AI model for Claude Code (currently Stodex Test)")
+    expect(command?.description).toBe("Set the AI model for Stodex (currently Stodex Test)")
   })
 
   test("preserves Claude hidden state", () => {

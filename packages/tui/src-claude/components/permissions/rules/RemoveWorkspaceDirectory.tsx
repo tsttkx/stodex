@@ -77,7 +77,7 @@ export function RemoveWorkspaceDirectory(t0: Props): React.ReactNode {
   }
   let t4;
   if ($[10] === MEMO_CACHE_SENTINEL) {
-    t4 = <Text>Claude Code will no longer have access to files in this directory.</Text>;
+    t4 = <Text>Stodex will no longer have access to files in this directory.</Text>;
     $[10] = t4;
   } else {
     t4 = $[10];

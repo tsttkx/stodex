@@ -149,14 +149,17 @@ interface PendingOAuth {
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
+let oauthServerReady: Promise<void> | undefined
+let oauthState: string | undefined
 let pendingOAuth: PendingOAuth | undefined
 
 async function startOAuthServer(): Promise<{ port: number; redirectUri: string }> {
   if (oauthServer) {
+    await oauthServerReady
     return { port: OAUTH_PORT, redirectUri: `http://localhost:${OAUTH_PORT}/auth/callback` }
   }
 
-  oauthServer = createServer((req, res) => {
+  const server = createServer((req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${OAUTH_PORT}`)
 
     if (url.pathname === "/auth/callback") {
@@ -164,6 +167,13 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
       const state = url.searchParams.get("state")
       const error = url.searchParams.get("error")
       const errorDescription = url.searchParams.get("error_description")
+
+      if (!pendingOAuth || state !== pendingOAuth.state) {
+        const errorMsg = "Invalid state - potential CSRF attack"
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
+        res.end(renderOAuthError(errorMsg))
+        return
+      }
 
       if (error) {
         const errorMsg = errorDescription || error
@@ -176,15 +186,6 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
 
       if (!code) {
         const errorMsg = "Missing authorization code"
-        pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
-        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(renderOAuthError(errorMsg))
-        return
-      }
-
-      if (!pendingOAuth || state !== pendingOAuth.state) {
-        const errorMsg = "Invalid state - potential CSRF attack"
         pendingOAuth?.reject(new Error(errorMsg))
         pendingOAuth = undefined
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
@@ -216,11 +217,19 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
     res.end("Not found")
   })
 
-  await new Promise<void>((resolve, reject) => {
-    oauthServer!.listen(OAUTH_PORT, () => {
+  oauthServer = server
+  oauthServerReady = new Promise<void>((resolve, reject) => {
+    server.on("error", reject)
+    server.listen(OAUTH_PORT, "127.0.0.1", () => {
       resolve()
     })
-    oauthServer!.on("error", reject)
+  })
+  await oauthServerReady.catch((error) => {
+    if (oauthServer === server) {
+      oauthServer = undefined
+      oauthServerReady = undefined
+    }
+    throw error
   })
 
   return { port: OAUTH_PORT, redirectUri: `http://localhost:${OAUTH_PORT}/auth/callback` }
@@ -230,17 +239,19 @@ function stopOAuthServer() {
   if (oauthServer) {
     oauthServer.close(() => {})
     oauthServer = undefined
+    oauthServerReady = undefined
+    oauthState = undefined
   }
 }
 
 function waitForOAuthCallback(pkce: PkceCodes, state: string): Promise<TokenResponse> {
+  pendingOAuth?.reject(new Error("Superseded by a newer authorization request"))
+  oauthState = state
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => {
-        if (pendingOAuth) {
-          pendingOAuth = undefined
-          reject(new Error("OAuth callback timeout - authorization took too long"))
-        }
+        if (pendingOAuth?.state === state) pendingOAuth = undefined
+        reject(new Error("OAuth callback timeout - authorization took too long"))
       },
       5 * 60 * 1000,
     ) // 5 minute timeout
@@ -332,18 +343,6 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
         return {
           apiKey: OAUTH_DUMMY_KEY,
           async fetch(requestInput: RequestInfo | URL, init?: RequestInit) {
-            if (init?.headers) {
-              if (init.headers instanceof Headers) {
-                init.headers.delete("authorization")
-                init.headers.delete("Authorization")
-              } else if (Array.isArray(init.headers)) {
-                init.headers = init.headers.filter(([key]) => key.toLowerCase() !== "authorization")
-              } else {
-                delete init.headers["authorization"]
-                delete init.headers["Authorization"]
-              }
-            }
-
             const currentAuth = await getAuth()
             if (currentAuth.type !== "oauth")
               return websocketFetch ? websocketFetch(requestInput, init) : fetch(requestInput, init)
@@ -380,7 +379,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
               authWithAccount.accountId = refreshed.accountId
             }
 
-            const headers = new Headers()
+            const headers = new Headers(requestInput instanceof Request ? requestInput.headers : undefined)
             if (init?.headers) {
               if (init.headers instanceof Headers) {
                 init.headers.forEach((value, key) => headers.set(key, value))
@@ -412,8 +411,9 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
               ...init,
               headers,
             }
-            if (websocketFetch && parsed.pathname.endsWith("/responses")) return websocketFetch(url, requestInit)
-            return fetch(url, OpenAIWebSocketPool.withoutInternalHeaders(requestInit))
+            const request = requestInput instanceof Request ? new Request(url, requestInput) : url
+            if (websocketFetch && parsed.pathname.endsWith("/responses")) return websocketFetch(request, requestInit)
+            return fetch(request, OpenAIWebSocketPool.withoutInternalHeaders(requestInit))
           },
         }
       },
@@ -428,21 +428,26 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
             const authUrl = buildAuthorizeUrl(redirectUri, pkce, state)
 
             const callbackPromise = waitForOAuthCallback(pkce, state)
+            // The UI may request a replacement before invoking this attempt's callback.
+            void callbackPromise.catch(() => {})
 
             return {
               url: authUrl,
               instructions: "Complete authorization in your browser. This window will close automatically.",
               method: "auto" as const,
               callback: async () => {
-                const tokens = await callbackPromise
-                stopOAuthServer()
-                const accountId = extractAccountId(tokens)
-                return {
-                  type: "success" as const,
-                  refresh: tokens.refresh_token,
-                  access: tokens.access_token,
-                  expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-                  accountId,
+                try {
+                  const tokens = await callbackPromise
+                  const accountId = extractAccountId(tokens)
+                  return {
+                    type: "success" as const,
+                    refresh: tokens.refresh_token,
+                    access: tokens.access_token,
+                    expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+                    accountId,
+                  }
+                } finally {
+                  if (oauthState === state) stopOAuthServer()
                 }
               },
             }

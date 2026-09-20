@@ -5,7 +5,8 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Provider } from "@/provider/provider"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
+import { ServiceFailureError } from "@/acp/error"
 import { it } from "../lib/effect"
 
 const command = (name: string): Command.Info => ({
@@ -101,6 +102,69 @@ const fakeLayer = (calls: string[]) =>
   ])
 
 describe("ACP directory snapshot", () => {
+  it.effect("a failed current load is evicted so it can be retried", () => {
+    const calls: string[] = []
+    return Effect.gen(function* () {
+      const directory = yield* Directory.Service
+      yield* directory.get("alpha").pipe(Effect.flip)
+      expect((yield* directory.get("alpha")).directory).toBe("alpha")
+      expect(calls).toHaveLength(2)
+    }).pipe(
+      Effect.provide(
+        LayerNode.compile(Directory.node, [
+          [
+            Directory.loaderNode,
+            Layer.succeed(Directory.Loader, {
+              load: (directory) =>
+                Effect.gen(function* () {
+                  calls.push(directory)
+                  if (calls.length === 1) return yield* new ServiceFailureError({ safeMessage: "temporary failure" })
+                  return snapshot(directory)
+                }),
+            }),
+          ],
+        ]),
+      ),
+    )
+  })
+
+  for (const method of ["get", "refresh"] as const) {
+    it.effect(`a late failed ${method} cannot evict a newer refreshed snapshot`, () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const calls: string[] = []
+        const layer = LayerNode.compile(Directory.node, [
+          [
+            Directory.loaderNode,
+            Layer.succeed(Directory.Loader, {
+              load: (directory) =>
+                Effect.gen(function* () {
+                  calls.push(directory)
+                  if (calls.length === 1) {
+                    yield* Deferred.succeed(entered, undefined)
+                    yield* Deferred.await(release)
+                    return yield* new ServiceFailureError({ safeMessage: "old load failed" })
+                  }
+                  return snapshot(directory)
+                }),
+            }),
+          ],
+        ])
+        yield* Effect.gen(function* () {
+          const directory = yield* Directory.Service
+          const old = yield* directory[method]("alpha").pipe(Effect.forkChild)
+          yield* Deferred.await(entered)
+          const current = yield* directory.refresh("alpha")
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.await(old)
+          expect(yield* directory.get("alpha")).toBe(current)
+          expect(calls).toEqual(["alpha", "alpha"])
+        }).pipe(Effect.provide(layer))
+      }),
+    )
+  }
+
   it.effect("two concurrent callers share one load", () => {
     const calls: string[] = []
     return Effect.gen(function* () {

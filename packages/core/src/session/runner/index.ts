@@ -27,6 +27,8 @@ import type { Tool } from "../../tool/tool"
 import type { PermissionV2 } from "../../permission"
 import type { Hook } from "../../hook"
 import type { SessionInput } from "../input"
+import type { SessionFork } from "../fork"
+import type { Worktree } from "@opencode-ai/schema/session-agent-task"
 
 export type RunError =
   | LLMError
@@ -95,6 +97,7 @@ export type QueryResult = {
   readonly assistantMessageID?: SessionMessage.ID
   readonly messages: ReadonlyArray<SessionMessage.Message>
   readonly text: string
+  readonly error?: string
 }
 
 export type TaskBudget = {
@@ -169,6 +172,8 @@ export type RunTurn = (
 >
 
 export interface Interface {
+  /** Runs a Workflow fork with the source Location's isolation services. */
+  readonly fork?: (input: SessionFork.Input & { readonly isolation?: "worktree" }) => Effect.Effect<SessionFork.Result & { worktree?: Worktree }, unknown>
   /** One provider turn used by the same query owner after a checkout move. */
   readonly runTurn?: RunTurn
   /** Evaluate with this runner while retaining the source session's Hook registry. */

@@ -1,4 +1,5 @@
 import { diffLines } from "diff"
+import { Option, Schema } from "effect"
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import { extname, join } from "node:path"
 import type { Session } from "@opencode-ai/sdk/v2"
@@ -7,6 +8,7 @@ import type { MessageBundle } from "./state"
 
 export type InsightsSessionMeta = {
   session_id: string
+  session_updated_at: number
   project_path: string
   start_time: string
   duration_minutes: number
@@ -50,26 +52,49 @@ export type SessionFacets = {
   user_instructions_to_claude?: string[]
 }
 
-export type InsightResults = {
-  at_a_glance?: { whats_working?: string; whats_hindering?: string; quick_wins?: string; ambitious_workflows?: string }
-  project_areas?: { areas?: Array<{ name: string; session_count: number; description: string }> }
-  interaction_style?: { narrative?: string; key_pattern?: string }
-  what_works?: { intro?: string; impressive_workflows?: Array<{ title: string; description: string }> }
-  friction_analysis?: {
-    intro?: string
-    categories?: Array<{ category: string; description: string; examples?: string[] }>
-  }
-  suggestions?: {
-    claude_md_additions?: Array<{ addition: string; why: string; where?: string; prompt_scaffold?: string }>
-    features_to_try?: Array<{ feature: string; one_liner: string; why_for_you: string; example_code?: string }>
-    usage_patterns?: Array<{ title: string; suggestion: string; detail?: string; copyable_prompt?: string }>
-  }
-  on_the_horizon?: {
-    intro?: string
-    opportunities?: Array<{ title: string; whats_possible: string; how_to_try?: string; copyable_prompt?: string }>
-  }
-  fun_ending?: { headline?: string; detail?: string }
-}
+const InsightResultsSchema = Schema.Struct({
+  at_a_glance: Schema.optional(Schema.Struct({
+    whats_working: Schema.optional(Schema.String), whats_hindering: Schema.optional(Schema.String),
+    quick_wins: Schema.optional(Schema.String), ambitious_workflows: Schema.optional(Schema.String),
+  })),
+  project_areas: Schema.optional(Schema.Struct({
+    areas: Schema.optional(Schema.Array(Schema.Struct({
+      name: Schema.String, session_count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), description: Schema.String,
+    }))),
+  })),
+  interaction_style: Schema.optional(Schema.Struct({
+    narrative: Schema.optional(Schema.String), key_pattern: Schema.optional(Schema.String),
+  })),
+  what_works: Schema.optional(Schema.Struct({
+    intro: Schema.optional(Schema.String),
+    impressive_workflows: Schema.optional(Schema.Array(Schema.Struct({ title: Schema.String, description: Schema.String }))),
+  })),
+  friction_analysis: Schema.optional(Schema.Struct({
+    intro: Schema.optional(Schema.String),
+    categories: Schema.optional(Schema.Array(Schema.Struct({
+      category: Schema.String, description: Schema.String, examples: Schema.optional(Schema.Array(Schema.String)),
+    }))),
+  })),
+  suggestions: Schema.optional(Schema.Struct({
+    claude_md_additions: Schema.optional(Schema.Array(Schema.Struct({
+      addition: Schema.String, why: Schema.String, where: Schema.optional(Schema.String), prompt_scaffold: Schema.optional(Schema.String),
+    }))),
+    features_to_try: Schema.optional(Schema.Array(Schema.Struct({
+      feature: Schema.String, one_liner: Schema.String, why_for_you: Schema.String, example_code: Schema.optional(Schema.String),
+    }))),
+    usage_patterns: Schema.optional(Schema.Array(Schema.Struct({
+      title: Schema.String, suggestion: Schema.String, detail: Schema.optional(Schema.String), copyable_prompt: Schema.optional(Schema.String),
+    }))),
+  })),
+  on_the_horizon: Schema.optional(Schema.Struct({
+    intro: Schema.optional(Schema.String),
+    opportunities: Schema.optional(Schema.Array(Schema.Struct({
+      title: Schema.String, whats_possible: Schema.String, how_to_try: Schema.optional(Schema.String), copyable_prompt: Schema.optional(Schema.String),
+    }))),
+  })),
+  fun_ending: Schema.optional(Schema.Struct({ headline: Schema.optional(Schema.String), detail: Schema.optional(Schema.String) })),
+})
+export type InsightResults = { -readonly [K in keyof typeof InsightResultsSchema.Type]: (typeof InsightResultsSchema.Type)[K] }
 
 export type AggregatedInsightsData = {
   total_sessions: number
@@ -260,9 +285,9 @@ Find something genuinely interesting or amusing from the session summaries.`,
 ] as const
 
 export function buildInsightsSessionMeta(session: Session, messages: readonly MessageBundle[]): InsightsSessionMeta {
-  const toolCounts: Record<string, number> = {}
-  const languages: Record<string, number> = {}
-  const toolErrorCategories: Record<string, number> = {}
+  const toolCounts: Record<string, number> = Object.create(null)
+  const languages: Record<string, number> = Object.create(null)
+  const toolErrorCategories: Record<string, number> = Object.create(null)
   const filesModified = new Set<string>()
   const responseTimes: number[] = []
   const messageHours: number[] = []
@@ -284,8 +309,10 @@ export function buildInsightsSessionMeta(session: Session, messages: readonly Me
   for (const message of messages) {
     if (message.info.role === "assistant") {
       lastAssistantTimestamp = message.info.time.created
-      inputTokens += message.info.tokens.input
-      outputTokens += message.info.tokens.output
+      if (!("usageKnown" in message.info) || message.info.usageKnown !== false) {
+        inputTokens += message.info.tokens.input
+        outputTokens += message.info.tokens.output
+      }
       for (const part of message.parts) {
         if (part.type !== "tool") continue
         const name = part.tool
@@ -351,6 +378,7 @@ export function buildInsightsSessionMeta(session: Session, messages: readonly Me
     .join("\n") ?? ""
   return {
     session_id: session.id,
+    session_updated_at: session.time.updated,
     project_path: session.directory,
     start_time: new Date(session.time.created).toISOString(),
     duration_minutes: Math.round((session.time.updated - session.time.created) / 60_000),
@@ -392,22 +420,22 @@ export function aggregateInsightsData(
     total_duration_hours: 0,
     total_input_tokens: 0,
     total_output_tokens: 0,
-    tool_counts: {},
-    languages: {},
+    tool_counts: Object.create(null),
+    languages: Object.create(null),
     git_commits: 0,
     git_pushes: 0,
-    projects: {},
-    goal_categories: {},
-    outcomes: {},
-    satisfaction: {},
-    helpfulness: {},
-    session_types: {},
-    friction: {},
-    success: {},
+    projects: Object.create(null),
+    goal_categories: Object.create(null),
+    outcomes: Object.create(null),
+    satisfaction: Object.create(null),
+    helpfulness: Object.create(null),
+    session_types: Object.create(null),
+    friction: Object.create(null),
+    success: Object.create(null),
     session_summaries: [],
     total_interruptions: 0,
     total_tool_errors: 0,
-    tool_error_categories: {},
+    tool_error_categories: Object.create(null),
     user_response_times: [],
     median_response_time: 0,
     avg_response_time: 0,
@@ -438,7 +466,10 @@ export function aggregateInsightsData(
     result.total_lines_added += session.lines_added
     result.total_lines_removed += session.lines_removed
     result.total_files_modified += session.files_modified
-    result.message_hours.push(...session.message_hours)
+    result.message_hours.push(...session.user_message_timestamps.map((timestamp) => {
+      const date = new Date(timestamp)
+      return date.getUTCHours() + date.getUTCMinutes() / 60
+    }))
     if (session.uses_task_agent) result.sessions_using_task_agent++
     if (session.uses_mcp) result.sessions_using_mcp++
     if (session.uses_web_search) result.sessions_using_web_search++
@@ -482,12 +513,12 @@ export function aggregateInsightsData(
   return result
 }
 
-const facetExtractionPrompt = `Analyze this Claude Code session and extract structured facets.
+const facetExtractionPrompt = `Analyze this Stodex session and extract structured facets.
 
 CRITICAL GUIDELINES:
 
 1. **goal_categories**: Count ONLY what the USER explicitly asked for.
-   - DO NOT count Claude's autonomous codebase exploration
+   - DO NOT count Stodex's autonomous codebase exploration
    - DO NOT count work Claude decided to do on its own
    - ONLY count when user says "can you...", "please...", "I need...", "let's..."
 
@@ -510,7 +541,7 @@ CRITICAL GUIDELINES:
 SESSION:
 `
 
-const summarizeChunkPrompt = `Summarize this portion of a Claude Code session transcript. Focus on:
+const summarizeChunkPrompt = `Summarize this portion of a Stodex session transcript. Focus on:
 1. What the user asked for
 2. What Claude did (tools used, files modified)
 3. Any friction or issues
@@ -625,11 +656,11 @@ export async function generateNarrativeInsights(
       result: await query(`${section.prompt}\n\nDATA:\n${fullContext}`, 8192).then(parseJSONObject, () => null),
     })),
   )
-  const generated: Record<string, unknown> = {}
+  const insights: InsightResults = {}
   results.forEach((result) => {
-    if (result.result) generated[result.name] = result.result
+    const decoded = Schema.decodeUnknownOption(InsightResultsSchema)({ [result.name]: result.result })
+    if (Option.isSome(decoded)) Object.assign(insights, decoded.value)
   })
-  const insights = generated as InsightResults
   const projectAreas = insights.project_areas?.areas?.map((area) => `- ${area.name}: ${area.description}`).join("\n") ?? ""
   const wins = insights.what_works?.impressive_workflows?.map((item) => `- ${item.title}: ${item.description}`).join("\n") ?? ""
   const friction = insights.friction_analysis?.categories?.map((item) => `- ${item.category}: ${item.description}`).join("\n") ?? ""
@@ -701,10 +732,10 @@ export async function generateInsightsUsageReport(input: {
     mkdir(facetsDirectory, { recursive: true }),
   ])
   const rootSessions = input.sessions.filter((session) => !session.parentID)
-  const cached = await Promise.all(rootSessions.map(async (session) => ({
-    session,
-    meta: await readCachedSessionMeta(join(sessionMetaDirectory, `${session.id}.json`)),
-  })))
+  const cached = await Promise.all(rootSessions.map(async (session) => {
+    const meta = await readCachedSessionMeta(join(sessionMetaDirectory, `${session.id}.json`))
+    return { session, meta: meta?.session_id === session.id && meta.session_updated_at === session.time.updated ? meta : null }
+  }))
   const uncached = cached.filter((item) => !item.meta).slice(0, 200)
   const loadedMessages = new Map<string, readonly MessageBundle[]>()
   const loaded: Array<InsightsSessionMeta | null> = cached.flatMap((item) => item.meta ? [item.meta] : [])
@@ -732,15 +763,17 @@ export async function generateInsightsUsageReport(input: {
   const substantive = metas.filter((meta) => meta.user_message_count >= 2 && meta.duration_minutes >= 1)
   const cachedFacets = await Promise.all(substantive.map(async (meta) => ({
     id: meta.session_id,
-    facets: await readCachedFacets(join(facetsDirectory, `${meta.session_id}.json`)),
+    facets: await readCachedFacets(join(facetsDirectory, `${meta.session_id}.json`), meta),
   })))
   const facets = new Map(cachedFacets.flatMap((item): Array<[string, SessionFacets]> => item.facets ? [[item.id, item.facets]] : []))
-  const toExtract = substantive.filter((meta) => !facets.has(meta.session_id) && loadedMessages.has(meta.session_id)).slice(0, 50)
+  const toExtract = substantive.filter((meta) => !facets.has(meta.session_id)).slice(0, 50)
   const extracted = await Promise.all(toExtract.map(async (meta) => {
     const session = rootSessions.find((candidate) => candidate.id === meta.session_id)
     if (!session) return null
-    const value = await extractSessionFacets(session, loadedMessages.get(meta.session_id) ?? [], input.query).catch(() => null)
-    if (value) await writePrivateJson(join(facetsDirectory, `${meta.session_id}.json`), value)
+    const messages = loadedMessages.get(meta.session_id) ?? input.messages?.[session.id] ?? await input.loadMessages?.(session)
+    if (!messages) return null
+    const value = await extractSessionFacets(session, messages, input.query).catch(() => null)
+    if (value) await writePrivateJson(join(facetsDirectory, `${meta.session_id}.json`), { ...value, session_updated_at: meta.session_updated_at })
     return value
   }))
   extracted.forEach((facet) => {
@@ -866,7 +899,7 @@ function isSessionFacets(value: unknown): value is Omit<SessionFacets, "session_
 
 function isNumberRecord(value: unknown): value is Record<string, number> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value) &&
-    Object.values(value as Record<string, unknown>).every((entry) => typeof entry === "number")
+    Object.values(value as Record<string, unknown>).every((entry) => typeof entry === "number" && Number.isFinite(entry))
 }
 
 function isAtAGlance(value: unknown): value is NonNullable<InsightResults["at_a_glance"]> {
@@ -895,12 +928,14 @@ async function readCachedSessionMeta(file: string) {
     .then((value) => isInsightsSessionMeta(value) ? value : null, () => null)
 }
 
-async function readCachedFacets(file: string) {
+async function readCachedFacets(file: string, meta: InsightsSessionMeta) {
   const parsed = await readFile(file, "utf8")
-    .then((value) => JSON.parse(value) as unknown, () => null)
+    .then((value) => JSON.parse(value) as unknown)
+    .catch(() => null)
   if (
     isSessionFacets(parsed) &&
-    typeof (parsed as Record<string, unknown>).session_id === "string"
+    (parsed as Record<string, unknown>).session_id === meta.session_id &&
+    (parsed as Record<string, unknown>).session_updated_at === meta.session_updated_at
   ) return parsed as SessionFacets
   if (parsed) await unlink(file).catch(() => undefined)
   return null
@@ -915,10 +950,17 @@ function isInsightsSessionMeta(value: unknown): value is InsightsSessionMeta {
   const item = value as Record<string, unknown>
   return typeof item.session_id === "string" &&
     typeof item.project_path === "string" &&
-    typeof item.start_time === "string" &&
-    typeof item.duration_minutes === "number" &&
-    typeof item.user_message_count === "number" &&
-    typeof item.assistant_message_count === "number"
+    typeof item.start_time === "string" && Number.isFinite(Date.parse(item.start_time)) &&
+    typeof item.first_prompt === "string" &&
+    (item.summary === undefined || typeof item.summary === "string") &&
+    ["session_updated_at", "duration_minutes", "user_message_count", "assistant_message_count", "git_commits", "git_pushes",
+      "input_tokens", "output_tokens", "user_interruptions", "tool_errors", "lines_added", "lines_removed", "files_modified"]
+      .every((key) => typeof item[key] === "number" && Number.isFinite(item[key])) &&
+    ["uses_task_agent", "uses_mcp", "uses_web_search", "uses_web_fetch"].every((key) => typeof item[key] === "boolean") &&
+    ["tool_counts", "languages", "tool_error_categories"].every((key) => isNumberRecord(item[key])) &&
+    Array.isArray(item.user_response_times) && item.user_response_times.every((value) => typeof value === "number" && Number.isFinite(value)) &&
+    Array.isArray(item.message_hours) && item.message_hours.every((value) => Number.isInteger(value) && value >= 0 && value <= 23) &&
+    Array.isArray(item.user_message_timestamps) && item.user_message_timestamps.every((value) => typeof value === "string" && Number.isFinite(Date.parse(value)))
 }
 
 function isInsightsMetaSession(messages: readonly MessageBundle[]) {

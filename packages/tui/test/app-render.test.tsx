@@ -32,6 +32,26 @@ async function waitFor(check: () => boolean, timeoutMs = 4000) {
   throw new Error(`Timed out after ${timeoutMs}ms`)
 }
 
+test("an event subscription established after unmount is immediately released", async () => {
+  const pending = Promise.withResolvers<() => void>()
+  const subscribed = Promise.withResolvers<void>()
+  const released: boolean[] = []
+  const harness = renderTestApp({
+    events: { subscribe: async () => { subscribed.resolve(); return pending.promise } },
+  })
+  try {
+    await subscribed.promise
+    harness.instance.unmount()
+    pending.resolve(() => released.push(true))
+    await waitFor(() => released.length === 1)
+    expect(released).toEqual([true])
+  } finally {
+    pending.resolve(() => released.push(true))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("Team footer keeps idle peers while work runs, expands collapsed rows and hides only after the panel is idle", async () => {
   const now = Date.now()
   const root = { ...session("team-idle-root", "IDLE_LEAD"), agent: "general" }
@@ -110,6 +130,133 @@ test("Team footer keeps idle peers while work runs, expands collapsed rows and h
   }
 }, 20000)
 
+test.each([true, false])("footer x waits for confirmed Team interruption (success=%s)", async (success) => {
+  const now = Date.now()
+  const root = session("stop-team-root", "LEAD")
+  const child = { ...session("ses_stop_child", "Review files", root.id, undefined, "explore"),
+    metadata: { forkTranscript: { querySource: "agent:builtin:explore" } } }
+  const team = { name: "stop-test", leadSessionID: root.id, leadAgentId: "lead", createdAt: now,
+    members: [{ name: child.id, agentId: "worker", agentType: "explore", sessionID: child.id,
+      cwd: "D:/techCode", joinedAt: now, status: "active" }] }
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: root.id }, trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/teams") return Response.json([team])
+      if (pathname === "/session") return Response.json([root, child])
+      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+      if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "STOP_TEAM_TEST")])
+      if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
+        requests.push(pathname)
+        reached.resolve()
+        await release.promise
+        return success ? new Response(null, { status: 204 }) : Response.json({ error: "stop rejected" }, { status: 500 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("explore") && frame.includes("Reviewfiles"))
+    harness.stdin.write("\x1b[B")
+    const selection = await waitForFrame(harness, frame => frame.includes("❯●main") || frame.includes("Entertoviewtasks"))
+    if (!selection.includes("❯●main")) {
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, frame => frame.includes("❯●main"))
+    }
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("xtostop"))
+    harness.stdin.write("x")
+    await reached.promise
+    expect(await currentFrame(harness)).not.toContain("xtoclear")
+    release.resolve()
+    if (success) {
+      await waitForFrame(harness, frame => frame.includes("xtoclear") && !frame.includes("backgroundagenttofinish"))
+      harness.stdin.write("x")
+      await waitForFrame(harness, frame => !frame.includes("Reviewfiles"))
+    } else {
+      await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
+      expect(await currentFrame(harness)).not.toContain("xtoclear")
+    }
+    expect(requests.every(pathname => pathname.includes(child.id))).toBe(true)
+  } finally {
+    release.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
+test.each([true, false])("a stopped Team member reflects a confirmed continuation (accepted=%s)", async (accepted) => {
+  const now = Date.now()
+  const root = session("resume-team-root", "LEAD")
+  const child = session("resume-team-child", "RESUME_TEAM_MEMBER", root.id, undefined, "explore")
+  const member = { name: "explore", agentId: "worker", agentType: "explore", sessionID: child.id,
+    cwd: "D:/techCode", joinedAt: now, status: "active" }
+  const team = { name: "resume-team", leadSessionID: root.id, leadAgentId: "lead", createdAt: now, members: [member] }
+  const admission = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  const fallback = agentsFetch()
+  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, fetch: async (request, init) => {
+    const value = request instanceof Request ? request : new Request(request, init)
+    const pathname = new URL(value.url).pathname
+    if (pathname === "/teams") return Response.json([team])
+    if (pathname === "/session") return Response.json([root, child])
+    if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" },
+      [child.id]: { type: member.status === "active" ? "busy" : "idle" } })
+    if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Resume team")])
+    if (pathname === `/session/${child.id}/message`) return Response.json([userMessage(child.id, "Original assignment")])
+    if (pathname === `/api/session/${child.id}/interrupt`) {
+      member.status = "stopped"
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === `/api/session/${child.id}/prompt`) {
+      requested.resolve()
+      await admission.promise
+      if (!accepted) return Response.json({ error: "Continuation rejected" }, { status: 500 })
+      member.status = "active"
+      return Response.json({ data: { sessionID: child.id, id: "resumed-team-input" } })
+    }
+    return fallback(value)
+  } })
+  try {
+    await waitForFrame(harness, frame => frame.includes("RESUME_TEAM_MEMBER"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  RESUME_TEAM_MEMBER")
+    await waitForFrame(harness, frame => frame.includes("Originalassignment"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("❯◯main"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("xtostop"))
+    harness.stdin.write("x")
+    await waitForFrame(harness, frame => frame.includes("xtoclear"))
+    harness.stdin.write("\x1b")
+    await Bun.sleep(100)
+    harness.stdin.write("CONTINUE_TEAM_REVIEW")
+    harness.stdin.write("\r")
+    await requested.promise
+    expect(buildTaskViewModel(harness.appState()!, Date.now(), undefined, undefined, child.id, [team]).agents[0]?.status).toBe("killed")
+    admission.resolve()
+    if (accepted) await waitFor(() => member.status === "active")
+    else await waitForFrame(harness, frame => frame.includes("Continuationrejected") || frame.includes("500"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("❯◯main"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes(accepted ? "xtostop" : "xtoclear"))
+  } finally {
+    admission.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
 test("Team panel opens the real member transcript, messages its Session and interrupts only that member", async () => {
   const now = Date.now()
   const root = { ...session("team-ui-root", "TEAM_LEAD"), agent: "general", model: { providerID: "test", id: "model" } }
@@ -120,6 +267,11 @@ test("Team panel opens the real member transcript, messages its Session and inte
     permission: [{ permission: "bash", pattern: "rm *", action: "deny" as const }],
     metadata: { teamTaskBinding: { leadSessionID: root.id, teamName: "ui-team", listID: "ui-team" } },
   }
+  const historical = ["side_question", "extract_memories", "session_memory", "auto_dream"].map((source) => ({
+    ...session(`ses_${source}`, source, root.id), metadata: { forkTranscript: { querySource: source } },
+  }))
+  const idle = { ...session("ses_idle_member", "Idle member", root.id, undefined, "plan"),
+    time: { created: now - 60000, updated: now - 60000 } }
   const team = {
     name: "ui-team",
     leadSessionID: root.id,
@@ -144,6 +296,8 @@ test("Team panel opens the real member transcript, messages its Session and inte
         joinedAt: now - 60000,
         status: "active",
       },
+      ...[...historical, idle].map((item) => ({ name: item.id, agentId: item.id,
+        sessionID: item.id, agentType: "general", cwd: "D:/techCode", joinedAt: now - 60000, status: "idle" })),
     ],
   }
   const requests: Request[] = []
@@ -156,7 +310,7 @@ test("Team panel opens the real member transcript, messages its Session and inte
       requests.push(value.clone())
       const pathname = new URL(value.url).pathname
       if (pathname === "/teams") return Response.json([team])
-      if (pathname === "/session") return Response.json([root, child])
+      if (pathname === "/session") return Response.json([root, child, ...historical, idle])
       if (pathname === "/session/status")
         return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
       if (pathname === `/session/${child.id}` && value.method === "PATCH") {
@@ -185,6 +339,11 @@ test("Team panel opens the real member transcript, messages its Session and inte
     await waitForFrame(harness, (frame) => frame.includes("ui-team") && frame.includes("Enteropen"))
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Entertranscript/message"))
+    const roster = await currentFrame(harness)
+    expect(roster).toContain("2teammates")
+    expect(roster).toContain("@plan")
+    expect(roster).not.toContain("@ses_")
+    for (const item of historical) expect(roster).not.toContain(item.title)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("TEAM_REAL_TRANSCRIPT"))
     expect(harness.appState()?.sessionID).toBe(root.id)
@@ -877,6 +1036,51 @@ test("Agent View held inbound input never starts an optimistic busy turn", async
     await Bun.sleep(100)
     expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
   } finally {
+    harness.instance.unmount()
+  }
+})
+
+test("hosted /exit waits for its lease close and never sends a direct runtime close", async () => {
+  const current = session("ses_host_exit", "Shared host exit")
+  const fallback = agentsFetch()
+  const pending = Promise.withResolvers<void>()
+  const closed: string[] = []
+  const requests: string[] = []
+  const exits: string[] = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    onExit: () => exits.push("exit"),
+    host: {
+      connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
+      release: async () => {},
+      close: async (id) => {
+        closed.push(id)
+        await pending.promise
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      requests.push(pathname)
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([userMessage(current.id, "HOST_EXIT_HISTORY")])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("HOST_EXIT_HISTORY"))
+    for (const character of "/exit") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => closed.length === 1)
+    expect(closed).toEqual([current.id])
+    expect(exits).toEqual([])
+    expect(requests.some((route) => route.endsWith("/runtime/close"))).toBe(false)
+    pending.resolve()
+    await waitFor(() => exits.length === 1)
+    expect(exits).toEqual(["exit"])
+  } finally {
+    pending.resolve()
     harness.instance.unmount()
   }
 })
@@ -2061,7 +2265,7 @@ test("the Claude theme command renders the upstream picker and persists syntax h
         frame.includes("colorblind-friendly") &&
         frame.includes("ANSIcolorsonly") &&
         frame.includes("functiongreet()") &&
-        frame.includes('console.log("Hello,Claude!")') &&
+        frame.includes('console.log("Hello,Stodex!")') &&
         frame.includes("Entertoselect") &&
         frame.includes("Esctocancel"),
     ).catch((error) => {
@@ -2817,6 +3021,7 @@ test("the Claude stats command renders the upstream tabs and keeps the fullscree
       harness,
       (frame) =>
         frame.includes("TokensperDay") &&
+        frame.includes(new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" }).replace(/\s/g, "")) &&
         frame.includes("Sonnet4.6") &&
         frame.includes("claude-haiku-4-5") &&
         frame.includes("In:1.2k·Out:300"),
@@ -5309,7 +5514,13 @@ test("Claude custom status line renders after the existing footer and receives t
     summary: { additions: 12, deletions: 3, files: 2 },
     time: { created: 1, updated: 5_001 },
   }
-  const messages = [assistantMessage(current.id, "Status source", 41_000, 700, 2_000, undefined, "001")]
+  const settled = assistantMessage(current.id, "Status source", 41_000, 700, 2_000, undefined, "001")
+  settled.info.usageKnown = true
+  const unknown = assistantMessage(current.id, "Unknown usage", 900_000, 800_000, 0, undefined, "002")
+  unknown.info.usageKnown = false
+  const unknownCost = assistantMessage(current.id, "Unknown cost", 0, 0, 0, undefined, "003")
+  unknownCost.info.usageKnown = false
+  const messages = [settled, unknown, unknownCost]
   const inputs: Record<string, unknown>[] = []
   const fallback = agentsFetch()
   const harness = renderTestApp({
@@ -5329,7 +5540,9 @@ test("Claude custom status line renders after the existing footer and receives t
             model: { providerID: message.info.providerID, id: message.info.modelID },
             content: message.parts.map((part) => ({ type: "text", id: part.id, text: part.text })),
             time: { created: message.info.time.created, completed: message.info.time.created + 250 },
-            cost: 1.25,
+            cost: message.info.id.endsWith("001") ? 1.25 : message.info.id.endsWith("002") ? 0.5 : 999,
+            usageKnown: message.info.usageKnown,
+            costKnown: !message.info.id.endsWith("003"),
             tokens: message.info.tokens,
           })),
           cursor: {},
@@ -5376,9 +5589,9 @@ test("Claude custom status line renders after the existing footer and receives t
       },
       output_style: { name: "default" },
       cost: {
-        total_cost_usd: 1.25,
+        total_cost_usd: 1.75,
         total_duration_ms: 5_000,
-        total_api_duration_ms: 250,
+        total_api_duration_ms: 750,
         total_lines_added: 12,
         total_lines_removed: 3,
       },
@@ -5409,6 +5622,7 @@ test("Claude custom status line debounces permission changes, aborts stale work,
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const inputs: Record<string, unknown>[] = []
   const signals: AbortSignal[] = []
+  const stale = Promise.withResolvers<Response>()
   const fallback = agentsFetch()
   const harness = renderTestApp({
     rows: 30,
@@ -5423,7 +5637,7 @@ test("Claude custom status line debounces permission changes, aborts stale work,
         : body
       if (input && typeof input === "object" && !Array.isArray(input)) inputs.push(input as Record<string, unknown>)
       signals.push(value.signal)
-      if (inputs.length === 1) return new Promise<Response>(() => {})
+      if (inputs.length === 1) return stale.promise
       return Response.json({ configured: true, text: "debounced status", padding: 0 })
     },
   })
@@ -5437,6 +5651,16 @@ test("Claude custom status line debounces permission changes, aborts stale work,
     expect(signals[0]?.aborted).toBe(true)
     expect(inputs[1]?.permission_mode).toBe("acceptEdits")
     await waitFor(() => frontScreen(harness).includes("debounced status"))
+    stale.resolve(Response.json({ configured: true, text: "stale permission status", padding: 0 }))
+    await Bun.sleep(100)
+    expect(frontScreen(harness)).not.toContain("stale permission status")
+
+    harness.stdin.write("\u001b[Z")
+    await waitFor(() => harness.permissionMode() === "plan")
+    harness.stdin.write("\u001b[Z")
+    await waitFor(() => harness.permissionMode() === "auto")
+    await waitFor(() => inputs.length === 3)
+    expect(inputs.map((input) => input.permission_mode)).toEqual(["default", "acceptEdits", "auto"])
 
     harness.stdout.rows = 23
     expect(harness.stdout.emit("resize")).toBe(true)
@@ -5446,12 +5670,51 @@ test("Claude custom status line debounces permission changes, aborts stale work,
       .find((line) => line.includes("░░░░░░░░░░ 0%"))
     expect(progress?.endsWith("░░░░░░░░░░ 0%")).toBe(true)
   } finally {
+    stale.resolve(Response.json({ configured: false }))
     harness.instance.unmount()
     harness.instance.cleanup()
     if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
     else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
   }
 })
+
+test.each(["0", "1"])(
+  "custom status line follows child permission changes without changing the host: fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const inputs: Array<{ session_id: string; permission_mode: string }> = []
+    const harness = renderChildAgentApp(1, false, false, {
+      statusLine: async (request) => {
+        const body = await request.json()
+        inputs.push(body.input)
+        return Response.json({ configured: true, text: `Status mode: ${body.input.permission_mode}`, padding: 0 })
+      },
+    })
+    try {
+      await waitFor(() => inputs.some((input) => input.session_id === harness.root.id))
+      await waitForFrame(harness, (frame) => frame.includes("exploreCHILD_FOOTER_1"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
+      await waitFor(() => inputs.at(-1)?.session_id === harness.children[0]!.id)
+      harness.stdin.write("\u001b[Z")
+      await waitFor(() => inputs.at(-1)?.permission_mode === "acceptEdits")
+      expect(inputs.at(-1)?.session_id).toBe(harness.children[0]!.id)
+      expect(harness.appState()?.permissionMode).toBe("default")
+      await waitForFrame(harness, (frame) => frame.includes("Statusmode:acceptEdits"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+      await waitFor(() => inputs.at(-1)?.session_id === harness.root.id)
+      expect(inputs.at(-1)?.permission_mode).toBe("default")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+)
 
 test("the CCB context command renders locally without creating a session or calling a backend command", async () => {
   const requested: Array<{ pathname: string; method: string }> = []
@@ -6353,7 +6616,7 @@ test("effort picker updates the footer and next prompt without resetting auto mo
       const url = new URL(value.url)
       if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
-      const body = value.method === "GET" || value.method === "HEAD"
+      const body = !value.body
         ? undefined
         : await value.clone().json() as Record<string, unknown>
       requests.push({ path: url.pathname, method: value.method, body })
@@ -6388,6 +6651,10 @@ test("effort picker updates the footer and next prompt without resetting auto mo
   }
   try {
     await waitForFrame(harness, frame => frame.includes("GPT-5.6Luna·high"))
+    expect(requests.find((request) => request.path === "/api/session/effort-picker/runtime/open")).toMatchObject({
+      method: "POST",
+      body: undefined,
+    })
     for (const mode of ["acceptEdits", "plan", "auto"]) {
       harness.stdin.write("\u001b[Z")
       await waitFor(() => harness.appState()?.permissionMode === mode)
@@ -13396,6 +13663,17 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
     })
     const questionFrame = await waitForFrame(harness, (frame) => frame.includes("Keepthelatestmessagesvisible"))
     expect(questionFrame).not.toContain("QUESTION_SCROLL_MARKER_058")
+    const visibleBeforeQuestionScroll = Array.from(
+      questionFrame.matchAll(/QUESTION_SCROLL_MARKER_(\d{3})/g),
+      (match) => Number(match[1]),
+    )
+    for (let index = 0; index < 16; index++) harness.stdin.write("\u001b[<64;1;1M")
+    const scrolledWhileQuestionOpen = await waitForFrame(harness, (frame) => {
+      if (!frame.includes("Keepthelatestmessagesvisible")) return false
+      const visible = Array.from(frame.matchAll(/QUESTION_SCROLL_MARKER_(\d{3})/g), (match) => Number(match[1]))
+      return visible.length > 0 && Math.min(...visible) < Math.min(...visibleBeforeQuestionScroll)
+    })
+    expect(scrolledWhileQuestionOpen).toContain("Keepthelatestmessagesvisible")
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -13675,9 +13953,9 @@ for (const fullscreen of ["0", "1"]) {
           expect(harness.interrupts).toHaveLength(0)
 
           harness.stdin.write("/")
-          await waitForFrame(harness, frame => frame.includes("/clear"))
+          await waitForFrame(harness, frame => frame.includes("/agents"))
           harness.stdin.write("\u001b")
-          await waitForFrame(harness, frame => !frame.includes("/clear"))
+          await waitForFrame(harness, frame => !frame.includes("/agents"))
           expect(harness.interrupts).toHaveLength(0)
           harness.stdin.write("\u0015")
           await waitForFrame(harness, frame => frame.includes("Message@explore"))
@@ -13780,6 +14058,29 @@ test("local Agent count includes a foreground Agent alongside two background Age
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
 })
 
+test("footer selection x stops the Agent whose transcript is currently viewed", async () => {
+  const harness = renderChildAgentApp(1, true, false, { stopOnInterrupt: true })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("❯◯main"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("xtostop"))
+    harness.stdin.write("x")
+    await waitFor(() => harness.interrupts.length === 1)
+    expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+    await waitForFrame(harness, frame => frame.includes("xtoclear"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("Agent history errors stay in the UI and Escape still interrupts its session", async () => {
   const harness = renderChildAgentApp(1, true, false, { history: async () => { throw new Error("TUI request timed out: GET /api/session/test/message") } })
   try {
@@ -13826,6 +14127,8 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
   compact?: (request: Request) => Promise<Response>
   requests?: string[]
   childModel?: NonNullable<AppState["sessions"][number]["model"]>
+  statusLine?: (request: Request) => Promise<Response>
+  statuses?: Record<string, "busy" | "idle">
 }) {
   const now = Date.now()
   const root = { ...session("footer-root", "Footer root", undefined, undefined, "general"), time: { created: now - 10000, updated: now } }
@@ -13855,11 +14158,13 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
     const value = request instanceof Request ? request : new Request(request, init)
     const pathname = new URL(value.url).pathname
     options?.requests?.push(`${value.method} ${pathname}`)
+    if (options?.statusLine && pathname === "/config/statusline") return options.statusLine(value)
     if (options?.compact && pathname.endsWith("/compact")) return options.compact(value)
     if (pathname === "/session") return Response.json([root, ...children])
     if (pathname === "/session/status") return Response.json(Object.fromEntries([
-      [root.id, { type: hostBusy ? "busy" : "idle" }], ...children.map(child => [child.id, {
-        type: busy && !(options?.stopOnInterrupt && interrupts.includes(`/api/session/${child.id}/interrupt`)) ? "busy" : "idle",
+      [root.id, { type: options?.statuses?.[root.id] ?? (hostBusy ? "busy" : "idle") }], ...children.map(child => [child.id, {
+        type: options?.statuses?.[child.id] ??
+          (busy && !(options?.stopOnInterrupt && interrupts.includes(`/api/session/${child.id}/interrupt`)) ? "busy" : "idle"),
       }]),
     ]))
     if (pathname.endsWith("/shell")) return Response.json({ data: [] })
@@ -15245,21 +15550,166 @@ test.each(["pending refresh", "new step"] as const)("confirmed provider retry ca
   } finally { interruptReply.resolve(new Response(null, { status: 204 })); refresh.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
 })
 
-test("idle pending input does not turn a no-op Escape into Interrupted", async () => {
+test.each(["idle", "busy"] as const)("Escape cancels %s pending input and stops the spinner", async status => {
   let calls = 0
-  const harness = renderCompactCompletionApp([], async () => { calls++; return new Response(null, { status: 204 }) })
+  const harness = renderCompactCompletionApp([], async request => {
+    calls++
+    expect(new URL(request.url).searchParams.getAll("inputIDs")).toEqual(["admitted-only"])
+    return Response.json({ cancelled: ["admitted-only"] })
+  })
   try {
     await waitFor(() => harness.appState()?.loading === false)
     harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
       sessionID: harness.current.id, messageID: "admitted-only", timestamp: Date.now(), delivery: "queue",
     } } })
-    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
+    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: status } } } })
     await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
     harness.stdin.write("\u001b")
-    await Bun.sleep(150)
-    expect(calls).toBe(0)
-    expect(frontScreen(harness)).not.toContain("Interrupted")
+    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("esctointerrupt"))
+    expect(calls).toBe(1)
+    expect(harness.appState()?.pendingInputs[harness.current.id]).toBeUndefined()
+    expect(harness.appState()?.liveActivity[harness.current.id]).toBeUndefined()
+    harness.stdin.write("\u001b")
+    await Bun.sleep(100)
+    expect(calls).toBe(1)
   } finally { harness.cleanupCompact() }
+})
+
+test.each(["success", "failure"] as const)("pending input cancellation %s preserves input arriving during interruption", async outcome => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const reply = Promise.withResolvers<Response>()
+  let calls = 0
+  const harness = renderCompactCompletionApp([], async request => {
+    if (new URL(request.url).pathname.endsWith("/abort")) return Response.json(false)
+    calls++
+    return reply.promise
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
+      sessionID: harness.current.id, messageID: "old-pending", timestamp: Date.now(), delivery: "steer",
+    } } })
+    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
+    harness.stdin.write("\u001b")
+    await waitFor(() => calls === 1)
+    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
+      sessionID: harness.current.id, messageID: "new-pending", timestamp: Date.now(), delivery: "queue",
+    } } })
+    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 2)
+    reply.resolve(outcome === "success" ? Response.json({ cancelled: ["old-pending"] }) : new Response(null, { status: 500 }))
+    await waitForFrame(harness, frame => frame.includes(outcome === "success" ? "Interrupted" : "Failedtointerrupt"))
+    expect(harness.appState()?.pendingInputs[harness.current.id]?.map(input => input.id)).toEqual(
+      outcome === "success" ? ["new-pending"] : ["old-pending", "new-pending"],
+    )
+    expect(frontScreen(harness)).toContain("esc to interrupt")
+    if (outcome === "failure") {
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+        frontFrame: Frame; stylePool: StylePool
+      }
+      const lines = frontScreen(harness).split("\n")
+      const row = lines.findIndex(line => line.includes("Failed to interrupt"))
+      const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("Failed"), row)!
+      expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain(
+        `38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`,
+      )
+    }
+  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact(); chalk.level = colorLevel }
+})
+
+test.each(["model", "admission"] as const)("interrupt fences delayed %s requests and allows the next input", async phase => {
+  const current = session("interrupt-send-boundary", "Interrupt send boundary")
+  const fallback = agentsFetch()
+  const pending = Promise.withResolvers<Response>()
+  const stopped = Promise.withResolvers<Response>()
+  const prompts: Array<{ id: string; prompt: { text: string } }> = []
+  const cancellations: string[][] = []
+  let switching = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const url = new URL(value.url)
+      if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === "/session/status") return Response.json({})
+      if (url.pathname === `/api/session/${current.id}/model`) {
+        switching = true
+        return phase === "model" ? pending.promise : Response.json({})
+      }
+      if (url.pathname === `/api/session/${current.id}/prompt`) {
+        const body = await value.json()
+        prompts.push(body)
+        return phase === "admission" && prompts.length === 1 ? pending.promise : Response.json({ data: { id: body.id } })
+      }
+      if (url.pathname === `/api/session/${current.id}/interrupt`) {
+        cancellations.push(url.searchParams.getAll("inputIDs"))
+        return stopped.promise
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    await harness.appActions()!.send("Old input")
+    await waitFor(() => phase === "model" ? switching : prompts.length === 1)
+    const interrupt = harness.appActions()!.abortSession(current.id)
+    await harness.appActions()!.send("New input", current.id)
+    await Bun.sleep(50)
+    expect(prompts).toHaveLength(phase === "model" ? 0 : 1)
+    if (phase === "admission") expect(cancellations).toEqual([])
+    pending.resolve(Response.json({ data: { id: prompts[0]?.id } }))
+    await waitFor(() => cancellations.length === 1)
+    expect(cancellations[0]).toEqual(phase === "model" ? [] : [prompts[0]!.id])
+    stopped.resolve(Response.json({ cancelled: cancellations[0] }))
+    expect(await interrupt).toBe(true)
+    await waitFor(() => prompts.at(-1)?.prompt.text === "New input")
+    expect(prompts.map(prompt => prompt.prompt.text)).toEqual(phase === "model" ? ["New input"] : ["Old input", "New input"])
+    expect(harness.appState()?.pendingInputs[current.id]?.map(input => input.id)).toEqual([prompts.at(-1)!.id])
+  } finally {
+    pending.resolve(Response.json({})); stopped.resolve(Response.json({ cancelled: [] }))
+    harness.instance.unmount(); harness.instance.cleanup()
+  }
+})
+
+test("interrupt removes only confirmed inputs and preserves programmatic admissions", async () => {
+  const harness = renderCompactCompletionApp([], async () => Response.json({ cancelled: ["user-pending"] }))
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    for (const id of ["user-pending", "programmatic-pending"]) harness.emit({ payload: {
+      type: "session.next.prompt.admitted", properties: {
+        sessionID: harness.current.id, messageID: id, timestamp: Date.now(), delivery: "queue",
+      },
+    } })
+    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 2)
+    expect(await harness.appActions()!.abortSession(harness.current.id)).toBe(true)
+    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
+    expect(harness.appState()?.pendingInputs[harness.current.id]?.map(input => input.id)).toEqual(["programmatic-pending"])
+  } finally { harness.cleanupCompact() }
+})
+
+test.each([
+  { command: "/color invalid-color", message: 'Invalid color "invalid-color"', error: true },
+  { command: "/model unavailable-model", message: "Model 'unavailable-model' is not available", error: true },
+  { command: "/btw", message: "Usage: /btw", error: false },
+])("local command output uses error red only for failures: $command", async ({ command, message, error }) => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const harness = renderCompactCompletionApp()
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    for (const character of command) harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes(message.replaceAll(" ", "")))
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+      frontFrame: Frame; stylePool: StylePool
+    }
+    const lines = frontScreen(harness).split("\n")
+    const row = lines.findIndex(line => line.includes(message))
+    const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(message), row)!
+    const styles = ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")
+    expect(styles.includes(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)).toBe(error)
+  } finally { harness.cleanupCompact(); chalk.level = colorLevel }
 })
 
 test.each(["same-turn", "next-user", "later-step"] as const)("late durable interruption matches only its local feedback: %s", async scenario => {
@@ -16096,6 +16546,64 @@ for (const enabled of [true, false]) test(`turn recap is generated after complet
       expect(frontScreen(harness)).not.toContain("recap:")
     }
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
+}, 15000)
+
+test("turn completion waits for running Agents and remains singular across host notification turns", async () => {
+  let emit: (event: GlobalEvent) => void = () => {}
+  const statuses: Record<string, "busy" | "idle"> = {
+    "footer-root": "idle",
+    "footer-child-0": "busy",
+    "footer-child-1": "busy",
+  }
+  const harness = renderChildAgentApp(2, true, false, {
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    statuses,
+  })
+  const status = (sessionID: string, type: "busy" | "idle") => {
+    statuses[sessionID] = type
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID, status: { type } } },
+    })
+  }
+  const publish = (message: ReturnType<typeof assistantMessage>) => {
+    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+    message.parts.forEach((part) => emit({
+      directory: "D:\\techCode",
+      payload: { type: "message.part.updated", properties: { part } },
+    } as GlobalEvent))
+  }
+  try {
+    await waitForFrame(harness, frame => frame.includes("2localagents"))
+    status(harness.root.id, "busy")
+    await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
+    status(harness.root.id, "idle")
+    await waitForFrame(harness, frame => frame.includes("Waitingfor2backgroundagentstofinish"))
+    publish(assistantMessage(harness.root.id, "First Agent notification handled.", 100, 10, 0, undefined, "notice-1"))
+    await Bun.sleep(150)
+    expect(frontScreen(harness)).not.toContain("Worked for")
+
+    status(harness.root.id, "busy")
+    await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
+    status(harness.root.id, "idle")
+    publish(assistantMessage(harness.root.id, "Second Agent notification handled.", 100, 10, 0, undefined, "notice-2"))
+    await Bun.sleep(150)
+    expect(frontScreen(harness)).not.toContain("Worked for")
+
+    harness.children.forEach((child) => status(child.id, "idle"))
+    await waitForFrame(harness, frame => !frame.includes("Waitingfor"))
+    expect(frontScreen(harness)).not.toContain("Worked for")
+
+    status(harness.root.id, "busy")
+    await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
+    publish(assistantMessage(harness.root.id, "Final response after Agent results.", 100, 10, 0, undefined, "final"))
+    status(harness.root.id, "idle")
+    const completed = await waitForFrame(harness, frame => frame.includes("Workedfor") && !frame.includes("Waitingfor"))
+    expect(completed.match(/Workedfor/g)).toHaveLength(1)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 }, 15000)
 
 test("recap preferences round-trip through the native settings boundary", async () => {

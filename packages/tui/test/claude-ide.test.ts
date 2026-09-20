@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, parse } from "node:path"
 import {
   cleanupStaleIdeLockfiles,
   detectIDEs,
@@ -10,6 +10,60 @@ import {
   ideMcpConfig,
   readIdeLockfile,
 } from "../src-ink/claude-ide"
+
+test("IDE workspace matching includes root folders and respects directory boundaries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-ide-workspace-"))
+  try {
+    await mkdir(join(root, "ide"))
+    const file = join(root, "ide", "41001.lock")
+    for (const folder of [parse(root).root, root, join(root, "workspace")]) {
+      await writeFile(file, JSON.stringify({ workspaceFolders: [folder] }))
+      const cwd = join(root, "workspace", "nested")
+      expect(await detectIDEs(false, { configHome: root, cwd, envPort: null, terminal: null })).toHaveLength(1)
+    }
+    await writeFile(file, JSON.stringify({ workspaceFolders: [join(root, "workspace")] }))
+    expect(await detectIDEs(false, { configHome: root, cwd: join(root, "workspace-other"), envPort: null, terminal: null })).toHaveLength(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== "win32")("IDE discovery matches Windows path casing and separators", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-ide-case-"))
+  try {
+    await mkdir(join(root, "ide"))
+    await writeFile(join(root, "ide", "41001.lock"), JSON.stringify({ workspaceFolders: [join(root, "WorkSpace")] }))
+    const cwd = join(root, "workspace", "nested").toLowerCase().replaceAll("\\", "/")
+    expect(await detectIDEs(false, { configHome: root, cwd, envPort: null, terminal: null })).toHaveLength(1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a malformed IDE lockfile does not hide valid workspace IDEs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-ide-invalid-"))
+  try {
+    await mkdir(join(root, "ide"), { recursive: true })
+    await writeFile(join(root, "ide", "41001.lock"), JSON.stringify({ workspaceFolders: [root], pid: process.pid }))
+    for (const workspaceFolders of ["invalid", [123], {}, null]) {
+      await writeFile(join(root, "ide", "41002.lock"), JSON.stringify({ workspaceFolders }))
+      expect((await detectIDEs(false, { configHome: root, cwd: root, envPort: null, terminal: null })).map((ide) => ide.port)).toEqual([41001])
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(["bad.lock", "123extra.lock", "0.lock", "65536.lock"])("IDE discovery rejects an invalid port filename %s", async (filename) => {
+  const root = await mkdtemp(join(tmpdir(), "stodex-ide-port-"))
+  try {
+    const file = join(root, filename)
+    await writeFile(file, JSON.stringify({ workspaceFolders: [root] }))
+    expect(await readIdeLockfile(file)).toBeNull()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("Claude IDE lockfiles retain source sorting, legacy parsing, workspace matching, transports, and auth", async () => {
   const root = await mkdtemp(join(tmpdir(), "stodex-claude-ide-"))

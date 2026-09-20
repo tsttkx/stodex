@@ -21,6 +21,8 @@ describe("Credential", () => {
       expect(yield* credentials.list(integrationID)).toEqual([created])
       yield* credentials.update(created.id, { label: "Personal" })
       expect((yield* credentials.list(integrationID))[0]?.label).toBe("Personal")
+      yield* credentials.update(created.id, { label: "" })
+      expect((yield* credentials.get(created.id))?.label).toBe("")
 
       const replacement = yield* credentials.create({
         integrationID,

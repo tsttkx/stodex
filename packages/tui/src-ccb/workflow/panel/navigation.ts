@@ -16,6 +16,7 @@ export type WorkflowNavigation = {
   scroll?: number
   filter?: "all" | "running" | "completed" | "failed" | "stopped"
   save?: WorkflowSaveDraft
+  pendingLaunch?: Promise<string>
 }
 
 // The host retains navigation while a higher-priority question or permission replaces the panel.

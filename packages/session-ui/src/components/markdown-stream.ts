@@ -94,7 +94,7 @@ export function project(previous: Projection | undefined, text: string, live: bo
   if (!live || !previous || !text.startsWith(previous.text)) return { text, blocks: stream(text, live) }
   const tail = previous.blocks.at(-1)
   const suffix = text.slice(previous.text.length)
-  if (!suffix || tail?.mode !== "code" || tail.complete || closesFence(tail.raw, suffix))
+  if (!suffix || tail?.mode !== "code" || tail.complete || !tail.raw.includes("\n") || closesFence(tail.raw, suffix))
     return { text, blocks: stream(text, live) }
   return {
     text,

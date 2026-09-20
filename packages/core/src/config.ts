@@ -244,7 +244,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       : []
     const origins = placements.flatMap(({ metadata }) => {
-      if (metadata?.staticWorkflow !== undefined || metadata?.dynamicWorkflow !== undefined) return []
+      if (metadata?.staticWorkflow !== undefined) return []
       const saved = Schema.decodeUnknownOption(
         Schema.Struct({
           directory: Schema.String,
@@ -316,6 +316,10 @@ const layer = Layer.effect(
     }) {
       const file = yield* permissionSourceFile(input.source)
       const before = (yield* fs.readFileStringSafe(file).pipe(Effect.orDie)) ?? "{}"
+      const errors: ParseError[] = []
+      const parsed: unknown = parse(before, errors, { allowTrailingComma: true })
+      if (errors.length || !parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        return yield* Effect.die(new Error(`Cannot update permissions in invalid configuration: ${file}`))
       const withPermission = applyEdits(
         before,
         modify(before, ["permission"], input.settings.permission, {

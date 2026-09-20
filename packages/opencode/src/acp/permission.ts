@@ -107,7 +107,7 @@ export class Handler {
       return
     }
 
-    void this.input.connection.writeTextFile({
+    await this.input.connection.writeTextFile({
       sessionId,
       path: filepath,
       content: next,
@@ -128,7 +128,7 @@ async function permissionToolCall(input: {
       title: permissionTitle(input.toolName, input.input),
     },
   })
-  const content = await permissionContent(input.toolName, input.input)
+  const content = await permissionContent(input.toolName, input.input).catch(() => [])
   return {
     ...toolCall,
     locations: permissionLocations(input.toolName, input.input),

@@ -1,6 +1,6 @@
 // @refresh reload
 
-import { createEffect, onMount } from "solid-js"
+import { createEffect, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createSimpleContext } from "../context/helper"
@@ -86,6 +86,10 @@ const oc2Theme = oc2ThemeJson as DesktopTheme
 
 function normalize(id: string | null | undefined) {
   return id === "oc-1" ? "oc-2" : id
+}
+
+function colorScheme(value: string | null): ColorScheme {
+  return value === "light" || value === "dark" ? value : "system"
 }
 
 function read(key: string) {
@@ -178,25 +182,30 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     onThemeApplied?: (theme: DesktopTheme, mode: "light" | "dark", scheme: ColorScheme) => void
   }) => {
     const themeId = normalize(read(STORAGE_KEYS.THEME_ID) ?? props.defaultTheme) ?? "oc-2"
-    const colorScheme = (read(STORAGE_KEYS.COLOR_SCHEME) as ColorScheme | null) ?? "system"
-    const mode = colorScheme === "system" ? getSystemMode() : colorScheme
+    const scheme = colorScheme(read(STORAGE_KEYS.COLOR_SCHEME))
+    const mode = scheme === "system" ? getSystemMode() : scheme
     const [store, setStore] = createStore({
       themes: {
         "oc-2": oc2Theme,
       } as Record<string, DesktopTheme>,
       themeId,
-      colorScheme,
+      colorScheme: scheme,
       mode,
       previewThemeId: null as string | null,
       previewScheme: null as ColorScheme | null,
     })
 
     const loads = new Map<string, Promise<DesktopTheme | undefined>>()
+    const loaded = (id: string) => (Object.hasOwn(store.themes, id) ? store.themes[id] : undefined)
+    let disposed = false
+    onCleanup(() => {
+      disposed = true
+    })
 
     const load = (id: string) => {
       const next = normalize(id)
       if (!next) return Promise.resolve(undefined)
-      const hit = store.themes[next]
+      const hit = loaded(next)
       if (hit) return Promise.resolve(hit)
       const pending = loads.get(next)
       if (pending) return pending
@@ -216,6 +225,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     }
 
     const applyTheme = (theme: DesktopTheme, themeId: string, mode: "light" | "dark", scheme: ColorScheme) => {
+      if (disposed) return
       applyThemeCss(theme, themeId, mode)
       props.onThemeApplied?.(theme, mode, scheme)
     }
@@ -235,7 +245,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
       if (e.key === STORAGE_KEYS.THEME_ID && e.newValue) {
         const next = normalize(e.newValue)
         if (!next) return
-        if (next !== "oc-2" && !knownThemes().has(next) && !store.themes[next]) return
+        if (next !== "oc-2" && !knownThemes().has(next) && !loaded(next)) return
         setStore("themeId", next)
         if (next === "oc-2") {
           clear()
@@ -247,8 +257,9 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
         })
       }
       if (e.key === STORAGE_KEYS.COLOR_SCHEME && e.newValue) {
-        setStore("colorScheme", e.newValue as ColorScheme)
-        setStore("mode", e.newValue === "system" ? getSystemMode() : (e.newValue as "light" | "dark"))
+        const scheme = colorScheme(e.newValue)
+        setStore("colorScheme", scheme)
+        setStore("mode", scheme === "system" ? getSystemMode() : scheme)
       }
     }
 
@@ -264,7 +275,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
 
       const rawTheme = read(STORAGE_KEYS.THEME_ID)
       const savedTheme = normalize(rawTheme ?? props.defaultTheme) ?? "oc-2"
-      const savedScheme = (read(STORAGE_KEYS.COLOR_SCHEME) as ColorScheme | null) ?? "system"
+      const savedScheme = colorScheme(read(STORAGE_KEYS.COLOR_SCHEME))
       if (rawTheme && rawTheme !== savedTheme) {
         write(STORAGE_KEYS.THEME_ID, savedTheme)
         clear()
@@ -279,7 +290,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     })
 
     createEffect(() => {
-      const theme = store.themes[store.themeId]
+      const theme = loaded(store.themeId)
       if (!theme) return
       applyTheme(theme, store.themeId, store.mode, store.colorScheme)
     })
@@ -290,7 +301,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
         console.warn(`Theme "${id}" not found`)
         return
       }
-      if (next !== "oc-2" && !knownThemes().has(next) && !store.themes[next]) {
+      if (next !== "oc-2" && !knownThemes().has(next) && !loaded(next)) {
         console.warn(`Theme "${id}" not found`)
         return
       }
@@ -318,7 +329,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
       colorScheme: () => store.colorScheme,
       mode: () => store.mode,
       ids,
-      name: (id: string) => store.themes[id]?.name ?? names[id] ?? id,
+      name: (id: string) => loaded(id)?.name ?? (Object.hasOwn(names, id) ? names[id] : id),
       loadThemes,
       themes: () => store.themes,
       setTheme,
@@ -327,7 +338,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
       previewTheme: (id: string) => {
         const next = normalize(id)
         if (!next) return
-        if (next !== "oc-2" && !knownThemes().has(next) && !store.themes[next]) return
+        if (next !== "oc-2" && !knownThemes().has(next) && !loaded(next)) return
         setStore("previewThemeId", next)
         void load(next).then((theme) => {
           if (!theme || store.previewThemeId !== next) return
@@ -363,9 +374,10 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
       cancelPreview: () => {
         setStore("previewThemeId", null)
         setStore("previewScheme", null)
-        void load(store.themeId).then((theme) => {
-          if (!theme) return
-          applyTheme(theme, store.themeId, store.mode, store.colorScheme)
+        const id = store.themeId
+        void load(id).then((theme) => {
+          if (!theme || store.themeId !== id || store.previewThemeId || store.previewScheme) return
+          applyTheme(theme, id, store.mode, store.colorScheme)
         })
       },
     }

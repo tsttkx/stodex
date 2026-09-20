@@ -209,22 +209,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
         Effect.gen(function* () {
           const scope = yield* Scope.Scope
           const ids = yield* Effect.forEach(
-            (
-              [
-                "PreToolUse",
-                "PostToolUse",
-                "PostToolUseFailure",
-                "PermissionDenied",
-                "PermissionRequest",
-                "UserPromptSubmit",
-                "Stop",
-                "PreCompact",
-                "PostCompact",
-                "SessionStart",
-                "TaskCreated",
-                "TaskCompleted",
-              ] as const
-            ).flatMap((event) => (input[event] ?? []).map((matcher) => ({ event, matcher }))),
+            Hook.Events.flatMap((event) => (input[event] ?? []).map((matcher) => ({ event, matcher }))),
             (entry) =>
               hooks.register({
                 event: entry.event,

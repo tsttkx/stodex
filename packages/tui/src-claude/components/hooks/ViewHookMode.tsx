@@ -151,7 +151,7 @@ export function ViewHookMode(t0: Props): React.ReactNode {
   }
   let t14;
   if ($[32] === MEMO_CACHE_SENTINEL) {
-    t14 = <Text dimColor={true}>To modify or remove this hook, edit settings.json directly or ask Claude to help.</Text>;
+    t14 = <Text dimColor={true}>To modify or remove this hook, edit settings.json directly or ask Stodex to help.</Text>;
     $[32] = t14;
   } else {
     t14 = $[32];

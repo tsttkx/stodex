@@ -7,22 +7,28 @@ export function createPickedFileAuthorizations(
   read: (path: string, maxBytes: number) => Promise<ArrayBuffer> = readAttachment,
   budget = MAX_ATTACHMENT_BYTES,
 ) {
-  const selections = new Map<string, { sender: number; paths: Set<string>; remaining: number }>()
+  const selections = new Map<string, { sender: number; paths: Set<string>; remaining: number; pending: Promise<void> }>()
 
   return {
     add(sender: number, paths: string[]) {
       const token = randomUUID()
-      selections.set(token, { sender, paths: new Set(paths), remaining: budget })
+      selections.set(token, { sender, paths: new Set(paths), remaining: budget, pending: Promise.resolve() })
       return token
     },
     async read(sender: number, token: string, path: string) {
       const selection = selections.get(token)
       if (selection?.sender !== sender || !selection.paths.delete(path))
         throw new Error("File was not selected by the picker")
-      const bytes = await read(path, selection.remaining)
-      selection.remaining -= bytes.byteLength
-      if (selection.paths.size === 0) selections.delete(token)
-      return bytes
+      // Reads in one selection must settle before the next receives its remaining budget.
+      const result = selection.pending.then(async () => {
+        const bytes = await read(path, selection.remaining)
+        selection.remaining -= bytes.byteLength
+        return bytes
+      })
+      selection.pending = result.then(() => undefined, () => undefined)
+      return result.finally(() => {
+        if (selection.paths.size === 0) selections.delete(token)
+      })
     },
     release(sender: number, token: string) {
       if (selections.get(token)?.sender === sender) selections.delete(token)

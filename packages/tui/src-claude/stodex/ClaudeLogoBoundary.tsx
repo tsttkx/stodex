@@ -14,7 +14,7 @@ export function ClaudeLogoBoundary() {
       <Clawd />
       <Box flexDirection="column">
         <Text bold>Stodex</Text>
-        <Text dimColor>Claude Code UI</Text>
+        <Text dimColor>Stodex UI</Text>
       </Box>
     </Box>
   )

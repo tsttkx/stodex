@@ -767,7 +767,14 @@ export async function handler(
             isNull(LiteTable.timeDeleted),
           ),
         )
-        .where(and(eq(KeyTable.key, zenApiKey), isNull(KeyTable.timeDeleted)))
+        .where(
+          and(
+            eq(KeyTable.key, zenApiKey),
+            isNull(KeyTable.timeDeleted),
+            isNull(UserTable.timeDeleted),
+            isNull(WorkspaceTable.timeDeleted),
+          ),
+        )
         .then((rows) => rows[0]),
     )
 

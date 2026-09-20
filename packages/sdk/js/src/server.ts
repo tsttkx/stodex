@@ -47,11 +47,14 @@ export async function createOpencodeServer(options?: ServerOptions) {
       reject(new Error(`Timeout waiting for server to start after ${options.timeout}ms`))
     }, options.timeout)
     let output = ""
+    let stdout = ""
     let resolved = false
     proc.stdout?.on("data", (chunk) => {
       if (resolved) return
       output += chunk.toString()
-      const lines = output.split("\n")
+      stdout += chunk.toString()
+      const lines = stdout.split("\n")
+      stdout = lines.pop()!
       for (const line of lines) {
         if (line.startsWith("opencode server listening")) {
           const match = line.match(/on\s+(https?:\/\/[^\s]+)/)

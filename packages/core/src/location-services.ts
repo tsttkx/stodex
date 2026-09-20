@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect"
+import { Context, Deferred, Effect, Layer } from "effect"
 import { AgentV2 } from "./agent"
 import { AISDK } from "./aisdk"
 import { BackgroundShellRegistry } from "./background-shell-registry"
@@ -6,7 +6,7 @@ import { Catalog } from "./catalog"
 import { CommandV2 } from "./command"
 import { Config } from "./config"
 import { LayerNode } from "./effect/layer-node"
-import { Node as AppNode } from "./effect/app-node"
+import { Node, makeGlobalNode } from "./effect/app-node"
 import { FileMutation } from "./file-mutation"
 import { FileMutationHooks } from "./file-mutation-hooks"
 import { FileSystem } from "./filesystem"
@@ -34,6 +34,7 @@ import * as SessionRunnerLLM from "./session/runner/llm"
 import { SessionRunnerModel } from "./session/runner/model"
 import { SessionTodo } from "./session/todo"
 import { SessionShell } from "./session/shell"
+import { SessionExecution } from "./session/execution"
 import { SkillV2 } from "./skill"
 import { SkillGuidance } from "./skill/guidance"
 import { SkillSettings } from "./skill/settings"
@@ -110,15 +111,40 @@ export function buildLocationServiceMap(
 ): Layer.Layer<LocationServiceMap.Service> {
   return Layer.effect(
     LocationServiceMap.Service,
-    LocationServiceMap.make(
-      (ref: Location.Ref) => {
-        const allReplacements = replacements.concat([[Location.node, Location.boundNode(ref)]])
+    Effect.gen(function* () {
+      const owners = replacements.some(([source]) => source.name === SessionExecution.node.name)
+        ? replacements
+        : replacements.concat([
+            [
+              SessionExecution.node,
+              yield* Effect.promise(async () => {
+                const { SessionExecutionLocal } = await import("./session/execution/local")
+                return SessionExecutionLocal.node
+              }),
+            ],
+          ])
+      const ready = yield* Deferred.make<Context.Service.Shape<typeof LocationServiceMap.Service>>()
+      // Location globals can themselves route Sessions. They must share this map, not build an unbound owner.
+      const globals = owners.some(([source]) => source.name === LocationServiceMap.node.name)
+        ? owners
+        : owners.concat([
+            [
+              LocationServiceMap.node,
+              makeGlobalNode({
+                service: LocationServiceMap.Service,
+                layer: Layer.effect(LocationServiceMap.Service, Deferred.await(ready)),
+                deps: [],
+              }),
+            ],
+          ])
+      const map = yield* LocationServiceMap.make((ref: Location.Ref) => {
+        const allReplacements = globals.concat([[Location.node, Location.boundNode(ref)]])
         // Apply replacements during hoist, not afterward: replacements can
         // introduce new tagged dependencies (Location.boundNode depends on
         // Project), and the hoist walk is the only pass that can still slice
         // those back out.
         const root = LayerNode.group([locationServices, ...extras]) as unknown as typeof locationServices
-        const location = LayerNode.hoist(root, AppNode.tags.values.global, allReplacements)
+        const location = LayerNode.hoist(root, Node.tags.values.global, allReplacements)
 
         return LayerNode.compile(location.node).pipe(
           Layer.fresh,
@@ -130,8 +156,10 @@ export function buildLocationServiceMap(
           ),
           Layer.provide(LayerNode.compile(location.hoisted, undefined, { allowUnbound: true })),
         )
-      },
-    ),
+      })
+      yield* Deferred.succeed(ready, map)
+      return map
+    }),
   )
 }
 

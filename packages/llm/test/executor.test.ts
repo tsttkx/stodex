@@ -1,7 +1,7 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Random, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Headers, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
+import { Headers, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { LLM, LLMError, TransportReason } from "../src"
 import { LLMClient, RequestExecutor } from "../src/route"
 import * as OpenAIChat from "../src/protocols/openai-chat"
@@ -73,6 +73,72 @@ const expectLLMError = (error: unknown) => {
 const errorHttp = (error: LLMError) => ("http" in error.reason ? error.reason.http : undefined)
 
 describe("RequestExecutor", () => {
+  test("redacts custom sensitive headers from stream read errors", () => {
+    const error = RequestExecutor.streamReadError(request, "fixture", new Error("read failed for visible"), ["x-safe"])
+    expect(error.message).not.toContain("visible")
+    expect(error.message).toContain("read failed for <redacted>")
+  })
+
+  it.effect("redacts query parameter secrets supplied outside the request URL", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(HttpClientRequest.post("https://provider.test/chat").pipe(
+        HttpClientRequest.setUrlParam("key", "parameter-fixture-secret"),
+      )).pipe(Effect.flip)
+      expect(errorHttp(error)?.body).toBe("provider echoed <redacted>")
+    }).pipe(Effect.provide(responsesLayer([
+      new Response("provider echoed parameter-fixture-secret", { status: 400 }),
+    ]))),
+  )
+
+  it.effect("redacts escaped quotes inside sensitive JSON response fields", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(request).pipe(Effect.flip)
+      expect(errorHttp(error)?.body).not.toContain("private-suffix")
+      expect(errorHttp(error)?.body).toContain('"api_key":"<redacted>"')
+    }).pipe(Effect.provide(responsesLayer([
+      new Response(JSON.stringify({ api_key: 'prefix"private-suffix', safe: "visible" }), { status: 400 }),
+    ]))),
+  )
+
+  it.effect("redacts custom sensitive request headers echoed in provider errors", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(request).pipe(Effect.flip)
+      expect(errorHttp(error)?.body).toBe("provider echoed <redacted>")
+    }).pipe(
+      Effect.provide(responsesLayer([new Response("provider echoed visible", { status: 400 })])),
+      Effect.provideService(Headers.CurrentRedactedNames, ["x-safe"]),
+    ),
+  )
+
+  it.effect("redacts URL credentials and echoes of them in provider diagnostics", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(HttpClientRequest.post("https://fixture-user:fixture-password@provider.test/chat")).pipe(Effect.flip)
+      const diagnostic = JSON.stringify(error)
+      expect(diagnostic).not.toContain("fixture-user")
+      expect(diagnostic).not.toContain("fixture-password")
+    }).pipe(Effect.provide(responsesLayer([
+      new Response("rejected fixture-user:fixture-password", { status: 400 }),
+    ]))),
+  )
+
+  it.effect("redacts request secrets from transport error descriptions", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(secretRequest, { state: RequestExecutor.makeRetryState(0) }).pipe(Effect.flip)
+      expect(error.message).not.toContain("header-secret-456")
+      expect(error.message).toContain("<redacted>")
+    }).pipe(Effect.provide(RequestExecutor.layer.pipe(Layer.provide(Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({
+        request, description: "transport rejected header-secret-456",
+      }) }))),
+    ))))),
+  )
+
   it.effect("validates Claude retry configuration before creating a budget", () =>
     Effect.sync(() => {
       const previous = process.env.CLAUDE_CODE_MAX_RETRIES

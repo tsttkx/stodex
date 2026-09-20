@@ -82,11 +82,12 @@ export const layer = Layer.effect(
           Effect.fn("SessionPlugin.hook")(function* (callback: Callback<Event>) {
             const scope = yield* Scope.Scope
             let active = true
-            update([...hooks(), callback])
+            const registered = (event: Event) => callback(event)
+            update([...hooks(), registered])
             const dispose = Effect.sync(() => {
               if (!active) return
               active = false
-              update(hooks().filter((item) => item !== callback))
+              update(hooks().filter((item) => item !== registered))
               cleanup()
             })
             yield* Scope.addFinalizer(scope, dispose)

@@ -87,7 +87,7 @@ export function IdeOnboardingDialog(t0: Props): React.ReactNode {
   }
   let t6;
   if ($[8] !== ideName) {
-    t6 = <>{t5}<Text>Welcome to Claude Code for {ideName}</Text></>;
+    t6 = <>{t5}<Text>Welcome to Stodex for {ideName}</Text></>;
     $[8] = ideName;
     $[9] = t6;
   } else {
@@ -103,7 +103,7 @@ export function IdeOnboardingDialog(t0: Props): React.ReactNode {
   }
   let t9;
   if ($[11] === MEMO_CACHE_SENTINEL) {
-    t9 = <Text>• Claude has context of {t8}{" "}and <Text color="suggestion">⧉ selected lines</Text></Text>;
+    t9 = <Text>• Stodex has context of {t8}{" "}and <Text color="suggestion">⧉ selected lines</Text></Text>;
     $[11] = t9;
   } else {
     t9 = $[11];
@@ -117,7 +117,7 @@ export function IdeOnboardingDialog(t0: Props): React.ReactNode {
   }
   let t11;
   if ($[13] === MEMO_CACHE_SENTINEL) {
-    t11 = <Text>• Review Claude Code's changes{" "}{t10}{" "}<Text color="diffRemovedWord">-22</Text> in the comfort of your IDE</Text>;
+    t11 = <Text>• Review Stodex's changes{" "}{t10}{" "}<Text color="diffRemovedWord">-22</Text> in the comfort of your IDE</Text>;
     $[13] = t11;
   } else {
     t11 = $[13];

@@ -1,4 +1,5 @@
 import { EventV2 } from "@opencode-ai/core/event"
+import { PublicEventManifest } from "@opencode-ai/core/public-event-manifest"
 import { OpenCodeEvent } from "@opencode-ai/protocol/groups/event"
 import { Effect, Queue, Schema, Stream } from "effect"
 import { HttpServerResponse } from "effect/unstable/http"
@@ -26,13 +27,18 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
           data: {},
         }
         const live = Stream.callback<EventV2.Payload>((queue) =>
-          Effect.acquireRelease(
-            events.listen((event) => Effect.sync(() => Queue.offerUnsafe(queue, event))),
-            (unsubscribe) => unsubscribe,
-          ),
+          Effect.gen(function* () {
+            yield* Effect.acquireRelease(
+              events.listen((event) => Effect.sync(() => {
+                if (PublicEventManifest.Latest.has(event.type)) Queue.offerUnsafe(queue, event)
+              })),
+              (unsubscribe) => unsubscribe,
+            )
+            // Receiving the connection marker guarantees that no following public event can be missed.
+            yield* Queue.offer(queue, connected)
+          }),
         )
-        const output = Stream.make(connected).pipe(
-          Stream.concat(live),
+        const output = live.pipe(
           Stream.map(eventData),
           Stream.pipeThroughChannel(Sse.encode()),
         )

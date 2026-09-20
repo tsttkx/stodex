@@ -488,7 +488,7 @@ test.each(cases)(
           (job) => job.type === "task" && job.metadata?.parentSessionId === parent.id,
         )
         for (const job of launchedJobs) {
-          expect((yield* jobs.wait({ id: job.id }).pipe(Effect.timeout("10 seconds"))).info?.status).toBe("completed")
+          expect((yield* jobs.wait({ id: job.id }).pipe(Effect.timeout("10 seconds"))).info).toMatchObject({ status: "completed" })
           yield* jobs.retrySettlement(job.id)
         }
         yield* execution.wait(parent.id).pipe(Effect.timeout("10 seconds"))

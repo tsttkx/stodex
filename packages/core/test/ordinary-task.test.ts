@@ -37,6 +37,7 @@ import { SessionAgentTaskTable, SessionInputTable, SessionTable } from "../src/s
 import { SessionStore } from "../src/session/store"
 import { Snapshot } from "../src/snapshot"
 import { SystemContextBuiltIns } from "../src/system-context/builtins"
+import { TeamStore } from "../src/team-store"
 import { tmpdir } from "./fixture/tmpdir"
 
 const final = (id: string, text: string): LLMEvent[] => [
@@ -117,7 +118,7 @@ function fixture(options: {
         return Stream.fromIterable<LLMEvent>([
           LLMEvent.stepStart({ index: 0 }),
           LLMEvent.toolCall({ id: "lifecycle-task", name: "Task", input: {
-            name: "inspect-parser", description: "Inspect parser", prompt: "Inspect the parser and report findings.",
+            description: "Inspect parser", prompt: "Inspect the parser and report findings.",
             subagent_type: options.contextMode === "fork" ? "fork" : "general",
             ...(options.contextMode === "fork" ? {} : { run_in_background: options.background ?? true }),
           } }),
@@ -161,7 +162,7 @@ function fixture(options: {
     const temp = yield* Effect.acquireRelease(Effect.promise(tmpdir), (temp) => Effect.promise(() => temp[Symbol.asyncDispose]()))
     const layer = AppNodeBuilder.build(LayerNode.group([
       Database.node, BackgroundJob.node, EventV2.node, SessionProjector.node, SessionStore.node,
-      SessionV2.node, SessionExecutionLocal.node, LocationServiceMap.node,
+      SessionV2.node, SessionExecutionLocal.node, LocationServiceMap.node, TeamStore.node,
     ]), [
       ...(options.databasePath ? [[Database.node, Database.layerFromPath(options.databasePath)] as const] : []),
       [LayerNodePlatform.llmClient, client],
@@ -185,7 +186,8 @@ function fixture(options: {
     const events = yield* EventV2.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
-    return { session, execution, database, db: database.db, jobs, events, store, locations }
+    const teams = yield* TeamStore.Service
+    return { session, execution, database, db: database.db, jobs, events, store, locations, teams }
   })
   type Services = Effect.Success<typeof services>
   return {
@@ -273,7 +275,7 @@ describe("Claude ordinary scheduling", () => {
     const batches: LLMEvent[][] = []
     const call = (id: string, name: string, input: Record<string, unknown>): LLMEvent[] => [LLMEvent.stepStart({ index: 0 }),
       LLMEvent.toolCall({ id, name, input }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })]
-    const spawn = (name: string) => call(name, "Task", { name, subagent_type: "general", prompt: "Inspect evidence", description: name })
+    const spawn = (name: string) => call(name, "Task", { subagent_type: "general", prompt: "Inspect evidence", description: name })
     batches.push(spawn("seed"))
     const env = fixture({ interactive: true, stream: (request, turn) => request.querySource === "agent:builtin:general" && turn > 1
       ? Stream.fromEffect(Deferred.await(gate)).pipe(Stream.flatMap(() => Stream.fromIterable(final(`child-${turn}`, "Evidence done"))))
@@ -290,7 +292,9 @@ describe("Claude ordinary scheduling", () => {
         batches.push(spawn("active"))
         yield* invoke("Start another inspection")
         expect((yield* ctx.jobs.list()).filter((job) => job.status === "running")).toHaveLength(1)
-        batches.push(call("resume-seed", "SendMessage", { to: "seed", message: "Verify one more detail", summary: "Verify detail" }))
+        batches.push(call("resume-seed", "SendMessage", {
+          to: String(seed.metadata?.sessionId), message: "Verify one more detail", summary: "Verify detail",
+        }))
         yield* invoke("Continue seed inspection")
         const jobs = yield* ctx.jobs.list()
         expect(jobs.filter((job) => job.status === "running")).toHaveLength(2)
@@ -355,7 +359,7 @@ describe("Claude ordinary scheduling", () => {
       const calls = (count: number, prefix: string): LLMEvent[] => [
         LLMEvent.stepStart({ index: 0 }), ...Array.from({ length: count }, (_, index) => LLMEvent.toolCall({
           id: `${prefix}-${index}`, name: "Task", input: {
-            name: `${prefix}-${index}`, description: "Check independent evidence", prompt: "Check evidence", subagent_type: "general",
+            description: `${prefix}-${index}`, prompt: "Check evidence", subagent_type: "general",
           },
         })), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
       ]
@@ -381,13 +385,15 @@ describe("Claude ordinary scheduling", () => {
           yield* ctx.session.prompt({ sessionID: ctx.parent.id, prompt: Prompt.make({ text: "Replace the stopped task", execution: { interactive: true } }), resume: false })
           yield* ctx.session.resume(ctx.parent.id)
           expect((yield* ctx.jobs.list()).filter((job) => job.metadata?.ordinaryTask === true && job.status === "running")).toHaveLength(limit)
-          expect((yield* ctx.jobs.list()).some((job) => job.title === "Check independent evidence" && job.metadata?.name === "replacement-0")).toBe(true)
+          expect((yield* ctx.jobs.list()).some((job) => job.title === "replacement-0" && job.status === "running")).toBe(true)
           const other = yield* ctx.session.create({ location: ctx.parent.location, agent: AgentV2.ID.make("build"), title: "Another root", permissions: [{ action: "*", resource: "*", effect: "allow" }] })
           batches.push(calls(1, "another-root"))
           yield* ctx.session.prompt({ sessionID: other.id, prompt: Prompt.make({ text: "Check other evidence", execution: { interactive: true } }), resume: false })
           yield* ctx.session.resume(other.id)
           expect((yield* ctx.jobs.list()).filter((job) => job.metadata?.ordinaryTask === true && job.status === "running")).toHaveLength(limit + 1)
-          expect((yield* ctx.jobs.list()).find((job) => job.metadata?.name === "another-root-0")?.metadata?.rootSessionID).toBe(other.id)
+          expect((yield* ctx.jobs.list()).find((job) =>
+            job.title === "another-root-0" && job.metadata?.parentSessionId === other.id,
+          )?.metadata?.rootSessionID).toBe(other.id)
           yield* Deferred.succeed(gate, undefined)
           yield* Effect.forEach(yield* ctx.jobs.list(), (job) => ctx.jobs.wait({ id: job.id }), { concurrency: "unbounded" })
           yield* ctx.execution.wait(ctx.parent.id)
@@ -407,7 +413,7 @@ describe("Claude ordinary scheduling", () => {
       const parentReady = Deferred.makeUnsafe<void>()
       const call = (id: string, type: string): LLMEvent[] => [
         LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id, name: "Task", input: {
-          name: type, subagent_type: type, description: `Review ${type}`, prompt: `Review ${type}`,
+          subagent_type: type, description: `Review ${type}`, prompt: `Review ${type}`,
           ...(interactive ? {} : { run_in_background: true }),
         } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
       ]
@@ -527,6 +533,71 @@ describe("OrdinaryTask post-compaction task identities", () => {
 })
 
 describe("OrdinaryTask production lifecycle", () => {
+  test("reports Claude-compatible latest-input and cumulative-output usage", () => {
+    const env = fixture({ background: false, childResponses: [
+      [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "usage-tool", name: "Bash", input: { command: "echo first", description: "First turn" } }),
+        LLMEvent.stepFinish({
+          index: 0,
+          reason: "tool-calls",
+          usage: {
+            inputTokens: 1_000,
+            nonCachedInputTokens: 300,
+            cacheReadInputTokens: 600,
+            cacheWriteInputTokens: 100,
+            outputTokens: 100,
+            reasoningTokens: 20,
+          },
+        }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ],
+      [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.textStart({ id: "usage-result" }),
+        LLMEvent.textDelta({ id: "usage-result", text: "Usage complete." }),
+        LLMEvent.textEnd({ id: "usage-result" }),
+        LLMEvent.stepFinish({
+          index: 0,
+          reason: "stop",
+          usage: {
+            inputTokens: 1_500,
+            nonCachedInputTokens: 400,
+            cacheReadInputTokens: 900,
+            cacheWriteInputTokens: 200,
+            outputTokens: 80,
+            reasoningTokens: 10,
+          },
+        }),
+        LLMEvent.finish({ reason: "stop" }),
+      ],
+    ] })
+    return env.run((ctx) => Effect.gen(function* () {
+      const job = yield* env.launch(ctx)
+      const task = yield* SessionAgentTask.get(ctx.db, job.id)
+      expect(task?.outcome?.usage).toMatchObject({
+        inputTokens: 400,
+        outputTokens: 150,
+        reasoningTokens: 30,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 200,
+        toolUses: 1,
+      })
+      const result = (yield* ctx.session.context(ctx.parent.id))
+        .flatMap((message) => (message.type === "assistant" ? message.content : []))
+        .find((part) => part.type === "tool" && part.id === "lifecycle-task")
+      expect(result).toMatchObject({ state: { status: "completed", structured: {
+        totalTokens: 1_680,
+        usage: {
+          input_tokens: 400,
+          output_tokens: 180,
+          cache_creation_input_tokens: 200,
+          cache_read_input_tokens: 900,
+        },
+      } } })
+    }))
+  }, 30_000)
+
   test.each(["running", "closing"] as const)("cold-resumes a persisted %s child through SendMessage in a new runtime", async (state) => {
     await using temp = await tmpdir()
     const snapshotPath = path.join(temp.path, "restart.sqlite")
@@ -607,6 +678,7 @@ describe("OrdinaryTask production lifecycle", () => {
       const task = yield* SessionAgentTask.get(ctx.db, job.id)
       expect(task?.state).toBe("settled")
       expect(task?.outcome?.status).toBe(status)
+      if (status === "failed") expect(task?.outcome?.reason).toBe("Controlled provider failure after partial output")
       const part = (yield* ctx.session.context(ctx.parent.id)).flatMap((message) => message.type === "assistant" ? message.content : [])
         .find((part) => part.type === "tool" && part.id === "lifecycle-task")
       if (part?.type !== "tool") return yield* Effect.die("Task result was not projected")
@@ -616,6 +688,53 @@ describe("OrdinaryTask production lifecycle", () => {
       yield* ctx.jobs.retrySettlement(job.id)
       expect(yield* SessionInput.find(ctx.db, SessionMessage.ID.make(`msg_task_notification_${job.id}`))).toBeUndefined()
       expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
+    }))
+  }, 30_000)
+
+  test("a Team lead shutdown request stops its owned ordinary Agent", () => {
+    const env = fixture({ child: true })
+    return env.run((ctx) => Effect.gen(function* () {
+      const job = yield* env.launch(ctx)
+      yield* Deferred.await(env.childStarted).pipe(Effect.timeout("5 seconds"))
+      const childID = SessionSchema.ID.make(String(job.metadata?.sessionId))
+      yield* ctx.teams.create({
+        name: "ordinary-shutdown",
+        leadAgentId: "lead",
+        leadSessionID: ctx.parent.id,
+        leadAgentType: "build",
+        cwd: ctx.parent.location.directory,
+      })
+      env.parentResponses.push([
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({
+          id: "shutdown-ordinary-agent",
+          name: "SendMessage",
+          input: {
+            to: childID,
+            message: { type: "shutdown_request", reason: "Review is complete" },
+          },
+        }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ])
+      yield* ctx.session.prompt({
+        sessionID: ctx.parent.id,
+        prompt: Prompt.make({ text: "Stop the completed duplicate review.", execution: { interactive: true } }),
+        resume: false,
+      })
+      yield* ctx.session.resume(ctx.parent.id).pipe(Effect.timeout("10 seconds"))
+      expect((yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("5 seconds"))).info?.status).toBe("cancelled")
+      expect(yield* Deferred.isDone(env.childInterrupted)).toBe(true)
+      const call = (yield* ctx.session.context(ctx.parent.id))
+        .flatMap((message) => message.type === "assistant" ? message.content : [])
+        .find((part) => part.type === "tool" && part.id === "shutdown-ordinary-agent")
+      expect(call).toMatchObject({ type: "tool", state: { status: "completed", structured: {
+        success: true,
+        message: "Agent stopped",
+        target: childID,
+        taskID: job.id,
+        agentId: childID,
+      } } })
     }))
   }, 30_000)
 
@@ -758,7 +877,7 @@ describe("OrdinaryTask production lifecycle", () => {
         )
         if (!services.permission.taskAuthorization) return yield* Effect.die("Task authorization unavailable")
         const spawn: Parameters<typeof services.ordinary.start>[0]["spawn"] = {
-          prompt: "Inspect the parser and report findings.", description: task.description, name: task.name,
+          prompt: "Inspect the parser and report findings.", description: task.description, name: task.query.name,
           assistantMessageID: task.source.assistantMessageID, toolCallID: task.source.toolCallID,
           sourceAgent: AgentV2.ID.make(task.parentAgent ?? "build"), agent: AgentV2.ID.make(task.agent),
           model: task.query.model, maxTurns: task.query.maxTurns, maxOutputTokens: task.query.maxOutputTokens,

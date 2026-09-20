@@ -11,7 +11,7 @@ import { Select } from './CustomSelect/select.js';
 import { Dialog } from './design-system/Dialog.js';
 import { useSettingsBoundary } from '../stodex/settings-boundary.js';
 const DEFAULT_OUTPUT_STYLE_LABEL = 'Default';
-const DEFAULT_OUTPUT_STYLE_DESCRIPTION = 'Claude completes coding tasks efficiently and provides concise responses';
+const DEFAULT_OUTPUT_STYLE_DESCRIPTION = 'Stodex completes coding tasks efficiently and provides concise responses';
 function mapConfigsToOptions(styles: {
   [styleName: string]: OutputStyleConfig | null;
 }): OptionWithDescription[] {
@@ -93,7 +93,7 @@ export function OutputStylePicker(t0: OutputStylePickerProps): React.ReactNode {
   const t6 = !isStandaloneCommand;
   let t7;
   if ($[5] === MEMO_CACHE_SENTINEL) {
-    t7 = <Box marginTop={1}><Text dimColor={true}>This changes how Claude Code communicates with you</Text></Box>;
+    t7 = <Box marginTop={1}><Text dimColor={true}>This changes how Stodex communicates with you</Text></Box>;
     $[5] = t7;
   } else {
     t7 = $[5];

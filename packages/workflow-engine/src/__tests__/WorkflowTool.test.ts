@@ -43,6 +43,7 @@ function mockPorts(
       pendingAction: () => null,
     },
     journalStore: {
+      readOutputTokens: async () => 0,
       read: async () => [],
       append: async () => {},
       truncate: async () => {},
@@ -271,6 +272,7 @@ test("workflow aborted → onFinish routes to kill", async () => {
         pendingAction: () => null,
       },
       journalStore: {
+        readOutputTokens: async () => 0,
         read: async () => [],
         append: async () => {},
         truncate: async () => {},
@@ -318,6 +320,7 @@ test("args defensively parses when a JSON-stringified object (backward compatibl
         pendingAction: () => null,
       },
       journalStore: {
+        readOutputTokens: async () => 0,
         read: async () => [],
         append: async () => {},
         truncate: async () => {},
@@ -375,6 +378,7 @@ test("args keeps original value for non-legal JSON string without throwing", asy
         pendingAction: () => null,
       },
       journalStore: {
+        readOutputTokens: async () => 0,
         read: async () => [],
         append: async () => {},
         truncate: async () => {},

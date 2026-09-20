@@ -37,7 +37,7 @@ import { Tab, Tabs, useTabHeaderFocus } from './design-system/Tabs.js'
 import { Spinner } from './Spinner.js'
 
 function formatPeakDay(dateStr: string): string {
-  const date = new Date(dateStr)
+  const date = parseDateString(dateStr)
   return date.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
@@ -108,7 +108,7 @@ export function Stats({
       fallback={
         <Box marginTop={1}>
           <Spinner />
-          <Text> Loading your Claude Code stats…</Text>
+          <Text> Loading your Stodex stats…</Text>
         </Box>
       }
     >
@@ -211,7 +211,7 @@ function StatsContent({
     }
     // Ctrl+S to copy screenshot to clipboard
     if (key.ctrl && input === 's' && displayStats) {
-      void handleScreenshot(displayStats, activeTab, setCopyStatus)
+      void handleScreenshot(displayStats, activeTab, dateRange, setCopyStatus)
     }
   })
 
@@ -227,7 +227,7 @@ function StatsContent({
     return (
       <Box marginTop={1}>
         <Text color="warning">
-          No stats available yet. Start using Claude Code!
+          No stats available yet. Start using Stodex!
         </Text>
       </Box>
     )
@@ -684,6 +684,7 @@ function ModelsTab({
     stats.dailyModelTokens,
     modelEntries.map(([model]) => model),
     terminalWidth,
+    dateRange,
   )
 
   // Get visible models and split into two columns
@@ -807,8 +808,10 @@ function generateTokenChart(
   dailyTokens: DailyModelTokens[],
   models: string[],
   terminalWidth: number,
+  dateRange: StatsDateRange,
+  now = Date.now(),
 ): ChartOutput | null {
-  if (dailyTokens.length < 2 || models.length === 0) {
+  if (dailyTokens.length === 0 || models.length === 0) {
     return null
   }
 
@@ -818,21 +821,13 @@ function generateTokenChart(
   const availableWidth = terminalWidth - yAxisWidth
   const chartWidth = Math.min(52, Math.max(20, availableWidth))
 
-  // Distribute data across the available chart width
-  let recentData: DailyModelTokens[]
-  if (dailyTokens.length >= chartWidth) {
-    // More data than space: take most recent N days
-    recentData = dailyTokens.slice(-chartWidth)
-  } else {
-    // Less data than space: expand by repeating each point
-    const repeatCount = Math.floor(chartWidth / dailyTokens.length)
-    recentData = []
-    for (const day of dailyTokens) {
-      for (let i = 0; i < repeatCount; i++) {
-        recentData.push(day)
-      }
-    }
-  }
+  const calendarDays = fillDailyModelTokens(dailyTokens, dateRange, now)
+  const visibleDays = calendarDays.slice(-chartWidth)
+  const recentData = visibleDays.length >= chartWidth
+    ? visibleDays
+    : Array.from({ length: chartWidth }, (_, index) =>
+        visibleDays[Math.min(visibleDays.length - 1, Math.floor(index * visibleDays.length / chartWidth))]!,
+      )
 
   // Color palette for different models - use theme colors
   const theme = getTheme(resolveThemeSetting(getGlobalConfig().theme))
@@ -905,22 +900,23 @@ function generateXAxisLabels(
 ): string {
   if (data.length === 0) return ''
 
-  // Show 3-4 date labels evenly spaced, but leave room for last label
+  // Show 3-4 date labels evenly spaced, including the actual chart endpoint.
   const numLabels = Math.min(4, Math.max(2, Math.floor(data.length / 8)))
-  // Don't use the very last position - leave room for the label text
-  const usableLength = data.length - 6 // Reserve ~6 chars for last label (e.g., "Dec 7")
-  const step = Math.floor(usableLength / (numLabels - 1)) || 1
-
   const labelPositions: { pos: number; label: string }[] = []
 
   for (let i = 0; i < numLabels; i++) {
-    const idx = Math.min(i * step, data.length - 1)
-    const date = new Date(data[idx]!.date)
+    const idx = Math.round(i * (data.length - 1) / (numLabels - 1))
+    const date = parseDateString(data[idx]!.date)
     const label = date.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
     })
-    labelPositions.push({ pos: idx, label })
+    const pos = i === 0
+      ? 0
+      : i === numLabels - 1
+        ? Math.max(0, data.length - label.length)
+        : Math.max(0, Math.min(data.length - label.length, Math.round(idx - label.length / 2)))
+    labelPositions.push({ pos, label })
   }
 
   // Build the label string with proper spacing
@@ -936,15 +932,57 @@ function generateXAxisLabels(
   return result
 }
 
+export function fillDailyModelTokens(
+  dailyTokens: DailyModelTokens[],
+  dateRange: StatsDateRange,
+  now = Date.now(),
+): DailyModelTokens[] {
+  const today = toLocalDateString(new Date(now))
+  const tokensByDate = new Map(
+    dailyTokens
+      .filter((day) => day.date <= today)
+      .map((day) => [day.date, day.tokensByModel]),
+  )
+  const first = dateRange === 'all'
+    ? [...tokensByDate.keys()].toSorted().at(0) ?? today
+    : (() => {
+        const start = parseDateString(today)
+        start.setDate(start.getDate() - (dateRange === '7d' ? 6 : 29))
+        return toLocalDateString(start)
+      })()
+  const days: DailyModelTokens[] = []
+  const cursor = parseDateString(first)
+  while (toLocalDateString(cursor) <= today) {
+    const date = toLocalDateString(cursor)
+    days.push({ date, tokensByModel: tokensByDate.get(date) ?? {} })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+function parseDateString(date: string) {
+  const [year, month, day] = date.split('-').map(Number)
+  return new Date(year!, month! - 1, day!, 12)
+}
+
+function toLocalDateString(date: Date) {
+  return [
+    String(date.getFullYear()).padStart(4, '0'),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ].join('-')
+}
+
 // Screenshot functionality
 async function handleScreenshot(
   stats: ClaudeCodeStats,
   activeTab: 'Overview' | 'Models',
+  dateRange: StatsDateRange,
   setStatus: (status: string | null) => void,
 ): Promise<void> {
   setStatus('copying…')
 
-  const ansiText = renderStatsToAnsi(stats, activeTab)
+  const ansiText = renderStatsToAnsi(stats, activeTab, dateRange)
   const result = await copyAnsiToClipboard(ansiText)
 
   setStatus(result.success ? 'copied!' : 'copy failed')
@@ -956,13 +994,14 @@ async function handleScreenshot(
 function renderStatsToAnsi(
   stats: ClaudeCodeStats,
   activeTab: 'Overview' | 'Models',
+  dateRange: StatsDateRange,
 ): string {
   const lines: string[] = []
 
   if (activeTab === 'Overview') {
     lines.push(...renderOverviewToAnsi(stats))
   } else {
-    lines.push(...renderModelsToAnsi(stats))
+    lines.push(...renderModelsToAnsi(stats, dateRange))
   }
 
   // Trim trailing empty lines
@@ -1138,7 +1177,7 @@ function renderOverviewToAnsi(stats: ClaudeCodeStats): string[] {
   return lines
 }
 
-function renderModelsToAnsi(stats: ClaudeCodeStats): string[] {
+function renderModelsToAnsi(stats: ClaudeCodeStats, dateRange: StatsDateRange): string[] {
   const lines: string[] = []
 
   const modelEntries = Object.entries(stats.modelUsage).sort(
@@ -1162,6 +1201,7 @@ function renderModelsToAnsi(stats: ClaudeCodeStats): string[] {
     stats.dailyModelTokens,
     modelEntries.map(([model]) => model),
     80, // Fixed width for screenshot
+    dateRange,
   )
 
   if (chartOutput) {

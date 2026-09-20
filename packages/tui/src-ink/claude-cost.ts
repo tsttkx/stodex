@@ -2,7 +2,10 @@ import type { Session } from "@opencode-ai/sdk/v2"
 import type { MessageBundle } from "./state"
 
 export function totalClaudeCost(messages: readonly MessageBundle[]): number {
-  return messages.reduce((total, message) => total + (message.info.role === "assistant" ? message.info.cost : 0), 0)
+  return messages.reduce((total, message) =>
+    total + (message.info.role === "assistant" && (!("costKnown" in message.info) || message.info.costKnown !== false)
+      ? message.info.cost
+      : 0), 0)
 }
 
 export function formatClaudeCost(value: number): string {
@@ -22,12 +25,14 @@ export function formatClaudeSessionCost(messages: readonly MessageBundle[], sess
     if (message.info.role !== "assistant") return
     const name = message.info.modelID
     const current = models.get(name) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+    const usageKnown = !("usageKnown" in message.info) || message.info.usageKnown !== false
+    const costKnown = !("costKnown" in message.info) || message.info.costKnown !== false
     models.set(name, {
-      input: current.input + message.info.tokens.input,
-      output: current.output + message.info.tokens.output,
-      cacheRead: current.cacheRead + message.info.tokens.cache.read,
-      cacheWrite: current.cacheWrite + message.info.tokens.cache.write,
-      cost: current.cost + message.info.cost,
+      input: current.input + (usageKnown ? message.info.tokens.input : 0),
+      output: current.output + (usageKnown ? message.info.tokens.output : 0),
+      cacheRead: current.cacheRead + (usageKnown ? message.info.tokens.cache.read : 0),
+      cacheWrite: current.cacheWrite + (usageKnown ? message.info.tokens.cache.write : 0),
+      cost: current.cost + (costKnown ? message.info.cost : 0),
     })
   })
   const modelUsage = models.size === 0
